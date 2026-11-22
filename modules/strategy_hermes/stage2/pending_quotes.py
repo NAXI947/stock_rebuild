@@ -25,6 +25,7 @@ from .entry_admission import read_states, update_waiting_buy
 DELAYS = (30, 120, 300)
 # The last round of the day has no later round to price a waiting sell, so its three calls reach towards the close.
 LATE_SLOT, LATE_DELAYS, LATE_FINAL, LATE_GAP = "14:30", (60, 300), time(14, 50), 60
+LATE_CUTOFF = time(14, 57)
 SOURCE = "tickflow:quotes"
 OUTCOME = "pending-quotes:outcome"
 SCOPE = ["CN_ETF"]
@@ -85,13 +86,13 @@ def schedule(at, late=False):
         return [(at + timedelta(seconds=delay), delay - (DELAYS[i - 1] if i else 0)) for i, delay in enumerate(DELAYS)]
     first, second = (at + timedelta(seconds=delay) for delay in LATE_DELAYS)
     final = datetime.combine(at.date(), LATE_FINAL, tzinfo=at.tzinfo)
-    return [(first, 0), (second, LATE_DELAYS[1] - LATE_DELAYS[0]),
-            (max(final, second + timedelta(seconds=LATE_GAP)), LATE_GAP)]
+    return [(first, 0), (second, LATE_DELAYS[1] - LATE_DELAYS[0]), (final, 0)]
 
 
 def choose_attempt(published_at, records, keys, now, late=False):
     """Resume saved input; otherwise respect real time between physical attempts."""
     plan = schedule(published_at, late)
+    final = plan[-1][0]
     for i, key in enumerate(keys):
         record = records.get(key, {})
         request = record.get(SOURCE)
@@ -101,6 +102,12 @@ def choose_attempt(published_at, records, keys, now, late=False):
             if request["status"] == "SAVED":
                 return key  # Crash after collection: reuse this exact supplier batch.
             continue  # STARTED is uncertain, FAILED consumed its one request.
+        if late and now.time() >= LATE_CUTOFF:
+            continue  # Only replay saved batches during the closing auction.
+        if late and i == len(keys) - 1:
+            return key if published_at < final <= now else None
+        if late and published_at < final and now > final - timedelta(seconds=LATE_GAP):
+            continue  # Do not let an overdue attempt displace the 14:50 sample.
         due, gap = plan[i]
         previous = records.get(keys[i - 1], {}).get(SOURCE) if i else None
         if i and previous is None:
@@ -210,7 +217,8 @@ def tick(ledger, cache, key, days, config, *, paused=lambda: False, clock=lambda
 
         def collect():
             at = clock()
-            if not provider_enabled() or paused() or at.date().isoformat() != day or not calendar.legal(at):
+            if (not provider_enabled() or paused() or at.date().isoformat() != day or not calendar.legal(at)
+                    or (late and at.time() >= LATE_CUTOFF)):
                 raise ProbeError("post-signal quote collection closed or paused")
             result["physical_requests"] += 1
             return quote_pool(ledger, config)

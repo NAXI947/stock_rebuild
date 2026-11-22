@@ -37,7 +37,7 @@
 
 报告（P5）：明确退潮全清 `AI_RETREAT`；`WEAK` 按交易日去重计数，首次减半 `AI_FIRST_WEAK_REDUCE`，
 跨交易日第 2 次全清 `AI_WEAK_CROSS_DAY_2`；`HOLD`/`UP` 清零，`UNKNOWN` 或板块缺席不变。
-`hermes_signal_cycle_v2_1`（`MODEL_EVALUATION_RULE=v2.1`，规则字段 `hold_clears_weak_days=false`）只改这一点：`HOLD` 不再清零，只有 `UP` 清零；其余与 v2 相同。
+`hermes_signal_cycle_v2_1`（`MODEL_EVALUATION_RULE=hermes_signal_cycle_v2_1`，规则字段 `hold_clears_weak_days=false`）只改这一点：`HOLD` 不再清零，只有非重复证据的 `UP` 清零；其余与 v2 相同。
 `bear_early_weak_exit` 默认关闭；开启后弱势档、未武装、成交次日起、当日最近一条报价低于成本时首次 `WEAK` 直接全清
 `BEAR_EARLY_WEAK_EXIT`。
 
@@ -72,7 +72,7 @@
 
 | 配置 | 取值 |
 |---|---|
-| `MODEL_EVALUATION_RULE` | `hermes_signal_cycle_v1`（未设置时的默认）或 `hermes_signal_cycle_v2`；其他值启动失败 |
+| `MODEL_EVALUATION_RULE` | `hermes_signal_cycle_v1`（未设置时的默认）、`hermes_signal_cycle_v2` 或 `hermes_signal_cycle_v2_1` |
 | `REGIME_MODE` | `DUAL` 或 `SINGLE`；选择 v2 时必填。2026-11-20 已验证 107 支持沪深 300 与中证 1000，使用 `DUAL` |
 | `APP_KAIPANLA_CAPTURES` 目录 | 增加一份 `107_*.json` 私有请求配置，不进 Git |
 

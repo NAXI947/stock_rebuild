@@ -195,14 +195,23 @@ class QuoteFollowup(TestCase):
         self.assertIsNone(self.perform("14:30:59", anchors=[failed], cycles=[cycle("14:05:03")])[0])
         result = self.perform("14:31:00", anchors=[failed], cycles=[cycle("14:05:03")], fresh=market("14:30:58"))[0]
         self.assertEqual((result["run_key"], result["failed_round"]), (keys[0], True))
-        # A worker that was down until 14:49:30 still leaves real time before the last call.
+        # A restart or unusually late publication cannot push the final slot past 14:50.
         published = at("14:33:00")
-        records = {keys[0]: {followup.SOURCE: dict(status="FAILED", started_at=at("14:34:00").isoformat())},
-                   keys[1]: {followup.SOURCE: dict(status="FAILED", started_at=at("14:49:30").isoformat())}}
-        self.assertIsNone(followup.choose_attempt(published, records, keys, at("14:50:29"), True))
-        self.assertEqual(followup.choose_attempt(published, records, keys, at("14:50:30"), True), keys[2])
+        records = {keys[0]: {followup.SOURCE: dict(status="FAILED", started_at=at("14:34:00").isoformat())}}
+        self.assertIsNone(followup.choose_attempt(published, records, keys, at("14:49:30"), True))
+        self.assertEqual(followup.choose_attempt(published, records, keys, at("14:50:00"), True), keys[2])
+        self.assertEqual(followup.choose_attempt(at("14:47:00"), {}, keys, at("14:50:00"), True), keys[2])
+        self.assertIsNone(followup.choose_attempt(published, records, keys, at("14:57:00"), True))
+        records[keys[2]] = {followup.SOURCE: dict(status="SAVED", started_at=at("14:50:00").isoformat())}
+        self.assertEqual(followup.choose_attempt(published, records, keys, at("14:57:00"), True), keys[2])
+        # A report published after the fixed slot cannot reserve a 14:50 request for later.
+        published_after_final = at("14:50:30")
+        self.assertEqual(followup.choose_attempt(published_after_final, {}, keys, at("14:51:30"), True), keys[0])
+        attempted = {key: {followup.SOURCE: dict(status="FAILED", started_at=at(start).isoformat())}
+                     for key, start in zip(keys, ("14:51:30", "14:55:30"))}
+        self.assertIsNone(followup.choose_attempt(published_after_final, attempted, keys, at("14:56:00"), True))
         self.assertEqual([due.time().isoformat() for due, _ in followup.schedule(at("14:47:00"), True)],
-                         ["14:48:00", "14:52:00", "14:53:00"])
+                         ["14:48:00", "14:52:00", "14:50:00"])
         # A buy alone in the 14:30 round, and a sell in any other round, keep 30, 120 and 300 seconds.
         waiting = dict(etf=CODE, primary_sector="bank", status="WAIT_BUY", unit=100, rule=asdict(Rules()),
                        book=new_book(Rules()), reduced=False,

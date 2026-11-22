@@ -679,7 +679,13 @@ def _holding_line(cycle, at):
     status = cycle["status"]
     state = {"WAIT_BUY": "待买", "WAIT_EXIT": "待平仓"}.get(status)
     if state is None:
-        state = "已减半" if cycle["reduced"] else "满仓"
+        reduction = next((row for row in cycle["orders"] if row["action"] == "REDUCE"), None)
+        if reduction and reduction["status"] == "FILLED":
+            state = "已减半"
+        elif reduction and 0 < reduction["remaining"] < reduction["target"]:
+            state = "已部分减仓"
+        else:
+            state = "满仓"
     title = " ".join(filter(None, (cycle["etf"], _text(cycle.get("display_name"), 18))))
     if status == "WAIT_BUY":
         pending = _pending_label("BUY", None, at, cycle.get("pending_reason"))

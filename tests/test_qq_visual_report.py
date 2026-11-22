@@ -202,7 +202,7 @@ class QQVisualReport(TestCase):
         entry['sectors'][other] = dict(row=1, state='UP', phase='STRENGTHEN', label='加强')
         entry['input_meta']['octop']['market_evidence'][other] = {'board_return_ratio': '-.015'}
         holding = dict(status='OPEN', reduced=True, etf=ETF, display_name='银行ETF', primary_sector=SID,
-                       orders=[], elapsed_trade_days=2, exit_view=dict(sampled_at=entry['at'],
+                       orders=[dict(status='FILLED', action='REDUCE')], elapsed_trade_days=2, exit_view=dict(sampled_at=entry['at'],
                            return_ratio='.021', peak_return_ratio='.045', max_days=5, breakeven_armed=True))
         fields = visual_brief_sections('14:30', entry, [], cycles=[holding], regime='BEAR_DEFENSE')
         self.assertEqual(fields['regime'], '弱势防御')
@@ -211,6 +211,19 @@ class QQVisualReport(TestCase):
         self.assertIn('芯片 (加强) -1.50%', fields['risk_boards'])
         self.assertNotIn('🟢', fields['attention_boards'])
         self.assertNotIn('iopv', fields)
+
+    def test_reduction_waiting_for_t1_does_not_count_as_halved(self):
+        entry = fixture()
+        order = dict(status='PENDING', action='REDUCE', target=500, remaining=500,
+                     eligible_at='2026-11-16T09:30:00+08:00')
+        holding = dict(status='OPEN', reduced=True, etf=ETF, primary_sector=SID, orders=[order],
+                       elapsed_trade_days=0, exit_view=dict(max_days=5))
+        fields = visual_brief_sections('14:30', entry, [], cycles=[holding])
+        self.assertIn('满仓', fields['holdings'])
+        self.assertIn('待T+1', fields['holdings'])
+        self.assertNotIn('已减半', fields['holdings'])
+        order['remaining'] = 200
+        self.assertIn('已部分减仓', visual_brief_sections('14:30', entry, [], cycles=[holding])['holdings'])
 
     def test_program_fact_card_does_not_repeat_facts_as_qualitative_rationale(self):
         entry = fixture()

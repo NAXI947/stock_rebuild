@@ -21,7 +21,7 @@ class ReportConsistency(TestCase):
         self.assertIn('其余依据见工作台报告', summary)
         self.assertNotIn('其他详细证据', summary)
 
-    def test_sector_without_a_saved_pair_is_named_as_not_found_in_current_material_scope(self):
+    def test_intraday_candidates_do_not_include_saved_coverage_statistics(self):
         entry = report()
         other = 'kaipanla:801001'
         raw = json.loads(entry['raw'])
@@ -33,14 +33,13 @@ class ReportConsistency(TestCase):
             pairs=dict(total=1, selectable=1, selectable_by_tier=dict(core=1, below_core=0, unknown=0)),
             products=dict(total=1, selectable=1), orders=dict(total=0)))
         text = visual_brief_sections('13:05', entry, [])['etf_candidates']
-        self.assertTrue(text.endswith('当前资料范围未找到　芯片'), text)
-        for phrase in ('全市场无', '纯游资'):
+        for phrase in ('当前资料范围未找到', '可选配对', '穿透统计', '全市场无', '纯游资'):
             self.assertNotIn(phrase, text)
         # Reports saved before pair groups were projected stay as they were.
         del entry['input_meta']['representation']['pairs']
         self.assertNotIn('当前资料范围未找到', visual_brief_sections('13:05', entry, [])['etf_candidates'])
 
-    def test_strategy_scope_and_board_gaps_are_separate_from_distinct_etf_rejections(self):
+    def test_coverage_gaps_do_not_leak_into_research_or_etf_rejections(self):
         entry = report()
         entry['input_meta']['etf_recommendations'] = dict(sectors={SID:dict(
             coverage_gaps={'weights': {'products': 1351, 'scope_products': 12}},
@@ -55,10 +54,10 @@ class ReportConsistency(TestCase):
             reason='SECTOR_MEMBERS_UNAVAILABLE', products=[])
         before = deepcopy(entry)
         fields = visual_brief_sections('13:05', entry, [])
-        self.assertIn('策略范围内12只ETF缺成分权重', fields['etf_gaps'])
-        self.assertNotIn('1351', fields['etf_gaps'])
-        self.assertIn('1个板块成员资料待补', fields['etf_gaps'])
-        self.assertNotIn('1351', fields['etf_blocked'])
+        self.assertNotIn('etf_gaps', fields)
+        rendered = render_message('research',fields)['text']
+        for internal in ('1351只ETF', '12只ETF缺', '板块成员资料待补'):
+            self.assertNotIn(internal, rendered)
         self.assertIn('共2只ETF/3条板块关联', fields['etf_blocked'])
         self.assertEqual(entry, before)
 
@@ -73,7 +72,7 @@ class ReportConsistency(TestCase):
         fields = visual_brief_sections('13:05', entry, [])
         self.assertIn('交易规则待核验', fields['etf_blocked'])
         self.assertIn('交易单位待核验', fields['etf_blocked'])
-        self.assertIn('588100.SH（关联观察）', fields['etf_watch'])
+        self.assertNotIn('etf_watch', fields)
         self.assertNotIn('588100.SH', fields['etf_blocked'])
         self.assertEqual(fields['etf_candidates'], '本轮无')
 
@@ -99,6 +98,20 @@ class ReportConsistency(TestCase):
         fields = visual_brief_sections('13:05', report(), [(ETF,'BUY',None,'PENDING',None,False,'INSUFFICIENT_CASH_FOR_ONE_LOT')])
         self.assertIn('资金不足一手', fields['simulation'])
         self.assertNotIn('等待节点后新报价', fields['simulation'])
+
+    def test_candidate_formats_full_precision_normalized_exposure_and_lower_bound(self):
+        entry = report()
+        pair = dict(entry_allowed=True, known_exposure='0.3333692312312304945681234567',
+                    exposure_basis='COMPLETE')
+        product = dict(etf=ETF, ai_selected=True, representative_current=True,
+                       recommendation_status='CONFIRMED', representativeness=pair)
+        entry['input_meta']['etf_recommendations'] = dict(method='etf-direction-first-v3',
+            sectors={SID: dict(representatives=[ETF], products=[product])})
+        self.assertIn('暴露 33.34%', visual_brief_sections('13:05', entry, [])['etf_candidates'])
+        pair['exposure_basis'] = 'KNOWN_LOWER_BOUND'
+        self.assertIn('暴露 ≥33.33%', visual_brief_sections('13:05', entry, [])['etf_candidates'])
+        pair['known_exposure'] = 'NaN'
+        self.assertIn('暴露 待核实', visual_brief_sections('13:05', entry, [])['etf_candidates'])
 
     def test_entry_pause_reason_matches_recommendation_and_pending_order(self):
         for reason, label in (
@@ -126,5 +139,6 @@ class ReportConsistency(TestCase):
                      association_basis='EXPLICIT_INDEX_RELATION',matched=[],quality=['WEIGHTS_UNVERIFIED'])])})
         fields = visual_brief_sections('13:05', entry, [])
         self.assertIn(ETF, fields['etf_candidates'])
-        self.assertEqual(fields['etf_gaps'], '')  # A legacy catalog count does not identify strategy gaps.
+        self.assertIn('暴露 待核实', fields['etf_candidates'])
+        self.assertNotIn('1351只ETF', render_message('research',fields)['text'])
         self.assertEqual(fields['etf_blocked'],'')

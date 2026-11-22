@@ -706,6 +706,11 @@ def _holding_line(cycle, at):
     basis = sum(decimal(lot["basis"]) for lot in cycle["book"]["lots"])
     current = unrealized / basis if unrealized is not None and basis > 0 else None
     value = f"{current:+.2%}" if current is not None else "待核实"
+    if current is None and exit_view.get("sampled_at"):
+        sampled = moment(exit_view["sampled_at"])
+        last_return = number(exit_view.get("return_ratio"))
+        if sampled.date() == at.date() and sampled <= at and last_return is not None:
+            value = f"{sampled:%H:%M} 策略样本 {last_return:+.2%}"
     high = f"{peak:+.2%}" if peak is not None else "待核实"
     held, maximum = cycle.get("elapsed_trade_days"), exit_view.get("max_days")
     timing = ("T+" + str(held) if held is not None else "持有日待核实") + (f"/{maximum}" if maximum else "")

@@ -236,6 +236,14 @@ class QQVisualReport(TestCase):
                        book=dict(lots=[dict(basis='1000')]))
         line = visual_brief_sections('14:30', entry, [], cycles=[holding])['holdings']
         self.assertIn('待平仓｜浮盈 -7.50%（峰 +1.00%）', line)
+        holding['valuation']['unrealized'] = None
+        holding['exit_view']['sampled_at'] = '2026-11-13T14:10:00+08:00'
+        line = visual_brief_sections('14:30', entry, [], cycles=[holding])['holdings']
+        self.assertIn('浮盈 14:10 策略样本 -6.00%', line)
+        for outside_round in ('2026-11-12T14:10:00+08:00', '2026-11-13T14:59:00+08:00'):
+            holding['exit_view']['sampled_at'] = outside_round
+            line = visual_brief_sections('14:30', entry, [], cycles=[holding])['holdings']
+            self.assertIn('浮盈 待核实', line)
 
     def test_program_fact_card_does_not_repeat_facts_as_qualitative_rationale(self):
         entry = fixture()

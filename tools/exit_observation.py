@@ -116,6 +116,7 @@ def skill_effect(rounds, since, until):
     """Per week (its Monday): judged boards, UP ones with ETF choices from the AI, and UNKNOWN ones.
 
     ``rounds`` are (report time, {sector: (state, phase, repeats earlier evidence)}, {sector: number of ETFs chosen}).
+    The phase here distinguishes uncovered boards from normalized UNKNOWN judgments.
     """
     weeks = {}
     for at, sectors, chosen in rounds:
@@ -204,13 +205,20 @@ def load(ledger, since):
                    for code, body, collected in conn.execute("""SELECT scope->>'StockID',body,collected_at
                        FROM supplier_market_batches WHERE provider='kaipanla' AND endpoint='107'
                        AND scope->>'purpose'='index-kline' ORDER BY collected_at,batch_id""").fetchall()]
-        # A saved report carries its whole source document; three facts per board are read from it.
+        # Normalization collapses missing coverage to UNKNOWN for trading. Read the original
+        # row's coverage marker to keep it out of the judgment rate without rewriting reports.
         rounds = [(at, {sid: (row.get("state"), row.get("phase"), bool(row.get("duplicate_evidence")))
                         for sid, row in (_decode(sectors) or {}).items()}, _decode(chosen) or {})
                   for at, sectors, chosen in conn.execute(
                       """SELECT payload->>'at',
-                           (SELECT jsonb_object_agg(key,jsonb_build_object('state',value->'state','phase',value->'phase',
-                               'duplicate_evidence',value->'duplicate_evidence')) FROM jsonb_each(payload->'sectors')),
+                           (SELECT jsonb_object_agg(key,jsonb_build_object('state',value->'state',
+                               'phase',CASE WHEN raw_sector->>'observation_state'='本轮未覆盖'
+                                                OR raw_sector->>'evidence_status'='NOT_COVERED'
+                                            THEN 'NOT_COVERED' ELSE value->>'phase' END,
+                               'duplicate_evidence',value->'duplicate_evidence'))
+                            FROM jsonb_each(payload->'sectors')
+                            CROSS JOIN LATERAL (SELECT (payload->>'raw')::jsonb->'sectors'->((value->>'row')::int)
+                                                AS raw_sector) original),
                            (SELECT jsonb_object_agg(key,jsonb_array_length(value))
                               FROM jsonb_each(CASE WHEN jsonb_typeof(payload#>'{input_meta,octop,etf_choices}')='object'
                                                    THEN payload#>'{input_meta,octop,etf_choices}' END)

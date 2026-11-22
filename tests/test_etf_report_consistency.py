@@ -40,10 +40,10 @@ class ReportConsistency(TestCase):
         del entry['input_meta']['representation']['pairs']
         self.assertNotIn('当前资料范围未找到', visual_brief_sections('13:05', entry, [])['etf_candidates'])
 
-    def test_catalog_and_board_gaps_are_separate_from_distinct_etf_rejections(self):
+    def test_strategy_scope_and_board_gaps_are_separate_from_distinct_etf_rejections(self):
         entry = report()
         entry['input_meta']['etf_recommendations'] = dict(sectors={SID:dict(
-            coverage_gaps={'weights': {'products': 1351}},
+            coverage_gaps={'weights': {'products': 1351, 'scope_products': 12}},
             products=[dict(etf=code, recommendation_status='REJECTED', execution_status='PARTIAL')
                       for code in ('588100.SH', ETF, '588100.SH')])})
         other = 'kaipanla:801001'
@@ -55,7 +55,8 @@ class ReportConsistency(TestCase):
             reason='SECTOR_MEMBERS_UNAVAILABLE', products=[])
         before = deepcopy(entry)
         fields = visual_brief_sections('13:05', entry, [])
-        self.assertIn('1351只ETF缺成分权重', fields['etf_gaps'])
+        self.assertIn('策略范围内12只ETF缺成分权重', fields['etf_gaps'])
+        self.assertNotIn('1351', fields['etf_gaps'])
         self.assertIn('1个板块成员资料待补', fields['etf_gaps'])
         self.assertNotIn('1351', fields['etf_blocked'])
         self.assertIn('共2只ETF/3条板块关联', fields['etf_blocked'])
@@ -125,5 +126,5 @@ class ReportConsistency(TestCase):
                      association_basis='EXPLICIT_INDEX_RELATION',matched=[],quality=['WEIGHTS_UNVERIFIED'])])})
         fields = visual_brief_sections('13:05', entry, [])
         self.assertIn(ETF, fields['etf_candidates'])
-        self.assertIn('1351只ETF', fields['etf_gaps'])
+        self.assertEqual(fields['etf_gaps'], '')  # A legacy catalog count does not identify strategy gaps.
         self.assertEqual(fields['etf_blocked'],'')

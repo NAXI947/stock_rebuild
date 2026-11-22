@@ -691,14 +691,10 @@ def _holding_line(cycle, at):
         pending = _pending_label("BUY", None, at, cycle.get("pending_reason"))
         return f"{title}｜{state}｜浮盈 —（峰 —）｜未建仓｜{pending}"
     exit_view = cycle.get("exit_view") or {}
-    current = number(exit_view.get("return_ratio")) if exit_view.get("sampled_at") and moment(
-        exit_view["sampled_at"]).date() == at.date() and moment(exit_view["sampled_at"]) <= at else None
     peak = number(exit_view.get("peak_return_ratio"))
-    if not exit_view:
-        unrealized = number(cycle["valuation"]["unrealized"])
-        basis = sum(decimal(lot["basis"]) for lot in cycle["book"]["lots"])
-        if unrealized is not None and basis > 0:
-            current = unrealized / basis
+    unrealized = number(cycle["valuation"]["unrealized"])
+    basis = sum(decimal(lot["basis"]) for lot in cycle["book"]["lots"])
+    current = unrealized / basis if unrealized is not None and basis > 0 else None
     value = f"{current:+.2%}" if current is not None else "待核实"
     high = f"{peak:+.2%}" if peak is not None else "待核实"
     held, maximum = cycle.get("elapsed_trade_days"), exit_view.get("max_days")

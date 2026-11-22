@@ -202,6 +202,7 @@ class QQVisualReport(TestCase):
         entry['sectors'][other] = dict(row=1, state='UP', phase='STRENGTHEN', label='加强')
         entry['input_meta']['octop']['market_evidence'][other] = {'board_return_ratio': '-.015'}
         holding = dict(status='OPEN', reduced=True, etf=ETF, display_name='银行ETF', primary_sector=SID,
+                       valuation=dict(unrealized='21'), book=dict(lots=[dict(basis='1000')]),
                        orders=[dict(status='FILLED', action='REDUCE')], elapsed_trade_days=2, exit_view=dict(sampled_at=entry['at'],
                            return_ratio='.021', peak_return_ratio='.045', max_days=5, breakeven_armed=True))
         fields = visual_brief_sections('14:30', entry, [], cycles=[holding], regime='BEAR_DEFENSE')
@@ -217,13 +218,24 @@ class QQVisualReport(TestCase):
         order = dict(status='PENDING', action='REDUCE', target=500, remaining=500,
                      eligible_at='2026-11-16T09:30:00+08:00')
         holding = dict(status='OPEN', reduced=True, etf=ETF, primary_sector=SID, orders=[order],
-                       elapsed_trade_days=0, exit_view=dict(max_days=5))
+                       elapsed_trade_days=0, exit_view=dict(max_days=5),
+                       valuation=dict(unrealized=None), book=dict(lots=[dict(basis='1000')]))
         fields = visual_brief_sections('14:30', entry, [], cycles=[holding])
         self.assertIn('满仓', fields['holdings'])
         self.assertIn('待T+1', fields['holdings'])
         self.assertNotIn('已减半', fields['holdings'])
         order['remaining'] = 200
         self.assertIn('已部分减仓', visual_brief_sections('14:30', entry, [], cycles=[holding])['holdings'])
+
+    def test_waiting_exit_uses_latest_mark_not_the_trigger_sample(self):
+        entry = fixture()
+        order = dict(status='PENDING', action='EXIT', eligible_at='2026-11-16T09:30:00+08:00')
+        holding = dict(status='WAIT_EXIT', etf=ETF, primary_sector=SID, orders=[order],
+                       elapsed_trade_days=0, exit_view=dict(sampled_at=entry['at'], return_ratio='-.06',
+                           peak_return_ratio='.01', max_days=5), valuation=dict(unrealized='-75'),
+                       book=dict(lots=[dict(basis='1000')]))
+        line = visual_brief_sections('14:30', entry, [], cycles=[holding])['holdings']
+        self.assertIn('待平仓｜浮盈 -7.50%（峰 +1.00%）', line)
 
     def test_program_fact_card_does_not_repeat_facts_as_qualitative_rationale(self):
         entry = fixture()

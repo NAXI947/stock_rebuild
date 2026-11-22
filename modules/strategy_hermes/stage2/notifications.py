@@ -18,6 +18,7 @@ EXIT_LABELS = {"STOP_LOSS_HIT": "止损清", "BREAKEVEN_PROTECT": "保本清", "
                "TARGET_PROFIT_REDUCE": "目标止盈减", "AI_RETREAT": "退潮清", "AI_WEAK_CROSS_DAY_2": "跨日转弱清",
                "BEAR_EARLY_WEAK_EXIT": "弱势早衰清", "AI_FIRST_WEAK_REDUCE": "转弱减"}
 QUOTE_REASONS = tuple(EXIT_LABELS)[:6]
+REGIME_LABELS = {"BULL_OFFENSE": "强势进攻", "RANGE_ROTATION": "震荡轮动", "BEAR_DEFENSE": "弱势防御"}
 
 
 def _node(order, labels):
@@ -84,7 +85,6 @@ def _display_sector(sid, state, rows):
     return _text(row.get("sector_name"), 28) or sid
 
 
-NO_CARRIER_IN_SCOPE = "当前资料范围未找到"
 
 
 def _short_list(values, missing, limit):
@@ -179,7 +179,7 @@ def _market_lines(scope):
     return lines
 
 
-def _recommendation_sections(report, ranked, names):
+def _recommendation_sections(report, ranked, names, *, show_exposure=False):
     groups = report["input_meta"]["etf_recommendations"]["sectors"]
     candidates, references, blocked = [], [], []
     reference_groups = ([], [], [])
@@ -228,6 +228,13 @@ def _recommendation_sections(report, ranked, names):
                 blocked.append(f"{names[sid]} {product['etf']}（交易条件未通过）")
             elif (state == "CONFIRMED" and product.get("representative_current")
                   and (not isinstance(selected, list) or product["etf"] in selected)):
+                if show_exposure:
+                    exposure = number(pair.get("known_exposure") if pair is not None else
+                                      (product.get("metrics") or {}).get("E"))
+                    value = f"{exposure:.2%}" if exposure is not None else "待核实"
+                    if exposure is not None and (pair or product).get("exposure_basis") == "KNOWN_LOWER_BOUND":
+                        value = "≥" + value
+                    line = line[:-1] + f" · 暴露 {value}）"
                 if not direction_first and product.get("execution_status") == "PARTIAL":
                     line = line[:-1] + "，交易条件部分未核验）"
                 candidates.append(line)
@@ -246,9 +253,9 @@ def _recommendation_sections(report, ranked, names):
     return candidates, references, blocked
 
 
-def _etf_sections(report, ranked, names):
+def _etf_sections(report, ranked, names, *, show_exposure=False):
     if report["input_meta"].get("etf_recommendations"):
-        return _recommendation_sections(report, ranked, names)
+        return _recommendation_sections(report, ranked, names, show_exposure=show_exposure)
     penetration = report["input_meta"].get("penetration", {}).get("sectors", {})
     active = defaultdict(list)
     for code, choices in report["candidates"].items():
@@ -265,7 +272,10 @@ def _etf_sections(report, ranked, names):
             ((details.get("coverage_gaps") or {}).get("weights") or {}).get("products", 0))
         chosen = [code for _, code in sorted(set(active[sid]))]
         if chosen:
-            candidates.append(f"{names[sid]} {_short_list(chosen, '', 3)}")
+            if show_exposure:
+                candidates.extend(f"{names[sid]} {code}（暴露 待核实）" for code in chosen)
+            else:
+                candidates.append(f"{names[sid]} {_short_list(chosen, '', 3)}")
         other = [code for code in details.get("representatives", ()) if code not in chosen]
         if other:
             state = report["sectors"][sid]
@@ -595,10 +605,11 @@ def _visual_market(scope):
     return market, "\n".join(leaders)
 
 
-def _visual_stage(state):
+def _visual_stage(state, change):
     phase = state.get("phase", "UNKNOWN")
     label = state.get("label") or LABELS.get(phase) or {"NOT_COVERED": "未覆盖", "EVENT_ONLY": "事件先行"}.get(phase, "待确认")
-    return VISUAL_PHASES.get(phase, "⚪"), _text(label, 16)
+    icon = VISUAL_PHASES.get(phase, "⚪")
+    return ("⚪" if icon == "🟢" and change is not None and change < 0 else icon), _text(label, 16)
 
 
 def _visual_etfs(values):
@@ -630,9 +641,9 @@ def _visual_counter(octop, sid, explanation):
 
 
 def _visual_card(sid, name, state, raw, octop):
-    icon, label = _visual_stage(state)
     evidence = octop.get("market_evidence", {}).get(sid, {})
     change = number(evidence.get("board_return_ratio"))
+    icon, label = _visual_stage(state, change)
     change_text = f" {change:+.2%}" if change is not None else " 涨跌待核"
     breadth = raw.get("source_facts", {}).get(sid, {}).get("breadth") or {}
     coverage, ratio = number(breadth.get("coverage")), number(breadth.get("up_ratio"))
@@ -654,16 +665,47 @@ def _visual_card(sid, name, state, raw, octop):
     else:
         width = "待核验"
     explanation = octop.get("research_explanations", {}).get(sid, {})
-    rationale = _rationale_summary(explanation, 240) or "本轮未选入详细解释"
-    basis_label = "事实摘要" if explanation.get("source") == "PROGRAM_FACTS" else "依据"
+    rationale = _visual_phrase(explanation.get("qualitative_rationale") or explanation.get("rationale"), 160)
+    if not rationale:
+        rationale = "见首行已核验事实" if valid and explanation.get("source") == "PROGRAM_FACTS" else "本轮未选入详细解释"
     condition = _visual_phrase(explanation.get("invalidation_condition"), 120) or "待核实"
     unknown = _visual_phrase(explanation.get("key_unknown"), 120) or "待核实"
     return (f"【{name}{change_text} | {icon} {label}】宽度 {width}\n"
-            f"✅ {basis_label}：{rationale}\n⚡ 反证：{_visual_counter(octop, sid, explanation)}\n"
+            f"✅ 依据：{rationale}\n⚡ 反证：{_visual_counter(octop, sid, explanation)}\n"
             f"🛡️ 风控：{condition} ｜ ⏳ 待核：{unknown}")
 
 
-def visual_brief_sections(slot, report, orders, *, preview=False):
+def _holding_line(cycle, at):
+    status = cycle["status"]
+    state = {"WAIT_BUY": "待买", "WAIT_EXIT": "待平仓"}.get(status)
+    if state is None:
+        state = "已减半" if cycle["reduced"] else "满仓"
+    title = " ".join(filter(None, (cycle["etf"], _text(cycle.get("display_name"), 18))))
+    if status == "WAIT_BUY":
+        pending = _pending_label("BUY", None, at, cycle.get("pending_reason"))
+        return f"{title}｜{state}｜浮盈 —（峰 —）｜未建仓｜{pending}"
+    exit_view = cycle.get("exit_view") or {}
+    current = number(exit_view.get("return_ratio")) if exit_view.get("sampled_at") and moment(
+        exit_view["sampled_at"]).date() == at.date() and moment(exit_view["sampled_at"]) <= at else None
+    peak = number(exit_view.get("peak_return_ratio"))
+    if not exit_view:
+        unrealized = number(cycle["valuation"]["unrealized"])
+        basis = sum(decimal(lot["basis"]) for lot in cycle["book"]["lots"])
+        if unrealized is not None and basis > 0:
+            current = unrealized / basis
+    value = f"{current:+.2%}" if current is not None else "待核实"
+    high = f"{peak:+.2%}" if peak is not None else "待核实"
+    held, maximum = cycle.get("elapsed_trade_days"), exit_view.get("max_days")
+    timing = ("T+" + str(held) if held is not None else "持有日待核实") + (f"/{maximum}" if maximum else "")
+    pending = next((row for row in cycle["orders"] if row["status"] == "PENDING"), None)
+    protection = "保本已启用" if exit_view.get("breakeven_armed") else "未启用保本" if exit_view else "—"
+    if pending and pending["action"] in ("REDUCE", "EXIT"):
+        reason = EXIT_LABELS.get(pending.get("trigger_reason"), ACTIONS[pending["action"]])
+        protection = reason + "·" + _pending_label(pending["action"], pending["eligible_at"], at, cycle.get("pending_reason"))
+    return f"{title}｜{state}｜浮盈 {value}（峰 {high}）｜{timing}｜{protection}"
+
+
+def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), regime=None):
     """QQ-only presentation of committed facts; v1/API sections stay unchanged."""
     raw = json.loads(report["raw"])
     rows, states, meta = raw.get("sectors", []), report["sectors"], report["input_meta"]
@@ -685,46 +727,25 @@ def visual_brief_sections(slot, report, orders, *, preview=False):
         clock = f"{at:%m-%d %H:%M:%S}"
         clock += f" · 行情 {moment(observed):%H:%M:%S}" if observed else " · 行情时间待核实"
     clock += "（北京时间）· " + {"READY": "✅已就绪", "PARTIAL": "⚠️部分证据", "UNAVAILABLE": "⏳数据待补"}[report["status"]]
-    phases = []
+    held = {cycle["primary_sector"] for cycle in cycles if cycle["status"] in ("OPEN", "WAIT_EXIT")}
+    attention, held_risks, risks = [], [], []
     for sid in ranked:
         state = states[sid]
-        icon, label = _visual_stage(state)
         change = number(octop.get("market_evidence", {}).get(sid, {}).get("board_return_ratio"))
+        icon, label = _visual_stage(state, change)
         phase = f"{icon} {names[sid]} ({label})"
         phase += f" {change:+.2%}" if change is not None else " 涨跌待核"
-        if state["state"] == "UNKNOWN":
-            gaps = [BOARD_GAPS[key] for key in rows[state["row"]].get("risks", ()) if key in BOARD_GAPS]
-            if not gaps and any(w.startswith(f"{sid}:OCTOP_DECISION_UNCONFIRMED") for w in raw.get("warnings", ())):
-                gaps = [BOARD_GAPS["OCTOP_DECISION_UNCONFIRMED"]]
-            if gaps:
-                phase += " [" + "、".join(gaps) + "]"
-        phases.append(phase)
-    candidates, references, blocked = map(_visual_etfs, _etf_sections(report, ranked, names))
-    candidate_text = _visual_entries(candidates, "本轮无", 3, 160, " ｜ ")
-    statistics = (meta.get("representation") or {}).get("statistics")
-    if statistics:
-        sectors, pairs, indexes, products, nodes_count = (
-            statistics[key] for key in ("sectors", "pairs", "indexes", "products", "orders"))
-        tiers = pairs["selectable_by_tier"]
-        candidate_text += (
-            f"\n穿透统计　板块 {sectors['with_selectable']}/{sectors['total']} · "
-            f"配对 {pairs['selectable']}/{pairs['total']} · 指数 {indexes['weights_available']}/{indexes['total']} · "
-            f"ETF {products['selectable']}/{products['total']} · 本轮节点 {nodes_count['total']}\n"
-            f"可选配对　主干 {tiers['core']} · 低暴露 {tiers['below_core']} · 未知 {tiers['unknown']}")
-        # Saved pair groups are the one scope: an empty group means this mapping holds no carrier.
-        saved_pairs = meta["representation"].get("pairs") or {}
-        without_carrier = [names[sid] for sid in ranked if sid in saved_pairs and not saved_pairs[sid]]
-        if without_carrier:
-            candidate_text += f"\n{NO_CARRIER_IN_SCOPE}　{_short_list(without_carrier, '', 6)}"
-    stock_groups = [f"{names[sid]} {_short_list(meta['stock_watchlist'][sid], '', 4)}"
-                    for sid in ranked if sid in meta.get("stock_watchlist", {}) and states[sid]["state"] in ("UP", "HOLD")]
+        if state["state"] == "UP" and state["phase"] in ("NEW", "STRENGTHEN", "STRENGTHEN_X2") and not state.get("duplicate_evidence"):
+            streak = 1 if state["phase"] == "NEW" else state.get("streak")
+            suffix = f" ×{streak}" if streak and "×" not in label else ""
+            attention.append(phase + suffix)
+        weak = state["state"] in ("WEAK", "EXIT")
+        if weak and sid in held:
+            held_risks.append("持仓主线 " + phase)
+        elif weak or (change is not None and change <= Decimal("-0.015")):
+            risks.append(phase)
+    candidates, _, blocked = map(_visual_etfs, _etf_sections(report, ranked, names, show_exposure=True))
     scope = meta.get("market_scope")
-    if scope and scope.get("stock_quotes") in ("NOT_COLLECTED", "UNAVAILABLE"):
-        stock_empty = "缺已核验报价"
-    elif octop.get("stock_research"):
-        stock_empty = "暂无通过核验标的"
-    else:
-        stock_empty = "无已核验个股"
     nodes = []
     for order in orders:
         code, action, quantity, status, eligible, is_new = order[:6]
@@ -742,27 +763,26 @@ def visual_brief_sections(slot, report, orders, *, preview=False):
             line += "（前轮）"
         nodes.append(line)
     market, leaders = _visual_market(scope)
-    iopv_status = scope.get("iopv") if scope else None
-    iopv = "有数据" if iopv_status == "AVAILABLE" else "未启用" if iopv_status == "DISABLED" else "缺数据" if iopv_status in ("NOT_COLLECTED", "UNAVAILABLE", "CONFIG_UNAVAILABLE", "EMPTY_SCOPE") else "待核实"
-    active = [line for sid, line in zip(ranked, phases, strict=True) if states[sid]["state"] in ("UP", "HOLD", "WEAK")]
+    selected = {choice["sector_id"] for group in report["candidates"].values() for choice in group}
+    detail_order = sorted(_detail_order(report, ranked, orders), key=lambda sid: (sid not in held, sid not in selected))
     details = []
-    detail_sectors = [sid for sid in _detail_order(report, ranked, orders) if sid in octop.get("research_explanations", {})
+    detail_sectors = [sid for sid in detail_order if sid in held or sid in selected
+                      or sid in octop.get("research_explanations", {})
                       or isinstance(raw.get("source_facts", {}).get(sid, {}).get("breadth"), dict)]
-    for sid in detail_sectors[:QQ_RESEARCH_SECTORS]:
+    for sid in detail_sectors[:2]:
         details.append(_visual_card(sid, names[sid], states[sid], raw, octop))
     if not details and not octop.get("receipt") and raw.get("summary"):
         details.append("摘要：" + (_visual_phrase(raw["summary"], 180) or "待核实"))
-    if len(detail_sectors) > QQ_RESEARCH_SECTORS or len(ranked) > QQ_RESEARCH_SECTORS:
+    if len(details) < len(ranked):
         details.append("⋯ 其余详见完整回放" if preview else "⋯ 其余详见工作台报告")
-    return dict(title=title, clock=clock, market=market, leaders=leaders,
-                boards=_visual_entries(phases, "暂无板块判断", 4, 220),
-                etf_candidates=candidate_text,
-                etf_watch=_visual_entries(references, "", 3, 160, " ｜ "),
+    holding_lines = [_holding_line(cycle, at) for cycle in cycles]
+    return dict(title=title, clock=clock, regime=REGIME_LABELS.get(regime, "待核实"), market=market, leaders=leaders,
+                attention_boards=_visual_entries(attention, "本轮无新增/加强板块，建议观望", 6, 240),
+                etf_candidates=_visual_entries(candidates, "本轮无", 3, 200, " ｜ "),
+                holdings=_visual_entries(holding_lines, "当前空仓", len(holding_lines), 8192),
                 etf_blocked=_blocked_text(blocked),
-                etf_gaps=" ｜ ".join(_etf_gaps(report, ranked, names)),
-                stocks=_visual_entries(stock_groups, stock_empty, 3, 160, " ｜ "),
                 simulation=_visual_entries(nodes, "本次试发无节点" if preview else "无待执行", 5, 200, " ｜ "),
-                iopv=iopv, active_directions=_visual_entries(active, "", 3, 150, " ｜ ") if meta.get("rotation_window") and not preview else "",
+                risk_boards=_visual_entries(held_risks + risks, "本轮无板块风险提示", 6, 240),
                 details=details, report_id=_text(report["id"], 128))
 
 

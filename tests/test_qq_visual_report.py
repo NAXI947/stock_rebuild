@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 from unittest import TestCase
+from modules.strategy_hermes.qq_templates import FIELDS
 
 from modules.strategy_hermes.stage2.notifications import brief_sections, visual_brief_sections
 from test_notifications import report, SID, ETF, STOCK
@@ -54,11 +55,11 @@ class QQVisualReport(TestCase):
         raw['sectors'][0]['risks'] = ['SECTOR_MEMBERS_UNAVAILABLE', 'STOCK_QUOTES_MISSING']
         entry['raw'] = json.dumps(raw)
         original = deepcopy(entry)
-        for render in (brief_sections, visual_brief_sections):
-            boards = render('14:30', entry, [])['boards']
-            self.assertIn('缺成分名单', boards)
-            self.assertIn('缺个股行情', boards)
-            self.assertNotIn('缺可比前序', boards)
+        boards = brief_sections('14:30', entry, [])['boards']
+        self.assertIn('缺成分名单', boards)
+        self.assertIn('缺个股行情', boards)
+        self.assertNotIn('缺可比前序', boards)
+        self.assertIn('本轮无新增/加强板块', visual_brief_sections('14:30', entry, [])['attention_boards'])
         self.assertEqual(entry, original)
 
     def test_read_only_rendering_keeps_old_fields_and_business_facts(self):
@@ -67,11 +68,11 @@ class QQVisualReport(TestCase):
         fields=visual_brief_sections('14:30',entry,[])
         self.assertEqual(entry,original)
         self.assertEqual(brief_sections('14:30',entry,[]),old)
-        self.assertEqual(set(fields),set('title clock market leaders boards etf_candidates etf_watch etf_blocked etf_gaps stocks simulation iopv active_directions details report_id'.split()))
+        self.assertEqual(set(fields),set(FIELDS['research'].split()))
         self.assertIn('14:30:18',fields['clock'])
         self.assertIn('（北京时间）',fields['clock'])
         self.assertIn('⚠️部分证据',fields['clock'])
-        self.assertIn('🟢 银行 (加强×2)',fields['boards'])
+        self.assertIn('🟢 银行 (加强×2)',fields['attention_boards'])
 
     def test_market_bar_uses_all_boards_including_flat_and_unknown(self):
         fields=visual_brief_sections('14:30',fixture(),[])
@@ -95,7 +96,7 @@ class QQVisualReport(TestCase):
         entry['input_meta'].pop('market_scope')
         fields=visual_brief_sections('14:30',entry,[])
         self.assertEqual(fields['market'],'市场覆盖待核实')
-        self.assertEqual(fields['iopv'],'待核实')
+        self.assertEqual(fields['regime'],'待核实')
 
     def test_partial_breadth_retains_observed_and_total_denominators_with_source_clock(self):
         card=visual_brief_sections('14:30',fixture(),[])['details'][0]
@@ -169,18 +170,18 @@ class QQVisualReport(TestCase):
         fields=visual_brief_sections('14:30',entry,[])
         self.assertLess(fields['etf_candidates'].index('512900.SH'),fields['etf_candidates'].index(ETF))
         self.assertIn('条件待核',fields['etf_candidates'])
-        self.assertIn('510300.SH（静态匹配）',fields['etf_watch'])
+        self.assertNotIn('510300.SH',fields['etf_candidates'])
         self.assertIn('512700.SH（交易条件未通过）',fields['etf_blocked'])
         self.assertNotIn('512700.SH',fields['etf_candidates'])
 
-    def test_three_atomic_cards_and_omission_hint_cover_larger_report(self):
+    def test_two_atomic_cards_and_omission_hint_cover_larger_report(self):
         entry=json.loads((Path(__file__).with_name('fixtures')/'qq_discovery_ten_boards.json').read_text())
         original=deepcopy(entry)
         fields=visual_brief_sections('14:30',entry,[])
-        self.assertEqual(len(fields['details']),4)
-        self.assertTrue(all(len(card.splitlines())==4 for card in fields['details'][:3]))
+        self.assertEqual(len(fields['details']),3)
+        self.assertTrue(all(len(card.splitlines())==4 for card in fields['details'][:2]))
         self.assertEqual(fields['details'][-1],'⋯ 其余详见工作台报告')
-        self.assertIn('等10项',fields['boards'])
+        self.assertNotIn('维持', fields['attention_boards'])
         self.assertEqual(entry,original)
 
     def test_preview_uses_actual_saved_source_clock_without_activating_directions(self):
@@ -188,10 +189,25 @@ class QQVisualReport(TestCase):
         fields=visual_brief_sections('14:30',entry,[],preview=True)
         self.assertIn('盘后试发',fields['title'])
         self.assertIn('快照 14:30:18 · 试发 16:00:00',fields['clock'])
-        self.assertEqual(fields['active_directions'],'')
+        self.assertNotIn('active_directions', fields)
         self.assertEqual(fields['simulation'],'本次试发无节点')
 
-    def test_available_iopv_is_data_availability_not_an_execution_approval(self):
+    def test_held_risk_precedes_large_down_move_and_negative_board_is_not_green(self):
         entry=fixture();entry['input_meta']['market_scope']['iopv']='AVAILABLE'
-        self.assertEqual(visual_brief_sections('14:30',entry,[])['iopv'],'有数据')
-
+        entry['sectors'][SID].update(state='WEAK', phase='WEAKEN', label='减弱')
+        other = 'kaipanla:000001'
+        raw = json.loads(entry['raw'])
+        raw['sectors'].append({'sector_name': '芯片'})
+        entry['raw'] = json.dumps(raw)
+        entry['sectors'][other] = dict(row=1, state='UP', phase='STRENGTHEN', label='加强')
+        entry['input_meta']['octop']['market_evidence'][other] = {'board_return_ratio': '-.015'}
+        holding = dict(status='OPEN', reduced=True, etf=ETF, display_name='银行ETF', primary_sector=SID,
+                       orders=[], elapsed_trade_days=2, exit_view=dict(sampled_at=entry['at'],
+                           return_ratio='.021', peak_return_ratio='.045', max_days=5, breakeven_armed=True))
+        fields = visual_brief_sections('14:30', entry, [], cycles=[holding], regime='BEAR_DEFENSE')
+        self.assertEqual(fields['regime'], '弱势防御')
+        self.assertIn('银行ETF｜已减半｜浮盈 +2.10%（峰 +4.50%）｜T+2/5｜保本已启用', fields['holdings'])
+        self.assertIn('持仓主线', fields['risk_boards'].splitlines()[0])
+        self.assertIn('芯片 (加强) -1.50%', fields['risk_boards'])
+        self.assertNotIn('🟢', fields['attention_boards'])
+        self.assertNotIn('iopv', fields)

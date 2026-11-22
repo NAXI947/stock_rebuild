@@ -8,7 +8,7 @@
 
 | 文件 | 用途 | 使用入口 |
 | --- | --- | --- |
-| research.txt | 五轮研判报告 | 报告落库 → QQ outbox → 模板渲染 |
+| research.txt | 五轮研判报告：关注、交易、风险 | 报告落库 → QQ outbox → 模板渲染 |
 | maintenance.txt | OCTOP 10:00到期维护、14:15仅待补 | 维护结果落库 → QQ outbox |
 | status.txt | 失败、跳过、暂停及原生会话异常 | 原生工具结果/受鉴权回调 → 去重 outbox |
 | validation.txt | 人工联调验收 | 使用已核实的测试结果生成验收消息 |
@@ -25,6 +25,10 @@
 修改目录中的文件后，下一条新消息读取新版本，无需重启。已经开始发送的 outbox 消息保存最终正文和模板 SHA256，重试使用同一正文。正式报告最大 1500 字符，维护最大 1400 字符；超长时按完整板块卡片/条目缩减，并保留详情入口，不截断失效条件。
 
 正式推送模板无效时使用镜像内批准版本并记录 `template_fallback`。历史兼容字段 `workspace_template_invalid` 保留。日常答复模板不可用时保留原会话答复；该排版上下文不写入用户历史，不影响网页会话或原生自动化专家。
+
+五轮报告使用 13 字段：`title`、`clock`、`regime`、`market`、`leaders`、`attention_boards`、`etf_candidates`、`holdings`、`simulation`、`risk_boards`、`etf_blocked`、`details`、`report_id`。大盘档位和活动周期在报告发布时按已存资料取值；资料不足显示「待核实」。穿透统计、缺权重和 IOPV 不再混在盘中研究简报，已保存的报告和工作台事实不变。
+
+发布先上支持 13 字段的后端镜像，再更新生产热更新目录的 `research.txt`；不能在旧镜像前置新模板。已排队的旧字段报告仍能使用原模板或镜像内的兼容模板；已保存的发送正文不会重新渲染。
 
 `ENABLE_QQ_TASK_NOTICES` 仅在生产 LIVE 运行空间启用；内部 `/native-notice` 使用原生 MCP Bearer 鉴权，绑定八个既有 cron 与专家，拒绝过期/额外字段/任意错误正文。已有正式报告或维护结果时复用通知，后台任务仍活动时标记“原生会话异常”并显示实际状态。
 

@@ -133,24 +133,51 @@ class PostgresLedger(Ledger):
     def _rules(self):
         return getattr(self.settings, "rules", Rules)()
 
+    @staticmethod
+    def _stored_regime(conn, at, days, rules):
+        from .market_regime import classify, stored_series
+        previous = [day for day in days if day < at.date()]
+        if not previous or not rules.regime_mode:
+            return {}
+        return classify(stored_series(conn, at), previous[-1].isoformat(), rules.regime_mode,
+                        bull=rules.regime_bull_volume_ratio, bear=rules.regime_bear_volume_ratio)
+
     def _exit_inputs(self, db, code, at, calendar, rules):
         """Read only stored 107 bars and ETF statistics as known at the fill; no provider call."""
         if self.origin != "LIVE":
             return {}
         from .etf_statistics import DAILY, atr20
         from .inputs import document
-        from .market_regime import classify, stored_series
-        previous = [day for day in calendar.days if day < at.date()]
-        result = {}
-        if previous:
-            result = classify(stored_series(db.connection, at), previous[-1].isoformat(), rules.regime_mode,
-                              bull=rules.regime_bull_volume_ratio, bear=rules.regime_bear_volume_ratio)
+        result = self._stored_regime(db.connection, at, calendar.days, rules)
         rows = db.connection.execute("""SELECT body,collected_at FROM supplier_market_batches
             WHERE provider='tushare' AND endpoint=%s AND scope->>'ts_code'=%s AND collected_at<=%s
             ORDER BY collected_at DESC,batch_id DESC LIMIT 3""", (DAILY, code, at)).fetchall()
         daily = [row | dict(available_at=available.isoformat())
                  for body, available in rows for row in document(body)["rows"]]
         return result | atr20(code, daily, [day.isoformat() for day in calendar.days], at)
+
+    def _qq_holdings(self, conn, at, days):
+        from ..signal_cycle import ACTIVE, view
+        rows = conn.execute("""
+            WITH mapping AS (
+                SELECT body FROM maintained_mappings WHERE ns=%s AND available_at<=%s
+                ORDER BY available_at DESC,version DESC LIMIT 1
+            )
+            SELECT c.body, l.quote, (SELECT body->'products'->c.etf->>'name' FROM mapping)
+            FROM cycles c LEFT JOIN latest l ON (c.ns,c.etf)=(l.ns,l.etf)
+            WHERE c.ns=%s AND c.status=ANY(%s) ORDER BY c.opened_at,c.id
+            """, (self.ns, at, self.ns, list(ACTIVE))).fetchall()
+        result = []
+        for body, saved_quote, name in rows:
+            quote = json.loads(saved_quote) if saved_quote else None
+            if quote and (moment(quote["observed_at"]) > at or moment(quote["received_at"]) > at):
+                quote = None
+            cycle = view(json.loads(body), quote, at)
+            fills = cycle["book"]["fills"]
+            entry = moment(fills[0]["filled_at"]).date() if fills else None
+            elapsed = sum(entry < day <= at.date() for day in days) if entry in days else None
+            result.append(dict(cycle, display_name=name, elapsed_trade_days=elapsed))
+        return result
 
     def _store(self, db, raw_events, days, instruments, rule):
         calendar = Calendar(days)
@@ -322,7 +349,8 @@ class PostgresLedger(Ledger):
                 validate_publication(self, conn, claim, input_meta['manual_recovery'])
             if etf_projection is not None and etf_projection["policy"]["policy_mode"] == "V3_ENFORCE":
                 db.etf_anchor = {decoded["id"]: etf_projection["pairs"]}
-            committed,_=self._store(db,[report],execution_days,units,rule or self._rules())
+            rule = rule or self._rules()
+            committed,_=self._store(db,[report],execution_days,units,rule)
             if len(committed)!=1:
                 raise ValueError("report ID already belongs to a committed round")
             published=committed[0]
@@ -380,8 +408,12 @@ class PostgresLedger(Ledger):
                                     WHERE ns=%s AND kind='report' AND id<>%s), '-infinity')))
                            ORDER BY is_new DESC NULLS LAST,o.requested_at DESC,c.etf,o.action""",
                         (published["id"],self.ns,published["id"],self.ns,published["id"])).fetchall()
+                    at, trade_days = moment(published["at"]), Calendar(execution_days).days
+                    regime = self._stored_regime(conn, at, trade_days, rule) if self.origin == "LIVE" else {}
+                    holdings = self._qq_holdings(conn, at, trade_days)
                     target_payload = {**payload, "format":MESSAGE_FORMAT, "template_kind":"research",
-                                      "sections":visual_brief_sections(claim.slot,published,orders)}
+                                      "sections":visual_brief_sections(claim.slot, published, orders, cycles=holdings,
+                                          regime=regime.get("market_regime") if not regime.get("flags") else None)}
                 conn.execute(
                     """INSERT INTO outbox(ns,report_id,event_key,target,payload)
                        VALUES (%s,%s,%s,%s,%s)""",

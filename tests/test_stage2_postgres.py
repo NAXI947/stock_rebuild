@@ -52,7 +52,7 @@ class StageTwo(unittest.TestCase):
         self.cache.delete(self.key,self.key+":observed_at",self.key+":revision_seq",*keys)
         self.cache.close()
         with self.store._connect() as conn, conn.transaction():
-            for table in ("simulation_fills","simulation_orders","outbox","round_tasks","snapshot_state",
+            for table in ("simulation_fills","simulation_orders","outbox","round_tasks","snapshot_state","maintained_mappings",
                           "rotation","latest","cycles","events","rule_versions","runs"):
                 conn.execute(f"DELETE FROM {table} WHERE ns=%s",(self.ns,))
 
@@ -432,7 +432,10 @@ class StageTwo(unittest.TestCase):
         self.assertEqual(json.loads(payload)["sections"]["simulation"],"无待执行")
 
     def test_v2_reduction_replaced_by_an_exit_between_rounds_is_not_listed(self):
+        from modules.strategy_hermes.stage2.maintenance_store import publish_mapping
         self.store.settings=replace(self.settings,evaluation_rule="hermes_signal_cycle_v2",regime_mode="DUAL")
+        self.map["products"][ETF]["name"]="样本ETF"
+        publish_mapping(self.store, self.map, {}, moment(stamp(D1, "09:00")))
         self.publish("v2-entry",D1,"09:35","新增",self.market(D1,"09:34","10"))
         self.quotes(D1,"09:36","10",1)
         self.quotes(D1,"14:06","10.50",2)
@@ -444,9 +447,12 @@ class StageTwo(unittest.TestCase):
         with self.store._connect() as conn:
             payload,=conn.execute("SELECT payload FROM outbox WHERE ns=%s AND target='octop' AND event_key=%s",
                                   (self.ns,"report:v2-next")).fetchone()
-        simulation=json.loads(payload)["sections"]["simulation"]
+        sections=json.loads(payload)["sections"]
+        simulation=sections["simulation"]
         self.assertIn("510001.SH 止损清1000份 触发价9.60",simulation)
         self.assertNotIn("目标止盈减",simulation)
+        self.assertIn("510001.SH 样本ETF｜待平仓｜浮盈 待核实", sections["holdings"])
+        self.assertIn("T+1/5｜止损清", sections["holdings"])
 
     def test_qq_enqueues_a_report_without_trade_nodes(self):
         self.publish("qq-no-nodes",D1,"09:35","维持",None)
@@ -461,8 +467,9 @@ class StageTwo(unittest.TestCase):
         self.assertEqual(payload["template_kind"],"research")
         self.assertNotIn("text", payload)
         sections = payload["sections"]
-        self.assertEqual((sections["etf_candidates"],sections["stocks"],sections["simulation"]),
-                         ("本轮无","无已核验个股","无待执行"))
+        self.assertEqual((sections["etf_candidates"],sections["holdings"],sections["simulation"]),
+                         ("本轮无","当前空仓","无待执行"))
+        self.assertEqual(sections["regime"],"待核实")
 
     def test_legacy_qq_format_retries_before_send_and_freezes_text_for_rate_limit(self):
         from modules.strategy_hermes.stage2.notifications import brief_sections, deliver_qq

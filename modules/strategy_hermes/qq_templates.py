@@ -7,17 +7,19 @@ import re
 MESSAGE_FORMAT = 'qq-template-v2'
 PACKAGED = Path(__file__).resolve().parent / 'qq_templates'
 FIELDS = {
-    'research': 'title clock market leaders boards etf_candidates etf_watch etf_blocked etf_gaps stocks simulation iopv active_directions details report_id',
+    'research': 'title clock regime market leaders attention_boards etf_candidates holdings simulation risk_boards etf_blocked details report_id',
     'maintenance': 'slot business_date status mapping_counts mapping_version items calendar_end weight_sources pending_items research_impact task_id',
     'status': 'task_name status time result reason next_action qq_state task_id',
     'validation': 'time conclusion data_result maintenance_result research_result octop_result fix_result qq_result pending_items schedule report_id',
     'daily': 'sentiment mainline stock stock_state logic levels risk_note',
 }
+LEGACY_RESEARCH_FIELDS = 'title clock market leaders boards etf_candidates etf_watch etf_blocked etf_gaps stocks simulation iopv active_directions details report_id'
+RESEARCH_PRIORITY = ('holdings', 'simulation', 'attention_boards', 'risk_boards')
 SLOT = re.compile(r'\{\{([a-z_]+)\}\}')
 LIMITS = {'maintenance': 1400}
 
 
-def validate_template(kind, raw):
+def validate_template(kind, raw, *, legacy=False):
     if kind not in FIELDS or not isinstance(raw, bytes) or not 0 < len(raw) <= 8192:
         raise ValueError('QQ_TEMPLATE_INVALID_SIZE_OR_KIND')
     text = raw.decode('utf-8-sig').replace('\r\n', '\n')
@@ -25,7 +27,8 @@ def validate_template(kind, raw):
     if len(lines)>64 or any(len(line)>300 or any(ord(c)<32 for c in line) for line in lines):
         raise ValueError('QQ_TEMPLATE_INVALID_LINE')
     keys = SLOT.findall(text)
-    if set(keys)!=set(FIELDS[kind].split()) or len(keys)!=len(set(keys)):
+    expected = LEGACY_RESEARCH_FIELDS if kind == 'research' and legacy else FIELDS[kind]
+    if set(keys)!=set(expected.split()) or len(keys)!=len(set(keys)):
         raise ValueError('QQ_TEMPLATE_FIELD_MISMATCH')
     if any(c in SLOT.sub('', text) for c in '{}'):
         raise ValueError('QQ_TEMPLATE_INVALID_PLACEHOLDER')
@@ -42,7 +45,7 @@ def _read(path):
         return stream.read(8193)
 
 
-def selected_template(kind, template_dir=None):
+def selected_template(kind, template_dir=None, *, legacy=False):
     if kind not in FIELDS:
         raise ValueError('QQ_TEMPLATE_UNKNOWN_KIND')
     configured = template_dir or os.environ.get('APP_QQ_TEMPLATE_DIR')
@@ -53,18 +56,19 @@ def selected_template(kind, template_dir=None):
             raise ValueError('QQ_TEMPLATE_DIRECTORY_NOT_ABSOLUTE')
         try:
             raw = _read(path / (kind+'.txt'))
-            return validate_template(kind, raw), raw, 'managed', False
+            return validate_template(kind, raw, legacy=legacy), raw, 'managed', False
         except (OSError, ValueError, UnicodeError):
             fallback = True
-    raw = _read(PACKAGED / (kind+'.txt'))
-    return validate_template(kind, raw), raw, 'bundled', fallback
+    raw = _read(PACKAGED / ('research-legacy.txt' if legacy else kind+'.txt'))
+    return validate_template(kind, raw, legacy=legacy), raw, 'bundled', fallback
 
 
-def _values(kind, fields):
-    if not isinstance(fields, dict) or set(fields)-set(FIELDS[kind].split()):
+def _values(kind, fields, *, legacy=False):
+    expected = LEGACY_RESEARCH_FIELDS if legacy else FIELDS[kind]
+    if not isinstance(fields, dict) or set(fields)-set(expected.split()):
         raise ValueError('QQ_MESSAGE_UNKNOWN_FIELDS')
     result={}
-    for key in FIELDS[kind].split():
+    for key in expected.split():
         value=fields.get(key,'')
         entries=value if isinstance(value,list) else [value]
         if len(entries)>32:
@@ -85,8 +89,11 @@ def _values(kind, fields):
 
 def render_message(kind, fields, *, preview=False, template_dir=None):
     """Render validated saved facts, compacting whole cards/rows, never their meaning."""
-    layout,raw,source,fallback=selected_template(kind,template_dir)
-    values=_values(kind,fields)
+    legacy = (kind == 'research' and isinstance(fields, dict)
+              and bool(set(fields) - set(FIELDS['research'].split()))
+              and set(fields) <= set(LEGACY_RESEARCH_FIELDS.split()))
+    layout,raw,source,fallback=selected_template(kind,template_dir,legacy=legacy)
+    values=_values(kind,fields,legacy=legacy)
     maximum=LIMITS.get(kind,1500)
     hint='⋯ 其余详见完整回放' if preview else '⋯ 其余详见工作台报告' if kind=='research' else '⋯ 其余详见任务记录'
     compacted=False
@@ -103,22 +110,35 @@ def render_message(kind, fields, *, preview=False, template_dir=None):
         text='\n'.join(lines).strip()
         return re.sub(r'\n{3,}','\n\n',text)
 
-    # Drop whole detail cards / item lines first, preserving conditions within a card.
-    for key in ('details','items','leaders','active_directions','etf_watch','boards','stocks','etf_blocked','etf_gaps','simulation','etf_candidates'):
-        if len(draw())<=maximum:break
-        if key not in values:continue
-        if key not in ('details','items') and len(values[key])==1 and '\n' in values[key][0]:
-            values[key]=values[key][0].splitlines()
-        minimum=0 if key in ('details','leaders','active_directions','etf_watch') else 1
-        while len(draw())>maximum and len(values[key])>minimum:
-            values[key].pop();compacted=True
-    # Very long individual fields remain accessible in the saved report, with an explicit pointer.
-    protected={'title','clock','report_id','task_id','task_name','status','time','slot','business_date','research_impact'}
-    for key in sorted(values,key=lambda k:sum(map(len,values[k])),reverse=True):
-        if len(draw())<=maximum:break
-        if key not in protected and sum(map(len,values[key]))>80:
-            values[key]=['内容较长，详见工作台报告' if kind=='research' else '内容较长，详见任务记录']
-            compacted=True
+    protected={'title','clock','regime','report_id','task_id','task_name','status','time','slot','business_date','research_impact'}
+
+    def trim_rows(keys, optional):
+        nonlocal compacted
+        for key in keys:
+            if len(draw())<=maximum:break
+            if key not in values:continue
+            if key not in ('details','items') and len(values[key])==1 and '\n' in values[key][0]:
+                values[key]=values[key][0].splitlines()
+            while len(draw())>maximum and len(values[key])>(0 if key in optional else 1):
+                values[key].pop();compacted=True
+
+    def summarize(keys):
+        nonlocal compacted
+        for key in sorted(keys,key=lambda k:sum(map(len,values[k])),reverse=True):
+            if len(draw())<=maximum:break
+            if key not in protected and sum(map(len,values[key]))>80:
+                values[key]=['内容较长，详见工作台报告' if kind=='research' else '内容较长，详见任务记录']
+                compacted=True
+
+    if kind == 'research' and not legacy:
+        trim_rows(('details','leaders','etf_blocked','etf_candidates','market'), {'details','leaders','etf_blocked'})
+        summarize([key for key in values if key not in RESEARCH_PRIORITY])
+        trim_rows(RESEARCH_PRIORITY, ())
+        summarize(RESEARCH_PRIORITY)
+    else:
+        trim_rows(('details','items','leaders','active_directions','etf_watch','boards','stocks','etf_blocked',
+                   'etf_gaps','simulation','etf_candidates'), {'details','leaders','active_directions','etf_watch'})
+        summarize(values)
     text=draw()
     if not text or len(text)>maximum:
         raise ValueError('QQ_MESSAGE_EXCEEDS_LIMIT')

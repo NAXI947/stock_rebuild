@@ -121,8 +121,10 @@ class NativeRoundIntegration(unittest.TestCase):
         result = native_tick(self.queue,self.cache,self.args,self.peer,now=self.now+timedelta(seconds=5))
         self.assertEqual(result['state'],'PUBLISHED',result)
         self.assertEqual(result['qq']['state'],'PENDING')
-        for part in ('🎯 ETF 与个股','🟢 候选：','📈 个股：','🤖 节点：'):
+        for part in ('🔥 值得关注','🟢 候选：','💼 正在交易','当前空仓','🤖 节点：','⚠️ 风险预警'):
             self.assertIn(part,result['feedback'])
+        for part in ('📈 个股：','穿透统计','IOPV'):
+            self.assertNotIn(part,result['feedback'])
         self.assertLessEqual(len(result['feedback']),1500)
         self.assertEqual(self.queue.submit(run_id,decisions)['report_id'],result['report_id'])
         report = self.store.report(result['report_id'])

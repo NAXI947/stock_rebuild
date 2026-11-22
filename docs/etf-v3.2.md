@@ -58,6 +58,7 @@ python -B -m tools.publish_etf_taxonomy --environment-file /absolute/test.env \
 
 * 数据：五轮和轮后补价已经保存的全市场 ETF 行情（`supplier_etf_quote_observations.amount_cny`，当日累计成交额）。
   每个已收盘交易日取该 ETF 最后一条；当日只要有 14:00 之后的采集就算有效交易日。不新增采集，不补历史。
+  只读研判时点前已收到的行情（按批次接收时间），回放与当轮看到的一致。
 * 口径：研判时点之前最近 5 个已收盘交易日，不含当日。至少 3 个交易日有数据，取这些交易日的均值。
   采集止于当日最后一轮，数值低于全天成交额，不等同 ADV20，也不写入 `adv20`。
 * 结果：均值不低于 500 万元可新开仓；低于为 `LOW_TURNOVER_REJECTED`，有效交易日不足 3 个为 `TURNOVER_UNAVAILABLE`。

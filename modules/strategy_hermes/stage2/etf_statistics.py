@@ -340,6 +340,7 @@ def observed_turnover(ledger, codes, calendar, at):
     A quote carries the ETF's own last trade time, so a quiet ETF can be stamped in the
     morning. A session therefore counts once any of these quotes is from 14:00 or later;
     the amount still stops at the last round and understates the full session.
+    Only quotes received by ``at`` are read, so a replay sees what the round saw.
     """
     days = history_window(calendar, at, size=OBSERVED_SESSIONS)
     if not codes or not days:
@@ -349,11 +350,12 @@ def observed_turnover(ledger, codes, calendar, at):
         rows = conn.execute("""
             SELECT DISTINCT ON (code,day) code,day,amount_cny,observed_at FROM (
                 SELECT code,(observed_at AT TIME ZONE 'Asia/Shanghai')::date AS day,amount_cny,observed_at
-                FROM supplier_etf_quote_observations
+                FROM supplier_etf_quote_observations JOIN supplier_market_batches USING (batch_id)
                 WHERE code=ANY(%s) AND observed_at>=%s AND observed_at<%s AND amount_cny IS NOT NULL
+                      AND collected_at<=%s
             ) AS seen WHERE day=ANY(%s) ORDER BY code,day,observed_at DESC
         """, (list(codes), datetime.combine(days[0], time(0), CHINA),
-              datetime.combine(at.astimezone(CHINA).date(), time(0), CHINA), days)).fetchall()
+              datetime.combine(at.astimezone(CHINA).date(), time(0), CHINA), at, days)).fetchall()
     covered = {day for _, day, _, observed in rows if observed.astimezone(CHINA).time() >= OBSERVED_FROM}
     result = {}
     for code, day, amount, observed in rows:

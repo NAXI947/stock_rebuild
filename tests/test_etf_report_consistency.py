@@ -97,6 +97,20 @@ class ReportConsistency(TestCase):
         self.assertIn('资金不足一手', fields['simulation'])
         self.assertNotIn('等待节点后新报价', fields['simulation'])
 
+    def test_candidate_formats_full_precision_normalized_exposure_and_lower_bound(self):
+        entry = report()
+        pair = dict(entry_allowed=True, known_exposure='0.3333692312312304945681234567',
+                    exposure_basis='COMPLETE')
+        product = dict(etf=ETF, ai_selected=True, representative_current=True,
+                       recommendation_status='CONFIRMED', representativeness=pair)
+        entry['input_meta']['etf_recommendations'] = dict(method='etf-direction-first-v3',
+            sectors={SID: dict(representatives=[ETF], products=[product])})
+        self.assertIn('暴露 33.34%', visual_brief_sections('13:05', entry, [])['etf_candidates'])
+        pair['exposure_basis'] = 'KNOWN_LOWER_BOUND'
+        self.assertIn('暴露 ≥33.33%', visual_brief_sections('13:05', entry, [])['etf_candidates'])
+        pair['known_exposure'] = 'NaN'
+        self.assertIn('暴露 待核实', visual_brief_sections('13:05', entry, [])['etf_candidates'])
+
     def test_entry_pause_reason_matches_recommendation_and_pending_order(self):
         for reason, label in (
             ('RULE_REVIEW_REQUIRED', '产品规则待复核，暂停买入'),

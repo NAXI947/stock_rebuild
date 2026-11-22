@@ -1,6 +1,6 @@
 """Prepare verified brief sections and deliver committed QQ messages via OCTOP."""
 from collections import defaultdict
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 import json
 import re
 
@@ -179,6 +179,21 @@ def _market_lines(scope):
     return lines
 
 
+def _exposure_label(product, pair):
+    raw = pair.get("known_exposure") if pair is not None else (product.get("metrics") or {}).get("E")
+    if not isinstance(raw, (str, int, Decimal)) or isinstance(raw, bool):
+        return "待核实"
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        return "待核实"
+    if not value.is_finite() or not 0 <= value <= Decimal("1.005"):
+        return "待核实"
+    if (pair if pair is not None else product).get("exposure_basis") == "KNOWN_LOWER_BOUND":
+        return f"≥{value.quantize(Decimal('0.0001'), rounding=ROUND_DOWN):.2%}"
+    return f"{value:.2%}"
+
+
 def _recommendation_sections(report, ranked, names, *, show_exposure=False):
     groups = report["input_meta"]["etf_recommendations"]["sectors"]
     candidates, references, blocked = [], [], []
@@ -229,12 +244,7 @@ def _recommendation_sections(report, ranked, names, *, show_exposure=False):
             elif (state == "CONFIRMED" and product.get("representative_current")
                   and (not isinstance(selected, list) or product["etf"] in selected)):
                 if show_exposure:
-                    exposure = number(pair.get("known_exposure") if pair is not None else
-                                      (product.get("metrics") or {}).get("E"))
-                    value = f"{exposure:.2%}" if exposure is not None else "待核实"
-                    if exposure is not None and (pair or product).get("exposure_basis") == "KNOWN_LOWER_BOUND":
-                        value = "≥" + value
-                    line = line[:-1] + f" · 暴露 {value}）"
+                    line = line[:-1] + f" · 暴露 {_exposure_label(product, pair)}）"
                 if not direction_first and product.get("execution_status") == "PARTIAL":
                     line = line[:-1] + "，交易条件部分未核验）"
                 candidates.append(line)

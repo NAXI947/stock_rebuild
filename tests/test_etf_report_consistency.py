@@ -39,10 +39,10 @@ class ReportConsistency(TestCase):
         del entry['input_meta']['representation']['pairs']
         self.assertNotIn('当前资料范围未找到', visual_brief_sections('13:05', entry, [])['etf_candidates'])
 
-    def test_catalog_and_board_gaps_are_separate_from_distinct_etf_rejections(self):
+    def test_coverage_gaps_do_not_leak_into_research_or_etf_rejections(self):
         entry = report()
         entry['input_meta']['etf_recommendations'] = dict(sectors={SID:dict(
-            coverage_gaps={'weights': {'products': 1351}},
+            coverage_gaps={'weights': {'products': 1351, 'scope_products': 12}},
             products=[dict(etf=code, recommendation_status='REJECTED', execution_status='PARTIAL')
                       for code in ('588100.SH', ETF, '588100.SH')])})
         other = 'kaipanla:801001'
@@ -55,7 +55,9 @@ class ReportConsistency(TestCase):
         before = deepcopy(entry)
         fields = visual_brief_sections('13:05', entry, [])
         self.assertNotIn('etf_gaps', fields)
-        self.assertNotIn('1351', fields['etf_blocked'])
+        rendered = render_message('research',fields)['text']
+        for internal in ('1351只ETF', '12只ETF缺', '板块成员资料待补'):
+            self.assertNotIn(internal, rendered)
         self.assertIn('共2只ETF/3条板块关联', fields['etf_blocked'])
         self.assertEqual(entry, before)
 

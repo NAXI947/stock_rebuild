@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
 import os
+from datetime import date
 from pathlib import Path
 import subprocess
 import sys
@@ -112,14 +113,20 @@ class StageTwo(unittest.TestCase):
     def test_run_due_five_slots_tracks_open_holdings(self):
         from modules.strategy_hermes.stage2.worker import SLOTS, run_due
         requests = []
+        uncovered, uncertain, coverage_only = "kaipanla:801201", "kaipanla:801202", "kaipanla:801203"
 
         def analyst(request, budget, timeout):
             requests.append(request)
             slot = request["round_slot"]
-            states = [(A, "新增")] if slot == SLOTS[0] else []
+            states = ([(A, "新增"), (uncovered, "本轮未覆盖"), (uncertain, "本轮未覆盖"), (coverage_only, "本轮未覆盖")]
+                      if slot == SLOTS[0] else [])
             event = report("five-" + slot, D1, slot, states)
+            raw = json.loads(event["report_json"])
+            if states:
+                raw["sectors"][2]["observation_state"] = "待核实"
+                raw["sectors"][3].update(observation_state="待核实", evidence_status="NOT_COVERED")
             return dict(input_kind="FROZEN", published_at=request["planned_at"],
-                        report_json=event["report_json"], judgments=event["judgments"],
+                        report_json=encode(raw), judgments=event["judgments"],
                         octop=dict(etf_choices={A:[ETF]} if states else {}))
 
         for slot in SLOTS:
@@ -137,6 +144,12 @@ class StageTwo(unittest.TestCase):
         cycle, = self.store.inspect()["cycles"]
         self.assertEqual(cycle["status"], "OPEN")
         self.assertEqual([order["action"] for order in cycle["orders"]], ["BUY"])
+        from tools.exit_observation import load, skill_effect
+        day = date.fromisoformat(D1)
+        *_, rounds = load(self.store, day)
+        week, = skill_effect(rounds, day, day)
+        self.assertEqual((week["reports"], week["up_with_etf_choices_ratio"]), (len(SLOTS), "1.000000"))
+        self.assertEqual((week["judged_boards"], week["unknown_boards"], week["unknown_ratio"]), (2, 1, "0.500000"))
 
     @unittest.skipUnless(os.environ.get("OCTOP_DECISION_ACCEPTANCE_FILE"), "set archived OCTOP acceptance path")
     def test_archived_octop_decisions_drive_frozen_cycle(self):

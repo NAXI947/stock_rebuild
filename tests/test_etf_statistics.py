@@ -1,9 +1,11 @@
 from copy import deepcopy
-from datetime import date, datetime, timedelta
+import os
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
+from uuid import uuid4
 from decimal import Decimal
 
 from modules.strategy_hermes.simulator import CHINA
@@ -246,12 +248,86 @@ class EtfStatistics(TestCase):
             (stats.DAILY,dumps({"rows":daily}),datetime.fromisoformat(AVAILABLE),"daily"),
             (stats.ADJUSTMENT,dumps({"rows":factors}),datetime.fromisoformat(AVAILABLE),"adj"),
         ]
+        seen=[(CODE,date(2026,10,21),Decimal("6000000"),datetime(2026,10,21,14,29,tzinfo=CHINA))]
         conn = SimpleNamespace(transaction=lambda:nullcontext(),
-                               execute=lambda *a: SimpleNamespace(fetchall=lambda:records))
+                               execute=lambda sql,*a: SimpleNamespace(
+                                   fetchall=lambda:seen if "supplier_etf_quote_observations" in sql else records))
         ledger=SimpleNamespace(_connect=lambda:nullcontext(conn))
         original={"products":{CODE:{"stats":{"adv20":"7","aum_yuan":"200000000"}}}}
         enriched=stats.overlay_mapping(ledger,original,DAYS,AT)
+        self.assertEqual(enriched["products"][CODE]["observed_turnover"],
+                         [dict(trade_date="2026-10-21",amount_cny="6000000",observed_at="2026-10-21T14:29:00+08:00")])
+        self.assertNotIn("observed_turnover",original["products"][CODE])
         self.assertEqual(original["products"][CODE]["stats"]["adv20"],"7")
         self.assertEqual(enriched["products"][CODE]["stats"]["adv20"],"7")
         self.assertEqual(enriched["products"][CODE]["recommendation_stats"]["adv20"],"40000000")
         self.assertNotIn("recommendation_stats",original["products"][CODE])
+
+
+@skipUnless(os.environ.get("STAGE2_TEST_ENV_FILE"), "requires isolated PostgreSQL")
+class ObservedTurnoverPostgres(TestCase):
+    """The rounds' stored quotes, read back through the real query."""
+    def setUp(self):
+        from modules.strategy_hermes.stage2.postgres import PostgresLedger
+        from modules.strategy_hermes.stage2.settings import Settings
+        settings=Settings.read(os.environ["STAGE2_TEST_ENV_FILE"])
+        self.assertEqual(settings.env,"test")
+        self.store=PostgresLedger(settings,"FROZEN")
+        self.store.migrate()
+        self.provider="turnover-"+uuid4().hex
+        self.batch="turnover-batch-"+uuid4().hex
+        self.addCleanup(self.delete_batch,self.batch)
+        with self.store._connect() as conn:
+            conn.execute("INSERT INTO supplier_market_batches VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                         (self.batch,self.provider,"quotes","{}",datetime(2031,3,3,tzinfo=CHINA),None,1,"{}"))
+
+    def delete_batch(self, batch):
+        with self.store._connect() as conn:
+            conn.execute("DELETE FROM supplier_etf_quote_observations WHERE batch_id=%s",(batch,))
+            conn.execute("DELETE FROM supplier_market_batches WHERE batch_id=%s",(batch,))
+
+    def save(self, code, day, clock, amount, batch=None):
+        with self.store._connect() as conn:
+            conn.execute("INSERT INTO supplier_etf_quote_observations VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                         (self.provider,code,datetime.combine(day,clock,CHINA),"1","1","100",amount,batch or self.batch))
+
+    def test_last_amount_of_each_completed_session_with_an_afternoon_capture(self):
+        busy,quiet,absent="560001.SH","560002.SH","560003.SH"
+        days=[date(2031,3,day) for day in (3,4,5,6,7,10,11)]
+        at=datetime(2031,3,11,9,35,tzinfo=CHINA)
+        for day in days:
+            self.save(busy,day,time(9,35),"1000000")
+            if day!=days[3]:
+                self.save(busy,day,time(14,29),"8000000")
+            # A quiet ETF keeps its morning trade time in the afternoon capture.
+            self.save(quiet,day,time(10,39),"300000")
+        self.save(quiet,days[0],time(14,30),None)
+        actual=stats.observed_turnover(self.store,[busy,quiet,absent],[day.isoformat() for day in days],at)
+        # Five completed sessions before the round; the one without an afternoon capture and today are left out.
+        expected=[day.isoformat() for day in (days[1],days[2],days[4],days[5])]
+        self.assertEqual([row["trade_date"] for row in actual[busy]],expected)
+        self.assertEqual({row["amount_cny"] for row in actual[busy]},{"8000000"})
+        self.assertEqual([(row["trade_date"],row["amount_cny"]) for row in actual[quiet]],
+                         [(day,"300000") for day in expected])
+        self.assertEqual(actual[quiet][0]["observed_at"],days[1].isoformat()+"T10:39:00+08:00")
+        self.assertNotIn(absent,actual)
+        self.assertEqual(stats.observed_turnover(self.store,[busy],[],at),{})
+
+    def test_quote_received_after_the_round_is_not_read_back_into_it(self):
+        code="560004.SH"
+        days=[date(2031,3,day) for day in (3,4,5)]
+        at=datetime(2031,3,5,9,35,tzinfo=CHINA)
+        self.save(code,days[1],time(14,29),"8000000")
+        late=self.batch+"-late"
+        self.addCleanup(lambda: self.delete_batch(late))
+        with self.store._connect() as conn:
+            conn.execute("INSERT INTO supplier_market_batches VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                         (late,self.provider,"quotes","{}",datetime(2031,3,5,9,36,tzinfo=CHINA),None,1,"{}"))
+        self.save(code,days[1],time(15),"90000000",batch=late)
+        self.save(code,days[0],time(14,29),"90000000",batch=late)
+        calendar=[day.isoformat() for day in days]
+        self.assertEqual([(row["trade_date"],row["amount_cny"]) for row in
+                          stats.observed_turnover(self.store,[code],calendar,at)[code]],
+                         [(days[1].isoformat(),"8000000")])
+        self.assertEqual([row["amount_cny"] for row in stats.observed_turnover(
+            self.store,[code],calendar,datetime(2031,3,5,10,35,tzinfo=CHINA))[code]],["90000000","90000000"])

@@ -22,7 +22,8 @@ def fixture():
     stats = dict(adv20="100000000",adv5="110000000",history_days=20,
                  history_as_of="2026-11-12",history_available_at="2026-11-13T09:00:00+08:00",
                  ma5_raw_prev5="10",prior_close_cny="10",ma5_basis_status="VERIFIED")
-    product = dict(index_code="index",trade_unit=100,stats={},recommendation_stats=stats,
+    turnover = [dict(trade_date=day,amount_cny="100000000") for day in ("2026-11-10","2026-11-11","2026-11-12")]
+    product = dict(index_code="index",trade_unit=100,stats={},recommendation_stats=stats,observed_turnover=turnover,
                    rule=dict(verified=True,scope="domestic_passive_sector",index_code="index",
                              price_limit_ratio=".1",verified_at="2026-11-12T16:00:00+08:00"))
     mapping = dict(version="fixture",sectors={SID:dict(members=CODES[:3],reported_count=3,unresolved_count=0,source_batches=["fixture"],as_of_date="2026-11-12")},products={ETF:product},

@@ -51,6 +51,25 @@ python -B -m tools.publish_etf_taxonomy --environment-file /absolute/test.env \
 
 登记的审核口径和发布步骤见 [大板块产业归属登记](etf-taxonomy-registration.md)。已登记产业归属的指数，取权重时与显式关联同级，不排在普通轮换里等待，也不等板块当天转强；否则大板块转强时没有权重，就没有可新开仓的产品。产品核验的名额同样先给已登记指数的产品，每个指数先核验规模最大的一只；其余按成员重合关联的产品保留两个名额，按对 300 只以下活跃板块的暴露从高到低排，与大板块的重合不计入。
 
+## 新开仓成交额门槛（etf-representativeness-v3）
+
+2026-11-22 用户授权。此前规模和 ADV20 只是给 AI 的参考，程序不拦，且 ADV20 逐只采集、每日上限 24 只，生产 11-20 的
+四份报告里全部候选都缺 ADV20。自 `etf-representativeness-v3` 起，`V3_ENFORCE` 下通过代表性判断的配对还要过成交额门槛：
+
+* 数据：五轮和轮后补价已经保存的全市场 ETF 行情（`supplier_etf_quote_observations.amount_cny`，当日累计成交额）。
+  每个已收盘交易日取该 ETF 最后一条；当日只要有 14:00 之后的采集就算有效交易日。不新增采集，不补历史。
+  只读研判时点前已收到的行情（按批次接收时间），回放与当轮看到的一致。
+* 口径：研判时点之前最近 5 个已收盘交易日，不含当日。至少 3 个交易日有数据，取这些交易日的均值。
+  采集止于当日最后一轮，数值低于全天成交额，不等同 ADV20，也不写入 `adv20`。
+* 结果：均值不低于 500 万元可新开仓；低于为 `LOW_TURNOVER_REJECTED`，有效交易日不足 3 个为 `TURNOVER_UNAVAILABLE`。
+  两者都进入观察项，AI 不能选，选了也会在发布时被剔除。配对保存 `observed_turnover`（均值、交易日数、门槛）。
+* 规模（AUM）不设门槛，仍只作参考。
+* 参数 `min_observed_turnover_cny=5000000`、`observed_turnover_sessions=5`、`observed_turnover_min_sessions=3`
+  随策略冻结；此前冻结的策略没有这些参数，回放结果不变。只影响新开仓，减仓、清仓和已有周期沿用各自冻结的规则。
+  `V2` 和 `V3_SHADOW` 的交易不受影响。提示词文本未变，仍为 `etf-representativeness-v1`。
+
+新上市或刚纳入行情采集的 ETF 要积累 3 个交易日后才可能开仓。
+
 ## 生产启用边界
 
 生产正式发布使用经审核的固定镜像。在发布脚本 `--automation` 指定的设置文件中配置 `ETF_REPRESENTATIVENESS_MODE`，该模式会随镜像摘要和 Compose 文件一起保存。先观察 `V3_SHADOW` 的生产差异和数据覆盖，再选择维护窗口为新准备轮次发布 `V3_ENFORCE`。回退恢复上一发布版本所记录的模式，旧设置文件缺少该字段时按 `V2` 处理。已冻结轮次与在途周期沿其保存的版本继续处理。产业归属由有来源的已核验记录逐步发布。

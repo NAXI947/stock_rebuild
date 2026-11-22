@@ -14,7 +14,8 @@ class SupportTests(unittest.TestCase):
         self.code = "512480.SH"
         self.index = "H30184.CSI"
         stocks = [f"60000{i}.SH" for i in range(4)]
-        self.mapping = dict(version="frozen", products={self.code: {"index_code": self.index}},
+        self.mapping = dict(version="frozen", products={self.code: {"index_code": self.index,
+            "observed_turnover": [dict(trade_date=f"2026-11-{day}", amount_cny="6000000") for day in (13, 16, 17)]}},
             sectors={sid:dict(members=members, as_of_date="2026-11-17", reported_count=2,
                 unresolved_count=0, source_batches=["members"])
                 for sid, members in {"a":stocks[:2], "b":stocks[1:3]}.items()},

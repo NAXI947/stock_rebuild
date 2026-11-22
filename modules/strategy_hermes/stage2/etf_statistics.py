@@ -21,6 +21,8 @@ ATR_LAG_DAYS = 3
 DAILY = "etf_statistics_daily"
 ADJUSTMENT = "etf_statistics_adj"
 START = time(15, 35)
+OBSERVED_SESSIONS = 5
+OBSERVED_FROM = time(14)
 
 
 def maintenance_attempt(calendar, now):
@@ -322,11 +324,44 @@ def overlay_mapping(ledger, mapping, calendar, at):
         target = daily if endpoint == DAILY else factors
         target.extend(row | dict(available_at=available.astimezone(CHINA).isoformat(), batch=batch)
                       for row in document(body)["rows"])
+    turnover = observed_turnover(ledger, codes, calendar, at)
     result = deepcopy(mapping)
     for code, product in result["products"].items():
         if not CODE.fullmatch(code):
             continue
         product["recommendation_stats"] = derive(code,daily,factors,calendar,at)
+        product["observed_turnover"] = turnover.get(code, [])
+    return result
+
+
+def observed_turnover(ledger, codes, calendar, at):
+    """Each completed session's last stored cumulative amount, from the quotes the rounds saved.
+
+    A quote carries the ETF's own last trade time, so a quiet ETF can be stamped in the
+    morning. A session therefore counts once any of these quotes is from 14:00 or later;
+    the amount still stops at the last round and understates the full session.
+    Only quotes received by ``at`` are read, so a replay sees what the round saw.
+    """
+    days = history_window(calendar, at, size=OBSERVED_SESSIONS)
+    if not codes or not days:
+        return {}
+    with ledger._connect() as conn, conn.transaction():
+        conn.execute("SET TRANSACTION READ ONLY")
+        rows = conn.execute("""
+            SELECT DISTINCT ON (code,day) code,day,amount_cny,observed_at FROM (
+                SELECT code,(observed_at AT TIME ZONE 'Asia/Shanghai')::date AS day,amount_cny,observed_at
+                FROM supplier_etf_quote_observations JOIN supplier_market_batches USING (batch_id)
+                WHERE code=ANY(%s) AND observed_at>=%s AND observed_at<%s AND amount_cny IS NOT NULL
+                      AND collected_at<=%s
+            ) AS seen WHERE day=ANY(%s) ORDER BY code,day,observed_at DESC
+        """, (list(codes), datetime.combine(days[0], time(0), CHINA),
+              datetime.combine(at.astimezone(CHINA).date(), time(0), CHINA), at, days)).fetchall()
+    covered = {day for _, day, _, observed in rows if observed.astimezone(CHINA).time() >= OBSERVED_FROM}
+    result = {}
+    for code, day, amount, observed in rows:
+        if day in covered:
+            result.setdefault(code, []).append(dict(trade_date=day.isoformat(), amount_cny=str(amount),
+                                                    observed_at=observed.astimezone(CHINA).isoformat()))
     return result
 
 

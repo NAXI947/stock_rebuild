@@ -3,8 +3,8 @@ from copy import deepcopy
 import json
 from pathlib import Path
 from unittest import TestCase
-from modules.strategy_hermes.qq_templates import FIELDS
 
+from modules.strategy_hermes.qq_templates import FIELDS
 from modules.strategy_hermes.stage2.notifications import brief_sections, visual_brief_sections
 from test_notifications import report, SID, ETF, STOCK
 
@@ -211,3 +211,12 @@ class QQVisualReport(TestCase):
         self.assertIn('芯片 (加强) -1.50%', fields['risk_boards'])
         self.assertNotIn('🟢', fields['attention_boards'])
         self.assertNotIn('iopv', fields)
+
+    def test_program_fact_card_does_not_repeat_facts_as_qualitative_rationale(self):
+        entry = fixture()
+        explanation = entry['input_meta']['octop']['research_explanations'][SID]
+        explanation.update(source='PROGRAM_FACTS', qualitative_rationale='',
+                           rationale='涨12/20，目前无定性依据')
+        card = visual_brief_sections('14:30', entry, [])['details'][0]
+        self.assertIn('依据：见首行已核验事实', card)
+        self.assertNotIn(explanation['rationale'], card)

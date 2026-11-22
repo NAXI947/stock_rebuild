@@ -156,29 +156,6 @@ class PostgresLedger(Ledger):
                  for body, available in rows for row in document(body)["rows"]]
         return result | atr20(code, daily, [day.isoformat() for day in calendar.days], at)
 
-    def _qq_holdings(self, conn, at, days):
-        from ..signal_cycle import ACTIVE, view
-        rows = conn.execute("""
-            WITH mapping AS (
-                SELECT body FROM maintained_mappings WHERE ns=%s AND available_at<=%s
-                ORDER BY available_at DESC,version DESC LIMIT 1
-            )
-            SELECT c.body, l.quote, (SELECT body->'products'->c.etf->>'name' FROM mapping)
-            FROM cycles c LEFT JOIN latest l ON (c.ns,c.etf)=(l.ns,l.etf)
-            WHERE c.ns=%s AND c.status=ANY(%s) ORDER BY c.opened_at,c.id
-            """, (self.ns, at, self.ns, list(ACTIVE))).fetchall()
-        result = []
-        for body, saved_quote, name in rows:
-            quote = json.loads(saved_quote) if saved_quote else None
-            if quote and (moment(quote["observed_at"]) > at or moment(quote["received_at"]) > at):
-                quote = None
-            cycle = view(json.loads(body), quote, at)
-            fills = cycle["book"]["fills"]
-            entry = moment(fills[0]["filled_at"]).date() if fills else None
-            elapsed = sum(entry < day <= at.date() for day in days) if entry in days else None
-            result.append(dict(cycle, display_name=name, elapsed_trade_days=elapsed))
-        return result
-
     def _store(self, db, raw_events, days, instruments, rule):
         calendar = Calendar(days)
         units = {code: integer(unit) for code, unit in instruments.items() if CODE.fullmatch(code)}
@@ -314,6 +291,29 @@ class PostgresLedger(Ledger):
                    WHERE ns=%s AND trade_date=%s AND slot=%s AND state='RUNNING' AND lease_token=%s""",
                 (error_code,self.ns,claim.day,claim.slot,claim.token),
             )
+
+    def _qq_holdings(self, conn, at, days):
+        from ..signal_cycle import ACTIVE, view
+        rows = conn.execute("""
+            WITH mapping AS (
+                SELECT body FROM maintained_mappings WHERE ns=%s AND available_at<=%s
+                ORDER BY available_at DESC,version DESC LIMIT 1
+            )
+            SELECT c.body, l.quote, (SELECT body->'products'->c.etf->>'name' FROM mapping)
+            FROM cycles c LEFT JOIN latest l ON (c.ns,c.etf)=(l.ns,l.etf)
+            WHERE c.ns=%s AND c.status=ANY(%s) ORDER BY c.opened_at,c.id
+            """, (self.ns, at, self.ns, list(ACTIVE))).fetchall()
+        result = []
+        for body, saved_quote, name in rows:
+            quote = json.loads(saved_quote) if saved_quote else None
+            if quote and (moment(quote["observed_at"]) > at or moment(quote["received_at"]) > at):
+                quote = None
+            cycle = view(json.loads(body), quote, at)
+            fills = cycle["book"]["fills"]
+            entry = moment(fills[0]["filled_at"]).date() if fills else None
+            elapsed = sum(entry < day <= at.date() for day in days) if entry in days else None
+            result.append(dict(cycle, display_name=name, elapsed_trade_days=elapsed))
+        return result
 
     def publish(self, claim, report, days, instruments, input_meta, *, targets=("redis",), rule=None,
                 etf_projection=None):

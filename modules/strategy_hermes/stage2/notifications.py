@@ -48,6 +48,8 @@ ETF_REASONS = {
     "NO_OVERLAP_CONFIRMED": "正式板块无正权重交集",
     "WEAK_OVERLAP_REJECTED": "弱关联观察",
     "BROAD_SECTOR_UNATTRIBUTED": "大板块待产业归属",
+    "LOW_TURNOVER_REJECTED": "近期日成交额不足500万",
+    "TURNOVER_UNAVAILABLE": "近期成交额数据不足",
     "SINGLE_STOCK_CROSSOVER_REJECTED": "单股跨界观察",
     "WEAK_OVERLAP_UPPER_BOUND_REJECTED": "暴露上界低于底线",
     "EMPTY_AFTER_WEAK_PAIR_STRIP": "弱关联剔除后本轮未选",

@@ -38,6 +38,8 @@ class StageTwo(unittest.TestCase):
                       sectors={A:{"members":[STOCK_A,STOCK_B], "reported_count":2, "unresolved_count":0,
                                   "source_batches":["frozen-members"], "as_of_date":D1}},
                       products={ETF:dict(index_code="index-A",trade_unit=100,
+                          observed_turnover=[dict(trade_date=day,amount_cny="100000000")
+                                             for day in ("2026-10-13","2026-10-14","2026-10-15")],
                           rule=dict(verified=True,index_code="index-A",scope="domestic_passive_sector",
                                     price_limit_ratio=".1",verified_at=stamp(D1,"09:00")))},
                       weights={"index-A":dict(complete=True,as_of_date="2026-08-05",rows=[

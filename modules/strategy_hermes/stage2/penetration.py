@@ -5,7 +5,7 @@ import re
 
 from ..adapter import normalize
 from ..simulator import CODE, PRECISION, decimal, integer, moment
-from .etf_representativeness import METHOD as V3_METHOD, evaluate_pair_representativeness
+from .etf_representativeness import METHOD as V3_METHOD, apply_turnover, evaluate_pair_representativeness
 from .inputs import document
 
 MIN_ADV20 = Decimal("30000000")
@@ -776,7 +776,8 @@ def freeze_pair_facts(mapping, at, sector_ids, policy):
                                    weight_complete=source is not None and raw.get("complete") is True,
                                    source_time=raw.get("available_at") if source else relations.get(index, {}).get("available_at"))
         facts[sid] = {
-            code: dict(by_index[p["index_code"]], sector_id=sid, etf=code, index=p["index_code"],
+            code: dict(apply_turnover(by_index[p["index_code"]], p.get("observed_turnover"), policy),
+                       sector_id=sid, etf=code, index=p["index_code"],
                        policy_mode=policy["policy_mode"], policy_version=policy["policy_version"],
                        parameter_digest=policy["parameter_digest"], mapping_version=policy["mapping_version"],
                        fact_refs=["etf_exposure_" + code.replace(".", "_")]

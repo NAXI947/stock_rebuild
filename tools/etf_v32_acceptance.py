@@ -496,6 +496,42 @@ class PublishAcceptance(unittest.TestCase):
                    HTTP_AUTHORIZATION="Bearer "+token)
         return json.loads(b"".join(application(self.store, token)(env, start_response)))
 
+    def test_t40_thin_or_unknown_turnover_blocks_a_ready_entry(self):
+        a, code, day = stage1.A, stage1.ETF, stage1.D1
+        thin, unknown = deepcopy(self.map), deepcopy(self.map)
+        thin["products"][code]["observed_turnover"] = [
+            dict(trade_date=d, amount_cny="4999999") for d in ("2026-10-13", "2026-10-14", "2026-10-15")]
+        del unknown["products"][code]["observed_turnover"]
+        for slot, mapping, status in (("09:35", thin, "LOW_TURNOVER_REJECTED"), ("10:35", unknown, "TURNOVER_UNAVAILABLE")):
+            with self.subTest(status=status):
+                saved = self.worker_publish("t40-"+status, slot, [(a, "新增")], mapping,
+                                            self.market(day, slot, "10", revision=int(slot[:2])), {a:[code]})
+                result = saved["input_meta"]["etf_recommendations"]
+                sector = result["sectors"][a]
+                self.assertEqual((sector["representatives"], result["candidates"]), ([], []))
+                self.assertEqual(sector["products"][0]["representativeness"]["representativeness_status"], status)
+                self.assertEqual(sector["products"][0]["execution_eligibility"], "READY")
+                self.store.apply_quotes([stage1.quote("t40-price-"+status, day, slot[:3]+"36", "10")],
+                                       stage1.DAYS, {code:100})
+                self.assertEqual(self.store.inspect()["cycles"], [])
+
+    def test_t41_turnover_lost_after_entry_leaves_the_held_cycle_to_its_exit_rules(self):
+        a, code, day = stage1.A, stage1.ETF, stage1.D1
+        self.worker_publish("t41-entry", "09:35", [(a, "新增")], self.map,
+                            self.market(day, "09:35", "10"), {a:[code]})
+        self.store.apply_quotes([stage1.quote("t41-entry-price", day, "09:36", "10")], stage1.DAYS, {code:100})
+        held, = self.store.inspect()["cycles"]
+        self.assertEqual((held["etf"], held["status"]), (code, "OPEN"))
+        unknown = deepcopy(self.map)
+        del unknown["products"][code]["observed_turnover"]
+        weak = self.worker_publish("t41-weak", "10:35", [(a, "减弱")], unknown,
+                                   self.market(day, "10:35", "10", revision=1), {a:[]})
+        pair = weak["input_meta"]["etf_recommendations"]["sectors"][a]["products"][0]["representativeness"]
+        self.assertEqual((pair["representativeness_status"], pair["entry_allowed"]), ("TURNOVER_UNAVAILABLE", False))
+        held, = self.store.inspect()["cycles"]
+        self.assertEqual([(order["action"], order["target"]) for order in held["orders"]],
+                         [("BUY", 1000), ("REDUCE", 500)])
+
     def test_t22_mapping_taxonomy_parameters_and_observer_change_do_not_replace_position(self):
         a, code, alternate, day = stage1.A, stage1.ETF, stage1.ETF2, stage1.D1
         self.map["products"][alternate] = deepcopy(self.map["products"][code])

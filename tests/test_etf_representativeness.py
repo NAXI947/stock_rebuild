@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from modules.strategy_hermes.simulator import moment
 from modules.strategy_hermes.stage2.etf_representativeness import (
-    evaluate_pair_representativeness, freeze_policy, shadow_result,
+    apply_turnover, evaluate_pair_representativeness, freeze_policy, shadow_result,
 )
 from modules.strategy_hermes.stage2.penetration import freeze_pair_facts
 from modules.strategy_hermes.stage2.research_facts import ETF_SELECTION_CONTRACT, selection_detail
@@ -41,6 +41,41 @@ class PairTests(unittest.TestCase):
         frozen = dict(parameters={"weak_exposure_floor": "0.03", "single_stock_guard_cap": "0.10",
                                   "single_stock_guard_min_members": 10, "core_exposure_tier_floor": "0.15"})
         self.assertTrue(self.broad(1026, policy=frozen)["entry_allowed"])
+
+    def turnover(self, *amounts, pair=None, policy=None):
+        policy = policy or freeze_policy(dict(version="fixture"), moment("2026-11-23T09:35:00+08:00"), mode="V3_ENFORCE")
+        sessions = [dict(trade_date=f"2026-11-{10+i}", amount_cny=amount) for i, amount in enumerate(amounts)]
+        return apply_turnover(pair or self.value(".5"), sessions, policy)
+
+    def test_entry_needs_five_million_mean_turnover_over_stored_sessions(self):
+        for amounts, status, allowed in (
+                (("5000000", "5000000", "5000000"), "RELEVANCE_NOT_REJECTED", True),
+                (("9000000", "3000000", "3000000"), "RELEVANCE_NOT_REJECTED", True),
+                (("5000000", "5000000", "4999999"), "LOW_TURNOVER_REJECTED", False),
+                (("0", "0", "0"), "LOW_TURNOVER_REJECTED", False),
+                (("90000000", "90000000"), "TURNOVER_UNAVAILABLE", False),
+                (("90000000", "90000000", None), "TURNOVER_UNAVAILABLE", False),
+                (("90000000", "90000000", "NaN"), "TURNOVER_UNAVAILABLE", False),
+                ((), "TURNOVER_UNAVAILABLE", False)):
+            with self.subTest(amounts=amounts):
+                result = self.turnover(*amounts)
+                self.assertEqual((result["representativeness_status"], result["entry_allowed"]), (status, allowed))
+                self.assertEqual(result["reason_codes"], [] if allowed else [status])
+                self.assertEqual(result["observed_turnover"]["minimum_cny"], "5000000")
+        # Only the five most recent sessions count, so an old busy day cannot carry a quiet week.
+        old_peak = self.turnover("900000000", *["1000000"] * 5)
+        self.assertEqual((old_peak["representativeness_status"], old_peak["observed_turnover"]["sessions"]),
+                         ("LOW_TURNOVER_REJECTED", 5))
+
+    def test_turnover_keeps_an_earlier_rejection_and_policies_frozen_before_it(self):
+        weak = self.value(".02")
+        self.assertIs(self.turnover(pair=weak), weak)
+        self.assertEqual(weak["representativeness_status"], "WEAK_OVERLAP_REJECTED")
+        frozen = dict(parameters={"weak_exposure_floor": "0.03", "single_stock_guard_cap": "0.10",
+                                  "single_stock_guard_min_members": 10, "core_exposure_tier_floor": "0.15",
+                                  "broad_sector_min_members": 300})
+        allowed = self.value(".5")
+        self.assertIs(self.turnover(pair=allowed, policy=frozen), allowed)
 
     def test_t03_decimal_floor_with_multiple_positive_constituents(self):
         for exposure, expected in ((".02899", False), (".029", True), (".02901", True)):

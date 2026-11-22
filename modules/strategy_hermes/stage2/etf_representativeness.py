@@ -4,8 +4,8 @@ from hashlib import sha256
 import json
 import os
 
-VERSION = "etf-representativeness-v2"
-PROMPT_VERSION = "etf-representativeness-v1"  # prompt wording is unchanged by v2
+VERSION = "etf-representativeness-v3"
+PROMPT_VERSION = "etf-representativeness-v1"  # prompt wording is unchanged by v2 and v3
 METHOD = "etf-direction-first-v3"
 MODES = {"V2", "V3_SHADOW", "V3_ENFORCE"}
 PARAMETERS = (
@@ -14,11 +14,14 @@ PARAMETERS = (
     ("single_stock_guard_min_members", 10),
     ("core_exposure_tier_floor", "0.15"),
     ("broad_sector_min_members", 300),
+    ("min_observed_turnover_cny", "5000000"),
+    ("observed_turnover_sessions", 5),
+    ("observed_turnover_min_sessions", 3),
 )
 REJECTIONS = frozenset((
     "NO_OVERLAP_CONFIRMED", "WEAK_OVERLAP_REJECTED",
     "SINGLE_STOCK_CROSSOVER_REJECTED", "WEAK_OVERLAP_UPPER_BOUND_REJECTED",
-    "BROAD_SECTOR_UNATTRIBUTED",
+    "BROAD_SECTOR_UNATTRIBUTED", "LOW_TURNOVER_REJECTED", "TURNOVER_UNAVAILABLE",
 ))
 ZERO = Decimal(0)
 ONE = Decimal(1)
@@ -99,6 +102,36 @@ def evaluate_pair_representativeness(frozen_sector_members, known_weights, *,
                 entry_allowed=associated and status not in REJECTIONS, reason_codes=reasons)
 
 
+def apply_turnover(pair, sessions, policy):
+    """Close entry for a thinly traded ETF; a pair already rejected keeps its own reason.
+
+    ``sessions`` are the stored same-day amounts of completed sessions, newest last.
+    Policies frozen before the turnover rule carry no minimum and are returned unchanged.
+    """
+    parameters = policy["parameters"]
+    minimum = parameters.get("min_observed_turnover_cny")
+    if minimum is None or not pair["entry_allowed"]:
+        return pair
+    amounts = []
+    for row in (sessions or ())[-parameters["observed_turnover_sessions"]:]:
+        try:
+            amount = Decimal(str(row["amount_cny"]))
+        except (ArithmeticError, KeyError, TypeError, ValueError):
+            continue
+        if amount.is_finite() and amount >= ZERO:
+            amounts.append(amount)
+    mean = sum(amounts, ZERO) / len(amounts) if amounts else None
+    seen = dict(mean_amount_cny=str(mean) if amounts else None, sessions=len(amounts), minimum_cny=minimum)
+    if len(amounts) < parameters["observed_turnover_min_sessions"]:
+        status = "TURNOVER_UNAVAILABLE"
+    elif mean < Decimal(minimum):
+        status = "LOW_TURNOVER_REJECTED"
+    else:
+        return dict(pair, observed_turnover=seen)
+    return dict(pair, representativeness_status=status, entry_allowed=False,
+                reason_codes=[*pair["reason_codes"], status], observed_turnover=seen)
+
+
 def _fields(value, fields):
     if not isinstance(value, dict) or value.keys() != fields.keys() or any(
             not isinstance(value[key], allowed) or (allowed is int and type(value[key]) is not int)
@@ -141,7 +174,9 @@ def _validate_pairs(pairs):
         if not isinstance(entries, dict) or not isinstance(sector, str):
             raise ValueError("invalid ETF shadow pair group")
         for code, pair in entries.items():
-            _fields(pair, _PAIR_FIELDS)
+            if not isinstance(pair, dict) or not isinstance(pair.get("observed_turnover", {}), dict):
+                raise ValueError("invalid ETF shadow pair")
+            _fields({key: value for key, value in pair.items() if key != "observed_turnover"}, _PAIR_FIELDS)
             if (pair["sector_id"] != sector or pair["etf"] != code
                     or any(not isinstance(item, str) for item in pair["reason_codes"] + pair["fact_refs"])):
                 raise ValueError("invalid ETF shadow pair")

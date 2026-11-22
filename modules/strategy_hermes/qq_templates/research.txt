@@ -1,25 +1,23 @@
 📊 {{title}}
 🕒 {{clock}}
 ━━━━━━━━━━━━━━
-🌡️ 市场情绪
+🌡️ 大盘：{{regime}}
 {{market}}
 {{leaders}}
 
-🧭 板块动向
-{{boards}}
-
-🎯 ETF 与个股
+🔥 值得关注（新机会与候选）
+{{attention_boards}}
 🟢 候选：{{etf_candidates}}
-👀 观察：{{etf_watch}}
-⛔ 执行限制：{{etf_blocked}}
-📚 资料待补：{{etf_gaps}}
-📈 个股：{{stocks}}
 
-⚡ 模拟与活跃
-🤖 节点：{{simulation}} ｜ 📐 IOPV：{{iopv}}
-🔥 活跃：{{active_directions}}
+💼 正在交易（持仓与本轮节点）
+{{holdings}}
+🤖 节点：{{simulation}}
+
+⚠️ 风险预警（转弱 / 退潮 / 受限）
+{{risk_boards}}
+⛔ 受限：{{etf_blocked}}
 ━━━━━━━━━━━━━━
-🔍 研判明细
+🔍 核心明细
 {{details}}
 ━━━━━━━━━━━━━━
 🆔 {{report_id}}

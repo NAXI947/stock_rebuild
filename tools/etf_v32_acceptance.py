@@ -583,10 +583,10 @@ class PublishAcceptance(unittest.TestCase):
                                     (self.ns, rid)).fetchone()
         sections = json.loads(payload)["sections"] if isinstance(payload, str) else payload["sections"]
         text = render_message("research", sections)["text"]
-        for label, count in zip(("板块", "配对", "指数", "ETF", "本轮节点"), expected[:5], strict=True):
-            self.assertIn(f"{label} {count}", text)
-        for label, count in zip(("主干", "低暴露", "未知"), expected[5], strict=True):
-            self.assertIn(f"{label} {count}", text)
+        for label in ("穿透统计", "可选配对", "当前资料范围未找到", "缺成分权重", "IOPV"):
+            self.assertNotIn(label, text)
+        self.assertIn("正在交易", text)
+        self.assertIn(f"{code}｜待买", text)
         self.assertIn(code+" 买入", text)
         self.assertEqual(orders, [("BUY", "PENDING")])
         print("T24_WORKBENCH", fixture, json.dumps(stats, ensure_ascii=True), flush=True)

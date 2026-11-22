@@ -50,8 +50,8 @@ function reportPage(entry){
   return panel;
 }
 
-test("report shows one catalog gap and separates recovered facts from publication time",()=>{
-  const gap={products:[],coverage_gaps:{weights:{reason:"WEIGHTS_UNVERIFIED",products:1351,indexes:100}}};
+test("report shows one strategy weight gap and separates recovered facts from publication time",()=>{
+  const gap={products:[],coverage_gaps:{weights:{reason:"WEIGHTS_UNVERIFIED",products:1351,scope_products:12,indexes:100}}};
   const entry={round_slot:"10:35",status:"PARTIAL",at:"2026-11-17T11:15:25+08:00",
     data_as_of:"2026-11-17T10:35:11+08:00",raw:JSON.stringify({summary:"已保存的研判",sectors:[]}),sectors:{},
     input_meta:{manual_recovery:{retry_of:"failed",source_cutoff:"2026-11-17T10:35:14+08:00",
@@ -60,10 +60,13 @@ test("report shows one catalog gap and separates recovered facts from publicatio
   const original=JSON.stringify(entry),text=reportPage(entry).textContent;
   assert.ok(text.includes("10:35轮·手动恢复"));
   assert.ok(text.includes("事实截止 2026-11-17 10:35:14 · 恢复发布 2026-11-17 11:15:25"));
-  assert.equal(text.split("资料待补：目录1351只ETF缺可用成分权重").length-1,1);
-  assert.ok(!text.includes("2702只ETF"));
+  assert.equal(text.split("资料待补：策略范围内12只ETF缺可用成分权重").length-1,1);
+  assert.ok(!text.includes("1351只ETF"));
+  assert.ok(!text.includes("24只ETF"));
   assert.ok(!text.includes("private-ledger-reference"));
   assert.equal(JSON.stringify(entry),original);
+  delete gap.coverage_gaps.weights.scope_products;
+  assert.ok(!reportPage(entry).textContent.includes("缺可用成分权重"));
 });
 
 test("ordinary report retains its existing title and data clock",()=>{

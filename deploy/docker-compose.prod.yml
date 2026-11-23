@@ -58,7 +58,7 @@ services:
       - ${STOCK_DEPLOY_ROOT}/runtime/tmp/api/system:/tmp
       - ${STOCK_DEPLOY_ROOT}/runtime/tmp/api/system:/var/tmp
     expose: ["8000"]
-    mem_limit: 1024m
+    mem_limit: 4096m
     cpus: "1.0"
     stop_grace_period: 30s
     healthcheck:

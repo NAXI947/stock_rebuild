@@ -177,6 +177,33 @@ class WorkspaceWebTest(unittest.TestCase):
             named = _named_rotation(conn, self.ns, rotation, [])
         self.assertEqual(named, {known: dict(rotation[known], name="芯片"), lost: dict(rotation[lost], name=None)})
 
+    def test_overview_reads_reports_without_their_etf_evaluation(self):
+        from modules.strategy_hermes.workspace_web import _report_rows
+        sid, at = "kaipanla:801001", "2026-11-10T14:05:31+08:00"
+        window = [dict(trade_date="2026-11-10", slot="14:05", status="PARTIAL", report_id="heavy")]
+        payload = dict(status="PARTIAL", data_as_of=at, round_slot="14:05", candidates=[],
+                       sectors={sid: dict(row=0, phase="NEW", state="UP")},
+                       raw=json.dumps(dict(summary="摘要", sectors=[dict(sector_name="芯片")])),
+                       input_meta=dict(rotation_window=window, penetration=dict(rows=["x" * 4096] * 64),
+                                       etf_recommendations=dict(pairs=["y" * 4096] * 64)))
+        with self.ledger._connect() as conn:
+            conn.execute("INSERT INTO runs(ns,config,origin) VALUES (%s,'{}','FROZEN')", (self.ns,))
+            conn.execute(
+                "INSERT INTO events(ns,kind,id,at,fingerprint,payload) VALUES (%s,'report','heavy',%s,'hash',%s)",
+                (self.ns, at, encode(payload)),
+            )
+            rows = list(_report_rows(conn, "true", (self.ns,)))
+        self.assertEqual(rows, [("heavy", at, dict(payload, input_meta=dict(rotation_window=window)),
+                                 json.loads(payload["raw"]))])
+        status, raw = self.request("GET", API + "/overview")
+        self.assertEqual(status, 200, raw)
+        result = json.loads(raw)
+        self.assertEqual(result["reports"], [dict(id="heavy", at=at, status="PARTIAL", summary="摘要",
+                                                  data_as_of=at, slot="14:05")])
+        self.assertEqual(result["rotation_window"], window)
+        self.assertEqual([(row["id"], row["name"], row["rounds"]["14:05"]["judged"]) for row in result["round_sectors"]],
+                         [(sid, "芯片", "NEW")])
+
     def test_report_detail_reads_only_its_saved_qq_body_and_delivery(self):
         at = "2026-11-10T14:05:31+08:00"
         route = API + "/report?id=report"
@@ -516,7 +543,7 @@ class RoundSectorsTest(unittest.TestCase):
                 return self
 
             def fetchall(self):
-                return [(stored[rid],) for rid in asked[-1][1]]
+                return [(rid, None, stored[rid], None) for rid in asked[-1][1]]
 
         rotation = {sid: dict(phase=state["phase"], streak=state["streak"], report_id=state["report_id"])
                     for sid, state in self.chain.items()}

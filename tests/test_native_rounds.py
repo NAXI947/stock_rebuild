@@ -203,8 +203,8 @@ class NativeRoundIntegration(unittest.TestCase):
         (report_id,key,target,state,payload), = rows
         self.assertEqual((report_id,key,target,state),
                          ('input-size:'+run_id,'task-status:research-input:'+run_id,'octop','PENDING'))
-        self.assertEqual(payload['template_kind'],'status')
-        self.assertEqual(encode(ready['analysis']),encode(stored))
+        self.assertEqual(json.loads(payload)['template_kind'],'status')
+        self.assertEqual(encode(ready['analysis']),encode(json.loads(stored)))
         self.assertEqual(set(ready),{'run_id','state','trade_date','slot','expires_at','error','analysis','instructions'})
         # enqueue_status skips a run that already has a result row under its own id.
         with self.store._connect() as conn:

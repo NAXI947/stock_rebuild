@@ -70,6 +70,19 @@ def _background(market):
                 leaders=[item[1] for item in leaders[:8]])
 
 
+def _report_rows(conn, where, params):
+    """Read stored reports without input_meta, which holds tens of megabytes of ETF evaluation per report."""
+    rows = conn.execute(
+        f"""SELECT id,at,payload-'input_meta'::text,payload#>'{{input_meta,rotation_window}}'
+            FROM events WHERE ns=%s AND kind='report' AND {where}""", params,
+    ).fetchall()
+    for rid, at, raw, window in rows:
+        row = json.loads(raw)
+        if window is not None:
+            row["input_meta"] = dict(rotation_window=json.loads(window))
+        yield rid, at, row, json.loads(row["raw"])
+
+
 def _sector_names(row, source):
     """Map the sector ids of one stored report to the names its raw rows carry."""
     named, names = source.get("sectors"), {}
@@ -93,11 +106,8 @@ def _named_rotation(conn, ns, rotation, loaded):
     wanted = sorted({state["report_id"] for sid, state in rotation.items()
                      if not names.get(sid) and state.get("report_id")})
     if wanted:
-        for (raw,) in conn.execute(
-            "SELECT payload FROM events WHERE ns=%s AND kind='report' AND id=ANY(%s)", (ns, wanted),
-        ).fetchall():
-            row = json.loads(raw)
-            learn(row, json.loads(row["raw"]))
+        for _, _, row, source in _report_rows(conn, "id=ANY(%s)", (ns, wanted)):
+            learn(row, source)
     return {sid: dict(state, name=names.get(sid)) for sid, state in rotation.items()}
 
 
@@ -177,14 +187,8 @@ def _overview(ledger, fallback, calendar):
             raise
         view = {}
     with ledger._connect() as conn:
-        rows = conn.execute(
-            """SELECT id,at,payload FROM events WHERE ns=%s AND kind='report'
-               ORDER BY at DESC,id DESC LIMIT 8""", (ledger.ns,),
-        ).fetchall()
         reports,window,loaded = [],[],[]
-        for rid,at,raw in rows:
-            row = json.loads(raw)
-            source = json.loads(row["raw"])
+        for rid,at,row,source in _report_rows(conn, "true ORDER BY at DESC,id DESC LIMIT 8", (ledger.ns,)):
             if not reports:
                 window = row.get("input_meta",{}).get("rotation_window",[])
             reports.append(dict(id=rid,at=at,status=row["status"],summary=source.get("summary"),

@@ -354,6 +354,25 @@ class Recommendations(unittest.TestCase):
         self.assertLess(cached_calls.call_count, uncached_calls.call_count)
         self.assertEqual(market.body, original)
 
+    def test_many_etf_clocks_check_each_stock_quote_once(self):
+        from datetime import timedelta
+        from modules.strategy_hermes.stage2 import momentum, penetration
+        stocks = self.market.body['stock_research']['quotes']
+        stocks[CODES[0]]['observed_at'] = (AT-timedelta(seconds=150)).isoformat()
+        clocks = [AT-timedelta(seconds=offset) for offset in range(40)]*2
+        valid = momentum.valid_quote
+        expected = [{code: row for code, row in stocks.items()
+                     if row.get('source') and valid(row, AT, clock) is not None
+                     and penetration.number(row.get('return_ratio')) is not None} for clock in clocks]
+        cache = {}
+        with patch.object(momentum, 'valid_quote', wraps=valid) as calls:
+            aligned = [penetration._usable_stock_quotes(stocks, AT, clock, cache) for clock in clocks]
+        self.assertEqual(aligned, expected)
+        self.assertEqual([list(row) for row in aligned], [list(row) for row in expected])
+        self.assertTrue(any(CODES[0] in row for row in aligned) and not all(CODES[0] in row for row in aligned))
+        self.assertEqual(calls.call_count, len(stocks))
+        self.assertLessEqual(len(cache), 16)
+
     def test_shared_quote_cache_is_bounded_and_does_not_mix_snapshot_objects(self):
         from datetime import timedelta
         from modules.strategy_hermes.stage2.penetration import _usable_stock_quotes

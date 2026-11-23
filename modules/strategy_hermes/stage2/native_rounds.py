@@ -90,8 +90,32 @@ def _validate_decisions(decisions, request):
         raise ValueError('decisions must cover every input sector exactly once')
 
 
-def _native_model_sector(evidence, *, brief=False):
-    """Keep all decision options and reference IDs in the V3 tool response."""
+def _watch_product(row, brief):
+    """A watch-only pair cannot be chosen: keep why, and drop what repeats it or the full record."""
+    pair = row['representativeness']
+    status = pair['representativeness_status']
+    product = {'etf': row['etf']}
+    if row.get('held'):
+        product['held'] = True
+    if brief > 1:
+        return {**product, 'representativeness': {'representativeness_status': status}}
+    if row.get('name') is not None:
+        product['name'] = row['name']
+    if row.get('exposure_basis') not in (None, 'COMPLETE'):
+        product['exposure_basis'] = row['exposure_basis']
+    kept = {field: pair[field] for field in ('known_exposure', 'exposure_tier', 'representativeness_status')}
+    if pair['max_possible_exposure'] != pair['known_exposure'] or pair['upper_bound_status'] != 'PROVEN':
+        kept.update(max_possible_exposure=pair['max_possible_exposure'], upper_bound_status=pair['upper_bound_status'])
+    if pair['reason_codes'] != [status]:
+        kept['reason_codes'] = pair['reason_codes']
+    return {**product, 'representativeness': kept}
+
+
+def _native_model_sector(evidence, *, brief=0):
+    """Keep all decision options and reference IDs in the V3 tool response.
+
+    brief: 0 full watch entries, 1 compact, 2 code and status only.
+    """
     options = dict(evidence['etf_options'])
     option_fields = ('etf', 'name', 'index', 'weight_as_of', 'association_basis', 'exposure_basis', 'held',
                      'matched_count', 'quote', 'rule', 'trade_unit', 'execution_eligibility', 'execution_reasons')
@@ -101,22 +125,22 @@ def _native_model_sector(evidence, *, brief=False):
     for key in ('products', 'observation_products'):
         products = []
         for row in options.get(key, ()):
-            fields = (('etf', 'name', 'index', 'weight_as_of', 'exposure_basis', 'held')
-                      if brief and key == 'observation_products' else option_fields)
-            product = {field: row[field] for field in fields if row.get(field) is not None}
+            if brief and key == 'observation_products':
+                products.append(_watch_product(row, brief))
+                continue
+            product = {field: row[field] for field in option_fields if row.get(field) is not None}
             pair = row['representativeness']
             product['representativeness'] = {field: pair[field] for field in pair_fields}
-            if not brief or key == 'products':
-                stats = {
-                    stat: {field: row['reference_stats'][stat][field] for field in stat_fields
-                           if row['reference_stats'][stat].get(field) is not None}
-                    for stat in ('aum_yuan', 'adv20', 'adv5')
-                }
-                for stat in stats.values():
-                    if 'value' in stat:
-                        # Disambiguate large currency values from contact numbers.
-                        stat['value'] = format(Decimal(stat['value']), 'E')
-                product['reference_stats'] = stats
+            stats = {
+                stat: {field: row['reference_stats'][stat][field] for field in stat_fields
+                       if row['reference_stats'][stat].get(field) is not None}
+                for stat in ('aum_yuan', 'adv20', 'adv5')
+            }
+            for stat in stats.values():
+                if 'value' in stat:
+                    # Disambiguate large currency values from contact numbers.
+                    stat['value'] = format(Decimal(stat['value']), 'E')
+            product['reference_stats'] = stats
             products.append(product)
         options[key] = products
     catalog = {key: {'scope': fact['scope'], 'text': fact['text']}
@@ -125,7 +149,7 @@ def _native_model_sector(evidence, *, brief=False):
 
 
 def _bounded_native_analysis(analysis):
-    for brief in (False, True):
+    for brief in (0, 1, 2):
         view = {**analysis, 'sectors': [_native_model_sector(row, brief=brief) for row in analysis['sectors']]}
         if len(encode(view).encode('utf-8')) <= MAX_NATIVE_ANALYSIS_BYTES:
             return view

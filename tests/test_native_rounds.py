@@ -35,7 +35,10 @@ class SubmissionValidation(unittest.TestCase):
                       reference_stats={stat: dict(status='MISSING', as_of_date=D1, source_batches=['batch-' * 80])
                                        for stat in ('aum_yuan','adv20','adv5')})
         option['reference_stats']['aum_yuan'].update(status='AVAILABLE', value='15939828391.0000', unit='CNY')
-        observation = {**option, 'etf':'159901.SZ'}
+        rejected = {**pair, 'exposure_tier':'BELOW_FLOOR', 'representativeness_status':'WEAK_OVERLAP_REJECTED',
+                    'reason_codes':['WEAK_OVERLAP_REJECTED']}
+        observation = {**option, 'etf':'159901.SZ', 'name':'观察ETF', 'index':'399001.SZ', 'weight_as_of':D1,
+                       'exposure_basis':'COMPLETE', 'held':False, 'representativeness':rejected}
         evidence = dict(sector_id=A, current=[dict(ref='current')], previous=[],
                         fact_catalog={'sector_return':dict(scope='SECTOR',text='unchanged',source_refs=['batch-' * 80])},
                         etf_options=dict(products=[option], observation_products=[observation]))
@@ -52,16 +55,33 @@ class SubmissionValidation(unittest.TestCase):
         self.assertLess(len(encode(model)), len(before) // 2)
 
         analysis = {'sectors':[evidence]}
-        size = len(encode({'sectors':[_native_model_sector(evidence, brief=True)]}).encode('utf-8'))
-        with patch('modules.strategy_hermes.stage2.native_rounds.MAX_NATIVE_ANALYSIS_BYTES', size):
-            brief, = _bounded_native_analysis(analysis)['sectors']
-        self.assertEqual(brief['fact_catalog'], model['fact_catalog'])
-        self.assertEqual(brief['etf_options']['products'], model['etf_options']['products'])
-        self.assertEqual(brief['etf_options']['observation_products'][0]['etf'], '159901.SZ')
-        self.assertNotIn('reference_stats', brief['etf_options']['observation_products'][0])
-        with patch('modules.strategy_hermes.stage2.native_rounds.MAX_NATIVE_ANALYSIS_BYTES', size-1):
+        watch = {'etf':'159901.SZ', 'representativeness':{'representativeness_status':'WEAK_OVERLAP_REJECTED'}}
+        compact = {'etf':'159901.SZ', 'name':'观察ETF', 'representativeness':{
+            'known_exposure':'0.16', 'exposure_tier':'BELOW_FLOOR', 'representativeness_status':'WEAK_OVERLAP_REJECTED'}}
+        sizes = [len(encode({'sectors':[_native_model_sector(evidence, brief=brief)]}).encode('utf-8')) for brief in (1, 2)]
+        for size, expected in ((sizes[0], compact), (sizes[0]-1, watch), (sizes[1], watch)):
+            with patch('modules.strategy_hermes.stage2.native_rounds.MAX_NATIVE_ANALYSIS_BYTES', size):
+                brief, = _bounded_native_analysis(analysis)['sectors']
+            self.assertEqual(brief['fact_catalog'], model['fact_catalog'])
+            self.assertEqual(brief['etf_options']['products'], model['etf_options']['products'])
+            self.assertEqual(brief['etf_options']['observation_products'], [expected])
+        with patch('modules.strategy_hermes.stage2.native_rounds.MAX_NATIVE_ANALYSIS_BYTES', sizes[1]-1):
             with self.assertRaisesRegex(ValueError, 'exceeds transport budget'):
                 _bounded_native_analysis(analysis)
+
+    def test_compact_watch_entry_keeps_what_its_status_does_not_already_say(self):
+        pair = dict(known_exposure='0.04', max_possible_exposure='0.21', upper_bound_status='UNPROVEN',
+                    exposure_tier='BELOW_FLOOR', representativeness_status='WEAK_OVERLAP_REJECTED',
+                    reason_codes=['WEAK_OVERLAP_REJECTED', 'WEIGHTS_UNVERIFIED'])
+        row = dict(etf=ETF, name='持仓ETF', index='399001.SZ', weight_as_of=D1, exposure_basis='LOWER_BOUND',
+                   held=True, representativeness=pair, reference_stats={})
+        evidence = dict(fact_catalog={}, etf_options=dict(products=[], observation_products=[row]))
+        compact, = _native_model_sector(evidence, brief=1)['etf_options']['observation_products']
+        self.assertEqual(compact, dict(etf=ETF, name='持仓ETF', held=True, exposure_basis='LOWER_BOUND',
+                                       representativeness=pair))
+        minimal, = _native_model_sector(evidence, brief=2)['etf_options']['observation_products']
+        self.assertEqual(minimal, dict(etf=ETF, held=True,
+                                       representativeness={'representativeness_status':'WEAK_OVERLAP_REJECTED'}))
 
 
 @unittest.skipUnless(os.environ.get('STAGE2_TEST_ENV_FILE'), 'requires isolated PostgreSQL/Redis')

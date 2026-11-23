@@ -488,7 +488,9 @@ def native_tick(queue, cache, args, client, now=None):
                     ready = conn.execute('''UPDATE native_round_jobs SET state='READY',context=%s,updated_at=clock_timestamp()
                         WHERE ns=%s AND run_id=%s AND state='PREPARING' AND expires_at>clock_timestamp()''',
                         (encode(context),ledger.ns,run_id)).rowcount
-                if ready and args.qq:
+                # The limit only applies where _prepare_context bounds the input.
+                enforced = (context['request'].get('etf_policy') or {}).get('policy_mode') == 'V3_ENFORCE'
+                if ready and args.qq and enforced:
                     try:
                         _alert_analysis_size(ledger,job,context['analysis'],queue.clock(now))
                     except (OSError,ValueError,psycopg.Error) as exc:

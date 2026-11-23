@@ -193,7 +193,8 @@ class NativeRoundIntegration(unittest.TestCase):
         self.assertEqual(native_tick(self.queue,self.cache,self.args,self.peer,now=self.now)['state'],'IDLE')
 
     def test_ready_input_near_the_limit_queues_one_alert_and_leaves_the_input_alone(self):
-        with patch('modules.strategy_hermes.stage2.native_rounds.ANALYSIS_ALERT_TENTHS', 0):
+        with patch('modules.strategy_hermes.stage2.native_rounds.ANALYSIS_ALERT_TENTHS', 0), \
+             patch.dict(os.environ, ETF_REPRESENTATIVENESS_MODE='V3_ENFORCE'):
             ready = self.prepare()
         run_id = ready['run_id']
         with self.store._connect() as conn:
@@ -214,7 +215,15 @@ class NativeRoundIntegration(unittest.TestCase):
 
     def test_disabled_qq_queues_no_alert(self):
         self.args.qq = False
-        with patch('modules.strategy_hermes.stage2.native_rounds.ANALYSIS_ALERT_TENTHS', 0):
+        self._prepare_without_alert('V3_ENFORCE')
+
+    def test_unenforced_limit_queues_no_alert(self):
+        # V2 and shadow rounds are not bounded, so they cannot fail on size.
+        self._prepare_without_alert('V2')
+
+    def _prepare_without_alert(self, mode):
+        with patch('modules.strategy_hermes.stage2.native_rounds.ANALYSIS_ALERT_TENTHS', 0), \
+             patch.dict(os.environ, ETF_REPRESENTATIVENESS_MODE=mode):
             self.prepare()
         with self.store._connect() as conn:
             self.assertEqual(conn.execute('SELECT count(*) FROM outbox WHERE ns=%s',(self.ns,)).fetchone()[0],0)

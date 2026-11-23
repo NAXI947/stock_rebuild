@@ -6,8 +6,11 @@ MX and publication run in ``native_tick``; no model/HTTP call runs in submit.
 from datetime import datetime
 from decimal import Decimal
 import json
+import logging
 import os
 from uuid import UUID, uuid4
+
+import psycopg
 
 from ..ledger import encode, fingerprint
 from ..simulator import CHINA, moment
@@ -23,6 +26,8 @@ from .worker import RequestBudget, SLOTS, due_round, planned_at, publish_round
 ACTIVE = ('QUEUED', 'PREPARING', 'READY', 'SUBMITTED', 'PUBLISHING')
 MAX_DECISIONS_BYTES = 256 * 1024
 MAX_NATIVE_ANALYSIS_BYTES = 330_000
+# A READY input at or above this share of the limit is reported once per round.
+ANALYSIS_ALERT_TENTHS = 9
 _SCOPED_FACTS_V1_INSTRUCTIONS = """这是当轮已冻结的后台共享数据。逐一判断 analysis.sectors，向 submit 工具提交 decisions 数组，每个 sector_id 恰好一项。
 每项必填 sector_id、phase、evidence_refs。phase 为 NEW、MAINTAIN、STRENGTHEN、WEAKEN、RETREAT、UNKNOWN、NOT_COVERED、EVENT_ONLY。
 新 numeric_contract=scoped-facts-v1 时，每项另填 fact_refs：从该板块 fact_catalog 的键选择至多4项，有板块数字事实时至少引用一项本板块事实。catalog明确区分单板块、成分股、全部已采集板块和已采集A股；数字及口径由程序按引用渲染。
@@ -154,6 +159,30 @@ def _bounded_native_analysis(analysis):
         if len(encode(view).encode('utf-8')) <= MAX_NATIVE_ANALYSIS_BYTES:
             return view
     raise ValueError('native analysis exceeds transport budget')
+
+
+def _alert_analysis_size(ledger, job, analysis, at):
+    """Queue one QQ status notice when the model input nears the transport limit; never changes the input."""
+    size = len(encode(analysis).encode('utf-8'))
+    limit = MAX_NATIVE_ANALYSIS_BYTES
+    if size * 10 < limit * ANALYSIS_ALERT_TENTHS:
+        return None
+    from ..qq_message_fields import status_fields
+    from ..qq_templates import MESSAGE_FORMAT
+    run_id, claim = job['run_id'], job['claim']
+    fields = status_fields('板块轮动·ETF穿透 ' + claim.slot, 'READY', at=at, task_id=run_id,
+                           result=f'本轮研判输入 {size:,} 字节，为上限 {limit:,} 字节的 {size * 100 / limit:.1f}%',
+                           reason=f'研判输入达到上限的 {ANALYSIS_ALERT_TENTHS * 10}%，继续增长会使轮次在准备阶段失败',
+                           next_action='本轮照常研判；请关注候选与观察 ETF 数量',
+                           qq='本条为容量提醒')
+    fields['status'] = '🟡 研判输入接近上限'
+    payload = dict(format=MESSAGE_FORMAT, template_kind='status', sections=fields, kind='task_status')
+    # report_id differs from the run id so a later failure notice for this run is still queued.
+    with ledger._connect() as conn:
+        conn.execute("""INSERT INTO outbox(ns,report_id,event_key,target,payload) VALUES(%s,%s,%s,'octop',%s)
+            ON CONFLICT DO NOTHING""",
+                     (ledger.ns, 'input-size:' + run_id, 'task-status:research-input:' + run_id, encode(payload)))
+    return size
 
 
 class NativeRounds:
@@ -456,9 +485,16 @@ def native_tick(queue, cache, args, client, now=None):
                 if context is None:
                     return dict(run_id=run_id,state='PREPARING')
                 with ledger._connect() as conn:
-                    conn.execute('''UPDATE native_round_jobs SET state='READY',context=%s,updated_at=clock_timestamp()
+                    ready = conn.execute('''UPDATE native_round_jobs SET state='READY',context=%s,updated_at=clock_timestamp()
                         WHERE ns=%s AND run_id=%s AND state='PREPARING' AND expires_at>clock_timestamp()''',
-                        (encode(context),ledger.ns,run_id))
+                        (encode(context),ledger.ns,run_id)).rowcount
+                # The limit only applies where _prepare_context bounds the input.
+                enforced = (context['request'].get('etf_policy') or {}).get('policy_mode') == 'V3_ENFORCE'
+                if ready and args.qq and enforced:
+                    try:
+                        _alert_analysis_size(ledger,job,context['analysis'],queue.clock(now))
+                    except (OSError,ValueError,psycopg.Error) as exc:
+                        logging.getLogger(__name__).warning('analysis size alert could not be queued: %s',type(exc).__name__)
             else:
                 context = job['context']
                 market = SharedMarket.read(context['market']) if context['market'] else None

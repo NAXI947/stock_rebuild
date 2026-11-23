@@ -330,19 +330,29 @@ def _verified_events(entry, at, sources):
 
 
 def _usable_stock_quotes(stock_quotes, at, reference, cache):
-    """Reuse identical quote alignment within one immutable recommendation run."""
-    from .momentum import valid_quote
+    """Reuse quote alignment within one immutable recommendation run.
+
+    The checks that ignore the ETF clock run once per snapshot; each ETF clock then only
+    compares times, because a catalog holds far more distinct clocks than the cache keeps.
+    """
+    from .momentum import MAX_SKEW_SECONDS, valid_quote
     if reference is None:
         return {}
-    key = (id(stock_quotes), at, reference)
+    snapshot = (id(stock_quotes), at)
+    key = (*snapshot, reference)
     if key not in cache:
+        if snapshot not in cache:
+            for stale in [item for item in cache if len(item) == 2]:
+                del cache[stale]
+            cache[snapshot] = [(code, row, seen) for code, row in stock_quotes.items()
+                               if isinstance(row, dict) and row.get("source")
+                               and (seen := valid_quote(row, at)) is not None
+                               and number(row.get("return_ratio")) is not None]
         # Bound memory even if a large catalog has many different source clocks.
         if len(cache) >= 16:
-            cache.pop(next(iter(cache)))
-        cache[key] = {code: row for code, row in stock_quotes.items()
-                      if isinstance(row, dict) and row.get("source")
-                      and valid_quote(row, at, reference) is not None
-                      and number(row.get("return_ratio")) is not None}
+            cache.pop(next(item for item in cache if len(item) == 3))
+        cache[key] = {code: row for code, row, seen in cache[snapshot]
+                      if abs((seen - reference).total_seconds()) <= MAX_SKEW_SECONDS}
     return cache[key]
 
 

@@ -29,6 +29,8 @@ OCTOP 1.0.2会默认附加基础工具，因此专用专家增加工具调用前
 
 V3 执行模式向 OCTOP 返回决策所需字段，并保留完整冻结输入供发布验证与审计。规模和 ADV 金额在模型侧使用无损科学计数法，避免被误识别为电话号码。分析 JSON 超过 330,000 UTF-8 字节时逐级压缩观察类 ETF 条目（`observation_products`，不可选入 `etf_choices`），板块、候选 ETF、个股证据及事实引用保持不变：第一级每条保留代码、名称、观察原因、暴露档位和已知暴露，持仓时标注 `held`，暴露上界未证实、权重非完整或另有原因码时保留对应字段，省略跟踪指数、权重日期、规模与成交额统计；第二级每条只保留代码、观察原因和持仓标注。完整冻结输入不受影响，提交校验和报告仍使用完整条目。第二级仍超限时，明确记录 `NATIVE_ANALYSIS_TOO_LARGE`。
 
+轮次进入 READY 时，若发给模型的分析 JSON 达到上限的 90%（297,000 字节），worker 在 QQ 推送开启（`ENABLE_QQ_PUSH`）时向 Outbox 写入一条状态提醒，复用 `status.txt` 模板，写明本轮字节数与占比。每个 run 只写一条（`task-status:research-input:<run_id>`），`report_id` 使用 `input-size:<run_id>`，不占用该 run 的失败通知。提醒只读取已生成的输入，不改动模型看到的内容；写入失败只记日志，不影响本轮。
+
 ## 配置与发布
 
 生产自动化配置增加`STOCK_HERMES_TRIGGER_MODE=octop`。保留`STOCK_AUTOMATION_HERMES=true`表示业务worker开启。Compose传入`HERMES_TRIGGER_MODE=octop`，API在内部8001端口服务MCP，未映射公网端口。

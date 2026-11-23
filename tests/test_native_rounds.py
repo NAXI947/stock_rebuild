@@ -12,7 +12,8 @@ from unittest.mock import patch
 from modules.strategy_hermes.ledger import encode
 from modules.strategy_hermes.simulator import moment
 from modules.strategy_hermes.stage2.native_rounds import (
-    NativeRounds, _bounded_native_analysis, _native_model_sector, _validate_decisions, native_tick,
+    NativeRounds, _alert_analysis_size, _bounded_native_analysis, _native_model_sector, _validate_decisions,
+    native_tick,
 )
 import test_stage2_postgres as fixtures
 from test_stage1 import A, D1, D2, DAYS, ETF, stamp
@@ -82,6 +83,37 @@ class SubmissionValidation(unittest.TestCase):
         minimal, = _native_model_sector(evidence, brief=2)['etf_options']['observation_products']
         self.assertEqual(minimal, dict(etf=ETF, held=True,
                                        representativeness={'representativeness_status':'WEAK_OVERLAP_REJECTED'}))
+
+    def test_analysis_size_alert_starts_at_ninety_percent_of_the_limit(self):
+        class Recorder:
+            ns, rows = 'fixture', []
+            def _connect(self):
+                return self
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+            def execute(self, sql, params):
+                self.rows.append(params)
+        ledger = Recorder()
+        job = dict(run_id='11111111-1111-4111-8111-111111111111', claim=SimpleNamespace(slot='10:35'))
+        at = moment(stamp(D1,'10:35'))
+        analysis = {'sectors': 'x' * 64}
+        size = len(encode(analysis).encode('utf-8'))
+        with patch('modules.strategy_hermes.stage2.native_rounds.MAX_NATIVE_ANALYSIS_BYTES', size * 10 // 9 + 1):
+            self.assertIsNone(_alert_analysis_size(ledger, job, analysis, at))
+        self.assertEqual(ledger.rows, [])
+        with patch('modules.strategy_hermes.stage2.native_rounds.MAX_NATIVE_ANALYSIS_BYTES', size * 10 // 9):
+            self.assertEqual(_alert_analysis_size(ledger, job, analysis, at), size)
+        (ns, report_id, key, raw), = ledger.rows
+        self.assertEqual((ns, report_id, key), ('fixture', 'input-size:' + job['run_id'],
+                                                'task-status:research-input:' + job['run_id']))
+        payload = json.loads(raw)
+        self.assertEqual((payload['template_kind'], payload['kind']), ('status', 'task_status'))
+        self.assertEqual(payload['sections']['status'], '🟡 研判输入接近上限')
+        self.assertIn(f'{size:,} 字节', payload['sections']['result'])
+        from modules.strategy_hermes.qq_templates import render_message
+        self.assertIn('研判输入接近上限', render_message('status', payload['sections'])['text'])
 
 
 @unittest.skipUnless(os.environ.get('STAGE2_TEST_ENV_FILE'), 'requires isolated PostgreSQL/Redis')
@@ -159,6 +191,33 @@ class NativeRoundIntegration(unittest.TestCase):
         self.assertEqual(count,1)
         self.assertEqual(outbox,[('octop',),('redis',)])
         self.assertEqual(native_tick(self.queue,self.cache,self.args,self.peer,now=self.now)['state'],'IDLE')
+
+    def test_ready_input_near_the_limit_queues_one_alert_and_leaves_the_input_alone(self):
+        with patch('modules.strategy_hermes.stage2.native_rounds.ANALYSIS_ALERT_TENTHS', 0):
+            ready = self.prepare()
+        run_id = ready['run_id']
+        with self.store._connect() as conn:
+            rows = conn.execute('SELECT report_id,event_key,target,state,payload FROM outbox WHERE ns=%s',(self.ns,)).fetchall()
+            stored = conn.execute("SELECT context->'analysis' FROM native_round_jobs WHERE ns=%s AND run_id=%s",
+                                  (self.ns,run_id)).fetchone()[0]
+        (report_id,key,target,state,payload), = rows
+        self.assertEqual((report_id,key,target,state),
+                         ('input-size:'+run_id,'task-status:research-input:'+run_id,'octop','PENDING'))
+        self.assertEqual(payload['template_kind'],'status')
+        self.assertEqual(encode(ready['analysis']),encode(stored))
+        self.assertEqual(set(ready),{'run_id','state','trade_date','slot','expires_at','error','analysis','instructions'})
+        # enqueue_status skips a run that already has a result row under its own id.
+        with self.store._connect() as conn:
+            taken = conn.execute("SELECT count(*) FROM outbox WHERE ns=%s AND report_id=%s AND target='octop'",
+                                 (self.ns,run_id)).fetchone()[0]
+        self.assertEqual(taken,0)
+
+    def test_disabled_qq_queues_no_alert(self):
+        self.args.qq = False
+        with patch('modules.strategy_hermes.stage2.native_rounds.ANALYSIS_ALERT_TENTHS', 0):
+            self.prepare()
+        with self.store._connect() as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM outbox WHERE ns=%s',(self.ns,)).fetchone()[0],0)
 
     def test_native_feedback_keeps_legacy_queued_report_support(self):
         from modules.strategy_hermes.stage2.notifications import brief_sections

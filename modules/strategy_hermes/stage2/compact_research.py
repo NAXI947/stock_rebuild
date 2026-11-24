@@ -104,6 +104,14 @@ def freeze_compact_request(ledger, request, mapping, market, cutoff):
         count = breadth.get("member_count") or 0
         sector["evidence_grade"] = ("FULL" if breadth["status"] == "COMPLETE" and count > 0
                                     and len(active) >= min(MAX_STOCK_EVIDENCE, count) else "SPARSE")
+        options = sector["etf_options"]
+        candidates = options.get("products", ())
+        held = [row["etf"] for row in (*candidates, *options.get("observation_products", ())) if row.get("held")]
+        known = [row for row in candidates if row["representativeness"]["known_exposure"] is not None]
+        strongest = max(known, key=lambda row: Decimal(row["representativeness"]["known_exposure"]),
+                        default=None)
+        sector["display_subjects"] = dict(held=held, strongest=strongest["etf"] if strongest else None,
+                                          lead_stock=stocks[0]["code"] if stocks else None)
         members, members_complete = _formal_members(mapping, sid, cutoff)
         for option in sector["etf_options"].get("products", ()):
             index = option["index"]
@@ -139,7 +147,7 @@ def compact_sector(evidence):
     facts = dict(evidence["facts"])
     facts["breadth"] = {key: value for key, value in facts["breadth"].items()
                         if key not in ("batch", "mapping_version")}
-    return {**{key: value for key, value in evidence.items() if key != "stock_ref_aliases"},
+    return {**{key: value for key, value in evidence.items() if key not in ("stock_ref_aliases", "display_subjects")},
             "facts": facts, "stock_evidence": rows,
             "stock_evidence_meta": metadata[0] if len(metadata) == 1 else metadata}
 

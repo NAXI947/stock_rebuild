@@ -227,7 +227,14 @@ def explanation(decision, evidence, checked, review=(), *, etfs=(), stocks=()):
         counter_refs = set(checked.get("counter_evidence_refs", ())) if checked and not review else set()
         stock_codes = set(stocks) | {row["code"] for row in evidence.get("stock_evidence", ())
                                      if row["ref"] in counter_refs}
-        keys = [prefix + code.replace(".", "_") for code in etfs for prefix in ("etf_exposure_", "etf_quote_")]
+        subjects = evidence.get("display_subjects", {})
+        if not stock_codes and subjects.get("lead_stock"):
+            stock_codes.add(subjects["lead_stock"])
+        reference_etfs = list(etfs or ())
+        if not reference_etfs and subjects.get("strongest"):
+            reference_etfs.append(subjects["strongest"])
+        reference_etfs.extend(subjects.get("held", ()))
+        keys = [prefix + code.replace(".", "_") for code in dict.fromkeys(reference_etfs) for prefix in ("etf_exposure_", "etf_quote_")]
         keys.extend("stock_" + code.replace(".", "_") for code in sorted(stock_codes))
         program_facts = [catalog[key] for key in keys if key in catalog]
         facts.extend(program_facts)

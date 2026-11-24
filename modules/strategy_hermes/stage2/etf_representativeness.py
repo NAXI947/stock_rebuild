@@ -20,7 +20,7 @@ PARAMETERS = (
     ("observed_turnover_min_sessions", 3),
 )
 REJECTIONS = frozenset((
-    "LOW_EXPOSURE_OBSERVATION", "NO_OVERLAP_CONFIRMED", "WEAK_OVERLAP_REJECTED",
+    "CANDIDATE_POOL_NOT_ACTIVATED", "LOW_EXPOSURE_OBSERVATION", "NO_OVERLAP_CONFIRMED", "WEAK_OVERLAP_REJECTED",
     "SINGLE_STOCK_CROSSOVER_REJECTED", "WEAK_OVERLAP_UPPER_BOUND_REJECTED",
     "BROAD_SECTOR_UNATTRIBUTED", "LOW_TURNOVER_REJECTED", "TURNOVER_UNAVAILABLE",
 ))
@@ -28,7 +28,7 @@ ZERO = Decimal(0)
 ONE = Decimal(1)
 
 
-def freeze_policy(mapping, cutoff, *, mode=None):
+def freeze_policy(mapping, cutoff, *, mode=None, require_candidate_pool=False):
     if mode is None:
         mode = os.environ.get("ETF_REPRESENTATIVENESS_MODE")
     require_etf_mode(mode)
@@ -40,6 +40,9 @@ def freeze_policy(mapping, cutoff, *, mode=None):
             raise ValueError("invalid candidate pool policy")
         parameters["entry_exposure_floor"] = activation["entry_exposure_floor"]
         version = VERSION
+    elif require_candidate_pool:
+        version = VERSION
+        parameters["entry_block"] = "CANDIDATE_POOL_NOT_ACTIVATED"
     return dict(policy_mode=mode, policy_version=version, parameters=parameters,
                 parameter_digest=sha256(json.dumps(parameters, sort_keys=True).encode()).hexdigest(),
                 mapping_version=mapping["version"], data_cutoff=cutoff.isoformat(),
@@ -104,6 +107,9 @@ def evaluate_pair_representativeness(frozen_sector_members, known_weights, *,
     reasons = [] if status == "RELEVANCE_NOT_REJECTED" else [status]
     if explicit_relation and status == "NO_OVERLAP_CONFIRMED":
         reasons.append("EXPLICIT_RELATION_CONFLICT")
+    if parameters.get("entry_block"):
+        status = parameters["entry_block"]
+        reasons.insert(0, status)
     return dict(matched_count=match, positive_weight_matched_count=positive, sector_member_count=len(members),
                 known_exposure=str(exposure) if exposure is not None else None,
                 max_possible_exposure=str(upper) if upper is not None else None,

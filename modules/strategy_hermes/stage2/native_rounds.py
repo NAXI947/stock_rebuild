@@ -132,8 +132,9 @@ def _native_model_sector(evidence, *, brief=0):
     compact = evidence.get('numeric_contract') == CONTRACT
     if compact:
         evidence = compact_sector(evidence)
-        # The support union is an ETF numeric fact, retained in the frozen request.
-        options.pop('support_facts', None)
+        if 'support_facts' in options:
+            fields = ('etf', 'family_id', 'source_sector_ids', 'phase_basis', 'direction_conflicts')
+            options['support_facts'] = [{key: row[key] for key in fields} for row in options['support_facts']]
     option_fields = ('etf', 'name', 'index', 'weight_as_of', 'association_basis', 'exposure_basis', 'held',
                      'matched_count', 'quote', 'rule', 'trade_unit', 'execution_eligibility', 'execution_reasons')
     pair_fields = ('known_exposure', 'max_possible_exposure', 'upper_bound_status', 'exposure_tier',
@@ -143,7 +144,11 @@ def _native_model_sector(evidence, *, brief=0):
         products = []
         for row in options.get(key, ()):
             if brief and key == 'observation_products':
-                products.append(_watch_product(row, brief))
+                watch = _watch_product(row, brief)
+                if compact and not row.get('rule', {}).get('verified'):
+                    watch.update(execution_eligibility=row['execution_eligibility'],
+                                 execution_reasons=row['execution_reasons'])
+                products.append(watch)
                 continue
             product = {field: row[field] for field in option_fields if row.get(field) is not None}
             pair = row['representativeness']
@@ -475,7 +480,8 @@ def _prepare_context(queue, cache, args, client, job, now):
     cutoff = queue.clock(now)
     mapping = overlay_mapping(ledger,mapping,days,cutoff)
     analyst = OctopAnalyst(ledger,mapping,market,client,cutoff)
-    request = analyst.prepare(_request(ledger,claim,market),RequestBudget(ledger,claim,seconds=25))
+    request = analyst.prepare(_request(ledger,claim,market),RequestBudget(ledger,claim,seconds=25),
+                              require_candidate_pool=True)
     freeze_compact_request(ledger, request, mapping, market.body if market else None, cutoff)
     sectors = list(request['evidence'].values())
     ranked = sorted((row for row in sectors if row['current']),

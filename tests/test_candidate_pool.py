@@ -27,6 +27,24 @@ class CandidatePool(TestCase):
         self.assertEqual(policy["policy_version"], "etf-representativeness-v4")
         self.assertEqual(policy["parameters"]["min_observed_turnover_cny"], "5000000")
 
+    def test_new_native_round_requires_activation_before_any_new_entry(self):
+        from test_etf_recommendations import fixture, SID, ETF, AT
+        from test_stage1 import report
+        from modules.strategy_hermes.stage2.penetration import (
+            freeze_pair_facts, prepare_etf_facts, evaluate_recommendations,
+        )
+        mapping, market = fixture()
+        policy = freeze_policy(mapping, AT, mode="V3_ENFORCE", require_candidate_pool=True)
+        self.assertFalse(self.value("0.10", policy)["entry_allowed"])
+        pairs = freeze_pair_facts(mapping, AT, [SID], policy)
+        self.assertEqual(pairs[SID][ETF]["representativeness_status"], "CANDIDATE_POOL_NOT_ACTIVATED")
+        options = prepare_etf_facts(mapping, market, AT, [SID], representation=pairs)[SID]
+        self.assertFalse(options["products"])
+        self.assertIn(ETF, [row["etf"] for row in options["observation_products"]])
+        event = report("D4", "2026-11-13", "14:05", [(SID, "新增")], published="14:06")
+        result = evaluate_recommendations(event, mapping, market, etf_choices={SID:[ETF]}, representation=pairs)
+        self.assertFalse(result["candidates"])
+
     def test_saved_policy_preserves_its_frozen_threshold(self):
         old = self.policy(False)
         self.assertNotIn("entry_exposure_floor", old["parameters"])

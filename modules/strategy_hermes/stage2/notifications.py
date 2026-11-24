@@ -47,6 +47,7 @@ ETF_REASONS = {
     "ETF_SELECTION_UNCONFIRMED": "ETF选择待复核",
     "NO_OVERLAP_CONFIRMED": "正式板块无正权重交集",
     "WEAK_OVERLAP_REJECTED": "弱关联观察",
+    "CANDIDATE_POOL_NOT_ACTIVATED": "D4 候选池未激活，暂停新开仓",
     "BROAD_SECTOR_UNATTRIBUTED": "大板块待产业归属",
     "LOW_TURNOVER_REJECTED": "近期日成交额不足500万",
     "TURNOVER_UNAVAILABLE": "近期成交额数据不足",

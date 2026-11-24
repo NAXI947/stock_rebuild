@@ -131,7 +131,7 @@ class OctopAnalyst:
                         prior[sid] = before
             return prior
 
-    def prepare(self, request, budget):
+    def prepare(self, request, budget, *, require_candidate_pool=False):
         boards = {row["sector_id"]: row for row in (self.market.body.get("sectors") or [])
                   if isinstance(row, dict) and isinstance(row.get("sector_id"), str)} if self.market else {}
         active = request["active_directions"]
@@ -204,7 +204,7 @@ class OctopAnalyst:
                 mx = {"status": "UNAVAILABLE", "error_type": type(exc).__name__, "items": [], "sector_id": selected}
         from .etf_representativeness import freeze_policy
         from .penetration import freeze_pair_facts, prepare_etf_facts
-        policy = freeze_policy(self.mapping, self.cutoff)
+        policy = freeze_policy(self.mapping, self.cutoff, require_candidate_pool=require_candidate_pool)
         representation = freeze_pair_facts(self.mapping, self.cutoff, evidence, policy)
         options = prepare_etf_facts(self.mapping, self.market, self.cutoff, evidence,
                                     held_codes=request.get("held_etfs", ()),
@@ -215,6 +215,8 @@ class OctopAnalyst:
         common = market_facts(self.market, self.cutoff)
         for sid, row in evidence.items():
             row["etf_options"] = {**options.get(sid, {}), "mapping_version": self.mapping["version"]}
+            if policy["parameters"].get("entry_block"):
+                row["etf_options"]["entry_block"] = policy["parameters"]["entry_block"]
             row.update(numeric_contract=NUMERIC_CONTRACT, etf_selection_contract=ETF_SELECTION_CONTRACT,
                        fact_catalog=fact_catalog(row, common))
         return {**request, "evidence": evidence, "mx": mx, "discovery": discovery,

@@ -16,6 +16,7 @@ from modules.strategy_hermes.stage2.native_rounds import NativeAnalyst
 from modules.strategy_hermes.stage2.penetration import freeze_pair_facts, instrument_units, prepare_etf_facts
 from modules.strategy_hermes.stage2.postgres import PostgresLedger
 from modules.strategy_hermes.stage2.research_facts import fact_catalog, market_facts
+from modules.strategy_hermes.stage2.research_contract import CONTRACT
 from modules.strategy_hermes.stage2.settings import Settings
 from modules.strategy_hermes.stage2.worker import planned_at, publish_round
 
@@ -38,18 +39,20 @@ def replay(ledger, archive, *, audit=False):
         cutoff = moment(context["cutoff"])
         market = SharedMarket.read(context["market"]) if context["market"] else None
         at = moment(archived["published_at"])
-        policy = freeze_policy(mapping, cutoff)
-        request["etf_policy"] = policy
-        request["etf_pair_facts"] = freeze_pair_facts(mapping, cutoff, request["evidence"], policy)
-        options = prepare_etf_facts(mapping, market, cutoff, request["evidence"],
-                                   held_codes=request.get("held_etfs", ()),
-                                   representation=request["etf_pair_facts"])
-        if policy["taxonomy_version"]:
-            attach_static_support(options, mapping, request["etf_pair_facts"], policy)
-        common = market_facts(market, cutoff)
-        for sid, evidence in request["evidence"].items():
-            evidence["etf_options"] = options[sid]
-            evidence["fact_catalog"] = fact_catalog(evidence, common)
+        # Compact reports already carry the exact candidate gate, options and short-reference map.
+        if request.get("numeric_contract") != CONTRACT:
+            policy = freeze_policy(mapping, cutoff)
+            request["etf_policy"] = policy
+            request["etf_pair_facts"] = freeze_pair_facts(mapping, cutoff, request["evidence"], policy)
+            options = prepare_etf_facts(mapping, market, cutoff, request["evidence"],
+                                       held_codes=request.get("held_etfs", ()),
+                                       representation=request["etf_pair_facts"])
+            if policy["taxonomy_version"]:
+                attach_static_support(options, mapping, request["etf_pair_facts"], policy)
+            common = market_facts(market, cutoff)
+            for sid, evidence in request["evidence"].items():
+                evidence["etf_options"] = options[sid]
+                evidence["fact_catalog"] = fact_catalog(evidence, common)
         if result and market:
             units = instrument_units(mapping, at)
             quotes, _ = market.quote_events(units, at)

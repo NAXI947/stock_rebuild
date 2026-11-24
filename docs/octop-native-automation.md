@@ -39,6 +39,12 @@ V3 执行模式下（只有该模式受上限约束），轮次进入 READY 时�
 配置时，`tools/configure_octop_native.py --apply` 需用 `--workspace-host-dir` 指向
 `/data/.octop/stock-native-workspace` 在配置机上的挂载目录。默认保持五个任务禁用。
 
+新准备的轮次发现映射缺少 D4 激活记录时，仍提供板块证据，并以
+`CANDIDATE_POOL_NOT_ACTIVATED` 暂停新开仓。观察项保留未核验状态和原因，
+同源支持摘要随板块输入提供。已冻结的轮次按原配对和引用映射恢复。
+报告展示持仓 ETF 的来源事实，未选 ETF 时展示该板块已知暴露最高的候选，
+缺少个股选择和个股反证时展示首条活跃股证据。这些展示项不参与买入排序。
+
 新轮次由 `stage2/native_rounds.py` 冻结完整输入、精简视图和个股短号映射。
 ETF 穿透指标及证据分级见 `stage2/compact_research.py`。提交原文仍可在轮次及报告回执
 追溯，板块排序保存在 `input_meta.octop.buy_priority_order`，排序输入问题保存在

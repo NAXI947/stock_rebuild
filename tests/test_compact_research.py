@@ -74,6 +74,38 @@ class CompactResearch(unittest.TestCase):
         self.assertEqual(shown["program_facts"], list(facts.values())[1:])
         self.assertEqual(shown["fact_refs"], ["sector_return"])
 
+    def test_unselected_display_subjects_use_frozen_facts(self):
+        catalog = {
+            "etf_exposure_159176_SZ": {"scope": "ETF_SECTOR", "text": "家电暴露87.95%"},
+            "etf_exposure_512480_SH": {"scope": "ETF_SECTOR", "text": "算力暴露37.28%"},
+            "stock_000838_SZ": {"scope": "STOCK", "text": "涨跌+10.00%"},
+        }
+        evidence = dict(numeric_contract=CONTRACT, fact_catalog=catalog, display_subjects=dict(
+            strongest="159176.SZ", held=["512480.SH"], lead_stock="000838.SZ"))
+        result = explanation({"fact_refs": [], "etf_choices": []}, evidence, None)
+        self.assertEqual(result["program_facts"], list(catalog.values()))
+        self.assertEqual(result["fact_refs"], [])
+
+    def test_observation_verification_and_support_survive_both_compaction_levels(self):
+        from modules.strategy_hermes.stage2.native_rounds import _native_model_sector
+        pair = dict(representativeness_status="BROAD_SECTOR_UNATTRIBUTED", known_exposure=".8",
+                    max_possible_exposure=".8", upper_bound_status="PROVEN", exposure_tier="CORE",
+                    reason_codes=["BROAD_SECTOR_UNATTRIBUTED"])
+        watch = dict(etf="588260.SH", representativeness=pair, rule={"verified": False},
+                     execution_eligibility="PENDING", execution_reasons=["PRODUCT_RULE_UNVERIFIED"])
+        support = dict(etf="588260.SH", family_id="chip", source_sector_ids=["a", "b"],
+                       phase_basis="PREPARED_STATIC", direction_conflicts=[], source_fact_refs=["internal"])
+        evidence = dict(numeric_contract=CONTRACT, stock_ref_aliases={}, facts={"breadth": {}},
+                        fact_catalog={}, etf_options=dict(products=[], observation_products=[watch],
+                                                          support_facts=[support]))
+        for brief in (1, 2):
+            result = _native_model_sector(evidence, brief=brief)["etf_options"]
+            entry, = result["observation_products"]
+            self.assertEqual(entry["execution_reasons"], watch["execution_reasons"])
+            self.assertEqual(entry["execution_eligibility"], "PENDING")
+            self.assertEqual(entry["representativeness"]["representativeness_status"], pair["representativeness_status"])
+            self.assertEqual(result["support_facts"], [{k:v for k,v in support.items() if k != "source_fact_refs"}])
+
     def test_buy_priority_is_global_and_fallback_keeps_submission_order(self):
         decisions = {"a": {"buy_priority": 2}, "b": {"buy_priority": 2},
                      "c": {"buy_priority": True}, "d": {"buy_priority": 3}, "e": {}, "f": {"buy_priority": 1},

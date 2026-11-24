@@ -336,7 +336,7 @@ def sell_quote(state, event, o, q):
             if o["reason"] == "STOP_LOSS_HIT":
                 pos.update(
                     cancelled_stop=True,
-                    stop_loss_price=str(
+                    stop_loss_price=exits.stored_decimal(
                         max(decimal(pos["stop_loss_price"]), decimal(pos["cost"]) * D(".995"))
                     ),
                 )

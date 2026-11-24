@@ -3,6 +3,9 @@
 !modules/
 !modules/**/*.py
 !modules/**/*.sql
+!skills/
+!skills/a-share-hotspot-scout/
+!skills/a-share-hotspot-scout/SKILL.md
 !shared_kernel/
 !shared_kernel/*.py
 !web/

@@ -57,8 +57,7 @@ def quote(id,day,hour,price,*,code=ETF,tradeable=True,received=None,revision=0):
 def bundle(events=(),ns="stage1:test",rules=None):
     b=dict(schema="stock-v4-frozen-replay-v1",input_kind="FROZEN",namespace=ns,
            calendar=DAYS,instruments={ETF:100,ETF2:100},events=list(events))
-    if rules is not None:
-        b["rules"]=rules
+    b["rules"] = Rules.v2_1("DUAL").snapshot() | (rules or {})
     return b
 
 
@@ -118,7 +117,7 @@ class StageOne(unittest.TestCase):
         self.assertEqual([o["action"] for o in r["cycles"][0]["orders"]],["BUY","EXIT"])
 
     def mixed_lots(self,old,new):
-        rule=Rules()
+        rule=Rules.v2_1("DUAL")
         entry=normalize(start()[0])
         c=create_cycle(ETF,100,rule,entry,entry["candidates"][ETF][0],entry["candidates"][ETF])
         c["orders"][0]["status"]="FILLED"
@@ -142,7 +141,7 @@ class StageOne(unittest.TestCase):
         self.assertEqual([lot["remaining"] for lot in c["book"]["lots"]],[0,500])
 
     def test_b06_appendix_cashflow_and_b07_reuse_proceeds(self):
-        r=Rules()
+        r=Rules.v2_1("DUAL")
         book=new_book(r)
         day,next_day,last=map(date.fromisoformat,[D1,D2,D3])
         buy(book,r,5000,Decimal("1.000"),day,next_day)
@@ -176,7 +175,7 @@ class StageOne(unittest.TestCase):
     def test_b10_b11_no_direction_or_price_does_not_close_position(self):
         r=self.replay(start()+[report("no-news",D2,"09:35"),quote("lower",D2,"09:36","8.0")])
         c,=r["cycles"]
-        self.assertEqual((c["last_decision"],c["status"],c["valuation"]["unrealized"]),("UNKNOWN","OPEN","-2000.00"))
+        self.assertEqual((c["last_decision"],c["status"],c["valuation"]["unrealized"]),("UNKNOWN","WAIT_EXIT","-2000.00"))
         self.assertGreater(c["position_duration_seconds"],0)
         r=self.replay([report("new-day-no-price",D3,"10:35")])
         self.assertIsNone(r["cycles"][0]["valuation"]["profit"])
@@ -233,7 +232,8 @@ class StageOne(unittest.TestCase):
         self.assertEqual(result["rotation"][A]["label"],"维持×2")
         result=self.replay([report("weak-again",D3,"13:05",[(A,"减弱")])])
         self.assertEqual(result["rotation"][A]["label"],"减弱")
-        self.assertEqual([o["action"] for o in result["cycles"][0]["orders"]],["BUY","REDUCE"])
+        self.assertEqual([o["action"] for o in result["cycles"][0]["orders"]],["BUY","REDUCE","EXIT"])
+        self.assertEqual(result["cycles"][0]["orders"][-1]["trigger_reason"], "AI_WEAK_CROSS_DAY_2")
 
     def test_previous_stage1_ledger_recovers_weakening_streak(self):
         self.replay(start()+[
@@ -271,7 +271,7 @@ class StageOne(unittest.TestCase):
         first.update(price="1000",price_unit="FEN")
         r=self.replay([start()[0],first,report("exit",D2,"09:35",[(A,"退潮")]),
                        quote("sale",D2,"09:36","11")],
-                      rules={"version":"frozen_cost_example_v1","fee_rate":"0",
+                      rules={"fee_rate":"0",
                              "minimum_fee":"2","slippage_bps":"0"})
         c,=r["cycles"]
         self.assertEqual([f["quantity"] for f in c["book"]["fills"]],[900,900])
@@ -282,7 +282,7 @@ class StageOne(unittest.TestCase):
     def test_below_one_lot_weak_order_stays_visible(self):
         r=self.replay(start()+[report("weak",D2,"09:35",[(A,"减弱")]),
                                quote("still-holding",D2,"09:36","10")],
-                      rules={"version":"frozen_small_cash_v1","initial_cash":"1000"})
+                      rules={"initial_cash":"1000"})
         order=r["cycles"][0]["orders"][-1]
         self.assertEqual((order["theoretical"],order["target"],order["status"]),("50.00",0,"BELOW_TRADING_UNIT"))
         self.assertEqual(len(r["cycles"][0]["book"]["fills"]),1)
@@ -315,12 +315,11 @@ class StageOne(unittest.TestCase):
     def test_d09_rules_frozen_across_restart(self):
         self.replay(start())
         self.ledger=Ledger(self.state)
-        r=self.replay([report("weak",D2,"09:35",[(A,"减弱")]),quote("t1",D2,"09:36","11")],
-                      rules={"version":"changed_research_v2","reduce_ratio":"0.25"})
+        r=self.replay([report("weak",D2,"09:35",[(A,"减弱")]),quote("t1",D2,"09:36","11")])
         c,=r["cycles"]
-        self.assertEqual((c["rule"]["version"],c["orders"][-1]["target"]),("hermes_signal_cycle_v1",500))
+        self.assertEqual((c["rule"]["version"],c["orders"][-1]["target"]),("hermes_signal_cycle_v2_1",500))
         with self.assertRaisesRegex(ValueError,"without a new version"):
-            self.replay([],rules={"version":"changed_research_v2","reduce_ratio":"0.30"})
+            self.replay([],rules={"reduce_ratio":"0.30"})
 
     def test_legacy_exporter_fixture_roundtrips_without_fabricating_id(self):
         raw=(Path(__file__).parent/"fixtures/legacy_report_partial.json").read_text()

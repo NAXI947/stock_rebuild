@@ -155,6 +155,7 @@ class MaterialContract(unittest.TestCase):
 
     def test_target_selection_needs_active_real_association_and_is_bounded(self):
         current=mapping()
+        current["etf_material_seeds"] = {"seed_config_version": "fixture", "source_ref": "fixture", "targets": []}
         for number in range(12):current['products'][f'{588101+number}.SH']=deepcopy(current['products'][ETF])
         current['products']['512800.SH']=dict(index_code='missing',rule={'verified':False})
         with patch('modules.strategy_hermes.stage2.mapping_maintenance._priorities',return_value=([],['kaipanla:chip'])), \

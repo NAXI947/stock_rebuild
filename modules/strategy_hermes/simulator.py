@@ -64,7 +64,7 @@ class Calendar:
         return dt.date() in self.days and session(dt)
 
 
-V1, V2, V2_1 = "hermes_signal_cycle_v1", "hermes_signal_cycle_v2", "hermes_signal_cycle_v2_1"
+V2_1 = "hermes_signal_cycle_v2_1"
 REGIMES = ("BEAR_DEFENSE", "RANGE_ROTATION", "BULL_OFFENSE")
 # Triples are (ATR20 multiple, floor, cap); a line is clamp(multiple * ATR20, floor, cap).
 EXIT_TABLE = {
@@ -79,14 +79,11 @@ EXIT_TABLE = {
                          stagnant_days=4, stagnant_return="0.015", max_days=7),
 }
 LINES = ("stop_loss", "trail_start", "trail_drawdown", "target_reduce")
-EXIT_FIELDS = ("exit_table", "breakeven_arm_return", "breakeven_buffer", "time_exit_enabled",
-               "bear_early_weak_exit", "weak_exit_trade_days", "regime_mode",
-               "regime_bull_volume_ratio", "regime_bear_volume_ratio")
 
 
 @dataclass(frozen=True)
-class Rules:
-    version: str = "hermes_signal_cycle_v1"
+class ExecutionRules:
+    version: str
     initial_cash: str = "10000.00"
     reduce_ratio: str = "0.50"
     fee_rate: str | None = None
@@ -95,69 +92,8 @@ class Rules:
     cash_rounding: str = "CNY_CENT_HALF_UP"
     matching: str = "FIFO_T1_FIRST_VALID_POST_SIGNAL"
     pending_sell: str = "CARRY_UNTIL_EXIT"
-    # Price and time exits. Unset on v1, whose stored snapshots never contain these fields.
-    exit_table: dict | None = None
-    breakeven_arm_return: str | None = None
-    breakeven_buffer: str | None = None
-    time_exit_enabled: bool = False
-    bear_early_weak_exit: bool = False
-    weak_exit_trade_days: int | None = None
-    regime_mode: str | None = None
-    regime_bull_volume_ratio: str | None = None
-    regime_bear_volume_ratio: str | None = None
-    # False from v2.1: a HOLD report leaves the weak trading days as they are and only UP clears them.
-    hold_clears_weak_days: bool = True
-
-    @classmethod
-    def v2(cls, regime_mode, **changes):
-        """Changing any value here requires a new version name."""
-        values = dict(version=V2, exit_table=EXIT_TABLE, breakeven_arm_return="0.015", breakeven_buffer="1.003",
-                      time_exit_enabled=True, bear_early_weak_exit=False, weak_exit_trade_days=2,
-                      regime_mode=regime_mode, regime_bull_volume_ratio="1.10", regime_bear_volume_ratio="0.90")
-        return cls(**(values | changes))
-
-    @classmethod
-    def v2_1(cls, regime_mode):
-        return cls.v2(regime_mode, version=V2_1, hold_clears_weak_days=False)
-
-    def snapshot(self):
-        """Frozen form for cycles and rule_versions; v1 and v2 keep their original keys."""
-        body = asdict(self)
-        if self.hold_clears_weak_days:
-            del body["hold_clears_weak_days"]
-        if self.exit_table is None:
-            for key in EXIT_FIELDS:
-                del body[key]
-        return body
-
-    def _check_exits(self):
-        if self.exit_table is None:
-            if any(getattr(self, key) for key in EXIT_FIELDS) or self.hold_clears_weak_days is not True:
-                raise ValueError("exit settings require an exit table")
-            return
-        if type(self.hold_clears_weak_days) is not bool or self.hold_clears_weak_days is not (self.version != V2_1):
-            raise ValueError("invalid exit rules")
-        if self.version == V1 or set(self.exit_table) != set(REGIMES) or self.regime_mode not in ("DUAL", "SINGLE"):
-            raise ValueError("invalid exit rules")
-        for row in self.exit_table.values():
-            if set(row) != {*LINES, "stagnant_days", "stagnant_return", "max_days"}:
-                raise ValueError("invalid exit table")
-            for key in LINES:
-                multiple, low, high = (decimal(value) for value in row[key])
-                if multiple <= 0 or not 0 < low <= high < 1:
-                    raise ValueError("invalid exit line")
-            days = (row["stagnant_days"], row["max_days"])
-            if any(type(day) is not int or day < 1 for day in days) or days[0] >= days[1] \
-                    or not 0 < decimal(row["stagnant_return"]) < 1:
-                raise ValueError("invalid time exit")
-        if (not 0 < decimal(self.breakeven_arm_return) < 1 or not 1 <= decimal(self.breakeven_buffer) < 2
-                or type(self.weak_exit_trade_days) is not int or self.weak_exit_trade_days < 2
-                or type(self.time_exit_enabled) is not bool or type(self.bear_early_weak_exit) is not bool
-                or not 0 < decimal(self.regime_bear_volume_ratio) < decimal(self.regime_bull_volume_ratio)):
-            raise ValueError("invalid exit rules")
 
     def __post_init__(self):
-        self._check_exits()
         if not self.version or money(decimal(self.initial_cash)) <= 0 or not 0 < decimal(self.reduce_ratio) < 1:
             raise ValueError("invalid rules")
         values = (self.fee_rate, self.minimum_fee, self.slippage_bps)
@@ -183,6 +119,59 @@ class Rules:
         if self.fee_rate is None:
             return Decimal(0)
         return money(max(amount * decimal(self.fee_rate), decimal(self.minimum_fee)))
+
+    @classmethod
+    def accounting_from_snapshot(cls, snapshot):
+        return cls(**{key: snapshot[key] for key in cls.__dataclass_fields__})
+
+    def snapshot(self):
+        return asdict(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Rules(ExecutionRules):
+    exit_table: dict
+    breakeven_arm_return: str
+    breakeven_buffer: str
+    time_exit_enabled: bool
+    bear_early_weak_exit: bool
+    weak_exit_trade_days: int
+    regime_mode: str
+    regime_bull_volume_ratio: str
+    regime_bear_volume_ratio: str
+    hold_clears_weak_days: bool
+
+    @classmethod
+    def v2_1(cls, regime_mode, **changes):
+        values = dict(version=V2_1, exit_table=EXIT_TABLE, breakeven_arm_return="0.015",
+                      breakeven_buffer="1.003", time_exit_enabled=True, bear_early_weak_exit=False,
+                      weak_exit_trade_days=2, regime_mode=regime_mode, regime_bull_volume_ratio="1.10",
+                      regime_bear_volume_ratio="0.90", hold_clears_weak_days=False)
+        return cls(**(values | changes))
+
+    def _check_exits(self):
+        if self.version != V2_1 or self.hold_clears_weak_days is not False or self.regime_mode != "DUAL" or not self.exit_table or set(self.exit_table) != set(REGIMES):
+            raise ValueError("invalid exit rules")
+        for row in self.exit_table.values():
+            if set(row) != {*LINES, "stagnant_days", "stagnant_return", "max_days"}:
+                raise ValueError("invalid exit table")
+            for key in LINES:
+                multiple, low, high = (decimal(value) for value in row[key])
+                if multiple <= 0 or not 0 < low <= high < 1:
+                    raise ValueError("invalid exit line")
+            days = (row["stagnant_days"], row["max_days"])
+            if any(type(day) is not int or day < 1 for day in days) or days[0] >= days[1] \
+                    or not 0 < decimal(row["stagnant_return"]) < 1:
+                raise ValueError("invalid time exit")
+        if (not 0 < decimal(self.breakeven_arm_return) < 1 or not 1 <= decimal(self.breakeven_buffer) < 2
+                or type(self.weak_exit_trade_days) is not int or self.weak_exit_trade_days < 2
+                or type(self.time_exit_enabled) is not bool or type(self.bear_early_weak_exit) is not bool
+                or not 0 < decimal(self.regime_bear_volume_ratio) < decimal(self.regime_bull_volume_ratio)):
+            raise ValueError("invalid exit rules")
+
+    def __post_init__(self):
+        super().__post_init__()
+        self._check_exits()
 
 
 def shares(book):

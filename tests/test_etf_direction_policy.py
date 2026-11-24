@@ -6,7 +6,7 @@ from unittest import TestCase
 from test_etf_recommendations import AT, CODES, ETF, OTHER, SID, catalog_fixture, fixture
 from test_stage1 import report
 from modules.strategy_hermes.stage2.penetration import (
-    DIRECTION_METHOD, evaluate, evaluate_recommendations, instrument_units,
+    evaluate, evaluate_recommendations, instrument_units,
     prepare_etf_facts, recommendation_candidates, research_products, verified_product,
 )
 
@@ -32,7 +32,7 @@ class DirectionPolicy(TestCase):
         original = deepcopy(self.mapping)
         result = self.result({SID:[ETF]})
         item = self.item(result)
-        self.assertEqual(result['method'], DIRECTION_METHOD)
+        self.assertEqual(result['method'], 'etf-direction-first-v3')
         self.assertEqual(item['recommendation_status'], 'CONFIRMED')
         self.assertEqual(item['execution_eligibility'], 'READY')
         self.assertEqual(item['checks']['mainboard']['result'], 'FAIL')
@@ -130,7 +130,8 @@ class DirectionPolicy(TestCase):
         result = self.result({SID:[ETF]})
         self.assertEqual(result['candidates'], [])
         self.assertEqual(self.item(result)['recommendation_status'], 'OBSERVE')
-        cycle = dict(status='OPEN', primary_sector=SID, orders=[],
+        from modules.strategy_hermes.simulator import Rules
+        cycle = dict(rule=Rules.v2_1("DUAL").snapshot(), status='OPEN', primary_sector=SID, orders=[],
                      book=dict(lots=[dict(remaining=100, sellable_from='2026-11-13')]), reduced=False)
         previous = deepcopy(cycle)
         apply_report(cycle, normalize(self.event))

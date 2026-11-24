@@ -22,9 +22,7 @@ bash deploy/release.sh check /absolute/path/release.env --automation /opt/1panel
 bash deploy/release.sh apply /absolute/path/release.env --automation /opt/1panel/apps/local/stock-system/deploy/approved/NAME-automation.env
 ```
 
-已启用自动研判的主机，每次 check 和 apply 都要带 `--automation` 和设置文件的绝对路径，指向最近一次批准的那份。不带时不合并
-`docker-compose.automation.yml`：五轮研判、行情采集、QQ、个股研究和 IOPV 全部按关闭启动，触发模式回到 `internal`，
-`ETF_REPRESENTATIVENESS_MODE` 回到 `V2`，而健康检查仍然通过。发布后核对 worker 的 `ENABLE_HERMES_SCHEDULE`、
+已启用自动研判的主机，每次 check 和 apply 都要带 `--automation` 和设置文件的绝对路径，指向最近一次批准的那份。设置文件须显式指定 `STOCK_HERMES_TRIGGER_MODE=octop` 和 `ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`。基础部署需在调用发布命令时显式提供这两项环境变量。发布后核对 worker 的 `ENABLE_HERMES_SCHEDULE`、
 `ENABLE_OFFICIAL_COLLECTION`、`ENABLE_QQ_PUSH`、`HERMES_TRIGGER_MODE` 和 `ETF_REPRESENTATIVENESS_MODE`，
 以及 `.stock-v4-releases/<发布编号>/` 下存在 `automation.env`。设置项见 [自动研判部署](AUTOMATION.md)。
 

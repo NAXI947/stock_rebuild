@@ -27,7 +27,7 @@ class ShadowReplay(TestCase):
         cycle = None
         for kind, event in events:
             if kind == "report" and cycle is None:
-                cycle = create_cycle(ETF, 100, Rules(), event, dict(sector_id=SECTOR), [])
+                cycle = create_cycle(ETF, 100, Rules.v2_1("DUAL"), event, dict(sector_id=SECTOR), [])
             elif kind == "report":
                 apply_report(cycle, event)
             elif event["etf"] == ETF:
@@ -40,10 +40,12 @@ class ShadowReplay(TestCase):
                   ("quote", quote(1, "09:35", "1.045")), ("report", report(1, "10:35", "HOLD")),
                   ("quote", quote(2, "09:35", "1.046")), ("quote", quote(2, "10:35", "1.002")),
                   ("quote", quote(2, "13:05", "1.001")), ("quote", quote(3, "14:05", "0.960"))]
-        actual = self.recorded(events)
+        import json
+        from pathlib import Path
+        actual = json.loads(Path(__file__).with_name("fixtures").joinpath("retired_cycle_snapshots.json").read_text())[0]
         self.assertEqual((actual["status"], len(actual["orders"])), ("OPEN", 1))
         frozen = deepcopy((actual, events))
-        result = compare([actual], events, CALENDAR, Rules.v2("DUAL"),
+        result = compare([actual], events, CALENDAR, Rules.v2_1("DUAL"),
                          lambda code, at, rules: dict(market_regime="RANGE_ROTATION", flags=[], atr20="0.055"))
         self.assertEqual((actual, events), frozen)
         row, = result["cycles"]
@@ -69,7 +71,7 @@ class ShadowReplay(TestCase):
                   ("quote", quote(2, "09:35", "0.955")),
                   ("quote", quote(3, "09:35", "0.500", tradeable=False))]
         actual = self.recorded(events[:3])
-        result = compare([actual], events, CALENDAR, Rules.v2("DUAL"),
+        result = compare([actual], events, CALENDAR, Rules.v2_1("DUAL"),
                          lambda code, at, rules: dict(market_regime="RANGE_ROTATION", flags=[], atr20="0.025"))
         row, = result["cycles"]
         self.assertEqual([(order["reason"], order["trigger_price"], order["fill_price"])
@@ -83,10 +85,10 @@ class ShadowReplay(TestCase):
         events = [("report", report(0, "09:35", "UP")), ("quote", quote(0, "09:36", "1.000")),
                   ("quote", quote(1, "09:35", "0.990"))]
         actual = self.recorded(events)
-        waiting = create_cycle("159001.SZ", 100, Rules(), report(0, "09:35", "UP"), dict(sector_id=SECTOR), [])
-        result = compare([waiting, actual, actual], events[:1] + events[2:] + events[1:2], CALENDAR, Rules.v2("DUAL"),
+        waiting = create_cycle("159001.SZ", 100, Rules.v2_1("DUAL"), report(0, "09:35", "UP"), dict(sector_id=SECTOR), [])
+        result = compare([waiting, actual, actual], events[:1] + events[2:] + events[1:2], CALENDAR, Rules.v2_1("DUAL"),
                          lambda code, at, rules: {})
         self.assertEqual(result["summary"]["fallback_flags"], dict(REGIME_FALLBACK_RANGE=2, ATR_UNAVAILABLE=2))
         self.assertEqual(result["summary"]["cycles"], 2)
-        lost = compare([actual], events[2:], CALENDAR, Rules.v2("DUAL"), lambda code, at, rules: {})
+        lost = compare([actual], events[2:], CALENDAR, Rules.v2_1("DUAL"), lambda code, at, rules: {})
         self.assertEqual(lost["cycles"], [dict(etf=ETF, status="NOT_REPLAYABLE")])

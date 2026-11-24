@@ -1,0 +1,286 @@
+[
+  {
+    "etf": "512480.SH",
+    "primary_sector": "kaipanla:A",
+    "unit": 100,
+    "status": "OPEN",
+    "rule": {
+      "version": "hermes_signal_cycle_v1",
+      "initial_cash": "10000.00",
+      "reduce_ratio": "0.50",
+      "fee_rate": null,
+      "minimum_fee": null,
+      "slippage_bps": null,
+      "cash_rounding": "CNY_CENT_HALF_UP",
+      "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+      "pending_sell": "CARRY_UNTIL_EXIT"
+    },
+    "book": {
+      "cash": "0.00",
+      "realized": "0.00",
+      "lots": [
+        {
+          "bought_on": "2026-11-02",
+          "sellable_from": "2026-11-03",
+          "remaining": 10000,
+          "basis": "10000.00"
+        }
+      ],
+      "fills": [
+        {
+          "quantity": 10000,
+          "price": "1.000",
+          "amount": "10000.00",
+          "fee": "0",
+          "action": "BUY",
+          "order_id": "r0-09:35:BUY",
+          "filled_at": "2026-11-02T09:36:00+08:00",
+          "quote_id": "q0-09:36-512480.SH-0",
+          "received_at": "2026-11-02T09:36:00+08:00",
+          "price_source": "frozen:test",
+          "raw_price": "1.000",
+          "revision": 0
+        }
+      ]
+    },
+    "orders": [
+      {
+        "id": "r0-09:35:BUY",
+        "action": "BUY",
+        "report_id": "r0-09:35",
+        "signal_at": "2026-11-02T09:35:00+08:00",
+        "requested_at": "2026-11-02T09:35:00+08:00",
+        "eligible_at": "2026-11-02T09:35:00+08:00",
+        "remaining": 0,
+        "target": 10000,
+        "theoretical": null,
+        "status": "FILLED",
+        "sector_id": "kaipanla:A",
+        "evidence": {
+          "state": "UP"
+        }
+      }
+    ],
+    "reduced": false,
+    "last_decision": "UP",
+    "last_report": "r0-09:35",
+    "closed_at": null,
+    "entry_sources": []
+  },
+  {
+    "etf": "512800.SH",
+    "primary_sector": "kaipanla:A",
+    "unit": 100,
+    "status": "OPEN",
+    "rule": {
+      "version": "hermes_signal_cycle_v2",
+      "initial_cash": "10000.00",
+      "reduce_ratio": "0.50",
+      "fee_rate": null,
+      "minimum_fee": null,
+      "slippage_bps": null,
+      "cash_rounding": "CNY_CENT_HALF_UP",
+      "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+      "pending_sell": "CARRY_UNTIL_EXIT",
+      "exit_table": {
+        "BEAR_DEFENSE": {
+          "stop_loss": [
+            "0.9",
+            "0.025",
+            "0.040"
+          ],
+          "trail_start": [
+            "0.40",
+            "0.020",
+            "0.030"
+          ],
+          "trail_drawdown": [
+            "0.35",
+            "0.012",
+            "0.020"
+          ],
+          "target_reduce": [
+            "0.70",
+            "0.025",
+            "0.035"
+          ],
+          "stagnant_days": 2,
+          "stagnant_return": "0.010",
+          "max_days": 3
+        },
+        "RANGE_ROTATION": {
+          "stop_loss": [
+            "1.0",
+            "0.030",
+            "0.050"
+          ],
+          "trail_start": [
+            "0.50",
+            "0.025",
+            "0.035"
+          ],
+          "trail_drawdown": [
+            "0.40",
+            "0.015",
+            "0.025"
+          ],
+          "target_reduce": [
+            "0.80",
+            "0.030",
+            "0.045"
+          ],
+          "stagnant_days": 3,
+          "stagnant_return": "0.010",
+          "max_days": 5
+        },
+        "BULL_OFFENSE": {
+          "stop_loss": [
+            "1.1",
+            "0.030",
+            "0.055"
+          ],
+          "trail_start": [
+            "0.60",
+            "0.030",
+            "0.045"
+          ],
+          "trail_drawdown": [
+            "0.50",
+            "0.020",
+            "0.030"
+          ],
+          "target_reduce": [
+            "1.00",
+            "0.040",
+            "0.055"
+          ],
+          "stagnant_days": 4,
+          "stagnant_return": "0.015",
+          "max_days": 7
+        }
+      },
+      "breakeven_arm_return": "0.015",
+      "breakeven_buffer": "1.003",
+      "time_exit_enabled": true,
+      "bear_early_weak_exit": false,
+      "weak_exit_trade_days": 2,
+      "regime_mode": "DUAL",
+      "regime_bull_volume_ratio": "1.10",
+      "regime_bear_volume_ratio": "0.90"
+    },
+    "book": {
+      "cash": "5000.00",
+      "realized": "0.00",
+      "lots": [
+        {
+          "bought_on": "2026-11-13",
+          "sellable_from": "2026-11-16",
+          "remaining": 5000,
+          "basis": "5000.00"
+        }
+      ],
+      "fills": [
+        {
+          "quantity": 10000,
+          "price": "1.000",
+          "amount": "10000.00",
+          "fee": "0",
+          "action": "BUY",
+          "order_id": "r0-09:35:BUY",
+          "filled_at": "2026-11-13T09:36:00+08:00",
+          "quote_id": "q0-09:36",
+          "received_at": "2026-11-13T09:36:00+08:00",
+          "price_source": "frozen:test",
+          "raw_price": "1.000",
+          "revision": 0
+        },
+        {
+          "quantity": 5000,
+          "price": "1.000",
+          "amount": "5000.00",
+          "fee": "0",
+          "basis": "5000.00",
+          "action": "REDUCE",
+          "order_id": "r1-10:35:REDUCE",
+          "filled_at": "2026-11-16T10:36:00+08:00",
+          "quote_id": "q1-10:36",
+          "received_at": "2026-11-16T10:36:00+08:00",
+          "price_source": "frozen:test",
+          "raw_price": "1.000",
+          "revision": 0
+        }
+      ]
+    },
+    "orders": [
+      {
+        "id": "r0-09:35:BUY",
+        "action": "BUY",
+        "report_id": "r0-09:35",
+        "signal_at": "2026-11-13T09:35:00+08:00",
+        "requested_at": "2026-11-13T09:35:00+08:00",
+        "eligible_at": "2026-11-13T09:35:00+08:00",
+        "remaining": 0,
+        "target": 10000,
+        "theoretical": null,
+        "status": "FILLED",
+        "sector_id": "kaipanla:A",
+        "evidence": {
+          "state": "UP"
+        }
+      },
+      {
+        "id": "r1-10:35:REDUCE",
+        "action": "REDUCE",
+        "report_id": "r1-10:35",
+        "signal_at": "2026-11-16T10:35:00+08:00",
+        "requested_at": "2026-11-16T10:35:00+08:00",
+        "eligible_at": "2026-11-16T10:35:00+08:00",
+        "remaining": 0,
+        "target": 5000,
+        "theoretical": "5000.00",
+        "status": "FILLED",
+        "sector_id": "kaipanla:A",
+        "evidence": {
+          "state": "WEAK"
+        },
+        "trigger_reason": "AI_FIRST_WEAK_REDUCE",
+        "triggered_at": "2026-11-16T10:35:00+08:00",
+        "trigger_price": null
+      }
+    ],
+    "reduced": true,
+    "last_decision": "UNKNOWN",
+    "last_report": "r3-09:35",
+    "closed_at": null,
+    "entry_sources": [],
+    "exit_plan": {
+      "market_regime": "BULL_OFFENSE",
+      "regime_mode": "DUAL",
+      "regime_as_of": null,
+      "atr20": null,
+      "atr_as_of": null,
+      "flags": [
+        "ATR_UNAVAILABLE"
+      ],
+      "stop_loss": "0.030",
+      "trail_start": "0.030",
+      "trail_drawdown": "0.020",
+      "target_reduce": "0.040",
+      "stagnant_days": 4,
+      "stagnant_return": "0.015",
+      "max_days": 7,
+      "buy_fill_trade_date": "2026-11-13",
+      "cost_price": "1.000"
+    },
+    "peak_price": "1.000",
+    "breakeven_armed": false,
+    "weak_trade_days": [
+      "2026-11-17"
+    ],
+    "last_quote": {
+      "price": "1.000",
+      "observed_at": "2026-11-16T10:36:00+08:00",
+      "held_days": 1
+    }
+  }
+]

@@ -107,7 +107,7 @@ class Ledger:
         units={c:integer(n) for c,n in units.items()}
         calendar=Calendar(bundle["calendar"])
         run_config=encode(dict(instruments=units,calendar=bundle["calendar"]))
-        rules=Rules(**bundle.get("rules",{}))
+        rules=Rules(**bundle["rules"])
         frozen=encode(rules.snapshot())
         events=sorted((event_pair(ev) for ev in bundle["events"]),key=lambda e:(e[0],e[1],e[2]["id"]))
         with self.connection() as db:

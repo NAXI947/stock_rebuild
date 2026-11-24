@@ -94,5 +94,102 @@
       "tradeable": true,
       "revision": 0
     }
-  ]
+  ],
+  "rules": {
+    "version": "hermes_signal_cycle_v2_1",
+    "initial_cash": "10000.00",
+    "reduce_ratio": "0.50",
+    "fee_rate": null,
+    "minimum_fee": null,
+    "slippage_bps": null,
+    "cash_rounding": "CNY_CENT_HALF_UP",
+    "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+    "pending_sell": "CARRY_UNTIL_EXIT",
+    "exit_table": {
+      "BEAR_DEFENSE": {
+        "stop_loss": [
+          "0.9",
+          "0.025",
+          "0.040"
+        ],
+        "trail_start": [
+          "0.40",
+          "0.020",
+          "0.030"
+        ],
+        "trail_drawdown": [
+          "0.35",
+          "0.012",
+          "0.020"
+        ],
+        "target_reduce": [
+          "0.70",
+          "0.025",
+          "0.035"
+        ],
+        "stagnant_days": 2,
+        "stagnant_return": "0.010",
+        "max_days": 3
+      },
+      "RANGE_ROTATION": {
+        "stop_loss": [
+          "1.0",
+          "0.030",
+          "0.050"
+        ],
+        "trail_start": [
+          "0.50",
+          "0.025",
+          "0.035"
+        ],
+        "trail_drawdown": [
+          "0.40",
+          "0.015",
+          "0.025"
+        ],
+        "target_reduce": [
+          "0.80",
+          "0.030",
+          "0.045"
+        ],
+        "stagnant_days": 3,
+        "stagnant_return": "0.010",
+        "max_days": 5
+      },
+      "BULL_OFFENSE": {
+        "stop_loss": [
+          "1.1",
+          "0.030",
+          "0.055"
+        ],
+        "trail_start": [
+          "0.60",
+          "0.030",
+          "0.045"
+        ],
+        "trail_drawdown": [
+          "0.50",
+          "0.020",
+          "0.030"
+        ],
+        "target_reduce": [
+          "1.00",
+          "0.040",
+          "0.055"
+        ],
+        "stagnant_days": 4,
+        "stagnant_return": "0.015",
+        "max_days": 7
+      }
+    },
+    "breakeven_arm_return": "0.015",
+    "breakeven_buffer": "1.003",
+    "time_exit_enabled": true,
+    "bear_early_weak_exit": false,
+    "weak_exit_trade_days": 2,
+    "regime_mode": "DUAL",
+    "regime_bull_volume_ratio": "1.10",
+    "regime_bear_volume_ratio": "0.90",
+    "hold_clears_weak_days": false
+  }
 }

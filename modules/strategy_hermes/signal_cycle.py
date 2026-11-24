@@ -10,6 +10,8 @@ TIME_EXIT_FROM = time(14, 5)
 
 
 def create_cycle(code, unit, rules, report, choice, candidates):
+    if not isinstance(rules, Rules):
+        raise ValueError("automatic cycle requires current exit rules")
     at, sid = report["at"], choice["sector_id"]
     cycle = dict(etf=code, primary_sector=sid, unit=unit, status="WAIT_BUY",
                  rule=rules.snapshot(), book=new_book(rules), orders=[], reduced=False,
@@ -120,8 +122,6 @@ def process_quote(cycle, quote, calendar, exit_inputs=None):
     before = cycle["status"]
     fill(cycle, quote, calendar)
     rules = Rules(**cycle["rule"])
-    if rules.exit_table is None:
-        return
     at = moment(quote["observed_at"])
     if before == "WAIT_BUY":
         # The quote that opens the position only sets the plan; later quotes are judged.
@@ -157,11 +157,8 @@ def _apply_report_exits(cycle, rules, report, decision):
     if cycle["status"] != "OPEN":
         return
     cycle.setdefault("weak_trade_days", [])
-    if decision in ("HOLD", "UP"):
-        # A report that only repeats earlier evidence is shown as HOLD but is not a new judgement.
-        if (not report["sectors"][cycle["primary_sector"]].get("duplicate_evidence")
-                and (decision == "UP" or rules.hold_clears_weak_days)):
-            cycle["weak_trade_days"] = []
+    if decision == "UP" and not report["sectors"][cycle["primary_sector"]].get("duplicate_evidence"):
+        cycle["weak_trade_days"] = []
     elif decision == "EXIT":
         _exit(cycle, "AI_RETREAT", report=report)
     elif decision == "WEAK":
@@ -185,29 +182,12 @@ def apply_report(cycle, report):
         return
     decision = report["sectors"].get(cycle["primary_sector"], {}).get("state", "UNKNOWN")
     cycle["last_decision"], cycle["last_report"] = decision, report["id"]
-    if (cycle.get("rule") or {}).get("exit_table") and cycle["status"] != "WAIT_BUY":
-        return _apply_report_exits(cycle, Rules(**cycle["rule"]), report, decision)
-    if decision not in ("WEAK","EXIT"):
-        return
-    active = pending(cycle)
     if cycle["status"] == "WAIT_BUY":
-        active["status"] = "CANCELLED"
-        cycle["status"], cycle["closed_at"] = "CANCELLED", report["at"]
+        if decision in ("WEAK", "EXIT"):
+            pending(cycle)["status"] = "CANCELLED"
+            cycle["status"], cycle["closed_at"] = "CANCELLED", report["at"]
         return
-    rules = Rules(**cycle["rule"])
-    if decision == "EXIT" and cycle["status"] != "WAIT_EXIT":
-        if active:
-            active["status"] = "SUPERSEDED"
-        order = add_order(cycle, "EXIT", report, shares(cycle["book"]))
-        cycle["status"] = "WAIT_EXIT"
-        update_eligible(order, cycle["book"], moment(report["at"]))
-    if decision == "WEAK" and not cycle["reduced"] and cycle["status"] == "OPEN":
-        cycle["reduced"] = True
-        with localcontext(PRECISION):
-            theoretical = shares(cycle["book"]) * decimal(rules.reduce_ratio)
-            target = floor_lot(theoretical,cycle["unit"])
-        order = add_order(cycle, "REDUCE", report, target, theoretical)
-        update_eligible(order, cycle["book"], moment(report["at"]))
+    return _apply_report_exits(cycle, Rules(**cycle["rule"]), report, decision)
 
 
 def fill(cycle, quote, calendar):
@@ -261,7 +241,8 @@ def fill(cycle, quote, calendar):
 
 def view(cycle, latest, now):
     state = dict(cycle)
-    rule = Rules(**cycle["rule"])
+    from .simulator import ExecutionRules
+    rule = ExecutionRules.accounting_from_snapshot(cycle["rule"])
     quote = latest if shares(cycle["book"]) and latest and latest["tradeable"] and moment(latest["observed_at"]).date()==now.date() else None
     state["valuation"] = valuation(cycle["book"], rule, decimal(quote["price_cny"]) if quote else None)
     state["valuation_price_at"] = quote["observed_at"] if quote else None

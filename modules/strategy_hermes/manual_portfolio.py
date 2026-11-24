@@ -7,7 +7,7 @@ import re
 from .ledger import event_pair, fingerprint
 from .manual_actions import action_schedule
 from .simulator import (
-    CODE, PRECISION, Calendar, Rules, affordable, buy, decimal, eligible_lots,
+    CODE, PRECISION, Calendar, ExecutionRules, affordable, buy, decimal, eligible_lots,
     floor_lot, integer, moment, money, new_book, sell, shares, valuation,
 )
 
@@ -312,7 +312,7 @@ def replay(bundle):
     costs = bundle.get("costs", {})
     if not isinstance(costs, dict) or set(costs) - {"fee_rate", "minimum_fee", "slippage_bps"}:
         raise ValueError("unknown manual transaction costs")
-    rules = Rules(version=execution_version(bundle), initial_cash=bundle.get("initial_cash", "10000.00"), **costs)
+    rules = ExecutionRules(version=execution_version(bundle), initial_cash=bundle.get("initial_cash", "10000.00"), **costs)
     calendar = Calendar(bundle["calendar"])
     cutoff = moment(bundle["cutoff"])
     if cutoff.date() not in calendar.days:

@@ -35,7 +35,7 @@ class Automation(unittest.TestCase):
              patch.object(schedule,"shared_market",return_value=None), \
              patch("modules.strategy_hermes.stage2.worker.apply_market",return_value={}), \
              patch.object(schedule,"dispatch",return_value="EMPTY") as delivery, \
-             patch.object(schedule,"scheduled_tick",side_effect=AssertionError("duplicate internal clock")):
+             patch.object(schedule,"scheduled_tick",create=True,side_effect=AssertionError("duplicate internal clock")):
             self.assertEqual(schedule.serve(ledger,Mock(),args),0)
             tick.assert_called_once()
             delivery.assert_called_once()
@@ -80,7 +80,7 @@ class Automation(unittest.TestCase):
         with TemporaryDirectory() as work, socket.socket(socket.AF_UNIX) as listener:
             path = Path(work, "bridge.sock")
             listener.bind(str(path))
-            config = {"APP_CALENDAR_FILE": "/fixture/calendar.json",
+            config = {"HERMES_TRIGGER_MODE": "octop", "APP_CALENDAR_FILE": "/fixture/calendar.json",
                       "APP_MAPPING_FILE": "/fixture/mapping.json",
                       "APP_SNAPSHOT_KEY": "stock-v4:prod:source:market",
                       "APP_OCTOP_SOCKET": str(path)}
@@ -108,7 +108,7 @@ class Automation(unittest.TestCase):
 
     def test_worker_rejects_stock_research_without_official_collection(self):
         ledger = SimpleNamespace(settings=SimpleNamespace(env="production"))
-        with patch.dict("os.environ", {"ENABLE_STOCK_RESEARCH":"true"}, clear=True):
+        with patch.dict("os.environ", {"ENABLE_STOCK_RESEARCH":"true", "HERMES_TRIGGER_MODE":"octop", "ETF_REPRESENTATIVENESS_MODE":"V3_ENFORCE"}, clear=True):
             with self.assertRaisesRegex(ValueError, "stock research requires official collection"):
                 _worker(ledger, object())
 
@@ -132,29 +132,19 @@ class Automation(unittest.TestCase):
         self.assertEqual(len(save.call_args.kwargs["quotes"]), 2)
         self.assertEqual(result["batch"], "fixture")
 
-    def test_official_feed_is_claimed_once_and_consumed_by_same_worker(self):
-        due = (DAY, "09:35", datetime.fromisoformat(AT))
-        args = SimpleNamespace(received_at=None, once=True, poll_seconds=1, qq=False, trial_day=None,
-                               snapshot_key="stock-v4:prod:source:market", snapshot_file=None,
-                               tickflow_config=Path("/fixture/tickflow.json"),
-                               kaipanla_captures=Path("/fixture/kaipanla"),
-                               manual_queue=False, octop_stdio=False, octop_command_json='["fixture"]',
-                               calendar=Path("/fixture/calendar.json"), mapping=Path("/fixture/map.json"))
-        ledger = SimpleNamespace(origin="LIVE", settings=SimpleNamespace(env="production"))
-        first = object()
-        fresh = object()
-        with patch.object(schedule, "runtime_calendar", return_value=[DAY]), patch.object(
-            schedule, "live_mapping", return_value={}
-        ), patch.object(schedule, "due_round", return_value=due), patch.object(
-            schedule, "shared_market", side_effect=[first, fresh]
-        ), patch.object(intraday, "refresh", return_value={"snapshot_id": "fixture"}) as refresh, patch.object(
-            schedule, "scheduled_tick", return_value={"round": "PUBLISHED"}
-        ) as tick, patch("modules.strategy_hermes.stage2.etf_statistics.overlay_mapping", return_value={}) as statistics, patch("builtins.print"):
-            self.assertEqual(schedule.serve(ledger, None, args), 0)
-            statistics.assert_called_once()
-        refresh.assert_called_once_with(ledger, None, args.snapshot_key, due, first,
-                                        args.tickflow_config, args.kaipanla_captures)
-        self.assertIs(tick.call_args.args[5], fresh)
+    def test_native_preparation_consumes_refreshed_market(self):
+        from modules.strategy_hermes.stage2 import native_rounds
+        queue = Mock()
+        queue.clock.return_value = datetime.fromisoformat(AT)
+        claim = SimpleNamespace(day=DAY, slot="09:35")
+        args = SimpleNamespace(mapping=None, snapshot_key="fixture", snapshot_file=None, tickflow_config="tick", kaipanla_captures="boards")
+        first, fresh = Mock(), Mock()
+        with patch.object(native_rounds, "runtime_calendar", return_value=[DAY]), patch.object(native_rounds, "live_mapping", return_value={}), patch.object(native_rounds, "shared_market", side_effect=[first, fresh]), patch.object(intraday, "refresh", return_value={"snapshot_id":"fixture"}) as refresh, patch.object(native_rounds, "_request", side_effect=RuntimeError("prepared")) as request, patch("modules.strategy_hermes.stage2.etf_statistics.overlay_mapping", return_value={}):
+            with self.assertRaisesRegex(RuntimeError, "prepared"):
+                native_rounds._prepare_context(queue, None, args, Mock(), {"claim":claim}, None)
+        refresh.assert_called_once()
+        self.assertIs(refresh.call_args.args[4], first)
+        request.assert_called_once_with(queue.ledger, claim, fresh)
 
     def test_partial_refresh_publishes_within_one_slot_budget(self):
         ledger = SimpleNamespace(ns="stock-v4:prod:" + "n" * 100,

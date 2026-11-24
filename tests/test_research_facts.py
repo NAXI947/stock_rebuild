@@ -92,7 +92,8 @@ class ScopedFacts(unittest.TestCase):
         self.assertEqual(raw, saved)
         self.assertEqual(result["normalized"][BANK]["phase"], "UNKNOWN")
         self.assertEqual(result["judgment_review"], ["RATIONALE_NUMERIC_FACT_UNBOUND"])
-        cycle = dict(status="OPEN", primary_sector=BANK, orders=[], reduced=False)
+        from modules.strategy_hermes.simulator import Rules
+        cycle = dict(rule=Rules.v2_1("DUAL").snapshot(), status="OPEN", primary_sector=BANK, orders=[], reduced=False)
         apply_report(cycle, dict(id="facts-report", sectors=result["normalized"]))
         self.assertEqual(cycle["orders"], [])
         self.assertFalse(cycle["reduced"])

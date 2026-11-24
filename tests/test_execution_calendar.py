@@ -2,6 +2,7 @@
 import json
 import os
 from types import SimpleNamespace
+from frozen_publication import frozen_context
 import unittest
 
 from modules.strategy_hermes.ledger import encode, fingerprint
@@ -70,7 +71,7 @@ class ExecutionCalendarIntegration(unittest.TestCase):
                   report("weak", D1, "10:35", [(A, "减弱")]),
                   quote("same-day", D1, "10:36", "11")]
         with self.store._connect() as conn, conn.transaction():
-            self.store._store(BoundConnection(conn), events, self.initial, {ETF: 100}, Rules())
+            self.store._store(BoundConnection(conn), events, self.initial, {ETF: 100}, Rules.v2_1("DUAL"))
         cycle, = self.store.inspect()["cycles"]
         self.assertEqual(cycle["pending_reason"], "WAIT_T1")
         self.assertEqual(cycle["orders"][-1]["eligible_at"], stamp(D2, "09:30"))
@@ -102,7 +103,7 @@ class ExecutionCalendarIntegration(unittest.TestCase):
         hashes = self.frozen_hashes()
         with self.assertRaisesRegex(ValueError, "calendar update inserts an already processed trading day"):
             with self.store._connect() as conn, conn.transaction():
-                self.store._store(BoundConnection(conn), [], self.reference, {ETF: 100}, Rules())
+                self.store._store(BoundConnection(conn), [], self.reference, {ETF: 100}, Rules.v2_1("DUAL"))
         self.assertEqual(self.frozen_hashes(), hashes)
 
         # Native publication and scheduled publication share this exact entry.
@@ -110,7 +111,7 @@ class ExecutionCalendarIntegration(unittest.TestCase):
         source = report("later", D1, "13:05", [(A, "维持")])
         envelope = dict(input_kind="LIVE", published_at=stamp(D1, "13:05"),
                         report_json=source["report_json"], judgments=source["judgments"])
-        published = publish_round(self.store, claim, envelope, self.reference, self.map, None)
+        published = publish_round(self.store, claim, envelope, self.reference, self.map, None, prepared=frozen_context(self.map, planned_at(claim.day,claim.slot)))
         self.assertEqual(published["id"], "later")
         result = apply_market(self.store, moment(stamp(D1, "13:06")), self.reference,
                               self.map, self.market(D1, "13:06", "11"))

@@ -135,7 +135,7 @@ class ManualQueueTest(unittest.TestCase):
                     finally:
                         thread.join(4)
                         server.server_close()
-                from modules.strategy_hermes.stage2.worker import run_due
+                from frozen_publication import publish_sample
                 from modules.strategy_hermes.simulator import moment
                 from test_stage1 import D1, DAYS, report, stamp
 
@@ -148,7 +148,7 @@ class ManualQueueTest(unittest.TestCase):
                     source = report("during-manual",D1,"09:35")
                     return dict(input_kind="FROZEN",published_at=at.isoformat(),report_json=source["report_json"])
 
-                saved = run_due(self.ledger,at,DAYS,mapping,None,analyze)
+                saved = publish_sample(self.ledger,at,DAYS,mapping,None,analyze)
                 self.assertEqual((saved["id"],calls),("during-manual",["09:35"]))
                 self.assertEqual(self.queue.get(identifier)["job"]["status"],"RUNNING")
                 self.assertIsNone(processes[0].poll())

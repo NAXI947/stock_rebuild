@@ -44,8 +44,6 @@ def material_seed_config(mapping):
     configured = mapping.get("etf_material_seeds")
     try:
         if configured is None:
-            if os.environ.get("ETF_REPRESENTATIVENESS_MODE", "V2") not in ("V3_SHADOW", "V3_ENFORCE"):
-                return None, set()
             configured = json.loads(Path(__file__).with_name("etf_material_seeds.json").read_text(encoding="utf-8"))
         version, source, rows = (configured[key] for key in ("seed_config_version", "source_ref", "targets"))
         if (not isinstance(version, str) or not version or not isinstance(source, str) or not source

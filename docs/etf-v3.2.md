@@ -1,5 +1,10 @@
 # ETF V3.2 调测说明
 
+2026-11-24 阶段零更新。自动交易周期仅执行 `hermes_signal_cycle_v2_1`；配置须显式指定
+`MODEL_EVALUATION_RULE=v2.1`、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop`。
+旧版周期快照用于历史查询，五轮研判统一由 OCTOP 触发。下文涉及旧模式或迁移工具的描述为历史记录。
+
+
 开发基线为 `1ea1d76fea907d56b4a3cd7b2267b83bd33dc230`，实现已并入 `main`（`ETFv1.0` 为 `7ad5d89`，`ETFv1.1` 为 `4dba6bd`，验收整改提交为 `2d027f9`）；该基线提交不在 `main` 的历史中，原实现分支 `feat/etf-v3-2` 未保留在远端。实施参数版本为 `etf-representativeness-v1`。策略阈值在研判准备时冻结。默认模式为 `V2`，调测可分别设定 `V3_SHADOW` 和 `V3_ENFORCE`。
 
 | 环节 | 代码入口 |
@@ -31,7 +36,7 @@ python -B -m tools.replay_etf_v32 --test-env /absolute/test.env --archive /absol
 
 报告已保存的配对分组为空的板块，在 QQ 简报和工作台统一显示「当前资料范围未找到」；两处读取同一份已保存结果，不各自重算。
 
-回放输入为相同的已发布研判任务快照与真实模型提交，包含当时使用的映射和行情。输出对照 V2、影子模式与执行模式的方向、推荐、周期和通知队列。回放命名空间单独生成，通知只写入隔离队列。
+回放输入为相同的已发布研判任务快照与真实模型提交，包含当时使用的映射和行情。当前回放输出 V3 执行模式的方向、推荐、周期和通知队列。回放命名空间单独生成，通知只写入隔离队列。
 
 产业归属由经核验的 `version` 和 `rows` 组成。每行包括 `sector_id`、`index_code`、`family_id`、`canonical_branch_id`、`available_at` 和 `evidence_refs`。导入按原映射发布事务执行。
 

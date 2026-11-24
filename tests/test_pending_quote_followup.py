@@ -25,7 +25,7 @@ def at(clock, day=DAY):
 
 
 def cycle(signal="13:06:16", *, sellable="2026-11-16"):
-    rule = Rules()
+    rule = Rules.v2_1("DUAL")
     book = new_book(rule)
     buy(book, rule, 11100, Decimal("0.899"), at("14:30:05", "2026-11-13").date(),
         moment(sellable + "T09:30:00+08:00").date())
@@ -135,8 +135,8 @@ class QuoteFollowup(TestCase):
         self.assertNotEqual(publish.call_args.args[2]["snapshot_id"], partial)
 
     def test_failed_round_never_prices_a_buy_and_falls_back_when_spent(self):
-        waiting = dict(etf=CODE, primary_sector="bank", status="WAIT_BUY", unit=100, rule=asdict(Rules()),
-                       book=new_book(Rules()), reduced=False,
+        waiting = dict(etf=CODE, primary_sector="bank", status="WAIT_BUY", unit=100, rule=asdict(Rules.v2_1("DUAL")),
+                       book=new_book(Rules.v2_1("DUAL")), reduced=False,
                        orders=[dict(id="buy", action="BUY", status="PENDING", requested_at=at("13:06:16").isoformat(),
                                     eligible_at=at("13:06:16").isoformat(), remaining=None, target=None)])
         failed = self.failed()
@@ -213,8 +213,8 @@ class QuoteFollowup(TestCase):
         self.assertEqual([due.time().isoformat() for due, _ in followup.schedule(at("14:47:00"), True)],
                          ["14:48:00", "14:52:00", "14:50:00"])
         # A buy alone in the 14:30 round, and a sell in any other round, keep 30, 120 and 300 seconds.
-        waiting = dict(etf=CODE, primary_sector="bank", status="WAIT_BUY", unit=100, rule=asdict(Rules()),
-                       book=new_book(Rules()), reduced=False,
+        waiting = dict(etf=CODE, primary_sector="bank", status="WAIT_BUY", unit=100, rule=asdict(Rules.v2_1("DUAL")),
+                       book=new_book(Rules.v2_1("DUAL")), reduced=False,
                        orders=[dict(id="buy", action="BUY", status="PENDING", requested_at=at("14:33:00").isoformat(),
                                     eligible_at=at("14:33:00").isoformat(), remaining=None, target=None)])
         late = dict(slot="14:30", at=at("14:33:00").isoformat(), report_id="report-1430", keys=keys)
@@ -337,7 +337,7 @@ class QuoteFollowup(TestCase):
 
     def test_cash_block_skips_extra_collection_but_next_shared_quote_can_fill(self):
         report = dict(id="new-buy", at=at("13:06:16").isoformat(), sectors={"bank": {"state": "UP"}})
-        c = create_cycle(CODE, 100, Rules(), report, {"sector_id": "bank"}, [])
+        c = create_cycle(CODE, 100, Rules.v2_1("DUAL"), report, {"sector_id": "bank"}, [])
         expensive = market("13:06:40")
         expensive.body["quotes"][CODE]["price_cny"] = "200"
         quote, = expensive.quote_events({CODE: 100}, at("13:06:46"))[0]
@@ -375,7 +375,7 @@ class QuoteFollowup(TestCase):
              patch("modules.strategy_hermes.stage2.worker.apply_market", return_value={"quote_events": 1}) as apply, \
              patch.object(followup, "tick", return_value={"status": "PUBLISHED"}) as tick, \
              patch.object(schedule, "dispatch", return_value="EMPTY"), \
-             patch.object(schedule, "scheduled_tick", side_effect=AssertionError("duplicate analysis")), \
+             patch.object(schedule, "scheduled_tick", create=True, side_effect=AssertionError("duplicate analysis")), \
              patch("builtins.print"):
             self.assertEqual(schedule.serve(ledger, Mock(), args), 0)
         native.assert_called_once()
@@ -466,7 +466,7 @@ class QuoteFollowupDatabase(TestCase):
         helper = StageTwo()
         helper.setUp()
         self.addCleanup(helper.doCleanups)
-        helper.store.settings = replace(helper.settings, evaluation_rule="hermes_signal_cycle_v2", regime_mode="DUAL")
+        helper.store.settings = replace(helper.settings, evaluation_rule="hermes_signal_cycle_v2_1", regime_mode="DUAL")
         helper.publish("v2-entry", D1, "09:35", "新增", helper.market(D1, "09:34", "10"))
         helper.quotes(D1, "09:36", "10", 1)
         # The opening sample of the next day's first round breaks the stop; then that round fails.

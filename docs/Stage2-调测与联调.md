@@ -1,5 +1,10 @@
 # Stage 2 调测交付
 
+2026-11-24 阶段零更新。自动交易周期仅执行 `hermes_signal_cycle_v2_1`；配置须显式指定
+`MODEL_EVALUATION_RULE=v2.1`、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop`。
+旧版周期快照用于历史查询，五轮研判统一由 OCTOP 触发。下文涉及旧模式或迁移工具的描述为历史记录。
+
+
 调测机 106.53.186.201，项目目录 /opt/workspace/stock-v4。当前验收使用冻结业务样本和真实调测 PostgreSQL、Redis。真实 Hermes、行情、MX 和 QQ 联调待输入和投递入口确认。
 
 ## 代码入口

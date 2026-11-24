@@ -118,7 +118,7 @@ class WorkerSignalLifetimeTest(unittest.TestCase):
                         self.assertTrue(stop.is_set())
                     return 0
                 ledger = SimpleNamespace(settings=SimpleNamespace(env="test"), ns="test:signal")
-                with patch.dict("os.environ", {}, clear=True), patch.object(
+                with patch.dict("os.environ", {"HERMES_TRIGGER_MODE":"octop", "ETF_REPRESENTATIVENESS_MODE":"V3_ENFORCE"}, clear=True), patch.object(
                     runtime, "_enabled", side_effect=lambda name: scheduled and name == "ENABLE_HERMES_SCHEDULE"
                 ), patch.object(runtime, "_schedule_args", return_value=object()), patch.object(
                     runtime.TempMaintenance, "from_environment", return_value=None

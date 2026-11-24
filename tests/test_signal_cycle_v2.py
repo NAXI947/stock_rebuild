@@ -35,7 +35,7 @@ def quote(day, hour, price):
 
 def opened(regime=RANGE, atr="0.025", *, rules=None, day=0, hour="10:35", price="1.000"):
     """A cycle whose buy of 10000 shares filled at ``price`` on ``day``."""
-    rules = rules or Rules.v2("DUAL")
+    rules = rules or Rules.v2_1("DUAL")
     cycle = create_cycle(ETF, 100, rules, report(day, "09:35", "UP"), dict(sector_id=SECTOR), [])
     inputs = dict(market_regime=regime, flags=[], regime_as_of="2026-10-30", atr20=atr, atr_as_of="2026-10-30")
     process_quote(cycle, quote(day, hour, price), CALENDAR, lambda at, frozen: inputs)
@@ -77,23 +77,23 @@ class ExitPlan(TestCase):
         self.assertEqual(trail(feed(feed_plan, (1, "10:35", "0.969"))), [("EXIT", "PENDING", "STOP_LOSS_HIT")])
 
     def test_t15_missing_inputs_fall_back_to_range_and_are_flagged(self):
-        cycle = create_cycle(ETF, 100, Rules.v2("SINGLE"), report(0, "09:35", "UP"), dict(sector_id=SECTOR), [])
+        cycle = create_cycle(ETF, 100, Rules.v2_1("DUAL"), report(0, "09:35", "UP"), dict(sector_id=SECTOR), [])
         process_quote(cycle, quote(0, "10:35", "1.000"), CALENDAR)
         plan = cycle["exit_plan"]
         self.assertEqual((plan["market_regime"], plan["regime_mode"], plan["flags"], plan["stop_loss"]),
-                         (RANGE, "SINGLE", ["REGIME_FALLBACK_RANGE", "ATR_UNAVAILABLE"], "0.030"))
+                         (RANGE, "DUAL", ["REGIME_FALLBACK_RANGE", "ATR_UNAVAILABLE"], "0.030"))
 
     def test_t15_classified_regime_is_frozen_into_the_plan(self):
         from modules.strategy_hermes.stage2.market_regime import classify
         rows = [dict(trade_date=f"2026-10-{day:02d}", close=str(130 - day), amount_cny="100") for day in range(1, 31)]
-        regime = classify(dict(SH000001=rows), "2026-10-30", "SINGLE")
-        cycle = create_cycle(ETF, 100, Rules.v2("SINGLE"), report(0, "09:35", "UP"), dict(sector_id=SECTOR), [])
+        regime = classify(dict(SH000300=rows, SH000852=rows), "2026-10-30", "DUAL")
+        cycle = create_cycle(ETF, 100, Rules.v2_1("DUAL"), report(0, "09:35", "UP"), dict(sector_id=SECTOR), [])
         process_quote(cycle, quote(0, "10:35", "1.000"), CALENDAR, lambda at, frozen: regime)
         self.assertEqual((cycle["exit_plan"]["market_regime"], cycle["exit_plan"]["regime_as_of"],
                           cycle["exit_plan"]["flags"]), (BEAR, "2026-10-30", ["ATR_UNAVAILABLE"]))
 
     def test_t18c_opening_quote_only_sets_the_plan(self):
-        cycle = create_cycle(ETF, 100, Rules.v2("DUAL"), report(0, "09:35", "UP"), dict(sector_id=SECTOR), [])
+        cycle = create_cycle(ETF, 100, Rules.v2_1("DUAL"), report(0, "09:35", "UP"), dict(sector_id=SECTOR), [])
         process_quote(cycle, quote(0, "09:34", "1.080"), CALENDAR)
         self.assertNotIn("exit_plan", cycle)
         process_quote(cycle, quote(0, "10:35", "1.020"), CALENDAR)
@@ -115,7 +115,7 @@ class ExitView(TestCase):
         self.assertEqual(view(cycle, None, now)["exit_view"], dict(
             return_ratio="0.010000", peak_return_ratio="0.016000", sampled_at=stamp(1, "13:05"), held_days=1,
             max_days=5, breakeven_armed=True, remainder=True))
-        self.assertNotIn("exit_view", view(opened(rules=Rules()), None, now))
+        self.assertIn("exit_view", view(opened(), None, now))
 
 
 class PriceExits(TestCase):
@@ -209,7 +209,7 @@ class TimeExits(TestCase):
         feed(cycle, (3, "14:05", "1.008"))
         self.assertEqual(trail(cycle), [("EXIT", "PENDING", "TIME_EXIT_STAGNANT")])
         self.assertEqual(cycle["last_quote"]["held_days"], 3)
-        off = Rules.v2("DUAL", version="hermes_signal_cycle_v2_no_time_exit", time_exit_enabled=False)
+        off = Rules.v2_1("DUAL", time_exit_enabled=False)
         self.assertEqual(trail(feed(opened(RANGE, "0.025", rules=off), (3, "14:05", "1.008"), (6, "14:30", "1.008"))), [])
         self.assertEqual(trail(feed(opened(RANGE, "0.025"), (3, "14:05", "1.010"))), [])
 
@@ -225,8 +225,8 @@ class TimeExits(TestCase):
         self.assertEqual(trail(feed(opened(RANGE, "0.025"), (5, "14:05", "0.960"))), [("EXIT", "PENDING", "STOP_LOSS_HIT")])
 
     def test_t23_holding_days_count_from_the_fill_day(self):
-        for rules in (None, Rules.v2("DUAL", version="hermes_signal_cycle_v2_early_weak", bear_early_weak_exit=True)):
-            cycle = create_cycle(ETF, 100, rules or Rules.v2("DUAL"), report(0, "14:30", "UP"), dict(sector_id=SECTOR), [])
+        for rules in (None, Rules.v2_1("DUAL", bear_early_weak_exit=True)):
+            cycle = create_cycle(ETF, 100, rules or Rules.v2_1("DUAL"), report(0, "14:30", "UP"), dict(sector_id=SECTOR), [])
             process_quote(cycle, quote(1, "09:35", "1.000"), CALENDAR, lambda at, frozen: dict(market_regime=BEAR, flags=[]))
             self.assertEqual(cycle["exit_plan"]["buy_fill_trade_date"], DAYS[1])
             feed(cycle, (1, "10:34", "0.990"), (1, "10:35", "WEAK"))
@@ -245,7 +245,7 @@ class ReportExits(TestCase):
         feed(cycle, (2, "10:35", "UP"), (2, "13:05", "EXIT"))
         self.assertEqual(len(cycle["orders"]), 3)
         held = feed(opened(RANGE, "0.025"), (1, "10:35", "WEAK"), (1, "13:05", "HOLD"), (2, "09:35", "WEAK"))
-        self.assertEqual((held["status"], held["weak_trade_days"], len(held["orders"])), ("OPEN", [DAYS[2]], 2))
+        self.assertEqual((held["status"], held["weak_trade_days"], len(held["orders"])), ("WAIT_EXIT", [DAYS[1], DAYS[2]], 3))
         unknown = feed(opened(RANGE, "0.025"), (1, "10:35", "WEAK"), (1, "13:05", "UNKNOWN"), (2, "09:35", "WEAK"))
         self.assertEqual(trail(unknown)[-1], ("EXIT", "PENDING", "AI_WEAK_CROSS_DAY_2"))
         # Weak evidence repeated in a later report is stored as HOLD and must not reset the count.
@@ -275,21 +275,20 @@ class ReportExits(TestCase):
         echo["sectors"][SECTOR].update(duplicate_evidence=True)
         apply_report(unknown, echo)
         self.assertEqual(unknown["weak_trade_days"], [DAYS[1]])
-        # The same reports under v2: the HOLD clears the first weak day and the position stays open.
-        old = feed(opened(RANGE, "0.025"), (1, "10:35", "WEAK"), (2, "10:35", "HOLD"), (3, "09:35", "WEAK"))
-        self.assertEqual((old["status"], old["weak_trade_days"]), ("OPEN", [DAYS[3]]))
+        with self.assertRaises(ValueError):
+            Rules.v2_1("DUAL", hold_clears_weak_days=True)
 
     def test_retreat_clears_and_waiting_buy_is_cancelled(self):
         cycle = feed(opened(RANGE, "0.025"), (1, "09:35", "1.010"), (1, "10:35", "EXIT"))
         order = pending(cycle)
         self.assertEqual((order["id"], order["trigger_reason"], order["trigger_price"], order["report_id"]),
                          ("r1-10:35:EXIT", "AI_RETREAT", "1.010", "r1-10:35"))
-        waiting = create_cycle(ETF, 100, Rules.v2("DUAL"), report(0, "09:35", "UP"), dict(sector_id=SECTOR), [])
+        waiting = create_cycle(ETF, 100, Rules.v2_1("DUAL"), report(0, "09:35", "UP"), dict(sector_id=SECTOR), [])
         apply_report(waiting, report(0, "10:35", "WEAK"))
         self.assertEqual((waiting["status"], waiting["orders"][0]["status"]), ("CANCELLED", "CANCELLED"))
 
     def test_t25_early_weak_exit_in_a_bear_market_is_opt_in(self):
-        early = Rules.v2("DUAL", version="hermes_signal_cycle_v2_early_weak", bear_early_weak_exit=True)
+        early = Rules.v2_1("DUAL", bear_early_weak_exit=True)
         loss = feed(opened(BEAR, "0.030", rules=early), (1, "10:34", "0.990"), (1, "10:35", "WEAK"))
         self.assertEqual(trail(loss), [("EXIT", "PENDING", "BEAR_EARLY_WEAK_EXIT")])
         for steps in ([(1, "10:35", "WEAK")], [(1, "10:34", "1.005"), (1, "10:35", "WEAK")],
@@ -303,61 +302,41 @@ class ReportExits(TestCase):
 
 
 class Versions(TestCase):
-    def test_t09_t13_v1_cycles_and_snapshots_are_unchanged(self):
-        self.assertEqual(encode(Rules().snapshot()), encode(LEGACY_RULE))
-        self.assertEqual(Rules(**LEGACY_RULE), Rules())
-        cycle = opened(rules=Rules(**LEGACY_RULE))
-        self.assertEqual(cycle["rule"], LEGACY_RULE)
-        feed(cycle, (5, "14:05", "0.955"), (8, "14:30", "0.955"), (8, "14:31", "HOLD"))
-        self.assertEqual((cycle["status"], len(cycle["orders"])), ("OPEN", 1))
-        self.assertFalse({"exit_plan", "peak_price", "last_quote", "weak_trade_days"} & set(cycle))
-        feed(cycle, (9, "09:35", "WEAK"), (9, "10:35", "WEAK"))
-        self.assertEqual([(order["action"], "trigger_reason" in order) for order in cycle["orders"][1:]], [("REDUCE", False)])
+    def test_retired_snapshot_cannot_start_an_automatic_cycle(self):
+        with self.assertRaises((ValueError, TypeError)):
+            Rules(**LEGACY_RULE)
 
     def test_v2_rules_survive_storage_and_reject_inconsistent_values(self):
-        rules = Rules.v2("DUAL")
+        rules = Rules.v2_1("DUAL")
         self.assertEqual(Rules(**json.loads(encode(rules.snapshot()))), rules)
         with self.assertRaises(ValueError):
-            Rules.v2("AUTO")
+            Rules.v2_1("AUTO")
         for change in (dict(version="hermes_signal_cycle_v1"), dict(weak_exit_trade_days=1),
                        dict(breakeven_arm_return="1.5"), dict(regime_bear_volume_ratio="1.20")):
             with self.subTest(change=change), self.assertRaises(ValueError):
-                Rules.v2("DUAL", **change)
+                Rules.v2_1("DUAL", **change)
         table = deepcopy(rules.exit_table)
         table["RANGE_ROTATION"]["stagnant_days"] = 5
         with self.assertRaises(ValueError):
-            Rules.v2("DUAL", exit_table=table)
-        with self.assertRaises(ValueError):
+            Rules.v2_1("DUAL", exit_table=table)
+        with self.assertRaises(TypeError):
             Rules(time_exit_enabled=True)
 
-    def test_v2_1_is_v2_with_the_hold_rule_and_v2_keeps_its_stored_snapshot(self):
-        old, new = Rules.v2("DUAL").snapshot(), Rules.v2_1("DUAL").snapshot()
-        self.assertNotIn("hold_clears_weak_days", old)
-        self.assertEqual(new, old | dict(version="hermes_signal_cycle_v2_1", hold_clears_weak_days=False))
-        self.assertEqual(Rules(**json.loads(encode(new))), Rules.v2_1("DUAL"))
-        # A stored v2 snapshot has no such key and reads back as the rule that still clears on HOLD.
-        stored = Rules(**json.loads(encode(old)))
-        self.assertEqual((stored, stored.hold_clears_weak_days), (Rules.v2("DUAL"), True))
-        kept = feed(opened(RANGE, "0.025", rules=stored), (1, "10:35", "WEAK"), (2, "10:35", "HOLD"))
-        self.assertEqual(kept["weak_trade_days"], [])
-        for values in (dict(hold_clears_weak_days=False), dict(version="hermes_signal_cycle_v2_1"),
-                       dict(version="hermes_signal_cycle_v2_1", hold_clears_weak_days=0)):
-            with self.subTest(values=values), self.assertRaises(ValueError):
-                Rules.v2("DUAL", **values)
-        with self.assertRaises(ValueError):
-            Rules(hold_clears_weak_days=False)
+    def test_current_snapshot_roundtrip_rejects_retired_hold_policy(self):
+        current = Rules.v2_1("DUAL")
+        self.assertEqual(Rules(**current.snapshot()), current)
+        for changed in (dict(hold_clears_weak_days=True), dict(version="hermes_signal_cycle_v2")):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                Rules(**(current.snapshot() | changed))
 
     def test_t20_rule_switch_accepts_only_known_versions(self):
         from modules.strategy_hermes.stage2.settings import Settings
         base = dict(APP_ENV="test", DATABASE_URL="postgresql://u:p@127.0.0.1:54320/stock_v4_test",
                     REDIS_URL="redis://127.0.0.1:63794/1", REDIS_KEY_PREFIX="stock-v4:test:",
                     AUTO_RUN_NAMESPACE="stock-v4:test:baseline")
-        self.assertEqual(Settings.from_values(base).rules(), Rules())
-        self.assertEqual(Settings.from_values(base | dict(MODEL_EVALUATION_RULE="hermes_signal_cycle_v1",
-                                                          REGIME_MODE="DUAL")).rules(), Rules())
-        for name in ("v2", "hermes_signal_cycle_v2"):
-            chosen = Settings.from_values(base | dict(MODEL_EVALUATION_RULE=name, REGIME_MODE="SINGLE")).rules()
-            self.assertEqual(chosen, Rules.v2("SINGLE"))
+        for missing in ({}, {"REGIME_MODE": "DUAL"}, {"MODEL_EVALUATION_RULE": "v2.1"}):
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                Settings.from_values(base | missing)
         for name in ("v2.1", "hermes_signal_cycle_v2_1"):
             chosen = Settings.from_values(base | dict(MODEL_EVALUATION_RULE=name, REGIME_MODE="DUAL")).rules()
             self.assertEqual(chosen, Rules.v2_1("DUAL"))
@@ -377,10 +356,10 @@ class SqliteLedger(TestCase):
         state.mkdir(mode=0o700)
         events = stage1.start() + [stage1.quote("drop", stage1.D2, "09:36", "9.70"),
                                    stage1.quote("sold", stage1.D2, "10:36", "9.65")]
-        result = Ledger(state).replay(stage1.bundle(events, ns="stage1:v2", rules=Rules.v2("DUAL").snapshot()))
+        result = Ledger(state).replay(stage1.bundle(events, ns="stage1:v2", rules=Rules.v2_1("DUAL").snapshot()))
         cycle, = result["cycles"]
         self.assertEqual((cycle["status"], cycle["rule"]["version"], cycle["exit_plan"]["flags"]),
-                         ("CLOSED", "hermes_signal_cycle_v2", ["REGIME_FALLBACK_RANGE", "ATR_UNAVAILABLE"]))
+                         ("CLOSED", "hermes_signal_cycle_v2_1", ["REGIME_FALLBACK_RANGE", "ATR_UNAVAILABLE"]))
         self.assertEqual([(order["action"], order.get("trigger_reason")) for order in cycle["orders"]],
                          [("BUY", None), ("EXIT", "STOP_LOSS_HIT")])
         self.assertEqual([fill["price"] for fill in cycle["book"]["fills"]], ["10.00", "9.65"])
@@ -416,7 +395,7 @@ class PostgresVersions(TestCase):
         plans = {stage1.ETF: dict(market_regime=BEAR, flags=[], regime_as_of=stage1.D1, atr20="0.055", atr_as_of=stage1.D1),
                  stage1.ETF2: dict(market_regime=BULL, flags=[], regime_as_of=stage1.D1, atr20="0.019", atr_as_of=stage1.D1)}
         self.store._exit_inputs = lambda db, code, at, calendar, rules: plans[code]
-        rules = Rules.v2("DUAL")
+        rules = Rules.v2_1("DUAL")
         self.store_events([stage1.report("entry", stage1.D1, "09:35", [(stage1.A, "新增")], [(stage1.ETF, stage1.A, 1)]),
                            stage1.quote("p1", stage1.D1, "09:36", "10.00")], rules)
         self.store_events([stage1.report("entry2", stage1.D1, "10:35", [(stage1.A, "加强"), (stage1.B, "新增")],
@@ -432,9 +411,9 @@ class PostgresVersions(TestCase):
             saved = conn.execute("SELECT evidence->>'trigger_reason',evidence->>'trigger_price' FROM simulation_orders "
                                  "WHERE ns=%s AND action='EXIT'", (self.settings.namespace,)).fetchall()
             versions = conn.execute("SELECT version FROM rule_versions WHERE ns=%s", (self.settings.namespace,)).fetchall()
-        self.assertEqual((saved, versions), ([("STOP_LOSS_HIT", "9.60")], [("hermes_signal_cycle_v2",)]))
+        self.assertEqual((saved, versions), ([("STOP_LOSS_HIT", "9.60")], [("hermes_signal_cycle_v2_1",)]))
         with self.assertRaisesRegex(ValueError, "changed rules require a new version"):
-            self.store_events([], Rules.v2("DUAL", time_exit_enabled=False))
+            self.store_events([], Rules.v2_1("DUAL", time_exit_enabled=False))
 
     def test_entry_observation_is_read_from_saved_reports_and_never_changes_orders(self):
         import test_stage1 as stage1
@@ -489,4 +468,4 @@ class PostgresVersions(TestCase):
                          (self.settings.namespace, "hermes_signal_cycle_v1", encode(LEGACY_RULE)))
         self.store_events(stage1.start(), self.store._rules())
         cycle, = self.store.inspect()["cycles"]
-        self.assertEqual(cycle["rule"], LEGACY_RULE)
+        self.assertEqual(cycle["rule"], self.store._rules().snapshot())

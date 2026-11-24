@@ -22,7 +22,8 @@ x-backend: &backend
 
 x-backend-environment: &backend-environment
   APP_ENV: production
-  ETF_REPRESENTATIVENESS_MODE: ${ETF_REPRESENTATIVENESS_MODE:-V2}
+  HERMES_TRIGGER_MODE: ${STOCK_HERMES_TRIGGER_MODE:?missing trigger mode}
+  ETF_REPRESENTATIVENESS_MODE: ${ETF_REPRESENTATIVENESS_MODE:?missing ETF mode}
   APP_PAUSE_FILE: /app/release-control/paused
   APP_WORKSPACE_TOKEN_FILE: /app/data/workspace.token
   APP_CALENDAR_FILE: /app/data/trading-calendar.json

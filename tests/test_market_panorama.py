@@ -100,8 +100,8 @@ class RegimeTest(TestCase):
                                                   above_ma20=True, ma20_rising=True))
         self.assertEqual((body["mode"], body["observed_at"], body["collected_at"], [i["name"] for i in body["indexes"]]),
                          ("DUAL", "2026-10-30", "2026-11-20T15:06:00+08:00", ["沪深300", "中证1000"]))
-        single = load_regime(self.store([("SH000001", self.bars(down), self.COLLECTED)], "SINGLE"))
-        self.assertEqual([day["market_regime"] for day in single["days"]], ["BEAR_DEFENSE"] * 5)
+        with self.assertRaises(KeyError):
+            load_regime(self.store([], "SINGLE"))
 
     def test_missing_history_is_shown_as_missing_not_as_a_regime(self):
         self.assertIsNone(load_regime(self.store([])))
@@ -118,5 +118,5 @@ class RegimeTest(TestCase):
     def test_a_session_still_trading_at_collection_is_not_judged(self):
         intraday = datetime.fromisoformat("2026-10-31T10:00:00+08:00")
         down = list(range(131, 100, -1))
-        body = load_regime(self.store([("SH000001", self.bars(down), intraday)], "SINGLE"))
+        body = load_regime(self.store([(code, self.bars(down), intraday) for code in ("SH000300", "SH000852")]))
         self.assertEqual(body["days"][-1]["trade_date"], "2026-10-30")

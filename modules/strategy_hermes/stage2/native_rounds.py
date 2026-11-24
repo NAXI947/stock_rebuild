@@ -452,11 +452,10 @@ def _prepare_context(queue, cache, args, client, job, now):
                     numeric_contract=request.get('numeric_contract'),
                     etf_selection_contract=request.get('etf_selection_contract'),
                     research_sector_ids=[row['sector_id'] for row in ranked[:MAX_RESEARCH_SECTORS]])
-    if (request.get('etf_policy') or {}).get('policy_mode') == 'V3_ENFORCE':
-        analysis = _bounded_native_analysis(analysis)
+    analysis = _bounded_native_analysis(analysis)
     return dict(calendar=days,mapping=mapping,market=market.body if market else None,
                 cutoff=cutoff.isoformat(),request=request,analysis=analysis,
-                instructions=_instructions((request.get('etf_policy') or {}).get('prompt_version')))
+                instructions=_PROMPT_INSTRUCTIONS[request['etf_policy']['prompt_version']])
 
 
 def native_tick(queue, cache, args, client, now=None):
@@ -489,8 +488,7 @@ def native_tick(queue, cache, args, client, now=None):
                         WHERE ns=%s AND run_id=%s AND state='PREPARING' AND expires_at>clock_timestamp()''',
                         (encode(context),ledger.ns,run_id)).rowcount
                 # The limit only applies where _prepare_context bounds the input.
-                enforced = (context['request'].get('etf_policy') or {}).get('policy_mode') == 'V3_ENFORCE'
-                if ready and args.qq and enforced:
+                if ready and args.qq:
                     try:
                         _alert_analysis_size(ledger,job,context['analysis'],queue.clock(now))
                     except (OSError,ValueError,psycopg.Error) as exc:

@@ -1,6 +1,6 @@
 """Run the packaged workspace, worker, migration and release checks."""
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from datetime import datetime
 from hashlib import sha256
 import json
@@ -30,7 +30,7 @@ from .stage2.maintenance_store import live_mapping
 from .stage2.market_bootstrap import ProbeError
 from .stage2.outbox import dispatch, redis_delivery
 from .stage2.postgres import MIGRATIONS, PostgresLedger
-from .stage2.settings import Settings
+from .stage2.settings import Settings, validate_automation_modes
 from .workspace_readiness import WORKER_STATUS_TTL, worker_status_key
 from .workspace_web import ASSETS, WEB, application
 
@@ -56,19 +56,13 @@ def _enabled(name):
     return value == "true"
 
 
-def _hermes_trigger():
-    mode = os.environ.get("HERMES_TRIGGER_MODE", "internal")
-    if mode not in ("internal", "octop"):
-        raise ValueError("HERMES_TRIGGER_MODE requires internal or octop")
-    return mode
-
-
 def _paused():
     path = _file("APP_PAUSE_FILE")
     return (lambda: path.exists()) if path else (lambda: False)
 
 
 def _ledger():
+    validate_automation_modes()
     settings = Settings.from_values(os.environ)
     return PostgresLedger(settings, "FROZEN" if settings.env == "test" else "LIVE")
 
@@ -131,15 +125,13 @@ def _api(ledger):
     port = int(os.environ.get("APP_API_PORT", "8000"))
     if not 1024 <= port <= 65535:
         raise ValueError("invalid API port")
-    native = nullcontext()
-    if _hermes_trigger() == "octop":
-        from .native_mcp import listener
-        from .stage2.native_rounds import NativeRounds
-        from .etf_maintenance import MaintenanceQueue
-        native_token = read_token(_file("APP_OCTOP_NATIVE_TOKEN_FILE", "/app/data/octop-native.token"))
-        native = listener(NativeRounds(ledger, calendar, paused=_paused()), native_token,
-                          int(os.environ.get("APP_OCTOP_MCP_PORT", "8001")),
-                          maintenance=MaintenanceQueue(ledger,calendar,paused=_paused()))
+    from .native_mcp import listener
+    from .stage2.native_rounds import NativeRounds
+    from .etf_maintenance import MaintenanceQueue
+    native_token = read_token(_file("APP_OCTOP_NATIVE_TOKEN_FILE", "/app/data/octop-native.token"))
+    native = listener(NativeRounds(ledger, calendar, paused=_paused()), native_token,
+                      int(os.environ.get("APP_OCTOP_MCP_PORT", "8001")),
+                      maintenance=MaintenanceQueue(ledger,calendar,paused=_paused()))
     with _shutdown_event() as stop, native, make_workspace_server("0.0.0.0", port, app) as server:
         server.timeout = 0.5
         while not stop.is_set():
@@ -235,7 +227,6 @@ def _schedule_args(ledger, qq, collect, *, stock_research=False, findesk=False):
         received_at=None, once=False, manual_queue=True, qq=qq, trial_day=None,
         tickflow_config=tickflow, kaipanla_captures=kaipanla, stock_research=stock_research,
         findesk_config=findesk_config,
-        trigger_mode=_hermes_trigger(),
     )
 
 
@@ -247,9 +238,6 @@ def _worker(ledger, cache):
     qq = _enabled("ENABLE_QQ_PUSH")
     stock_research = _enabled("ENABLE_STOCK_RESEARCH")
     findesk = _enabled("ENABLE_FINDESK_IOPV")
-    trigger_mode = _hermes_trigger()
-    if trigger_mode == "octop" and not schedule:
-        raise ValueError("OCTOP triggering requires the Hermes worker service")
     if (collect or qq) and (not schedule or ledger.settings.env != "production"):
         raise ValueError("official collection and QQ require an enabled production Hermes schedule")
     if stock_research and not collect:
@@ -304,7 +292,7 @@ def _worker(ledger, cache):
                 return
             status_due = tick + 30
             status = dict(observed_at=datetime.now(CHINA).isoformat(), hermes_schedule=schedule,
-                          hermes_trigger=trigger_mode,
+                          hermes_trigger="octop",
                           official_collection=collect, qq_push=qq, stock_research=stock_research,
                           findesk_iopv=findesk, etf_statistics=statistics_status,
                           macro_background=macro.status if macro else None,
@@ -363,7 +351,9 @@ def main(argv=None):
                 print(json.dumps(_smoke()), flush=True)
     except RUNTIME_ERRORS as exc:
         detail = ": " + str(exc) if type(exc) is ValueError and exc.args and (
-            str(exc).startswith(("required schema revision ", "production collection requires "))
+            str(exc).startswith(("required schema revision ", "production collection requires ",
+                                 "MODEL_EVALUATION_RULE ", "REGIME_MODE ",
+                                 "ETF_REPRESENTATIVENESS_MODE ", "HERMES_TRIGGER_MODE "))
         ) else ""
         print(f"runtime {args.command}: {type(exc).__name__}{detail}", file=sys.stderr)
         return 1

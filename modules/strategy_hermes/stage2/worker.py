@@ -5,9 +5,7 @@ from random import uniform
 
 from ..adapter import READ_ONLY_OBSERVATION, normalize
 from ..simulator import CHINA, moment
-from .inputs import read_file
 from .notifications import report_market_scope, stock_watchlist
-from .outbox import dispatch, redis_delivery
 from .penetration import evaluate_recommendations, instrument_units, recommendation_candidates
 
 SLOTS = ("09:35","10:35","13:05","14:05","14:30")
@@ -87,15 +85,17 @@ def publish_round(ledger, claim, envelope, days, mapping, market, *, targets=("r
         if market and moment(market.observed_at)>at:
             raise ValueError("market snapshot postdates the report publication")
     octop = envelope.get("octop", {})
-    prepared = prepared or {}
-    policy = prepared.get("etf_policy") or {}
-    mode = policy.get("policy_mode", "V2")
-    pairs = prepared.get("etf_pair_facts")
+    if not prepared or (prepared.get("etf_policy") or {}).get("policy_mode") != "V3_ENFORCE":
+        raise ValueError("publication requires frozen V3_ENFORCE policy and pairs")
+    policy = prepared["etf_policy"]
+    pairs = prepared["etf_pair_facts"]
+    if not isinstance(pairs, dict):
+        raise ValueError("missing frozen ETF pairs")
     recommendations = evaluate_recommendations(event, mapping, market,
         core_leaders=octop.get("core_leaders"), event_members=octop.get("event_members"),
         etf_choices=octop.get("etf_choices"),
-        representation=pairs if mode == "V3_ENFORCE" else None,
-        selection_audit=octop.get("etf_selection_audit") if mode == "V3_ENFORCE" else None)
+        representation=pairs,
+        selection_audit=octop.get("etf_selection_audit"))
     event["candidates"] = recommendation_candidates(recommendations)
     # One saved evaluation feeds display, candidate admission, and replay.
     metadata=dict(penetration=recommendations, etf_recommendations=recommendations,
@@ -109,96 +109,10 @@ def publish_round(ledger, claim, envelope, days, mapping, market, *, targets=("r
         metadata["octop"] = envelope["octop"]
     if "manual_recovery" in envelope:
         metadata["manual_recovery"] = envelope["manual_recovery"]
-    if policy:
-        metadata["etf_policy"] = policy
-    options = {}
+    metadata["etf_policy"] = policy
     quoted = sorted(octop.get("market_evidence", {}))
-    if mode == "V3_ENFORCE":
-        options["etf_projection"] = dict(policy=policy, pairs=pairs, mapping=mapping, quote_sectors=quoted)
-    elif mode == "V3_SHADOW":
-        from copy import deepcopy
-        from .etf_representativeness import shadow_result
-
-        def shadow_recommendations():
-            result = evaluate_recommendations(deepcopy(event), deepcopy(mapping), deepcopy(market),
-                core_leaders=deepcopy(octop.get("core_leaders")), event_members=deepcopy(octop.get("event_members")),
-                etf_choices=deepcopy(octop.get("etf_choices")), representation=deepcopy(pairs))
-            return dict(policy=deepcopy(policy), pairs=deepcopy(pairs), mapping=deepcopy(mapping),
-                        recommendations=result, quote_sectors=list(quoted))
-
-        diagnostic = prepared.get("etf_shadow_error")
-        if not diagnostic:
-            projection, diagnostic = shadow_result("RECOMMEND", shadow_recommendations)
-            if projection is not None:
-                options["etf_projection"] = projection
-        if diagnostic:
-            metadata["representation_shadow_error"] = diagnostic
+    options = {"etf_projection": dict(policy=policy, pairs=pairs, mapping=mapping, quote_sectors=quoted)}
     return ledger.publish(claim,event,days,instrument_units(mapping,at),metadata,targets=targets,**options)
-
-
-def run_due(ledger, now, days, mapping, market, analyst, *, prepare=None, targets=("redis",)):
-    due=due_round(now,days)
-    if due is None:
-        return "NO_DUE_ROUND"
-    day, slot, planned=due
-    task=ledger.claim_round(day,slot,planned)
-    if task is None:
-        return "ROUND_ALREADY_CLAIMED"
-    try:
-        budget=RequestBudget(ledger,task,seconds=100 if prepare else 75)
-        try:
-            view=ledger.inspect()
-        except ValueError as exc:
-            if str(exc)!="unknown replay namespace":
-                raise
-            view={}
-        holdings=view.get("cycles", [])
-        tracked = set()
-        for row in holdings:
-            if row["status"] in ("WAIT_BUY", "OPEN", "WAIT_EXIT"):
-                tracked.add(row["primary_sector"])
-                tracked.update(item["sector_id"] for item in row.get("entry_sources", ()))
-        request=dict(trade_date=day,round_slot=slot,planned_at=planned.isoformat(),
-                     tracked_sectors=sorted(tracked),market_snapshot_id=market.snapshot_id if market else None)
-        prepared = None
-        if prepare is None:
-            report = budget.call("hermes", lambda timeout: analyst(request, budget, timeout),
-                                 attempts=2, timeout=35)
-        else:
-            request["active_directions"] = view.get("rotation", {})
-            prepared = prepare(request, budget)
-            report = analyst(prepared, budget)
-        return publish_round(ledger,task,report,days,mapping,market,targets=targets,prepared=prepared)
-    except Exception as exc:
-        ledger.fail_round(task,type(exc).__name__)
-        raise
-
-
-def tick_inbox(ledger, cache, now, days, mapping, market, inbox):
-    """Process one published-report handoff and the latest shared prices."""
-    result={"round":"NO_DUE_ROUND","quote_events":0,"quote_issues":{}}
-    due=due_round(now,days)
-    if due is not None:
-        day, slot, planned=due
-        path=inbox / day / (slot.replace(":","")+".json")
-        if not path.is_file():
-            result["round"]="WAITING_REPORT"
-        else:
-            claim=ledger.claim_round(day,slot,planned)
-            if claim is None:
-                result["round"]="ROUND_ALREADY_CLAIMED"
-            else:
-                try:
-                    envelope=read_file(path)
-                    report=publish_round(ledger,claim,envelope,days,mapping,market)
-                except (KeyError, TypeError, ValueError, OSError) as exc:
-                    ledger.fail_round(claim,type(exc).__name__)
-                    result.update(round="FAILED",round_error=type(exc).__name__)
-                else:
-                    result.update(round="PUBLISHED",report_id=report["id"])
-    result.update(apply_market(ledger, now, days, mapping, market))
-    result["redis_delivery"] = dispatch(ledger, "redis", lambda event: redis_delivery(ledger, cache, event))
-    return result
 
 
 def apply_market(ledger, now, days, mapping, market):
@@ -213,24 +127,3 @@ def apply_market(ledger, now, days, mapping, market):
     if quotes:
         ledger.apply_quotes(quotes, days, units)
     return {"quote_events": len(quotes), "quote_issues": issues}
-
-
-def scheduled_tick(ledger, cache, now, days, mapping, market, analyst, *, qq=None):
-    from .postgres import LeaseLost
-
-    result = apply_market(ledger, now, days, mapping, market)
-    try:
-        targets = ("redis","octop") if qq is not None else ("redis",)
-        outcome = run_due(ledger, now, days, mapping, market, analyst, prepare=analyst.prepare, targets=targets)
-    except (ValueError, TypeError, KeyError, OSError, LeaseLost) as exc:
-        result.update(round="FAILED", round_error=type(exc).__name__)
-    else:
-        if isinstance(outcome, dict):
-            result.update(round="PUBLISHED", report_id=outcome["id"],
-                          mx=outcome["input_meta"]["octop"]["mx"]["status"])
-        else:
-            result["round"] = outcome
-    result["redis_delivery"] = dispatch(ledger, "redis", lambda event: redis_delivery(ledger, cache, event))
-    if qq is not None:
-        result["qq_delivery"] = dispatch(ledger,"octop",qq)
-    return result

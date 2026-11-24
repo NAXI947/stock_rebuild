@@ -1,5 +1,10 @@
 # hermes_signal_cycle_v2 退出规则
 
+2026-11-24 阶段零更新。自动交易周期仅执行 `hermes_signal_cycle_v2_1`；配置须显式指定
+`MODEL_EVALUATION_RULE=v2.1`、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop`。
+旧版周期快照用于历史查询，五轮研判统一由 OCTOP 触发。下文涉及旧模式或迁移工具的描述为历史记录。
+
+
 2026-11-20 用户授权（`CLAUDE.md` 第 31 条）。v2 只改变退出，不改入场、OCTOP 提示词和报告格式；
 已开的 v1 周期继续按冻结的 v1 规则运行（唯一例外见“在途 v1 周期迁移”）。
 

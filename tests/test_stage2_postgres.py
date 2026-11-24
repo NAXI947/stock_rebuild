@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from frozen_publication import frozen_context
 import unittest
 from uuid import uuid4
 
@@ -81,7 +82,12 @@ class StageTwo(unittest.TestCase):
         envelope=dict(input_kind="FROZEN",published_at=stamp(day,slot),
                       report_json=source["report_json"],judgments=source["judgments"],
                       octop=dict(etf_choices={A:[ETF] if state in ("新增", "加强", "维持") else []}))
-        saved=publish_round(self.store,task,envelope,DAYS,self.map,market,targets=targets)
+        from modules.strategy_hermes.stage2.penetration import freeze_pair_facts
+        from modules.strategy_hermes.stage2.etf_representativeness import freeze_policy
+        at = planned_at(day, slot)
+        policy = freeze_policy(self.map, at)
+        prepared = dict(etf_policy=policy, etf_pair_facts=freeze_pair_facts(self.map, at, [A], policy))
+        saved=publish_round(self.store,task,envelope,DAYS,self.map,market,targets=targets,prepared=prepared)
         self.assertEqual(self.store.report(rid)["raw"],source["report_json"])
         self.assertIsNone(self.store.claim_round(day,slot,planned_at(day,slot)))
         return saved
@@ -113,7 +119,8 @@ class StageTwo(unittest.TestCase):
                 ).fetchone()[0], 0)
 
     def test_run_due_five_slots_tracks_open_holdings(self):
-        from modules.strategy_hermes.stage2.worker import SLOTS, run_due
+        from modules.strategy_hermes.stage2.worker import SLOTS
+        from frozen_publication import publish_sample
         requests = []
         uncovered, uncertain, coverage_only = "kaipanla:801201", "kaipanla:801202", "kaipanla:801203"
 
@@ -134,9 +141,9 @@ class StageTwo(unittest.TestCase):
         for slot in SLOTS:
             now = moment(stamp(D1, slot))
             market = self.market(D1, slot, "10")
-            saved = run_due(self.store, now, DAYS, self.map, market, analyst)
+            saved = publish_sample(self.store, now, DAYS, self.map, market, analyst)
             self.assertEqual(saved["round_slot"], slot)
-            self.assertEqual(run_due(self.store, now, DAYS, self.map, market, analyst),
+            self.assertEqual(publish_sample(self.store, now, DAYS, self.map, market, analyst),
                              "ROUND_ALREADY_CLAIMED")
             if slot == SLOTS[0]:
                 self.quotes(D1, "09:36", "10", 1)
@@ -156,7 +163,7 @@ class StageTwo(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("OCTOP_DECISION_ACCEPTANCE_FILE"), "set archived OCTOP acceptance path")
     def test_archived_octop_decisions_drive_frozen_cycle(self):
         from modules.strategy_hermes.stage2.postgres import PostgresLedger
-        from modules.strategy_hermes.stage2.worker import run_due
+        from frozen_publication import publish_sample
 
         path = Path(os.environ["OCTOP_DECISION_ACCEPTANCE_FILE"])
         batch = json.loads(path.read_bytes())
@@ -194,9 +201,9 @@ class StageTwo(unittest.TestCase):
 
         for revision, ((day, slot), name) in enumerate(schedule.items(), 1):
             market = self.market(day, slot, "10", revision)
-            saved = run_due(self.store, moment(stamp(day, slot)), DAYS, self.map, market, analyst)
+            saved = publish_sample(self.store, moment(stamp(day, slot)), DAYS, self.map, market, analyst)
             self.assertEqual(saved["round_slot"], slot)
-            self.assertEqual(run_due(self.store, moment(stamp(day, slot)), DAYS, self.map, market, analyst),
+            self.assertEqual(publish_sample(self.store, moment(stamp(day, slot)), DAYS, self.map, market, analyst),
                              "ROUND_ALREADY_CLAIMED")
             if name == "new":
                 self.quotes(D1, "09:36", "10", revision)
@@ -222,7 +229,8 @@ class StageTwo(unittest.TestCase):
     def test_scheduled_octop_five_slots_and_mx_budget(self):
         from modules.strategy_hermes.stage2.inputs import SharedMarket
         from modules.strategy_hermes.stage2.octop_analyst import OctopAnalyst
-        from modules.strategy_hermes.stage2.worker import SLOTS, scheduled_tick
+        from modules.strategy_hermes.stage2.worker import SLOTS
+        from frozen_publication import publish_sample
 
         class Peer:
             def __init__(self):
@@ -274,7 +282,13 @@ class StageTwo(unittest.TestCase):
             ))
             now = moment(at)
             analyst = OctopAnalyst(self.store, self.map, market, peer, now)
-            return scheduled_tick(self.store, self.cache, now, DAYS, self.map, market, analyst)
+            try:
+                result = publish_sample(self.store, now, DAYS, self.map, market, analyst)
+            except (ValueError, OSError) as exc:
+                return dict(round="FAILED", round_error=type(exc).__name__)
+            if isinstance(result, str):
+                return dict(round=result)
+            return dict(round="PUBLISHED", report_id=result["id"], mx=result["input_meta"]["octop"]["mx"]["status"])
 
         peer = Peer()
         reports = {}
@@ -425,15 +439,15 @@ class StageTwo(unittest.TestCase):
         self.assertEqual(json.loads(rows[0][4])["http_status"],200)
         self.assertEqual(rows[1][:4],("report:qq-weak","FAILED",1,"DeliveryUncertain"))
 
-    def test_v2_exit_raised_and_filled_between_rounds_reaches_the_next_qq_brief(self):
-        self.store.settings=replace(self.settings,evaluation_rule="hermes_signal_cycle_v2",regime_mode="DUAL")
+    def test_v2_1_exit_raised_and_filled_between_rounds_reaches_the_next_qq_brief(self):
+        self.store.settings=replace(self.settings,evaluation_rule="hermes_signal_cycle_v2_1",regime_mode="DUAL")
         self.publish("v2-entry",D1,"09:35","新增",self.market(D1,"09:34","10"))
         self.quotes(D1,"09:36","10",1)
         self.quotes(D2,"09:36","9.60",2)
         cycle,=self.store.inspect()["cycles"]
         self.assertEqual((cycle["rule"]["version"],cycle["status"],cycle["orders"][-1]["trigger_reason"],
                           cycle["exit_plan"]["flags"]),
-                         ("hermes_signal_cycle_v2","WAIT_EXIT","STOP_LOSS_HIT",["REGIME_FALLBACK_RANGE","ATR_UNAVAILABLE"]))
+                         ("hermes_signal_cycle_v2_1","WAIT_EXIT","STOP_LOSS_HIT",["REGIME_FALLBACK_RANGE","ATR_UNAVAILABLE"]))
         self.quotes(D2,"09:40","9.55",3)
         self.publish("v2-next",D2,"10:35","维持",None)
         with self.store._connect() as conn:
@@ -448,7 +462,7 @@ class StageTwo(unittest.TestCase):
 
     def test_v2_reduction_replaced_by_an_exit_between_rounds_is_not_listed(self):
         from modules.strategy_hermes.stage2.maintenance_store import publish_mapping
-        self.store.settings=replace(self.settings,evaluation_rule="hermes_signal_cycle_v2",regime_mode="DUAL")
+        self.store.settings=replace(self.settings,evaluation_rule="hermes_signal_cycle_v2_1",regime_mode="DUAL")
         self.map["products"][ETF]["name"]="样本ETF"
         publish_mapping(self.store, self.map, {}, moment(stamp(D1, "09:00")))
         self.publish("v2-entry",D1,"09:35","新增",self.market(D1,"09:34","10"))
@@ -644,50 +658,13 @@ class StageTwo(unittest.TestCase):
         self.cache.delete(self.key)
         self.assertEqual(shared_market(self.store,self.cache,key=self.key).revision,1)
 
-    def test_cli_tick_commits_due_report_and_keeps_matching_after_bad_round(self):
-        with TemporaryDirectory(dir=os.environ["STAGE1_TEST_ROOT"]) as path:
-            root=Path(path)
-            config=root/"config.env"
-            original=Path(ENV).read_text()
-            config.write_text("\n".join(
-                "AUTO_RUN_NAMESPACE="+self.ns if line.startswith("AUTO_RUN_NAMESPACE=") else line
-                for line in original.splitlines()
-            )+"\n")
-            config.chmod(0o600)
-            mapping=root/"mapping.json"
-            mapping.write_text(encode(self.map))
-            calendar=root/"calendar.json"
-            calendar.write_text(encode(dict(schema_version="hotspot_trade_calendar_v1",
-                source="quant.trade_calendar",exchange="SSE",range_start=D1,range_end=DAYS[-1],
-                days={d:True for d in DAYS})))
-            inbox=root/"inbox"
-            (inbox/D1).mkdir(parents=True)
-            first=report("early",D1,"09:35",[(A,"新增")])
-            (inbox/D1/"0935.json").write_text(encode(dict(input_kind="FROZEN",
-                published_at=stamp(D1,"09:35"),report_json=first["report_json"],
-                octop=dict(etf_choices={A:[ETF]}))))
-
-            def tick(at):
-                cmd=[sys.executable,"-B","-m","modules.strategy_hermes.stage2",
-                     "--env-file",str(config),"--input-kind","FROZEN","tick","--inbox",str(inbox),
-                     "--mapping",str(mapping),"--calendar",str(calendar),"--snapshot-key",self.key,
-                     "--received-at",at]
-                result=subprocess.run(cmd,check=False,capture_output=True,text=True,timeout=10)
-                return result,json.loads(result.stdout)
-
-            self.market(D1,"09:34","10",1)
-            result,out=tick(stamp(D1,"09:35"))
-            self.assertEqual(result.returncode,0,result.stderr)
-            self.assertEqual(out["round"],"PUBLISHED")
-            self.assertEqual(self.store.inspect()["cycles"][0]["status"],"WAIT_BUY")
-
-            (inbox/D1/"1035.json").write_text("{")
-            self.market(D1,"10:36","10",2)
-            result,out=tick(stamp(D1,"10:36"))
-            self.assertEqual(result.returncode,1,result.stderr)
-            self.assertEqual(out["round"],"FAILED")
-            self.assertEqual(self.store.inspect()["cycles"][0]["status"],"OPEN")
-            self.assertEqual(len(self.store.inspect()["cycles"][0]["book"]["fills"]),1)
+    def test_cli_rejects_internal_clock_before_opening_ledger(self):
+        cmd = [sys.executable, "-B", "-m", "modules.strategy_hermes.stage2", "--env-file", ENV, "--input-kind", "FROZEN"]
+        for command in ("tick", "publish-report"):
+            with self.subTest(command=command):
+                result = subprocess.run([*cmd, command], capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("invalid choice", result.stderr)
 
     def test_bulk_request_reuse_and_persisted_limit(self):
         from modules.strategy_hermes.stage2.bulk_collect import RequestLog
@@ -732,6 +709,6 @@ class StageTwo(unittest.TestCase):
         frozen=report("late",D1,"09:35",[(A,"新增")])
         envelope=dict(input_kind="FROZEN",report_json=frozen["report_json"],published_at=stamp(D1,"09:35"))
         with self.assertRaises(LeaseLost):
-            publish_round(self.store,claim,envelope,DAYS,self.map,None)
+            publish_round(self.store,claim,envelope,DAYS,self.map,None, prepared=frozen_context(self.map, planned))
         with self.assertRaisesRegex(ValueError,"unknown archived report"):
             self.store.report("late")

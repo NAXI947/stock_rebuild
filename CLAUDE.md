@@ -1,5 +1,10 @@
 # 个人股票系统开发约束（V1.4开发基线）
 
+2026-11-24 阶段零更新。自动交易周期仅执行 `hermes_signal_cycle_v2_1`；配置须显式指定
+`MODEL_EVALUATION_RULE=v2.1`、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop`。
+旧版周期快照用于历史查询，五轮研判统一由 OCTOP 触发。下文涉及旧模式或迁移工具的描述为历史记录。
+
+
 本系统服务于 Hermes 板块轮动、境内 A 股行业/主题 ETF 穿透及策略效果验证。
 旧系统只是资产来源，不是必须完整恢复的产品需求。
 

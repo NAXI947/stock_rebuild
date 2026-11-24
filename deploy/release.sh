@@ -54,11 +54,11 @@ read_automation() {
         value=${line#*=}
         case "$key" in
             ETF_REPRESENTATIVENESS_MODE)
-                [[ "$value" == V2 || "$value" == V3_SHADOW || "$value" == V3_ENFORCE ]] ||
-                    fail 'ETF representativeness mode requires V2, V3_SHADOW or V3_ENFORCE'
+                [[ "$value" == V3_ENFORCE ]] ||
+                    fail 'ETF representativeness mode requires V3_ENFORCE'
                 ;;
             STOCK_HERMES_TRIGGER_MODE)
-                [[ "$value" == internal || "$value" == octop ]] || fail 'Hermes trigger requires internal or octop'
+                [[ "$value" == octop ]] || fail 'Hermes trigger requires octop'
                 ;;
             STOCK_AUTOMATION_HERMES|STOCK_AUTOMATION_COLLECT|STOCK_AUTOMATION_QQ|STOCK_AUTOMATION_STOCK_RESEARCH|STOCK_AUTOMATION_FINDESK)
                 [[ "$value" == true || "$value" == false ]] || fail 'Automation switches require true or false'
@@ -105,9 +105,15 @@ compose() {
         [[ -f "$overlay" && ! -L "$overlay" ]] || fail 'Automation Compose overlay is missing'
         files+=(-f "$overlay")
     fi
+    if [[ -z "$settings" ]]; then
+        automation[ETF_REPRESENTATIVENESS_MODE]=${ETF_REPRESENTATIVENESS_MODE:-}
+        automation[STOCK_HERMES_TRIGGER_MODE]=${STOCK_HERMES_TRIGGER_MODE:-}
+    fi
+    [[ "${automation[ETF_REPRESENTATIVENESS_MODE]:-}" == V3_ENFORCE ]] || fail 'ETF representativeness mode requires V3_ENFORCE'
+    [[ "${automation[STOCK_HERMES_TRIGGER_MODE]:-}" == octop ]] || fail 'Hermes trigger requires octop'
     BACKEND_IMAGE=$backend_image WEB_IMAGE=$web_image \
-        ETF_REPRESENTATIVENESS_MODE=${automation[ETF_REPRESENTATIVENESS_MODE]:-V2} \
-        STOCK_HERMES_TRIGGER_MODE=${automation[STOCK_HERMES_TRIGGER_MODE]:-internal} \
+        ETF_REPRESENTATIVENESS_MODE=${automation[ETF_REPRESENTATIVENESS_MODE]:?missing ETF mode} \
+        STOCK_HERMES_TRIGGER_MODE=${automation[STOCK_HERMES_TRIGGER_MODE]:?missing trigger mode} \
         STOCK_AUTOMATION_HERMES=${automation[STOCK_AUTOMATION_HERMES]:-false} \
         STOCK_AUTOMATION_COLLECT=${automation[STOCK_AUTOMATION_COLLECT]:-false} \
         STOCK_AUTOMATION_QQ=${automation[STOCK_AUTOMATION_QQ]:-false} \

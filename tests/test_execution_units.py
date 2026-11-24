@@ -2,6 +2,7 @@
 import json
 import os
 from types import SimpleNamespace
+from frozen_publication import frozen_context
 import unittest
 
 from modules.strategy_hermes.ledger import encode
@@ -120,7 +121,7 @@ class ExecutionUnitIntegration(unittest.TestCase):
         envelope = dict(input_kind='LIVE', published_at=stamp(D1, '14:05'),
                         report_json=source['report_json'], judgments=source['judgments'])
         claim = self.store.claim_round(D1, '14:05', planned_at(D1, '14:05'))
-        publish_round(self.store, claim, envelope, DAYS, self.map, None)
+        publish_round(self.store, claim, envelope, DAYS, self.map, None, prepared=frozen_context(self.map, planned_at(claim.day,claim.slot)))
         outcome = apply_market(self.store, moment(stamp(D2, '09:30')), DAYS, self.map,
                                self.market(D2, '09:30', '11'))
         self.assertEqual(outcome['quote_events'], 1)
@@ -158,10 +159,10 @@ class ExecutionUnitIntegration(unittest.TestCase):
         self.map['products'][ETF2]['trade_unit'] = 100
         publish_mapping(self.store, self.map, {}, at=moment(stamp(D1,'09:00')))
         with self.store._connect() as conn, conn.transaction():
-            self.store._store(BoundConnection(conn), [], DAYS, {ETF: 100}, Rules())
+            self.store._store(BoundConnection(conn), [], DAYS, {ETF: 100}, Rules.v2_1("DUAL"))
         with self.assertRaisesRegex(ValueError, 'previous instrument units must be present and unchanged'):
             with self.store._connect() as conn, conn.transaction():
-                self.store._store(BoundConnection(conn), [], DAYS, {ETF: 200}, Rules())
+                self.store._store(BoundConnection(conn), [], DAYS, {ETF: 200}, Rules.v2_1("DUAL"))
         claim = self.store.claim_round(D1, '09:35', planned_at(D1, '09:35'))
         source = report('different-units', D1, '09:35', [(A, '新增')], [(ETF, A, 1), (ETF2, A, 2)])
         current = {ETF: 200, ETF2: 100}

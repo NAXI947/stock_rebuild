@@ -16,11 +16,11 @@ import os
 import sys
 
 from modules.strategy_hermes.signal_cycle import apply_report, create_cycle, process_quote
-from modules.strategy_hermes.simulator import PRECISION, Calendar, Rules, moment, shares, valuation
+from modules.strategy_hermes.simulator import PRECISION, Calendar, ExecutionRules, moment, shares, valuation
 
 
 def _return(cycle, price):
-    rules = Rules(**cycle["rule"])
+    rules = ExecutionRules.accounting_from_snapshot(cycle["rule"])
     return valuation(cycle["book"], rules, Decimal(price) if price and shares(cycle["book"]) else None)["return_pct"]
 
 
@@ -137,7 +137,7 @@ def main(argv=None):
     parser.add_argument("--env-file")
     parser.add_argument("--namespace", help="another run of the same environment; defaults to AUTO_RUN_NAMESPACE")
     parser.add_argument("--since", default="2000-01-01")
-    parser.add_argument("--regime-mode", default="DUAL", choices=("DUAL", "SINGLE"))
+
     parser.add_argument("--inputs", help="JSON {etf: {market_regime, atr20, ...}} used instead of stored batches")
     args = parser.parse_args(argv)
     settings = Settings.read(args.env_file) if args.env_file else Settings.from_values(os.environ)
@@ -151,7 +151,7 @@ def main(argv=None):
         print(json.dumps(dict(schema_version="stock-v4-exit-shadow-v1", note="no run recorded in this namespace",
                               summary=dict(cycles=0), cycles=[]), ensure_ascii=False, indent=2))
         return 0
-    calendar, rules = Calendar(config["calendar"]), Rules.v2(args.regime_mode)
+    calendar, rules = Calendar(config["calendar"]), settings.rules()
     fixed = json.loads(open(args.inputs, encoding="utf-8").read()) if args.inputs else None
 
     def inputs(code, at, frozen):

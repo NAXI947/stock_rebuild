@@ -30,7 +30,7 @@ def state(status='READY', reason=None, clock='09:35', version='v1'):
 
 
 def waiting():
-    return create_cycle(ETF, 100, Rules(), dict(id='entry', at=stamp(D1, '09:35'),
+    return create_cycle(ETF, 100, Rules.v2_1("DUAL"), dict(id='entry', at=stamp(D1, '09:35'),
         sectors={A:dict(state='UP')}), dict(sector_id=A), [])
 
 
@@ -199,12 +199,12 @@ class AdmissionIntegration(unittest.TestCase):
         self.publish_mapping(extra=True)
         with self.store._connect() as conn, conn.transaction():
             self.store._store(BoundConnection(conn),[report('held-entry',D1,'09:35',[(A,'新增')],[(ETF,A,1)]),
-                quote('held-fill',D1,'09:36','10'),report('weak',D1,'10:35',[(A,'减弱')])],DAYS,{ETF:100,ETF2:100},Rules())
+                quote('held-fill',D1,'09:36','10'),report('weak',D1,'10:35',[(A,'减弱')])],DAYS,{ETF:100,ETF2:100},Rules.v2_1("DUAL"))
         self.clock=moment(stamp(D2,'09:35'))
         # This direction already belongs to the rotation chain: STRENGTHEN is
         # the valid new-entry phase; NEW would correctly normalize to HOLD.
         with self.store._connect() as conn, conn.transaction():
-            self.store._store(BoundConnection(conn),[report('pending-second',D2,'09:35',[(A,'加强')],[(ETF2,A,1)])],DAYS,{ETF:100,ETF2:100},Rules())
+            self.store._store(BoundConnection(conn),[report('pending-second',D2,'09:35',[(A,'加强')],[(ETF2,A,1)])],DAYS,{ETF:100,ETF2:100},Rules.v2_1("DUAL"))
         self.assertEqual({c['etf']:c['status'] for c in self.store.inspect()['cycles']},
                          {ETF:'OPEN',ETF2:'WAIT_BUY'})
         original = admission.read_states

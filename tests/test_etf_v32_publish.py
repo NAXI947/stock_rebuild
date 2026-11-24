@@ -41,20 +41,16 @@ class V32Publish(unittest.TestCase):
         self.assertEqual(cycle["primary_sector"], B)
         self.assertEqual(saved["input_meta"]["representation"], {"checked":True})
 
-    def test_t32_sql_failure_rolls_back_only_shadow(self):
-        saved, cycle = self.publish("V3_SHADOW", error=True)
-        self.assertEqual(cycle["primary_sector"], A)
-        self.assertEqual(saved["input_meta"]["representation_shadow_error"],
-                         dict(stage="FINALIZE", error="DivisionByZero"))
-        self.assertNotIn("representation_shadow", saved["input_meta"])
+    def test_enforced_projection_sql_failure_rolls_back_publication(self):
+        import psycopg
+        with self.assertRaises(psycopg.errors.DivisionByZero):
+            self.publish("V3_ENFORCE", error=True)
         with self.store._connect() as conn:
-            count, = conn.execute("SELECT count(*) FROM outbox WHERE ns=%s AND report_id=%s",
-                                  (self.ns, saved["id"])).fetchone()
-        self.assertEqual(count, 1)
+            for table in ("cycles", "events", "outbox", "simulation_orders"):
+                self.assertEqual(conn.execute(f"SELECT count(*) FROM {table} WHERE ns=%s", (self.ns,)).fetchone()[0], 0)
 
-    def test_t32_serializable_invalid_summary_is_excluded_from_the_archived_report(self):
-        saved, cycle = self.publish("V3_SHADOW", projected={"statistics": "invalid"})
-        self.assertEqual(cycle["primary_sector"], A)
-        self.assertEqual(cycle["orders"][0]["action"], "BUY")
-        self.assertEqual(saved["input_meta"]["representation_shadow_error"], dict(stage="FINALIZE", error="ValueError"))
-        self.assertNotIn("representation_shadow", self.store.report(saved["id"])["input_meta"])
+    def test_shadow_cannot_publish(self):
+        with self.assertRaisesRegex(ValueError, "ETF_REPRESENTATIVENESS_MODE"):
+            self.publish("V3_SHADOW")
+        with self.store._connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM events WHERE ns=%s", (self.ns,)).fetchone()[0], 0)

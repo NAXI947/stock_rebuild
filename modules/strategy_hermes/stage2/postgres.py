@@ -131,7 +131,7 @@ class PostgresLedger(Ledger):
             super()._apply(db, ns, quotes, calendar, units, rules)
 
     def _rules(self):
-        return getattr(self.settings, "rules", Rules)()
+        return self.settings.rules()
 
     @staticmethod
     def _stored_regime(conn, at, days, rules):
@@ -354,7 +354,9 @@ class PostgresLedger(Ledger):
             if input_meta.get('manual_recovery'):
                 from .native_recovery import validate_publication
                 validate_publication(self, conn, claim, input_meta['manual_recovery'])
-            if etf_projection is not None and etf_projection["policy"]["policy_mode"] == "V3_ENFORCE":
+            if etf_projection is not None:
+                if etf_projection["policy"].get("policy_mode") != "V3_ENFORCE":
+                    raise ValueError("invalid frozen ETF mode")
                 db.etf_anchor = {decoded["id"]: etf_projection["pairs"]}
             rule = rule or self._rules()
             committed,_=self._store(db,[report],execution_days,units,rule)
@@ -363,32 +365,8 @@ class PostgresLedger(Ledger):
             published=committed[0]
             if etf_projection is not None:
                 from .etf_support_facts import finalize_support_facts
-                if etf_projection["policy"]["policy_mode"] == "V3_SHADOW":
-                    from copy import deepcopy
-                    from .etf_representativeness import validate_shadow_fields
-                    try:
-                        with conn.transaction(savepoint_name="v3_shadow_sp"):
-                            projected = finalize_support_facts(conn, self.ns, deepcopy(etf_projection),
-                                deepcopy(published), deepcopy(etf_projection["recommendations"]))
-                            validate_shadow_fields("FINALIZE", projected)
-                            shadow = {(row["sector_id"], row["etf"])
-                                      for row in etf_projection["recommendations"]["candidates"]}
-                            actual = {(row["sector_id"], code) for code, rows in published["candidates"].items()
-                                      for row in rows}
-                            projected["candidate_differences"] = dict(
-                                removed=[list(pair) for pair in sorted(actual-shadow)],
-                                added=[list(pair) for pair in sorted(shadow-actual)])
-                            encode(projected)
-                    except (psycopg.OperationalError, psycopg.InterfaceError, LeaseLost):
-                        raise
-                    except Exception as exc:
-                        input_meta = {**input_meta, "representation_shadow_error":
-                                      dict(stage="FINALIZE", error=type(exc).__name__)}
-                    else:
-                        input_meta = {**input_meta, "representation_shadow": projected}
-                else:
-                    input_meta = {**input_meta, "representation": finalize_support_facts(
-                        conn, self.ns, etf_projection, published, input_meta["etf_recommendations"])}
+                input_meta = {**input_meta, "representation": finalize_support_facts(
+                    conn, self.ns, etf_projection, published, input_meta["etf_recommendations"])}
             published["input_meta"]=input_meta
             published["planned_at"]=task[0].isoformat()
             published["round_slot"]=claim.slot

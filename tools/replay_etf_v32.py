@@ -1,4 +1,4 @@
-"""Compare ETF policies using archived native reports and an isolated test DB."""
+"""Replay archived native reports under the configured ETF policy in an isolated test DB."""
 import argparse
 from copy import deepcopy
 from dataclasses import replace
@@ -24,7 +24,7 @@ def decode(value):
     return json.loads(value) if isinstance(value, str) else value
 
 
-def replay(ledger, archive, mode, *, audit=False):
+def replay(ledger, archive, *, audit=False):
     result = []
     calendar = []
     for archived in archive:
@@ -38,20 +38,18 @@ def replay(ledger, archive, mode, *, audit=False):
         cutoff = moment(context["cutoff"])
         market = SharedMarket.read(context["market"]) if context["market"] else None
         at = moment(archived["published_at"])
-        policy = freeze_policy(mapping, cutoff, mode=mode)
+        policy = freeze_policy(mapping, cutoff)
         request["etf_policy"] = policy
-        request["etf_pair_facts"] = None
-        if mode != "V2":
-            request["etf_pair_facts"] = freeze_pair_facts(mapping, cutoff, request["evidence"], policy)
-        if mode == "V3_ENFORCE":
-            options = prepare_etf_facts(mapping, market, cutoff, request["evidence"],
-                                       held_codes=request.get("held_etfs", ()),
-                                       representation=request["etf_pair_facts"])
+        request["etf_pair_facts"] = freeze_pair_facts(mapping, cutoff, request["evidence"], policy)
+        options = prepare_etf_facts(mapping, market, cutoff, request["evidence"],
+                                   held_codes=request.get("held_etfs", ()),
+                                   representation=request["etf_pair_facts"])
+        if policy["taxonomy_version"]:
             attach_static_support(options, mapping, request["etf_pair_facts"], policy)
-            common = market_facts(market, cutoff)
-            for sid, evidence in request["evidence"].items():
-                evidence["etf_options"] = options[sid]
-                evidence["fact_catalog"] = fact_catalog(evidence, common)
+        common = market_facts(market, cutoff)
+        for sid, evidence in request["evidence"].items():
+            evidence["etf_options"] = options[sid]
+            evidence["fact_catalog"] = fact_catalog(evidence, common)
         if result and market:
             units = instrument_units(mapping, at)
             quotes, _ = market.quote_events(units, at)
@@ -64,7 +62,7 @@ def replay(ledger, archive, mode, *, audit=False):
         report = publish_round(ledger, claim, envelope, calendar, mapping, market,
                                targets=("redis", "octop"), prepared=request)
         meta = report["input_meta"]
-        projection = meta.get("representation") or meta.get("representation_shadow") or {}
+        projection = meta["representation"]
         cycle_facts = [dict(etf=c["etf"], status=c["status"], primary_sector=c["primary_sector"],
                            orders=[dict(action=o["action"], status=o["status"], target=o["target"],
                                         remaining=o["remaining"]) for o in c["orders"]])
@@ -77,7 +75,7 @@ def replay(ledger, archive, mode, *, audit=False):
             decisions=fingerprint({sid:row["state"] for sid, row in report["sectors"].items()}),
             recommendations=fingerprint(meta["etf_recommendations"]), candidates=report["candidates"],
             cycles=sorted(cycle_facts,key=lambda row:(row["etf"],row["primary_sector"])), outbox=targets,
-            statistics=projection.get("statistics"), shadow_error=meta.get("representation_shadow_error"))
+            statistics=projection.get("statistics"))
         if audit:
             row["states"] = {sid: value["state"] for sid, value in report["sectors"].items()}
             row["reasons"] = {}
@@ -88,7 +86,7 @@ def replay(ledger, archive, mode, *, audit=False):
                 for code in item.get("etf_choices", ()) or ():
                     pair = (request["etf_pair_facts"] or {}).get(sid, {}).get(code) or {}
                     product = options.get(code) or {}
-                    row["reasons"][sid,code] = dict(
+                    row["reasons"].setdefault(sid, {})[code] = dict(
                         pair=pair.get("representativeness_status"),
                         exposure=pair.get("known_exposure"),
                         selection=selection.get("selection_status"),
@@ -102,37 +100,11 @@ def replay(ledger, archive, mode, *, audit=False):
     return result
 
 
-def audit_rounds(base, enforced):
-    rows = []
-    for old, new in zip(base, enforced, strict=True):
-        def candidates(row):
-            return {(choice["sector_id"], code): choice["rank"]
-                    for code, choices in row["candidates"].items() for choice in choices}
-
-        before, after = candidates(old), candidates(new)
-        changes = []
-        for pair in sorted(before.keys() | after.keys()):
-            if before.get(pair) != after.get(pair):
-                changes.append(dict(sector=pair[0], etf=pair[1], old_rank=before.get(pair), new_rank=after.get(pair),
-                                    v2=old["reasons"].get(pair), v3=new["reasons"].get(pair)))
-        anchors = {cycle["etf"]:cycle["primary_sector"] for cycle in old["cycles"]}
-        changed_anchors = {cycle["etf"]:dict(old=anchors[cycle["etf"]], new=cycle["primary_sector"],
-                            source=new["reasons"].get((cycle["primary_sector"],cycle["etf"])))
-                           for cycle in new["cycles"]
-                           if cycle["etf"] in anchors and anchors[cycle["etf"]] != cycle["primary_sector"]}
-        rows.append(dict(day=old["day"], slot=old["slot"], candidates_v2=len(before), candidates_v3=len(after),
-                         candidate_changes=changes, anchors_changed=changed_anchors,
-                         directions_changed=[sid for sid in sorted(old["states"].keys() | new["states"].keys())
-                                             if old["states"].get(sid) != new["states"].get(sid)],
-                         cycles_equal=old["cycles"] == new["cycles"], outbox_equal=old["outbox"] == new["outbox"]))
-    return rows
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--test-env", required=True)
     parser.add_argument("--archive", type=Path, required=True)
-    parser.add_argument("--audit", action="store_true", help="emit per-round execution differences and their facts")
+    parser.add_argument("--audit", action="store_true", help="include archived selections and current execution facts")
     args = parser.parse_args()
     settings = Settings.read(args.test_env)
     if settings.env != "test":
@@ -142,30 +114,18 @@ def main():
     if not 1 <= len(archive) <= 25:
         raise ValueError("ETF replay requires 1 to 25 archived rounds")
     run = uuid4().hex[:12]
-    modes = {}
-    for mode in ("V2", "V3_SHADOW", "V3_ENFORCE"):
-        ledger = PostgresLedger(replace(settings,namespace=settings.namespace+":replay:"+run+":"+mode),"FROZEN")
-        ledger.migrate()
-        try:
-            modes[mode] = replay(ledger, archive, mode, audit=args.audit)
-        finally:
-            if args.audit:
-                with ledger._connect() as conn, conn.transaction():
-                    for table in ("simulation_fills", "simulation_orders", "outbox", "round_tasks",
-                                  "rotation", "latest", "cycles", "events", "rule_versions", "runs"):
-                        conn.execute(f"DELETE FROM {table} WHERE ns=%s", (ledger.ns,))
-    compared = ("method", "decisions", "recommendations", "candidates", "cycles", "outbox")
-    unchanged = all(all(a[key] == b[key] for key in compared)
-                    for a,b in zip(modes["V2"], modes["V3_SHADOW"]))
-    shadow_errors = [row["shadow_error"] for row in modes["V3_SHADOW"] if row["shadow_error"]]
-    report = dict(replayed_rounds=len(archive), unchanged_v2_shadow=unchanged)
-    if args.audit:
-        report.update(shadow_errors=shadow_errors, execution_differences=audit_rounds(modes["V2"], modes["V3_ENFORCE"]))
-    else:
-        report["modes"] = modes
+    ledger = PostgresLedger(replace(settings,namespace=settings.namespace+":replay:"+run),"FROZEN")
+    ledger.migrate()
+    try:
+        rounds = replay(ledger, archive, audit=args.audit)
+    finally:
+        if args.audit:
+            with ledger._connect() as conn, conn.transaction():
+                for table in ("simulation_fills", "simulation_orders", "outbox", "round_tasks",
+                              "rotation", "latest", "cycles", "events", "rule_versions", "runs"):
+                    conn.execute(f"DELETE FROM {table} WHERE ns=%s", (ledger.ns,))
+    report = dict(replayed_rounds=len(rounds), rounds=rounds)
     print(json.dumps(report, ensure_ascii=False, default=str))
-    if not unchanged or shadow_errors:
-        raise SystemExit(1)
 
 
 if __name__ == "__main__":

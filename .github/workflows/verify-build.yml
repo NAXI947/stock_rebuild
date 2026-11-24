@@ -35,6 +35,8 @@ jobs:
       APP_ENV: test
       DISABLE_EXTERNAL_PROVIDER_HTTP: "true"
       ENABLE_OFFICIAL_COLLECTION: "false"
+      ETF_REPRESENTATIVENESS_MODE: V3_ENFORCE
+      HERMES_TRIGGER_MODE: octop
       ENABLE_QQ_PUSH: "false"
       ENABLE_AGENT_WRITE_TOOLS: "false"
       ENABLE_HERMES_SCHEDULE: "false"
@@ -61,6 +63,8 @@ jobs:
           mkdir -p "$STAGE1_TEST_ROOT"
           cat > "$STAGE2_TEST_ENV_FILE" <<'ENV'
           APP_ENV=test
+          REGIME_MODE=DUAL
+          MODEL_EVALUATION_RULE=v2.1
           DATABASE_URL=postgresql://stock_v4_test:stock_v4_ci_test_only@127.0.0.1:54320/stock_v4_test
           REDIS_URL=redis://127.0.0.1:63794/1
           REDIS_KEY_PREFIX=stock-v4:test:

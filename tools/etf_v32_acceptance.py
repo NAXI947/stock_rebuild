@@ -12,7 +12,7 @@ from modules.strategy_hermes import product_materials
 from modules.strategy_hermes.simulator import moment
 from modules.strategy_hermes.stage2 import native_rounds, worker
 from modules.strategy_hermes.stage2.etf_representativeness import (
-    evaluate_pair_representativeness, freeze_policy, shadow_result,
+    evaluate_pair_representativeness, freeze_policy,
 )
 from modules.strategy_hermes.stage2.etf_support_facts import coverage_statistics
 from modules.strategy_hermes.stage2.mapping_maintenance import _priorities, weight_basis
@@ -287,10 +287,14 @@ class Acceptance(unittest.TestCase):
                               published="14:06")
         for mode, sources in (("V2", [SID, CHIP]), ("V3_SHADOW", [SID, CHIP]), ("V3_ENFORCE", [CHIP])):
             with self.subTest(mode=mode):
+                if mode != "V3_ENFORCE":
+                    with self.assertRaises(ValueError):
+                        policy_pair(self.mapping, [SID, CHIP], mode=mode)
+                    continue
                 _, pairs = policy_pair(self.mapping, [SID, CHIP], mode=mode)
                 result = evaluate_recommendations(
                     event, self.mapping, self.market, etf_choices={SID:[ETF], CHIP:[ETF]},
-                    representation=pairs if mode == "V3_ENFORCE" else None)
+                    representation=pairs)
                 self.assertEqual({row["sector_id"] for row in result["candidates"]}, set(sources))
                 self.assertEqual({row["direction"] for row in result["sectors"].values()}, {"NEW"})
 
@@ -406,11 +410,10 @@ class Acceptance(unittest.TestCase):
     def test_t32d_serializable_invalid_fields_are_rejected(self):
         # Non-objects and non-serializable values are existing guards. A JSON
         # object with a non-contract field also needs to be discarded.
-        self.assertEqual(shadow_result("PREPARE", lambda: object())[1]["error"], "ValueError")
-        self.assertEqual(shadow_result("PREPARE", lambda: {"broken": object()})[1]["error"], "TypeError")
-        result, error = shadow_result("PREPARE", lambda: {"unexpected_field": "accepted as a dict"})
-        self.assertIsNone(result)
-        self.assertIsNotNone(error)
+        for retired_mode in ("V2", "V3_SHADOW"):
+            with self.subTest(mode=retired_mode), self.assertRaises(ValueError):
+                freeze_policy(self.mapping, AT, mode=retired_mode)
+
 
 
 class TradingAcceptance(unittest.TestCase):
@@ -702,13 +705,11 @@ class PublishAcceptance(unittest.TestCase):
         self.assertEqual(cycle["primary_sector"], stage1.A)
         self.assertEqual(cycle["entry_sources"][0]["mapping_ref"], "a-mapping")
 
-    def test_t31b_shadow_preserves_original_anchor(self):
-        now = moment(stage1.stamp(stage1.D1, "09:35"))
-        policy = freeze_policy(self.map, now, mode="V3_SHADOW")
-        pairs = {stage1.B: {stage1.ETF: {"exposure_tier": "CORE_REPRESENTATIVE"}}}
-        context = dict(mapping=self.map, policy=policy, pairs=pairs, recommendations=dict(candidates=[]))
-        self.publish("t31-shadow", context)
-        self.assertEqual(self.store.inspect()["cycles"][0]["primary_sector"], stage1.A)
+    def test_shadow_rejection_leaves_cycles_empty(self):
+        with self.assertRaisesRegex(ValueError, "ETF_REPRESENTATIVENESS_MODE"):
+            freeze_policy(self.map, AT, mode="V3_SHADOW")
+        with self.store._connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM cycles WHERE ns=%s", (self.ns,)).fetchone()[0], 0)
 
     def test_t31b_legacy_preserves_original_anchor(self):
         self.publish("t31-legacy")
@@ -726,10 +727,10 @@ class PublishAcceptance(unittest.TestCase):
         with self.store._connect() as conn, conn.transaction():
             db = BoundConnection(conn)
             db.etf_anchor = {"r2": {b: {code: {"exposure_tier": "CORE_REPRESENTATIVE"}}}}
-            self.store._store(db, events, stage1.DAYS, {code:100}, Rules())
+            self.store._store(db, events, stage1.DAYS, {code:100}, Rules.v2_1("DUAL"))
         restarted = PostgresLedger(self.settings, "FROZEN")
         with restarted._connect() as conn, conn.transaction():
-            self.assertEqual(restarted._store(BoundConnection(conn), events, stage1.DAYS, {code:100}, Rules())[0], [])
+            self.assertEqual(restarted._store(BoundConnection(conn), events, stage1.DAYS, {code:100}, Rules.v2_1("DUAL"))[0], [])
         cycle, = restarted.inspect()["cycles"]
         self.assertEqual(cycle["primary_sector"], a)
         self.assertIn("r1", {source["report_id"] for source in cycle["entry_sources"]})
@@ -747,44 +748,17 @@ class PublishAcceptance(unittest.TestCase):
         self.assertIn(code, held)
         self.assertIn(a, sectors)
 
-    def test_t32d_invalid_shadow_field_never_reaches_archived_report(self):
-        now = moment(stage1.stamp(stage1.D1, "09:35"))
-        policy, pairs = policy_pair(self.map, [stage1.A, stage1.B], now, "V3_SHADOW")
-        context = dict(mapping=self.map, policy=policy, pairs=pairs, recommendations=dict(candidates=[]))
-        with patch("modules.strategy_hermes.stage2.etf_support_facts.finalize_support_facts",
-                   return_value={"statistics": "invalid summary"}):
-            saved = self.publish("t32-field", context)
-        self.assertNotIn("representation_shadow", saved["input_meta"])
-        self.assertEqual(saved["input_meta"]["representation_shadow_error"]["stage"], "FINALIZE")
-
-    def test_t32e_failed_shadow_keeps_pending_order_and_all_renderers_v2(self):
-        from modules.strategy_hermes.qq_templates import render_message
-
-        a, code, day = stage1.A, stage1.ETF, stage1.D1
-        now = moment(stage1.stamp(day, "09:35"))
-        market = self.market(day, "09:35", "10")
-        policy, pairs = policy_pair(self.map, [a], now, "V3_SHADOW")
-        with patch("modules.strategy_hermes.stage2.etf_support_facts.finalize_support_facts",
-                   return_value={"statistics": "must not appear"}):
-            saved = self.worker_publish("t32-live-node", "09:35", [(a, "新增")], self.map, market, {a:[code]},
-                                        policy=policy, pairs=pairs)
-        self.assertEqual(list(saved["candidates"]), [code])
-        self.assertEqual(saved["input_meta"]["etf_recommendations"]["method"], "etf-direction-first-v2")
-        detail = self.workbench(saved["id"])
-        self.assertNotIn("representation", detail["input_meta"])
-        self.assertNotIn("representation_shadow", detail["input_meta"])
-        self.assertEqual(detail["input_meta"]["representation_shadow_error"], dict(stage="FINALIZE", error="ValueError"))
+    def test_shadow_rejection_leaves_events_empty(self):
+        with self.assertRaisesRegex(ValueError, "ETF_REPRESENTATIVENESS_MODE"):
+            freeze_policy(self.map, AT, mode="V3_SHADOW")
         with self.store._connect() as conn:
-            orders = conn.execute("SELECT action,status,target_quantity FROM simulation_orders WHERE ns=%s", (self.ns,)).fetchall()
-            rows = conn.execute("SELECT target,payload FROM outbox WHERE ns=%s ORDER BY target", (self.ns,)).fetchall()
-        self.assertEqual(orders, [("BUY", "PENDING", None)])
-        self.assertEqual([target for target, _ in rows], ["octop", "redis"])
-        payload = rows[0][1]
-        sections = json.loads(payload)["sections"] if isinstance(payload, str) else payload["sections"]
-        text = render_message("research", sections)["text"]
-        self.assertIn(code+" 买入", text)
-        self.assertNotIn("must not appear", text)
-        self.assertNotIn("穿透统计", text)
+            self.assertEqual(conn.execute("SELECT count(*) FROM events WHERE ns=%s", (self.ns,)).fetchone()[0], 0)
+
+    def test_shadow_rejection_leaves_outbox_empty(self):
+        with self.assertRaisesRegex(ValueError, "ETF_REPRESENTATIVENESS_MODE"):
+            freeze_policy(self.map, AT, mode="V3_SHADOW")
+        with self.store._connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM outbox WHERE ns=%s", (self.ns,)).fetchone()[0], 0)
 
 
 @unittest.skipUnless(postgres_tests.ENV, "requires isolated PostgreSQL/Redis")
@@ -1016,22 +990,8 @@ class NativeAcceptance(unittest.TestCase):
         self.assertEqual(result["state"], "PUBLISHED", result)
         return self.store.report(result["report_id"])
 
-    def assert_shadow_isolated(self, saved, stage):
-        metadata = saved["input_meta"]
-        self.assertEqual(metadata["representation_shadow_error"], {"stage": stage, "error": "RuntimeError"})
-        self.assertEqual(metadata["etf_recommendations"]["method"], "etf-direction-first-v2")
-        self.assertNotIn("representation_shadow", metadata)
-        self.assertNotIn("representation", metadata)
-        self.assertEqual(saved["candidates"], {})
-        with self.store._connect() as conn:
-            targets = conn.execute("SELECT target,payload FROM outbox WHERE ns=%s ORDER BY target", (self.ns,)).fetchall()
-            orders = conn.execute("SELECT count(*) FROM simulation_orders WHERE ns=%s", (self.ns,)).fetchone()[0]
-        self.assertEqual([t[0] for t in targets], ["octop", "redis"])
-        self.assertNotIn("shadow-corruption", json.dumps(targets, default=str))
-        self.assertEqual(orders, 0)
-
     def test_t27a_old_ready_job_keeps_frozen_prompt_after_deployment(self):
-        with patch.dict(os.environ, ETF_REPRESENTATIVENESS_MODE="V2"):
+        with patch.dict(os.environ, ETF_REPRESENTATIVENESS_MODE="V3_ENFORCE"):
             before = self.prepare()
         with patch.dict(os.environ, ETF_REPRESENTATIVENESS_MODE="V3_ENFORCE"):
             restarted = native_rounds.NativeRounds(self.store, self.calendar)
@@ -1040,36 +1000,21 @@ class NativeAcceptance(unittest.TestCase):
                 after = restarted.status(before["run_id"])
         self.assertEqual(after["instructions"], before["instructions"])
 
-    def test_t32a_b_e_mid_recommendation_mutation_and_exception(self):
-        original = worker.evaluate_recommendations
-
-        def fault(event, mapping, market, **kwargs):
-            if kwargs["representation"] is None:
-                return original(event, mapping, market, **kwargs)
-            event["report_json"] = "shadow-corruption"
-            mapping["version"] = "shadow-corruption"
-            market.body["quotes"].clear()
-            raise RuntimeError("injected recommendation error")
-
+    def test_native_rejects_v3_shadow(self):
         with patch.dict(os.environ, ETF_REPRESENTATIVENESS_MODE="V3_SHADOW"):
-            ready = self.prepare()
-            with patch.object(worker, "evaluate_recommendations", side_effect=fault):
-                saved = self.finish(ready)
-        self.assert_shadow_isolated(saved, "RECOMMEND")
-        self.assertEqual(saved["input_meta"]["mapping_version"], self.map["version"])
-        self.assertNotIn("shadow-corruption", saved["raw"])
+            self.queue.prepare("09:35", self.now)
+            result = native_rounds.native_tick(self.queue, self.cache, self.args, self.peer, now=self.now)
+        self.assertEqual(result["state"], "FAILED")
+        with self.store._connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM simulation_orders WHERE ns=%s", (self.ns,)).fetchone()[0], 0)
 
-    def test_t32b_prepare_exception_still_publishes_v2(self):
-        def fault(mapping, *args):
-            mapping["version"] = "shadow-corruption"
-            raise RuntimeError("injected prepare error")
-
-        with patch.dict(os.environ, ETF_REPRESENTATIVENESS_MODE="V3_SHADOW"):
-            with patch("modules.strategy_hermes.stage2.penetration.freeze_pair_facts", side_effect=fault):
-                ready = self.prepare()
-            saved = self.finish(ready)
-        self.assert_shadow_isolated(saved, "PREPARE")
-        self.assertEqual(saved["input_meta"]["mapping_version"], self.map["version"])
+    def test_native_rejects_v2(self):
+        with patch.dict(os.environ, ETF_REPRESENTATIVENESS_MODE="V2"):
+            self.queue.prepare("09:35", self.now)
+            result = native_rounds.native_tick(self.queue, self.cache, self.args, self.peer, now=self.now)
+        self.assertEqual(result["state"], "FAILED")
+        with self.store._connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM simulation_orders WHERE ns=%s", (self.ns,)).fetchone()[0], 0)
 
 
 if __name__ == "__main__":

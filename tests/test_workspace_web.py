@@ -26,7 +26,7 @@ class WorkspaceWebTest(unittest.TestCase):
         from dataclasses import asdict
         from modules.strategy_hermes.simulator import Rules
         at="2026-11-12T15:00:00+08:00"
-        body=dict(etf="512480.SH",rule=asdict(Rules()),status="CLOSED",orders=[],closed_at=at,
+        body=dict(etf="512480.SH",rule=asdict(Rules.v2_1("DUAL")),status="CLOSED",orders=[],closed_at=at,
                   book=dict(cash="10500.00",realized="500.00",lots=[],fills=[dict(action="BUY",filled_at="2026-11-10T10:00:00+08:00")]))
         with self.ledger._connect() as conn:
             conn.execute("INSERT INTO runs(ns,config,watermark,origin) VALUES(%s,'{}',%s,'FROZEN')",(self.ns,at))
@@ -39,7 +39,7 @@ class WorkspaceWebTest(unittest.TestCase):
             result=json.loads(raw)
             self.assertEqual(len(result["cycles"]),50)
             self.assertEqual(result["new_cycle_rule"],self.ledger.settings.rules().snapshot())
-            self.assertEqual(result["new_cycle_rule"]["version"],"hermes_signal_cycle_v1")
+            self.assertEqual(result["new_cycle_rule"]["version"],"hermes_signal_cycle_v2_1")
             self.assertEqual(result["evaluation"]["GROSS"]["closed"],53)
             self.assertEqual(result["evaluation_recent"]["closed"],53)
             self.assertEqual(float(result["evaluation"]["profit_statistics"]["GROSS"]["average_profit"]),500)

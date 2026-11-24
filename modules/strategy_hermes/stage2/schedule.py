@@ -1,4 +1,4 @@
-"""Clock-driven Stage 2 worker entry with a supervised OCTOP connection."""
+"""Process OCTOP round requests and apply market quotes."""
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 import json
@@ -14,13 +14,11 @@ from redis.exceptions import RedisError
 
 from ..ledger import encode
 from ..simulator import CHINA, moment
-from .inputs import mapping_file, shared_market, trading_days
+from .inputs import shared_market
 from .reference_runtime import runtime_calendar
 from .maintenance_store import live_mapping
 from .notifications import deliver_qq
-from .octop_analyst import OctopAnalyst
 from .octop_client import OctopClient
-from .worker import due_round, planned_at, scheduled_tick
 from .outbox import dispatch, redis_delivery
 
 
@@ -135,6 +133,8 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
     intraday = bool(args.tickflow_config or args.kaipanla_captures)
     if trial and (ledger.settings.env != "development" or ledger.origin != "LIVE" or args.qq):
         raise ValueError("live trial requires the isolated development worker")
+    if trial and trial not in runtime_calendar(ledger, args.calendar, datetime.now(CHINA)):
+        raise ValueError("trial date is outside the trading calendar")
     official = ledger.settings.env == "production" and ledger.origin == "LIVE"
     if intraday and (not (trial or official) or not args.snapshot_key
                      or not args.tickflow_config or not args.kaipanla_captures):
@@ -155,14 +155,9 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
     clock = moment(args.received_at) if args.received_at else None
     output = sys.stderr if args.octop_stdio else sys.stdout
     stop = Event()
-    refreshed_slot = None
-    trigger_mode = getattr(args, "trigger_mode", "internal")
-    if trigger_mode not in ("internal", "octop"):
-        raise ValueError("invalid Hermes trigger mode")
-    native_queue = None
-    if trigger_mode == "octop":
-        from .native_rounds import NativeRounds
-        native_queue = NativeRounds(ledger, args.calendar, paused=paused)
+    from .native_rounds import NativeRounds, native_tick
+    from .worker import apply_market, planned_at
+    native_queue = NativeRounds(ledger, args.calendar, paused=paused)
 
     def shutdown(*_):
         stop.set()
@@ -181,78 +176,43 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
                     return 1
                 now = clock if clock is not None else datetime.now(CHINA)
                 try:
-                    if native_queue is not None:
-                        from .native_rounds import native_tick
-                        from .worker import apply_market
-                        update = native_tick(native_queue, cache, args, client)
-                        days = runtime_calendar(ledger,args.calendar,now)
-                        mapping = live_mapping(ledger,args.mapping,now)
-                        market = shared_market(ledger, cache, key=args.snapshot_key, path=args.snapshot_file)
-                        result = apply_market(ledger, datetime.now(CHINA), days, mapping, market)
-                        if intraday and not paused() and not stop.is_set() and update.get("state") in ("IDLE", "EMPTY", "PUBLISHED"):
-                            from .pending_quotes import provider_enabled, tick as pending_quote_tick
-                            try:
-                                followup = pending_quote_tick(ledger, cache, args.snapshot_key, days,
-                                    args.tickflow_config, paused=lambda: paused() or stop.is_set()) if provider_enabled() else None
-                                if followup is not None:
-                                    result["pending_quotes"] = followup
-                                    if followup["status"] == "PUBLISHED":
-                                        market = shared_market(ledger, cache, key=args.snapshot_key)
-                                        result.update(apply_market(ledger, datetime.now(CHINA), days, mapping, market))
-                            except (psycopg.Error, RedisError, OSError, ValueError, KeyError, TypeError) as exc:
-                                result["pending_quotes"] = {"status": "UNAVAILABLE", "error_type": type(exc).__name__}
-                        result["round"] = "NO_DUE_ROUND" if update.get("state") in ("IDLE", "EMPTY", None) else "NATIVE_" + update["state"]
-                        if result["round"] != "NO_DUE_ROUND":
-                            result["native"] = {key: update[key] for key in
-                                                ("state", "run_id", "report_id", "slot", "error", "stage")
-                                                if key in update}
-                    else:
-                        days = runtime_calendar(ledger,args.calendar,now)
-                        if trial:
-                            if trial not in days:
-                                raise ValueError("trial date is outside the trading calendar")
-                            if now.date().isoformat() < trial:
-                                stop.wait(args.poll_seconds)
-                                continue
-                            if now >= planned_at(trial, "14:30") + timedelta(minutes=8):
-                                return 0
-                        mapping = live_mapping(ledger,args.mapping,now)
-                        market = shared_market(ledger, cache, key=args.snapshot_key, path=args.snapshot_file)
-                        due = due_round(now, days)
-                        collection = None
-                        if intraday and due is not None and due[:2] != refreshed_slot:
-                            from .intraday import refresh
-                            options = {}
-                            if stock_research:
-                                options["stock_mapping"] = mapping
-                            if findesk_config is not None:
-                                options["findesk"] = (findesk_config, mapping)
-                            collection = refresh(ledger, cache, args.snapshot_key, due, market,
-                                                 args.tickflow_config, args.kaipanla_captures, **options)
-                            if collection is None:
-                                stop.wait(args.poll_seconds)
-                                continue
-                            refreshed_slot = due[:2]
-                            market = shared_market(ledger, cache, key=args.snapshot_key)
-                            now = datetime.now(CHINA)
-                        if paused() or stop.is_set():
+                    if trial:
+                        if now.date().isoformat() < trial:
+                            stop.wait(args.poll_seconds)
                             continue
-                        if due is not None:
-                            from .etf_statistics import overlay_mapping
-                            mapping = overlay_mapping(ledger, mapping, days, now)
-                        result = scheduled_tick(ledger, cache, now, days, mapping, market,
-                                                OctopAnalyst(ledger, mapping, market, client, now), qq=qq)
-                        if collection is not None:
-                            result["collection"] = collection
+                        if now >= planned_at(trial, "14:30") + timedelta(minutes=8):
+                            return 0
+                    update = native_tick(native_queue, cache, args, client)
+                    days = runtime_calendar(ledger,args.calendar,now)
+                    mapping = live_mapping(ledger,args.mapping,now)
+                    market = shared_market(ledger, cache, key=args.snapshot_key, path=args.snapshot_file)
+                    result = apply_market(ledger, datetime.now(CHINA), days, mapping, market)
+                    if intraday and not paused() and not stop.is_set() and update.get("state") in ("IDLE", "EMPTY", "PUBLISHED"):
+                        from .pending_quotes import provider_enabled, tick as pending_quote_tick
+                        try:
+                            followup = pending_quote_tick(ledger, cache, args.snapshot_key, days,
+                                args.tickflow_config, paused=lambda: paused() or stop.is_set()) if provider_enabled() else None
+                            if followup is not None:
+                                result["pending_quotes"] = followup
+                                if followup["status"] == "PUBLISHED":
+                                    market = shared_market(ledger, cache, key=args.snapshot_key)
+                                    result.update(apply_market(ledger, datetime.now(CHINA), days, mapping, market))
+                        except (psycopg.Error, RedisError, OSError, ValueError, KeyError, TypeError) as exc:
+                            result["pending_quotes"] = {"status": "UNAVAILABLE", "error_type": type(exc).__name__}
+                    result["round"] = "NO_DUE_ROUND" if update.get("state") in ("IDLE", "EMPTY", None) else "NATIVE_" + update["state"]
+                    if result["round"] != "NO_DUE_ROUND":
+                        result["native"] = {key: update[key] for key in
+                                            ("state", "run_id", "report_id", "slot", "error", "stage")
+                                            if key in update}
                 except (psycopg.Error, RedisError, OSError, ValueError, KeyError, TypeError) as exc:
                     result = {"round": "WORKER_ERROR", "error_type": type(exc).__name__}
-                if native_queue is not None and not paused() and not stop.is_set():
+                if not paused() and not stop.is_set():
                     result.update(dispatch_saved(ledger, cache, qq))
                 if args.once or result.get("pending_quotes") or result["round"] not in ("NO_DUE_ROUND", "ROUND_ALREADY_CLAIMED"):
                     print(encode(result), file=output, flush=True)
                 if args.once:
                     return int(result["round"] in ("FAILED", "WORKER_ERROR"))
-                stop.wait(2 if native_queue is not None else args.poll_seconds)
+                stop.wait(2)
     finally:
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)

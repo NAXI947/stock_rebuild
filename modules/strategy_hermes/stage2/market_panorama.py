@@ -60,7 +60,7 @@ INDEX_NAMES = {"SH000300": "沪深300", "SH000852": "中证1000", "SH000001": "�
 def load_regime(ledger):
     """Market regime after each of the latest five stored sessions; stored 107 bars only."""
     from .market_regime import FALLBACK, INDEXES, classify, stored_series
-    mode = getattr(getattr(ledger, "settings", None), "regime_mode", None) or "DUAL"
+    mode = ledger.settings.regime_mode
     with ledger._connect() as conn:
         series = stored_series(conn)
         collected, = conn.execute("""SELECT max(collected_at) FROM supplier_market_batches

@@ -583,7 +583,6 @@ def evaluate_recommendations_legacy(report_event, mapping, market, *, core_leade
                 mapping_scope=dict(sectors=len(mapping["sectors"]),products=len(mapping["products"]),indexes=len(mapping["weights"])))
 
 
-DIRECTION_METHOD = "etf-direction-first-v2"
 MAX_ETF_CHOICES = 3
 
 
@@ -655,7 +654,7 @@ def _explicit_relations(mapping, sid, at):
     return relations
 
 
-def _add_explicit_relations(details, mapping, sid, market, at, *, representation=None):
+def _add_explicit_relations(details, mapping, sid, market, at):
     """A verified dated sector/index link supplies association, never invented weights."""
     from .momentum import check, evaluate as momentum
     relations = _explicit_relations(mapping, sid, at)
@@ -663,10 +662,6 @@ def _add_explicit_relations(details, mapping, sid, market, at, *, representation
     for code, product in research_products(mapping, at).items():
         index = product["index_code"]
         if code in existing or index not in relations:
-            continue
-        # A known weight basis with no intersecting members remains a factual
-        # contradiction to review, rather than silently replacing that evidence.
-        if representation is None and weights(mapping.get("weights", {}).get(index), at.date()) is not None:
             continue
         quote = (market.body.get("quotes", {}) if market else {}).get(code) or {}
         stats = {**(product.get("stats") or {}), **(product.get("recommendation_stats") or {})}
@@ -802,13 +797,16 @@ def prepare_etf_facts(mapping, market, at, sector_ids, *, held_codes=(), limit=8
     if type(limit) is not int or not 1 <= limit <= 32:
         raise ValueError("invalid ETF facts limit")
     at = moment(at) if isinstance(at, str) else at
+    if representation is None:
+        from .etf_representativeness import freeze_policy
+        representation = freeze_pair_facts(mapping, at, sector_ids, freeze_policy(mapping, at))
     held = set(held_codes)
     result, quote_cache, weight_cache = {}, {}, {}
     for sid in dict.fromkeys(sector_ids):
         details = _recommend_sector(mapping, sid, market, at, [], "UNKNOWN", set(),
                                     quote_cache=quote_cache, direction_policy=True, weight_cache=weight_cache)
-        pairs = representation.get(sid, {}) if representation is not None else None
-        _add_explicit_relations(details, mapping, sid, market, at, representation=pairs)
+        pairs = representation.get(sid, {})
+        _add_explicit_relations(details, mapping, sid, market, at)
         for item in details["products"]:
             quote = (market.body.get("quotes", {}) if market else {}).get(item["etf"]) or {}
             item.update(_execution_facts(item["etf"], mapping["products"][item["etf"]], quote, at,
@@ -819,8 +817,8 @@ def prepare_etf_facts(mapping, market, at, sector_ids, *, held_codes=(), limit=8
         held_count = sum(item["etf"] in held for item in ranked)
         for item in ranked:
             ready_alternative = item["execution_eligibility"] == "READY" and item["index"] not in ready_indexes
-            pair = pairs.get(item["etf"]) if pairs is not None else None
-            rejected = pairs is not None and not (pair and pair["entry_allowed"])
+            pair = pairs.get(item["etf"])
+            rejected = not (pair and pair["entry_allowed"])
             if rejected and (not pair or (len(observations) >= limit and item["etf"] not in held)):
                 continue
             if not rejected and item["etf"] not in held and (len(chosen) >= max(limit, held_count)
@@ -857,10 +855,9 @@ def prepare_etf_facts(mapping, market, at, sector_ids, *, held_codes=(), limit=8
                 ready_indexes.add(item["index"])
         result[sid] = dict(products=chosen, coverage_gaps=details.get("coverage_gaps", {}),
                            reason=details.get("reason"), associated_products=len(ranked),
-                           omitted_products=max(0, len(ranked)-len(chosen)), method=DIRECTION_METHOD,
+                           omitted_products=max(0, len(ranked)-len(chosen)), method=V3_METHOD,
                            mapping_version=mapping["version"])
-        if pairs is not None:
-            result[sid].update(observation_products=observations, method=V3_METHOD,
+        result[sid].update(observation_products=observations,
                                omitted_count=max(0, len(pairs)-len(observations)-len(chosen)))
     return result
 
@@ -872,18 +869,19 @@ def evaluate_recommendations(report_event, mapping, market, *, core_leaders=None
     at = moment(report["at"])
     result = evaluate_recommendations_legacy(report_event, mapping, market, core_leaders=core_leaders,
                                             event_members=event_members, _direction_policy=True)
-    result.update(method=DIRECTION_METHOD, automatic_method=DIRECTION_METHOD)
-    if representation is not None:
-        result.update(method=V3_METHOD, automatic_method=V3_METHOD)
+    if representation is None:
+        from .etf_representativeness import freeze_policy
+        representation = freeze_pair_facts(mapping, at, result["sectors"], freeze_policy(mapping, at))
+    result.update(method=V3_METHOD, automatic_method=V3_METHOD)
     all_choices = etf_choices if isinstance(etf_choices, dict) else {}
     for sid, details in result["sectors"].items():
-        pairs = representation.get(sid, {}) if representation is not None else None
-        if pairs is not None and details["scope_mode"] != "sector_members":
+        pairs = representation.get(sid, {})
+        if details["scope_mode"] != "sector_members":
             already = {item["etf"] for item in details["products"]}
             formal = _recommend_sector(mapping, sid, market, at, [], "UNKNOWN", set(), direction_policy=True)
             details["products"].extend(item for item in formal["products"]
                                        if item["etf"] in pairs and item["etf"] not in already)
-        _add_explicit_relations(details, mapping, sid, market, at, representation=pairs)
+        _add_explicit_relations(details, mapping, sid, market, at)
         products = {item["etf"]: item for item in details["products"]}
         for code, item in products.items():
             quote = (market.body.get("quotes", {}) if market else {}).get(code) or {}
@@ -893,7 +891,7 @@ def evaluate_recommendations(report_event, mapping, market, *, core_leaders=None
         valid_selection = (isinstance(requested, list) and len(requested) <= MAX_ETF_CHOICES
             and all(isinstance(code, str) and code in products for code in requested)
             and len(set(requested)) == len(requested))
-        if valid_selection and pairs is not None:
+        if valid_selection:
             requested = [code for code in requested if pairs.get(code, {}).get("entry_allowed") is True]
         selected, indexes = [], set()
         if valid_selection:
@@ -916,10 +914,10 @@ def evaluate_recommendations(report_event, mapping, market, *, core_leaders=None
         static, static_indexes = [], set()
         for item in sorted(products.values(), key=lambda row: _fact_rank(row, mapping, set(selected))):
             code = item["etf"]
-            pair = pairs.get(code) if pairs is not None else None
+            pair = pairs.get(code)
             if pair is not None:
                 item["representativeness"] = pair
-            if (pairs is None or pair and pair["entry_allowed"]) and item["index"] not in static_indexes and len(static) < MAX_ETF_CHOICES:
+            if (pair and pair["entry_allowed"]) and item["index"] not in static_indexes and len(static) < MAX_ETF_CHOICES:
                 static.append(code)
                 static_indexes.add(item["index"])
             item["reference_static_status"] = item["static_status"]

@@ -163,6 +163,30 @@ class NativeRoundIntegration(unittest.TestCase):
                      etf_choices=[],
                      evidence_refs=[item['ref'] for item in row['current']]) for row in ready['analysis']['sectors']]
 
+    def test_offline_archive_replays_current_choices_and_publishes(self):
+        import gzip
+        import subprocess
+        import sys
+
+        ready = self.prepare()
+        run_id = ready["run_id"]
+        with self.store._connect() as conn:
+            context, = conn.execute("SELECT context FROM native_round_jobs WHERE ns=%s AND run_id=%s",
+                                    (self.ns, run_id)).fetchone()
+        archive = Path(self.work.name, "rounds.jsonl.gz")
+        with gzip.open(archive, "wt", encoding="utf-8") as stream:
+            stream.write(encode(dict(day=D1, slot="09:35", run_id=run_id, source_report_id="fixture",
+                                     published_at=(self.now + timedelta(seconds=5)).isoformat(),
+                                     context=context, decisions=self.decisions(ready))) + "\n")
+        run = subprocess.run([sys.executable, "-B", "-m", "tools.replay_etf_v32", "--audit", "--archive",
+                              str(archive), "--test-env", os.environ["STAGE2_TEST_ENV_FILE"]],
+                             text=True, capture_output=True, timeout=45)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        report = json.loads(run.stdout)
+        self.assertEqual(report["replayed_rounds"], 1)
+        row, = report["rounds"]
+        self.assertEqual((row["method"], row["outbox"]), ("etf-direction-first-v3", ["octop", "redis"]))
+
     def test_native_prepare_submit_publish_is_idempotent_and_no_provider_receipt_is_invented(self):
         ready = self.prepare()
         run_id = ready['run_id']
@@ -217,9 +241,11 @@ class NativeRoundIntegration(unittest.TestCase):
         self.args.qq = False
         self._prepare_without_alert('V3_ENFORCE')
 
-    def test_unenforced_limit_queues_no_alert(self):
-        # V2 and shadow rounds are not bounded, so they cannot fail on size.
-        self._prepare_without_alert('V2')
+    def test_retired_mode_fails_preparation_without_publishing(self):
+        with patch.dict(os.environ, ETF_REPRESENTATIVENESS_MODE="V2"):
+            job = self.queue.prepare("09:35", self.now)
+            result = native_tick(self.queue, self.cache, self.args, self.peer, now=self.now)
+        self.assertEqual((job["state"], result["state"]), ("QUEUED", "FAILED"))
 
     def _prepare_without_alert(self, mode):
         with patch('modules.strategy_hermes.stage2.native_rounds.ANALYSIS_ALERT_TENTHS', 0), \

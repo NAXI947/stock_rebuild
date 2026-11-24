@@ -37,7 +37,7 @@ class MigrationUpgrade(unittest.TestCase):
         events = bundle["events"]
         with ledger._connect() as conn, conn.transaction():
             ledger._store(postgres.BoundConnection(conn), events[:-1], bundle["calendar"],
-                          bundle["instruments"], Rules())
+                          bundle["instruments"], Rules.v2_1("DUAL"))
         before = ledger.inspect()
         old_report = ledger.report("entry")
         self.assertEqual(before["cycles"][0]["status"], "WAIT_EXIT")

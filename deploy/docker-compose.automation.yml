@@ -1,7 +1,7 @@
 services:
   stock-backend:
     environment:
-      HERMES_TRIGGER_MODE: "${STOCK_HERMES_TRIGGER_MODE:-internal}"
+      HERMES_TRIGGER_MODE: "${STOCK_HERMES_TRIGGER_MODE:?missing trigger mode}"
       APP_OCTOP_MCP_PORT: "8001"
       APP_OCTOP_NATIVE_TOKEN_FILE: /app/data/octop-native.token
       APP_QQ_TEMPLATE_DIR: /app/qq-templates
@@ -19,7 +19,7 @@ services:
         aliases: [stock-v4-backend.internal]
   stock-worker:
     environment:
-      HERMES_TRIGGER_MODE: "${STOCK_HERMES_TRIGGER_MODE:-internal}"
+      HERMES_TRIGGER_MODE: "${STOCK_HERMES_TRIGGER_MODE:?missing trigger mode}"
       ENABLE_HERMES_SCHEDULE: "${STOCK_AUTOMATION_HERMES:-false}"
       ENABLE_OFFICIAL_COLLECTION: "${STOCK_AUTOMATION_COLLECT:-false}"
       ENABLE_QQ_PUSH: "${STOCK_AUTOMATION_QQ:-false}"

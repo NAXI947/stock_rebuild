@@ -55,7 +55,8 @@ class Regime(TestCase):
         self.assertEqual(self.classify(down, down)["market_regime"], regime.BEAR)
         flat_below = [100] * 29 + [99]
         self.assertEqual(self.classify(flat_below, flat_below, light)["market_regime"], regime.BEAR)
-        self.assertEqual(self.classify(up, down, heavy, mode="SINGLE")["market_regime"], regime.BULL)
+        with self.assertRaises(KeyError):
+            self.classify(up, down, heavy, mode="SINGLE")
         result = self.classify(up, up, heavy)
         self.assertEqual((result["flags"], result["regime_as_of"]), ([], DAYS[-1]))
         self.assertEqual(round(Decimal(result["volume_ratio"]), 6), Decimal("1.333333"))
@@ -66,7 +67,8 @@ class Regime(TestCase):
         self.assertEqual((late["market_regime"], late["flags"]), (regime.RANGE, [regime.FALLBACK]))
         short = regime.classify(dict(SH000300=bars(down)[-24:], SH000852=bars(down)), DAYS[-1], "DUAL")
         self.assertEqual(short["flags"], [regime.FALLBACK])
-        self.assertEqual(regime.classify({}, DAYS[-1], "SINGLE")["market_regime"], regime.RANGE)
+        with self.assertRaises(KeyError):
+            regime.classify({}, DAYS[-1], "SINGLE")
 
     def test_recent_sessions_are_listed_oldest_first(self):
         down = list(range(130, 100, -1))

@@ -10,12 +10,11 @@ import psycopg
 from redis.exceptions import RedisError
 
 from ..simulator import CHINA, moment
-from .inputs import cache_client, mapping_file, read_file, shared_market, trading_days
+from .inputs import cache_client, mapping_file, shared_market, trading_days
 from .outbox import dispatch, redis_delivery
 from .penetration import instrument_units
 from .postgres import LeaseLost, PostgresLedger
-from .settings import Settings
-from .worker import SLOTS, planned_at, publish_round, tick_inbox
+from .settings import Settings, validate_automation_modes
 
 
 def main(argv=None):
@@ -36,19 +35,14 @@ def main(argv=None):
     recovery.add_argument("--calendar",type=Path,required=True)
     recovery.add_argument("--operator",required=True)
     recovery.add_argument("--reason",required=True)
-    for name in ("publish-report","apply-quotes","tick","serve"):
+    for name in ("apply-quotes","serve"):
         cmd=commands.add_parser(name)
         cmd.add_argument("--calendar",type=Path,required=True)
         cmd.add_argument("--mapping",type=Path,required=True)
         source=cmd.add_mutually_exclusive_group(required=True)
         source.add_argument("--snapshot-key")
         source.add_argument("--snapshot-file",type=Path)
-        if name=="publish-report":
-            cmd.add_argument("--day",required=True)
-            cmd.add_argument("--slot",choices=SLOTS,required=True)
-            cmd.add_argument("envelope",type=Path)
-        else:
-            cmd.add_argument("--received-at",help="explicit clock for frozen replay only")
+        cmd.add_argument("--received-at",help="explicit clock for frozen replay only")
         if name == "serve":
             transport = cmd.add_mutually_exclusive_group(required=True)
             transport.add_argument("--octop-stdio", action="store_true", help="operator RPC relay on standard streams")
@@ -60,10 +54,10 @@ def main(argv=None):
             cmd.add_argument("--tickflow-config", type=Path)
             cmd.add_argument("--kaipanla-captures", type=Path)
             cmd.add_argument("--qq", action="store_true", help="deliver automatic simulation notices through the pinned OCTOP QQ route")
-        if name=="tick":
-            cmd.add_argument("--inbox",type=Path,required=True)
     args=parser.parse_args(argv)
     try:
+        if args.command in ("serve", "apply-quotes"):
+            validate_automation_modes()
         settings=Settings.read(args.env_file)
         if args.test_namespace:
             if settings.env != "test" or not args.test_namespace.startswith(settings.redis_prefix):
@@ -101,31 +95,15 @@ def main(argv=None):
                     days=trading_days(args.calendar)
                     mapping=mapping_file(args.mapping)
                     market=shared_market(ledger,cache,key=args.snapshot_key,path=args.snapshot_file)
-                    if args.command in ("apply-quotes","tick"):
-                        if args.received_at and ledger.origin!="FROZEN":
-                            raise ValueError("explicit receiver clock is available only for frozen replay")
-                        now=moment(args.received_at) if args.received_at else datetime.now(CHINA)
-                    if args.command=="tick":
-                        result=tick_inbox(ledger,cache,now,days,mapping,market,args.inbox)
-                    elif args.command=="apply-quotes":
-                        if market is None:
-                            raise ValueError("shared market snapshot unavailable")
-                        units=instrument_units(mapping,now)
-                        events,issues=market.quote_events(units,now)
-                        ledger.apply_quotes(events,days,units)
-                        result={"events_read":len(events),"issues":issues,"market":market.snapshot_id}
-                    else:
-                        envelope=read_file(args.envelope)
-                        if envelope.get("input_kind")!=ledger.origin or args.day not in days:
-                            raise ValueError("report environment or trading day mismatch")
-                        claim=ledger.claim_round(args.day,args.slot,planned_at(args.day,args.slot))
-                        if claim is None:
-                            raise ValueError("round is already claimed, committed or exhausted")
-                        try:
-                            result=publish_round(ledger,claim,envelope,days,mapping,market)
-                        except Exception as exc:
-                            ledger.fail_round(claim,type(exc).__name__)
-                            raise
+                    if args.received_at and ledger.origin!="FROZEN":
+                        raise ValueError("explicit receiver clock is available only for frozen replay")
+                    now=moment(args.received_at) if args.received_at else datetime.now(CHINA)
+                    if market is None:
+                        raise ValueError("shared market snapshot unavailable")
+                    units=instrument_units(mapping,now)
+                    events,issues=market.quote_events(units,now)
+                    ledger.apply_quotes(events,days,units)
+                    result={"events_read":len(events),"issues":issues,"market":market.snapshot_id}
         print(json.dumps(result,ensure_ascii=False,indent=2))
         return 1 if result.get("round")=="FAILED" else 0
     except (ValueError,KeyError,TypeError,OSError,LeaseLost) as exc:

@@ -200,20 +200,14 @@ class OctopAnalyst:
                 evidence[selected]["current"].extend(items)
             except (TimeoutError, ConnectionError, ValueError, KeyError, TypeError) as exc:
                 mx = {"status": "UNAVAILABLE", "error_type": type(exc).__name__, "items": [], "sector_id": selected}
-        from .etf_representativeness import freeze_policy, shadow_result
+        from .etf_representativeness import freeze_policy
         from .penetration import freeze_pair_facts, prepare_etf_facts
         policy = freeze_policy(self.mapping, self.cutoff)
-        representation, shadow_error = None, None
-        if policy["policy_mode"] == "V3_ENFORCE":
-            representation = freeze_pair_facts(self.mapping, self.cutoff, evidence, policy)
-        elif policy["policy_mode"] == "V3_SHADOW":
-            from copy import deepcopy
-            representation, shadow_error = shadow_result("PREPARE", lambda: freeze_pair_facts(
-                deepcopy(self.mapping), self.cutoff, tuple(evidence), deepcopy(policy)))
+        representation = freeze_pair_facts(self.mapping, self.cutoff, evidence, policy)
         options = prepare_etf_facts(self.mapping, self.market, self.cutoff, evidence,
                                     held_codes=request.get("held_etfs", ()),
-                                    representation=representation if policy["policy_mode"] == "V3_ENFORCE" else None)
-        if policy["policy_mode"] == "V3_ENFORCE" and policy["taxonomy_version"]:
+                                    representation=representation)
+        if policy["taxonomy_version"]:
             from .etf_support_facts import attach_static_support
             attach_static_support(options, self.mapping, representation, policy)
         common = market_facts(self.market, self.cutoff)
@@ -222,7 +216,7 @@ class OctopAnalyst:
             row.update(numeric_contract=NUMERIC_CONTRACT, etf_selection_contract=ETF_SELECTION_CONTRACT,
                        fact_catalog=fact_catalog(row, common))
         return {**request, "evidence": evidence, "mx": mx, "discovery": discovery,
-                "etf_policy": policy, "etf_pair_facts": representation, "etf_shadow_error": shadow_error,
+                "etf_policy": policy, "etf_pair_facts": representation,
                 "numeric_contract": NUMERIC_CONTRACT, "etf_selection_contract": ETF_SELECTION_CONTRACT}
 
     def _analyze(self, request, budget):
@@ -245,8 +239,7 @@ class OctopAnalyst:
                     "research_explanations": True, "research_sector_ids": research_ids,
                     "numeric_contract": request.get("numeric_contract"),
                     "etf_selection_contract": request.get("etf_selection_contract"),
-                    **({"etf_policy_version": request["etf_policy"]["policy_version"]}
-                       if (request.get("etf_policy") or {}).get("policy_mode") == "V3_ENFORCE" else {}),
+                    "etf_policy_version": request["etf_policy"]["policy_version"],
                 }, timeout=timeout)
             except (TimeoutError, ConnectionError) as exc:
                 _log_attempt_failure(request, transport_error=exc)

@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from modules.strategy_hermes.simulator import moment
 from modules.strategy_hermes.stage2.etf_representativeness import (
-    apply_turnover, evaluate_pair_representativeness, freeze_policy, shadow_result,
+    apply_turnover, evaluate_pair_representativeness, freeze_policy,
 )
 from modules.strategy_hermes.stage2.penetration import freeze_pair_facts
 from modules.strategy_hermes.stage2.research_facts import ETF_SELECTION_CONTRACT, selection_detail
@@ -149,17 +149,13 @@ class PairTests(unittest.TestCase):
             fact = freeze_pair_facts(mapping, at, [sid], policy)[sid][code]
         self.assertEqual((fact["policy_mode"], fact["known_exposure"]), ("V3_ENFORCE", "1"))
 
-    def test_t32_shadow_rejects_unserializable_projection(self):
-        self.assertEqual(shadow_result("PREPARE", lambda: {"partial": object()}),
-                         (None, {"stage":"PREPARE", "error":"TypeError"}))
+    def test_retired_shadow_selection_is_rejected(self):
+        with self.assertRaises(ValueError):
+            freeze_policy({}, None, mode="V3_SHADOW")
 
-    def test_t32_shadow_rejects_serializable_shape_errors(self):
-        for stage, invalid in (("PREPARE", {"unknown": "not a pair group"}),
-                               ("RECOMMEND", {"recommendations": {"candidates": "not an array"}}),
-                               ("FINALIZE", {"policy": {}, "pairs": {}, "current_support": [], "statistics": "bad"})):
-            with self.subTest(stage=stage):
-                self.assertEqual(shadow_result(stage, lambda: invalid),
-                                 (None, {"stage":stage, "error":"ValueError"}))
+    def test_missing_mode_is_rejected(self):
+        with patch.dict(os.environ, clear=True), self.assertRaises(ValueError):
+            freeze_policy({}, None)
 
     def test_t10_cni_completeness_uses_existing_index_weight_rows(self):
         from modules.strategy_hermes.stage2.cni_weights import apply_reference

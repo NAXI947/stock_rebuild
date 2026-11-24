@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
+from frozen_publication import frozen_context
 import unittest
 from unittest.mock import patch
 
@@ -267,6 +268,8 @@ class PersistedReview(unittest.TestCase):
             source_batches=['frozen-evidence-members'],as_of_date='2026-11-16')}
         self.map['weights']={INDEX:dict(complete=True,as_of_date='2026-11-16',
             rows=[dict(code='688001.SH',weight='1',mainboard=False)])}
+        self.map['products'][ETF]['observed_turnover'] = [
+            dict(trade_date=day, amount_cny="6000000") for day in ("2026-11-12", "2026-11-13", "2026-11-16")]
         days=['2026-11-17','2026-11-18','2026-11-19']
         def market(day,hour):
             at=stamp(day,hour)
@@ -290,7 +293,7 @@ class PersistedReview(unittest.TestCase):
                 judgments=source['judgments'],octop=dict(etf_choices={sid:[ETF] if state=='新增' else []}))
             claim=self.store.claim_round(day,hour,planned_at(day,hour))
             with patch.object(entry_admission,'_database_clock',return_value=moment(stamp(day,hour))):
-                return publish_round(self.store,claim,envelope,days,updated,market(day,hour))
+                return publish_round(self.store,claim,envelope,days,updated,market(day,hour), prepared=frozen_context(updated, planned_at(claim.day,claim.slot)))
         def price(rid,day,hour,value):
             with patch.object(entry_admission,'_database_clock',return_value=moment(stamp(day,hour))):
                 self.store.apply_quotes([quote(rid,day,hour,value,code=ETF)],days,{ETF:100})

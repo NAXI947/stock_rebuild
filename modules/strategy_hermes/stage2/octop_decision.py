@@ -88,11 +88,19 @@ def render(receipt, evidence):
         raise ValueError("OCTOP decision is incomplete")
     decision = json.loads(receipt["output"], object_pairs_hook=unique_object)
     required = {"sector_id", "phase", "evidence_refs"}
+    from .compact_research import expand_counter_refs
+    from .research_contract import CONTRACT
+    compact = evidence.get("numeric_contract") == CONTRACT
+    optional = {"core_stock_codes", "core_leader_codes", "research", "fact_refs", "etf_choices"}
+    if compact:
+        optional.add("buy_priority")
     if (not isinstance(decision, dict) or not required <= set(decision)
-            or set(decision) - required - {"core_stock_codes", "core_leader_codes", "research", "fact_refs", "etf_choices"}):
+            or set(decision) - required - optional):
         raise ValueError("OCTOP decision must contain only the direction, evidence references and approved optional fields")
     if decision["sector_id"] != evidence["sector_id"] or decision["phase"] not in PHASES:
         raise ValueError("invalid OCTOP sector or phase")
+    if compact:
+        decision = expand_counter_refs(decision, evidence)
     review = judgment_review(decision, evidence)
     etf_choices, selection_review, selection_audit = selection_detail(decision, evidence)
     if review:
@@ -204,7 +212,8 @@ def render(receipt, evidence):
         raise ValueError("OCTOP report has invalid normalization diagnostics")
     checked = research_explanation(decision.get("research"), evidence, phase)
     return {"report": report, "judgments": judgments, "normalized": normalized["sectors"],
-            "research": explanation(decision, evidence, checked, review),
+            "research": explanation(decision, evidence, checked, review,
+                                    etfs=(etf_choices or ()) if not review else (), stocks=[*selected, *leaders]),
             "judgment_review": review, "etf_choices": etf_choices, "etf_selection_review": selection_review,
             **({"etf_selection_audit": selection_audit} if selection_audit else {}),
             "core_leaders": dict(status=core_status, codes=leaders,

@@ -3,6 +3,12 @@ import unittest
 
 from tools.configure_octop_native import agent_body, system_prompt
 from tools.configure_octop_maintenance import bundle as maintenance_bundle
+from tools.octop_native_local import SKILL_FILE, install_research_skill
+from modules.strategy_hermes.stage2.research_contract import CONTRACT, SKILL_PATH
+from modules.strategy_hermes.stage2.native_rounds import _instructions
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 class NativeConfiguration(unittest.TestCase):
@@ -25,6 +31,16 @@ class NativeConfiguration(unittest.TestCase):
         self.assertIn("scoped-facts-v1", body["system_prompt"])
         self.assertIn("explicit-etfs-v1", body["system_prompt"])
         self.assertEqual(body["mcp_servers"], ["stock-v4-rounds"])
+
+    def test_repository_expert_skill_and_ready_instructions_share_exact_bytes(self):
+        expected = SKILL_PATH.read_bytes()
+        prompt = system_prompt()
+        self.assertIn("version: " + CONTRACT, prompt)
+        self.assertEqual(prompt.encode("utf-8"), expected)
+        self.assertEqual(_instructions(CONTRACT).encode("utf-8"), expected)
+        with TemporaryDirectory() as workspace:
+            install_research_skill(Path(workspace), prompt, sha256(expected).hexdigest())
+            self.assertEqual((Path(workspace) / SKILL_FILE).read_bytes(), expected)
 
 
 if __name__ == "__main__":

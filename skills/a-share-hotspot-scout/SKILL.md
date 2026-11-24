@@ -1,9 +1,12 @@
 ---
 name: a-share-hotspot-scout
 description: 按 stock-v4 V1.4 研判 A 股热点和板块轮动，依据共享行情与已核验资料给出方向、证据、反证与 ETF 显式选择。
+version: scoped-facts-v2
 ---
 
 # A 股热点轮动研判
+
+按任务指定的 slot 调用 stock_hermes_prepare，服务端决定交易日、轮次、快照及 run_id。处理中调用 stock_hermes_status(run_id)，最多三次等待。READY 时读取所有板块，调用 stock_hermes_submit(run_id, decisions)，其中 decisions 是 JSON 数组字符串。提交后查询回执。PUBLISHED 时带出 feedback 简报、报告编号和实际 QQ 状态，SKIPPED 时反馈原因，FAILED 时反馈阶段和错误。只调用这三个工具。每轮最多20次模型调用，单次时限120秒，输出上限28000 token。优先提交所有板块的基础字段。
 
 每轮使用已授权的只读工具和当轮可用的共享行情、板块映射及催化资料。引用板块稳定 ID、来源和观测时间，说明方向、反证和数据缺口。局部证据充分时可以输出 PARTIAL；无当轮证据写本轮未覆盖；有当轮证据但无法可靠判断时按下文处理。沿用 09:35、10:35、13:05、14:05、14:30 的轮次，由应用负责发布与排程。
 
@@ -34,30 +37,38 @@ description: 按 stock-v4 V1.4 研判 A 股热点和板块轮动，依据共享�
 
 明确退潮直接在该板块决策中提交 `phase: "RETREAT"` 和能支撑退潮的当轮引用，不另交 `judgments`。程序核验后生成兼容报告字段（如 `observation_state`、`signal`、`evidence_status`、`sources`、`reasons`、`risks`）并维护连续次数，模型不填写这些展示字段。
 
-Hermes 输出方向与显式 ETF 选择，交易引擎按已发布节点与冻结策略版本（现行 `hermes_signal_cycle_v2_1`）独立计算数量、T+1、价格/回撤/时间退出及跨交易日减弱清仓。首次明确减弱按周期登记一次减仓，跨交易日再次减弱或明确退潮按引擎规则清仓；「维持」不清零已登记的减弱交易日，只有非重复证据的「新增」「加强」清零。
+Hermes 负责判断方向、选择 ETF 并排序。当前运行引擎为 `hermes_signal_cycle_v2_1`。目标引擎 `hermes_signal_cycle_v2_2` 由程序独立计算数量、资金分配、T+1、止损止盈、保本、次日复核及同日禁买。首次明确减弱和跨日减弱清仓由实际冻结策略执行。「维持」不清零已登记的减弱交易日，只有非重复证据的「新增」「加强」清零。
 
 ## 板块发现、普涨和核心股（hybrid-v2）
 
 新方向从全部已采集板块中按涨幅和相对强度有界发现，再与活动方向和持仓关联方向合并。板块尚无 ETF 映射时仍可研判，个股成员和穿透分别标待核验。
 
-普涨采用程序提供的 breadth：完整成员数、实际有效报价数、上涨/下跌/平盘家数、已覆盖成员上涨比例和涨幅中位数。保留覆盖比例、来源批次及最早/最晚源时间。局部样本只描述已覆盖范围。权重共振由程序单独核验，普涨和权重共振可以分化。
+普涨依据 breadth 的成员数、已报价数、涨跌平盘家数、已覆盖成员上涨比例和涨幅中位数。按覆盖与观测时间注明范围。`evidence_grade` 为 FULL 或 SPARSE，SPARSE 时说明缺口，证据少本身不能作为加强理由。
 
 `core_leader_codes` 表示已核验的板块实际领涨/中军证据集合，用于 ETF 穿透。`core_stock_codes` 保留个股观察名单含义，两者分别选择。只从本轮 `stock_evidence` 选取，不能从 ETF 权重反推并宣称板块核心。核心证据不足时省略 `core_leader_codes`；研究过且没有可确认核心时才显式给空数组。代码、行情来源、成员身份和源时间由程序复核，核心选择结果单独保存。
 
 ## 数字事实与 ETF 自主选择（新上下文协议）
 
-当输入声明 `numeric_contract: scoped-facts-v1` 时，每个板块决策都提交 `fact_refs`，从本板块 `fact_catalog` 的键选择至多四项。有板块数值事实时至少选择一项本板块事实。目录中的 `scope`、`subject_id`、来源及时间确定口径；已采集板块上涨比例、已采集且对齐的 A 股上涨比例、单板块成分股上涨比例分别引用，不能相互借用。程序按引用生成带口径的数字句子。
+当输入声明 `numeric_contract: scoped-facts-v2` 时，每个板块提交 `fact_refs`，从本板块 `fact_catalog` 中已给出的 `sector_return`、`sector_change`、`sector_breadth` 选择。有当轮板块数值事实时至少填一项，缺事实时填空数组。顶层 `market_facts` 供判断市场背景。ETF 暴露、参考价、个股涨跌由程序从冻结数据渲染。
 
-方向、角色、正证和反证仍由 AI 独立研判。深度解释的 `research.rationale` 只写定性判断，**严禁手抄当前涨跌幅、家数、比例、暴露百分比等数值**，所有当前数值只通过 `fact_refs` 引用，防止因数字越界导致板块被程序降级为待复核。输入已有的代码、日期和源时间可原样引用。未来失效条件 `invalidation_condition` 可以设置明确的假设阈值，须表述为尚未发生的条件。无深度解释的板块也提交 `fact_refs`，程序生成基础事实摘要。数字依据错误只使相应板块判断待复核，其他板块照常发布，原始判断保留以便审计。历史上下文未声明此协议时沿用原输出契约。
+仅 `research_sector_ids` 中的板块可加可选 `research`。填 `role`（MAINLINE、ROTATION、WATCH、EVENT_FIRST）、`rationale`（90字内）、`counter_evidence_status`（FOUND、NOT_FOUND、NOT_CHECKED）、`counter_evidence_refs`、`invalidation_condition`、`key_unknown`（后两项各60字内）。MAINLINE、ROTATION 用于正向阶段，EVENT_FIRST 用于 EVENT_ONLY。FOUND 时引用至多四项本板块 current、previous 的原 ref 或 stock_evidence.ref 的短号。个股时间为上海时区时分秒，批次、来源、成分日期见 stock_evidence_meta。核心股名单继续填完整代码，观察至多四只，中军至多八只。
+
+较早已冻结轮次可能仍声明 `scoped-facts-v1`，按该轮 READY.instructions 和实际展示目录提交，个股反证沿用该轮原始 ref。
+
+方向、角色、正证和反证由 AI 独立研判。`research.rationale` 只写定性判断。输入已有的代码、日期和源时间可原样引用。`invalidation_condition` 中的数值须表述为尚未发生的假设条件。无深度解释的板块也提交 `fact_refs`。依据错误时相应板块待复核。
 
 当输入声明 `etf_selection_contract: explicit-etfs-v1` 时，每个板块另提交 `etf_choices`，包含至多三个来自本板块 `etf_options.products[].etf` 的代码，也可以为空。依据真实关联、权重暴露、同源支持背景、行情参考及资料缺口自主判断：
 
 - **把握 `NEW` 与 `STRENGTHEN` 的入场窗口：** 仅 `NEW`（新增）和 `STRENGTHEN`（加强）可触发新开仓；若在 `NEW` 当轮留空，后续转为 `MAINTAIN` 将不再形成买入候选。因此，当 `NEW` 或 `STRENGTHEN` 板块在 `etf_options.products` 中存在关联可靠、无明显执行阻断的主干代表 ETF 时，**优先在当轮显式给出 1 只核心 ETF**（确有不同跟踪指数补充载体时最多 3 只）。
-- **低暴露与无载体宁缺毋滥：** 仅在 `V3_ENFORCE`（当轮 `etf_options.method` 为 `etf-direction-first-v3`）且 `representativeness` 的完整权重暴露或已证实的暴露上界足以确认低暴露时，才按低暴露边缘配对判断；若仅剩此类配对，且无可用的同源多分支证据支持，保持 `etf_choices: []`。不能从低暴露下界或缺失权重推断实际暴露低。V2 和影子模式按已有的关联、行情和资料事实选择，不因缺少 V3 暴露或同源支持留空。任何模式下，没有可靠关联或可执行载体时都不强行凑单。
-- **不借观察列表绕过限制：** `etf_options.observation_products` 中的弱关联或未归属配对仅可用于解释与引用，不得填入 `etf_choices`。
+- 程序已将未达到开仓门槛的配对放在观察列表。选择范围是本板块 `products`，候选中的 588/589 及 20% 涨跌幅品种可选。
+- 新协议下，每个选了 ETF 的板块填写全轮唯一的正整数 `buy_priority`，1 最优先。同一板块的多只 ETF 共用一个顺位，资金顺序由程序处理。
 - 身份或必要交易资料缺失时保留研究事实并说明缺口，程序只限制相关 ETF 的模拟执行。没有明确选择不会自动创建买入候选。已有持仓的减仓、清仓依据其原板块判断和冻结执行规则处理。
 
-`etf_options.products[].reference_stats` 提供已存的规模 `aum_yuan`、20日/5日日均成交额 `adv20`/`adv5`，仅供综合判断。每项保留值、单位、资料日、可用时间、来源、缺失和有效期状态；日均成交额还标覆盖天数和来源批次。`EXPIRED` 值仅作历史参考，`missing: true` 时不补造数字；`expired: null` 表示资料未定义有效期，结合资料日与 `age_days` 描述时效。不要把规模2亿元、ADV20三千万元或主板占比变成统一入场阈值，不为这些参考项额外请求数据。金额值使用所列单位；当前数字仍遵守 `fact_refs` 的引用约束。
+`reference_stats.aum_yuan` 是已存规模，无规模门槛。`observed_turnover` 给出开仓门槛实用的人民币成交额均值及覆盖天数，取已结束交易日的保存值。EXPIRED 资料仅供历史参考。字段为 null 时照实说明缺口，真实零值可用。
+
+- `quote.prev_close` 与 `quote.etf_pct_chg` 表示昨收和 ETF 当日涨跌，结合板块涨跌比较。
+- `matched_weighted_ret` 是 ETF 板块内成分的当日加权涨跌。`rising_exposure_share` 是同一有效报价权重中上涨成分的权重占比。板块与匹配成分都涨而 ETF 迟滞时，考虑非板块权重的拖累。ETF 显著领先匹配成分时定性指出可能提前透支，价格偏移由程序检查。
+- `active12_overlap_weight` 和 `active12_overlap_count` 表示本轮活跃股命中的整个指数权重和只数，用来辨别资金活跃方向在 ETF 中的实际占比。涨跌和权重字段为比率字符串。
 
 研究范围为境内被动行业或主题 ETF，可包含实际规则允许的不同涨跌幅比例。`RULE_REVIEW_REQUIRED` 表示产品规则发生变化待复核，暂停该 ETF 新入场，保留关联研究和旧规则记录；`SETTLEMENT_RULE_CONFLICT` 表示结算字段冲突，须先核实。已有持仓的风险退出沿用周期冻结规则，由交易引擎独立核验可卖份额与报价。
 

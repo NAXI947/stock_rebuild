@@ -13,6 +13,8 @@ from .penetration import number
 from .stock_research import for_sector, breadth
 from .discovery import select_directions
 from .research_facts import NUMERIC_CONTRACT, ETF_SELECTION_CONTRACT, fact_catalog, market_facts
+from .compact_research import buy_order
+from .research_contract import CONTRACT
 
 LOG = logging.getLogger(__name__)
 MAX_RESEARCH_SECTORS = 6
@@ -332,6 +334,11 @@ class OctopAnalyst:
                 market_evidence[sid] = current[0]
         if mx["status"] not in ("NOT_NEEDED", "READY"):
             warnings.append("MX_"+mx["status"])
+        priority = {}
+        if request.get("numeric_contract") == CONTRACT:
+            order, issues = buy_order(decisions, {sid: choices for sid, choices in etf_choices.items()
+                                                   if sid not in judgment_reviews and sid not in etf_reviews})
+            priority = dict(buy_priority_order=order, buy_priority_warnings=issues)
         if not sectors:
             warnings.append("NO_SECTOR_OBSERVATION")
         partial = warnings or any(row["signal"] == "UNCERTAIN" for row in sectors)
@@ -349,6 +356,7 @@ class OctopAnalyst:
                                discovery=request.get("discovery"), research_explanations=explanations,
                                research_explanation_evidence=research_evidence,
                                research_explanations_unconfirmed=unconfirmed, judgment_review=judgment_reviews,
+                               **priority,
                                **({"etf_selection_audit": etf_audits} if etf_audits else {}),
                                **(dict(etf_choices=etf_choices, etf_selection_review=etf_reviews,
                                        etf_selection_contract=ETF_SELECTION_CONTRACT)

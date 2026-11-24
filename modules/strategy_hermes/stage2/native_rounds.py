@@ -19,6 +19,8 @@ from .reference_runtime import runtime_calendar
 from .maintenance_store import live_mapping
 from .octop_analyst import OctopAnalyst, MAX_RESEARCH_SECTORS
 from .octop_decision import PHASES
+from .compact_research import compact_sector, freeze_compact_request
+from .research_contract import BOARD_FACTS, CONTRACT, skill_text
 from .penetration import number
 from .postgres import RoundClaim
 from .worker import RequestBudget, SLOTS, due_round, planned_at, publish_round
@@ -52,6 +54,8 @@ _PROMPT_INSTRUCTIONS = {
 
 
 def _instructions(prompt_version):
+    if prompt_version == CONTRACT:
+        return skill_text()
     return _PROMPT_INSTRUCTIONS.get(prompt_version, _PROMPT_INSTRUCTIONS["scoped-facts-v1"])
 
 
@@ -83,7 +87,10 @@ def _validate_decisions(decisions, request):
     for item in decisions:
         if not isinstance(item, dict) or not {'sector_id','phase','evidence_refs'} <= item.keys():
             raise ValueError('decision is missing required fields')
-        if set(item) - {'sector_id','phase','evidence_refs','core_stock_codes','core_leader_codes','research','fact_refs','etf_choices'}:
+        allowed = {'sector_id','phase','evidence_refs','core_stock_codes','core_leader_codes','research','fact_refs','etf_choices'}
+        if request.get('numeric_contract') == CONTRACT:
+            allowed.add('buy_priority')
+        if set(item) - allowed:
             raise ValueError('unsupported decision field')
         if not isinstance(item['sector_id'], str) or not isinstance(item['phase'], str) or item['phase'] not in PHASES:
             raise ValueError('invalid sector or phase')
@@ -122,6 +129,11 @@ def _native_model_sector(evidence, *, brief=0):
     brief: 0 full watch entries, 1 compact, 2 code and status only.
     """
     options = dict(evidence['etf_options'])
+    compact = evidence.get('numeric_contract') == CONTRACT
+    if compact:
+        evidence = compact_sector(evidence)
+        # The support union is an ETF numeric fact, retained in the frozen request.
+        options.pop('support_facts', None)
     option_fields = ('etf', 'name', 'index', 'weight_as_of', 'association_basis', 'exposure_basis', 'held',
                      'matched_count', 'quote', 'rule', 'trade_unit', 'execution_eligibility', 'execution_reasons')
     pair_fields = ('known_exposure', 'max_possible_exposure', 'upper_bound_status', 'exposure_tier',
@@ -139,22 +151,43 @@ def _native_model_sector(evidence, *, brief=0):
             stats = {
                 stat: {field: row['reference_stats'][stat][field] for field in stat_fields
                        if row['reference_stats'][stat].get(field) is not None}
-                for stat in ('aum_yuan', 'adv20', 'adv5')
+                for stat in (('aum_yuan',) if compact else ('aum_yuan', 'adv20', 'adv5'))
             }
             for stat in stats.values():
                 if 'value' in stat:
                     # Disambiguate large currency values from contact numbers.
                     stat['value'] = format(Decimal(stat['value']), 'E')
+                elif compact:
+                    stat['value'] = None
             product['reference_stats'] = stats
+            if compact:
+                if not row.get('rule', {}).get('verified'):
+                    product.pop('rule', None)
+                if key == 'products':
+                    for field in ('matched_weighted_ret', 'rising_exposure_share',
+                                  'active12_overlap_weight', 'active12_overlap_count'):
+                        product[field] = row[field]
+                    turnover = pair.get('observed_turnover', {})
+                    product['observed_turnover'] = {field: turnover.get(field)
+                                                    for field in ('mean_amount_cny', 'sessions')}
             products.append(product)
         options[key] = products
     catalog = {key: {'scope': fact['scope'], 'text': fact['text']}
-               for key, fact in evidence['fact_catalog'].items()}
+               for key, fact in evidence['fact_catalog'].items() if not compact or key in BOARD_FACTS}
     return {**evidence, 'etf_options': options, 'fact_catalog': catalog}
 
 
 def _bounded_native_analysis(analysis):
-    for brief in (0, 1, 2):
+    if analysis.get('numeric_contract') == CONTRACT:
+        market_facts = {}
+        for sector in analysis['sectors']:
+            for key in ('market_boards', 'market_stocks'):
+                if key in sector['fact_catalog']:
+                    fact = sector['fact_catalog'][key]
+                    market_facts[key] = {field: fact[field] for field in ('scope', 'text')}
+        analysis = {**analysis, 'market_facts': market_facts}
+    # The new contract shows observations in a compact form on every round.
+    for brief in ((1, 2) if analysis.get('numeric_contract') == CONTRACT else (0, 1, 2)):
         view = {**analysis, 'sectors': [_native_model_sector(row, brief=brief) for row in analysis['sectors']]}
         if len(encode(view).encode('utf-8')) <= MAX_NATIVE_ANALYSIS_BYTES:
             return view
@@ -443,6 +476,7 @@ def _prepare_context(queue, cache, args, client, job, now):
     mapping = overlay_mapping(ledger,mapping,days,cutoff)
     analyst = OctopAnalyst(ledger,mapping,market,client,cutoff)
     request = analyst.prepare(_request(ledger,claim,market),RequestBudget(ledger,claim,seconds=25))
+    freeze_compact_request(ledger, request, mapping, market.body if market else None, cutoff)
     sectors = list(request['evidence'].values())
     ranked = sorted((row for row in sectors if row['current']),
                     key=lambda row:(not row['held'],not row['prior_active'],
@@ -455,7 +489,7 @@ def _prepare_context(queue, cache, args, client, job, now):
     analysis = _bounded_native_analysis(analysis)
     return dict(calendar=days,mapping=mapping,market=market.body if market else None,
                 cutoff=cutoff.isoformat(),request=request,analysis=analysis,
-                instructions=_PROMPT_INSTRUCTIONS[request['etf_policy']['prompt_version']])
+                instructions=_instructions(request['etf_policy']['prompt_version']))
 
 
 def native_tick(queue, cache, args, client, now=None):

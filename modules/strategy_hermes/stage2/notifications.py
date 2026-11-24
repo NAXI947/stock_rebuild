@@ -677,6 +677,9 @@ def _visual_card(sid, name, state, raw, octop):
     rationale = _visual_phrase(explanation.get("qualitative_rationale", explanation.get("rationale")), 160)
     if not rationale:
         rationale = "见首行已核验事实" if valid and explanation.get("source") == "PROGRAM_FACTS" else "本轮未选入详细解释"
+    program = [fact["text"] for fact in explanation.get("program_facts", ())]
+    if program:
+        rationale = "；".join([rationale, *program])
     condition = _visual_phrase(explanation.get("invalidation_condition"), 120) or "待核实"
     unknown = _visual_phrase(explanation.get("key_unknown"), 120) or "待核实"
     return (f"【{name}{change_text} | {icon} {label}】宽度 {width}\n"

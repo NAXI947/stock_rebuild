@@ -318,7 +318,7 @@ class NativeRoundIntegration(unittest.TestCase):
     def test_ready_instructions_use_snapshot_or_legacy_version(self):
         with patch.dict(os.environ, ETF_REPRESENTATIVENESS_MODE="V3_ENFORCE"):
             ready = self.prepare()
-        self.assertIn("ETF观察项", ready["instructions"])
+        self.assertIn("version: scoped-facts-v2", ready["instructions"])
         run_id = ready["run_id"]
         restarted = NativeRounds(self.store, self.calendar)
         with patch.dict("modules.strategy_hermes.stage2.native_rounds._PROMPT_INSTRUCTIONS",

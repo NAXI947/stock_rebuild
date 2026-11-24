@@ -545,7 +545,10 @@ function reportDetail(panel,row,refreshReport) {
   const researchRoles = {MAINLINE:"主线",ROTATION:"轮动",WATCH:"观察",EVENT_FIRST:"事件驱动"};
   const counterStatuses = {FOUND:"已发现",NOT_FOUND:"比较后未发现",NOT_CHECKED:"待核实"};
   const researchRows = Object.entries(research).map(([sector, item])=>[
-    names[sector] || sector, researchRoles[item.role], item.rationale,
+    names[sector] || sector, researchRoles[item.role],
+    Array.isArray(item.program_facts)
+      ? [item.qualitative_rationale, ...(item.fact_evidence || []).map(fact=>fact.text)].filter(Boolean).join("；") || item.rationale
+      : item.rationale,
     [counterStatuses[item.counter_evidence_status], ...(item.counter_evidence_refs || [])].filter(Boolean).join(" · "),
     item.invalidation_condition, item.key_unknown,
   ]);

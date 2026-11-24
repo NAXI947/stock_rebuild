@@ -5,6 +5,7 @@ import re
 from ..simulator import moment
 from .penetration import number
 from .stock_research import BREADTH_ALIGNMENT_SECONDS, _usable_quote
+from .research_contract import BOARD_FACTS, CONTRACT
 
 NUMERIC_CONTRACT = "scoped-facts-v1"
 ETF_SELECTION_CONTRACT = "explicit-etfs-v1"
@@ -144,6 +145,9 @@ def _has_unbound_number(text, evidence):
                 allowed.update((row[key], row[key].split(".")[0]))
         if isinstance(row.get("name"), str):
             allowed.add(row["name"])
+        stock_name = row.get("name_evidence", {}).get("name")
+        if isinstance(stock_name, str):
+            allowed.add(stock_name)
         if isinstance(row.get("weight_as_of"), str):
             allowed.add(row["weight_as_of"])
         stamp = row.get("observed_at") or (row.get("quote") or {}).get("observed_at")
@@ -160,12 +164,14 @@ def _has_unbound_number(text, evidence):
 
 
 def judgment_review(decision, evidence):
-    if evidence.get("numeric_contract") != NUMERIC_CONTRACT:
+    contract = evidence.get("numeric_contract")
+    if contract not in (NUMERIC_CONTRACT, CONTRACT):
         return []
     catalog = evidence.get("fact_catalog", {})
     refs = decision.get("fact_refs")
     if (not isinstance(refs, list) or len(refs) > MAX_FACT_REFS
-            or any(not isinstance(ref, str) or ref not in catalog for ref in refs)
+            or any(not isinstance(ref, str) or ref not in catalog
+                   or (contract == CONTRACT and ref not in BOARD_FACTS) for ref in refs)
             or len(set(refs)) != len(refs)):
         return ["FACT_REFERENCES_INVALID"]
     if evidence.get("current") and any(key.startswith("sector_") for key in catalog) and not any(
@@ -206,15 +212,25 @@ def selection(decision, evidence):
     return choices, review
 
 
-def explanation(decision, evidence, checked, review=()):
+def explanation(decision, evidence, checked, review=(), *, etfs=(), stocks=()):
     """Every new-contract sector gets a labelled, program-rendered factual explanation."""
-    if evidence.get("numeric_contract") != NUMERIC_CONTRACT:
+    contract = evidence.get("numeric_contract")
+    if contract not in (NUMERIC_CONTRACT, CONTRACT):
         return checked
     catalog = evidence.get("fact_catalog", {})
     refs = decision.get("fact_refs", []) if not review else []
     if not isinstance(refs, list) or not refs:
         refs = [key for key in ("sector_return", "sector_change", "sector_breadth") if key in catalog][:2]
     facts = [catalog[ref] for ref in refs if isinstance(ref, str) and ref in catalog]
+    program_facts = []
+    if contract == CONTRACT:
+        counter_refs = set(checked.get("counter_evidence_refs", ())) if checked and not review else set()
+        stock_codes = set(stocks) | {row["code"] for row in evidence.get("stock_evidence", ())
+                                     if row["ref"] in counter_refs}
+        keys = [prefix + code.replace(".", "_") for code in etfs for prefix in ("etf_exposure_", "etf_quote_")]
+        keys.extend("stock_" + code.replace(".", "_") for code in sorted(stock_codes))
+        program_facts = [catalog[key] for key in keys if key in catalog]
+        facts.extend(program_facts)
     texts = [row["text"] for row in facts]
     result = dict(checked) if checked and not review else dict(role="WATCH", counter_evidence_status="NOT_CHECKED",
         counter_evidence_refs=[], invalidation_condition="等待下一轮可比证据", key_unknown="缺少深度解释")
@@ -222,6 +238,8 @@ def explanation(decision, evidence, checked, review=()):
     result["qualitative_rationale"] = checked["rationale"] if checked and not review else ""
     result["fact_refs"] = [ref for ref in refs if isinstance(ref, str) and ref in catalog]
     result["fact_evidence"] = facts
+    if contract == CONTRACT:
+        result["program_facts"] = program_facts
     result["rationale"] = "；".join(([result["rationale"]] if checked and not review else []) + texts) or "本轮缺少可用数值事实"
     if review:
         result.update(review_reasons=list(review), key_unknown="判断依据待复核")

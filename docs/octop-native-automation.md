@@ -33,6 +33,24 @@ V3 执行模式下（只有该模式受上限约束），轮次进入 READY 时�
 
 ## 配置与发布
 
+`scoped-facts-v2` 的仓库 skill、OCTOP 工作区 skill 和五轮共用专家系统提示共用
+`skills/a-share-hotspot-scout/SKILL.md` 的 UTF-8 字节。生成 bundle 后使用
+`tools/octop_native_local.py` 安装，读回系统提示并核对工作区文件 SHA-256。经 HTTP
+配置时，`tools/configure_octop_native.py --apply` 需用 `--workspace-host-dir` 指向
+`/data/.octop/stock-native-workspace` 在配置机上的挂载目录。默认保持五个任务禁用。
+
+新轮次由 `stage2/native_rounds.py` 冻结完整输入、精简视图和个股短号映射。
+ETF 穿透指标及证据分级见 `stage2/compact_research.py`。提交原文仍可在轮次及报告回执
+追溯，板块排序保存在 `input_meta.octop.buy_priority_order`，排序输入问题保存在
+`buy_priority_warnings`。QQ 和工作台共用程序生成的展示证据。旧冻结轮次继续按旧版本处理。
+
+```bash
+python3 -B tools/configure_octop_native.py --model-ref "$OCTOP_MODEL_REF" --bundle-file "$APP_TMP_ROOT/native-bundle.json"
+python -B -m unittest discover -s tests -p test_compact_research.py -v
+python -B -m unittest discover -s tests -p test_native_configuration.py -v
+node --test tests/test_data_coverage_ui.mjs tests/test_left_right_ui.mjs
+```
+
 生产自动化配置增加`STOCK_HERMES_TRIGGER_MODE=octop`。保留`STOCK_AUTOMATION_HERMES=true`表示业务worker开启。Compose传入`HERMES_TRIGGER_MODE=octop`，API在内部8001端口服务MCP，未映射公网端口。
 
 `data/octop-native.token`为独立业务工具凭据，UID:GID 10001:10001、0600；仅受控业务工具可使用。OCTOP连接器地址为`http://stock-v4-backend.internal:8001/mcp`，Compose持久声明该内网别名，符合OCTOP的内网HTTP地址校验。原工作台token不会交给运行期Agent。

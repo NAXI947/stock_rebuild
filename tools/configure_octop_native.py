@@ -1,6 +1,6 @@
 """Create/update the scoped native OCTOP expert and five disabled cron jobs.
 
-Uses only the authenticated OCTOP HTTP API. Default mode is a redacted plan;
+Uses the authenticated OCTOP API and the mounted native skill directory. Default mode is a redacted plan;
 --apply writes configuration. --enable-cron is a separate final cutover step.
 Never runs a job, sends a message, prints credentials, or modifies my-stock.
 """
@@ -16,7 +16,8 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from modules.strategy_hermes.stage2.octop_bridge import PROMPT, RESEARCH_PROMPT
+from modules.strategy_hermes.stage2.research_contract import skill_text
+from tools.octop_native_local import install_research_skill
 
 SERVER = "stock-v4-rounds"
 MCP_URL = "http://stock-v4-backend.internal:8001/mcp"
@@ -29,21 +30,8 @@ MAX_OUTPUT_TOKENS = 28000
 MODEL_CALLS_PER_ROUND = 20
 GRAPH_RECURSION_LIMIT = 768
 
-WORKFLOW = f"""你是受控板块轮动研判专家。只执行本轮一次研判，用三个 stock_hermes 工具完成流程。
-定时指令指定 slot。先调用 prepare(slot)，服务端决定真实交易日、可用快照、轮次和run_id。
-若 state 为 QUEUED、PREPARING、RUNNING 等处理中状态，调用 status(run_id)取得进展，最多三次等待。
-READY 时读取返回的全部板块证据及研究范围，逐板块研判，然后调用 submit(run_id, decisions)。decisions 参数是一个JSON数组字符串，包含每个输入板块且每个恰好一次。
-submit 返回仍在处理中时用 status 等待。PUBLISHED 表示报告已保存，可在最终回复引用报告编号和QQ实际投递状态；SKIPPED 直接简述原因；FAILED/接口报错则如实报告失败，不声称完成。
-这三种工具之外不调用任何工具，不委派子代理，不自行采集或发送消息，不读写文件，不填写或推测现价/权重/成交/来源时间。
-本轮最多{MODEL_CALLS_PER_ROUND}次模型调用，单次输出上限28000 token（包含模型推理预算），单次模型时限120秒。不要重复推演或输出思考过程。先保证每板块基础字段完整，再给有界研究解释。
-以下技能规范与结构化判断格式适用于submit的decisions；其中历史“只返回JSON/排程/QQ桥接”的文字仅定义判断格式与系统职责，本轮以本段的工具提交顺序为准。
-最终回复直接带出PUBLISHED工具回执中的feedback研判简报，并附QQ实际投递状态。不得将模型自己的判断当成已落库回执。
-"""
-
-
 def system_prompt():
-    skill = (ROOT / "skills/a-share-hotspot-scout/SKILL.md").read_text(encoding="utf-8")
-    return WORKFLOW + "\n\n" + skill + "\n\n" + PROMPT + "\n\n" + RESEARCH_PROMPT + "\n\n" + WORKFLOW
+    return skill_text()
 
 
 def cron_body(slot, enabled):
@@ -102,12 +90,14 @@ def configure(args):
                 model_timeout_seconds=120,
                 max_input_length=MAX_INPUT_LENGTH, max_tokens=MAX_OUTPUT_TOKENS)
     if args.bundle_file:
-        bundle = dict(schema=MARKER, server=SERVER, mcp_url=MCP_URL,
+        bundle = dict(schema=MARKER, server=SERVER, mcp_url=MCP_URL, skill_sha256=plan["prompt_sha256"],
                       agent=agent_body(args.model_ref, prompt), jobs=[cron_body(slot, False) for slot in SLOTS])
         args.bundle_file.parent.mkdir(parents=True, exist_ok=True)
         args.bundle_file.write_text(json.dumps(bundle, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if not args.apply:
         return {"mode": "plan", **plan}
+    if args.workspace_host_dir is None or not args.workspace_host_dir.is_dir():
+        raise ValueError("--workspace-host-dir must point to the mounted OCTOP native workspace")
     api_token = secret_file(args.api_token_file) if args.api_token_file else os.environ.get("OCTOP_API_TOKEN", "")
     if not api_token:
         raise ValueError("OCTOP_API_TOKEN or --api-token-file is required")
@@ -136,15 +126,22 @@ def configure(args):
         current = client.call("GET", f"/api/agents/{agent_id}")
         if current.get("config", {}).get("stock_native_rounds") is not True:
             raise ValueError("Managed expert marker found without native scope")
+        for job in client.call("GET", f"/api/agents/{agent_id}/cron"):
+            if job.get("name") in {cron_body(slot, False)["name"] for slot in SLOTS} and job.get("enabled"):
+                client.call("PATCH", f"/api/agents/{agent_id}/cron/{job['id']}", {"enabled": False})
         client.call("PATCH", f"/api/agents/{agent_id}", body)
     else:
         agent_id = client.call("POST", "/api/agents", body)["agent_id"]
     if not re.fullmatch(r"[A-Za-z0-9_-]+", agent_id):
         raise ValueError("Invalid created expert id")
+    installed = client.call("GET", f"/api/agents/{agent_id}")
+    if installed.get("system_prompt") != prompt:
+        raise RuntimeError("OCTOP research system prompt readback differs")
+    install_research_skill(args.workspace_host_dir, installed["system_prompt"], plan["prompt_sha256"])
     jobs = client.call("GET", f"/api/agents/{agent_id}/cron")
     records = []
     for slot in SLOTS:
-        body = cron_body(slot, args.enable_cron)
+        body = cron_body(slot, False)
         found = [job for job in jobs if job.get("name") == body["name"]]
         if len(found) > 1:
             raise ValueError("Duplicate managed cron slot")
@@ -155,6 +152,15 @@ def configure(args):
             row = client.call("POST", f"/api/agents/{agent_id}/cron", body)
         records.append({key: row.get(key) for key in ("id", "name", "trigger", "enabled", "task_type")})
     client.call("POST", f"/api/agents/{agent_id}/start")
+    if args.enable_cron:
+        try:
+            for row in records:
+                result = client.call("PATCH", f"/api/agents/{agent_id}/cron/{row['id']}", {"enabled": True})
+                row["enabled"] = result["enabled"]
+        except Exception:
+            for row in records:
+                client.call("PATCH", f"/api/agents/{agent_id}/cron/{row['id']}", {"enabled": False})
+            raise
     result = {"mode": "applied", **plan, "agent_id": agent_id, "jobs": records}
     if args.result_file:
         args.result_file.parent.mkdir(parents=True, exist_ok=True)
@@ -171,6 +177,7 @@ def main():
     parser.add_argument("--model-ref", required=True, help="Verified my-stock resolved provider/model reference")
     parser.add_argument("--result-file", type=Path)
     parser.add_argument("--bundle-file", type=Path, help="Write credential-free bundle for the official local CLI runtime")
+    parser.add_argument("--workspace-host-dir", type=Path, help="Host mount for the dedicated OCTOP native workspace")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--enable-cron", action="store_true", help="Enable only after disabling the old five-round clock")
     args = parser.parse_args()

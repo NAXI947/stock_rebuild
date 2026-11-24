@@ -11,6 +11,7 @@ import json
 import logging
 from pathlib import Path
 import re
+import tempfile
 import time
 from unittest.mock import patch
 
@@ -20,6 +21,26 @@ SERVER = "stock-v4-rounds"
 MCP_URL = "http://stock-v4-backend.internal:8001/mcp"
 WORKSPACE = "/data/.octop/stock-native-workspace"
 IMAGE_ID = "sha256:c15e792f405a5b5aca8f3625adcc11f3421e13f6d01da7217ea18e6f0b98553f"
+SKILL_FILE = Path(".octop/skills/a-share-hotspot-scout/SKILL.md")
+
+
+def install_research_skill(workspace, text, digest):
+    data = text.encode("utf-8")
+    if sha256(data).hexdigest() != digest:
+        raise ValueError("OCTOP research skill does not match system prompt digest")
+    dest = workspace / SKILL_FILE
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(data)
+            output.close()
+            temporary.chmod(0o644)
+            temporary.replace(dest)
+        finally:
+            temporary.unlink(missing_ok=True)
+    if dest.read_bytes() != data:
+        raise RuntimeError("OCTOP research skill readback differs")
 
 
 def validate_inputs(args):
@@ -45,6 +66,11 @@ def validate_inputs(args):
     expected = 2 if marker == MAINTENANCE_SCHEMA else 5
     if len(jobs) != expected or len({j["name"] for j in jobs}) != expected:
         raise ValueError("Unexpected managed cron definitions")
+    if marker == SCHEMA:
+        text = bundle["agent"]["system_prompt"]
+        if ("\nversion: scoped-facts-v2\n" not in text
+                or sha256(text.encode("utf-8")).hexdigest() != bundle.get("skill_sha256")):
+            raise ValueError("Research bundle must carry the versioned skill as its system prompt")
     if marker == MAINTENANCE_SCHEMA:
         if {(j['name'],j['trigger']) for j in jobs} != {
                 ('ETF资料维护 10:00','cron:0 10 * * mon-fri'),
@@ -163,6 +189,11 @@ async def configure(args, bundle, token):
                 await manager.update(item.cron_id,enabled=0)
             configured=[]
             try:
+                if marker == SCHEMA and "skill_sha256" in bundle:
+                    installed = services.repos.agent_repo.get(row.agent_id)
+                    if installed.system_prompt != body["system_prompt"]:
+                        raise RuntimeError("OCTOP research system prompt readback differs")
+                    install_research_skill(Path(WORKSPACE), installed.system_prompt, bundle["skill_sha256"])
                 for job in bundle["jobs"]:
                     matching = selected[job['name']]
                     if matching:
@@ -187,7 +218,8 @@ async def configure(args, bundle, token):
             services.audit_repo.write(actor=owner.username, action="stock.native.configure", target=row.agent_id,
                                       payload=json.dumps({"cron_enabled": args.enable_cron, "jobs": len(results)}))
             return dict(agent_id=row.agent_id, name=row.name, model=row.default_model, mcp_server=SERVER,
-                        cron_enabled=args.enable_cron, jobs=results, retired_jobs=[item.cron_id for item in retired])
+                        cron_enabled=args.enable_cron, jobs=results, retired_jobs=[item.cron_id for item in retired],
+                        **({"skill_sha256": bundle["skill_sha256"]} if "skill_sha256" in bundle else {}))
 
 
 def main():

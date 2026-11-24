@@ -547,6 +547,7 @@ class PublishAcceptance(unittest.TestCase):
         self.assertEqual((before["etf"], before["status"]), (code, "OPEN"))
         updated = deepcopy(self.map)
         updated["version"] = "mapping-v2"
+        updated["candidate_pool"] = {"version": "candidate-pool-d4-v1", "entry_exposure_floor": "0.15"}
         updated["etf_taxonomy"] = dict(version="taxonomy-v2", rows=[])
         revised_market = self.market(day, "10:35", "10", revision=2)
         revised_market.body["quotes"][alternate] = deepcopy(revised_market.body["quotes"][code])

@@ -1,0 +1,474 @@
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal as D
+import os
+from unittest import TestCase, skipUnless
+from uuid import uuid4
+
+from modules.strategy_hermes import account_v22 as engine, ratchet_v22 as rules
+from modules.strategy_hermes.simulator import Calendar, moment
+from modules.strategy_hermes.stage2.postgres import PostgresLedger
+from modules.strategy_hermes.stage2.settings import Settings
+from modules.strategy_hermes.stage2.v22_monitor import QuoteMonitor
+from modules.strategy_hermes.stage2.v22_replay import apply, FrozenAccount
+
+DAYS = ["2026-11-20", "2026-11-23", "2026-11-24", "2026-11-25"]
+REGIME = "BEAR_DEFENSE"
+
+
+def event(kind, day, hour, **facts):
+    stamp = DAYS[day] + "T" + hour + "+08:00"
+    return dict(kind=kind, at=stamp, data_at=stamp, id=kind + stamp, **facts)
+
+
+def candidate(i):
+    return dict(
+        etf=f"51000{i}.SH",
+        sector=str(i),
+        limit_ratio=".1",
+        reference_price="10",
+        turnover="5000000",
+        exposure=".15",
+        verified=True,
+        atr=".04",
+    )
+
+
+def published(n=1, day=0, hour="09:35:00"):
+    return event(
+        "report",
+        day,
+        hour,
+        published=True,
+        slot="09:35",
+        regime=REGIME,
+        sectors={str(i): dict(state="UP", buy_priority=i) for i in range(1, n + 1)},
+        choices=[candidate(i) for i in reversed(range(1, n + 1))],
+    )
+
+
+def quote(i=1, day=0, hour="09:35:05", price="10", **fields):
+    e = event("quote", day, hour, etf=candidate(i)["etf"])
+    e["id"] += e["etf"]
+    e["quote"] = (
+        dict(
+            price_cny=price,
+            observed_at=e["at"],
+            tradeable=True,
+            bid1_cny=price,
+            ask1_cny=price,
+            ask1_depth_cny="20000",
+        )
+        | fields
+    )
+    return e
+
+
+class Engine(TestCase):
+    def setUp(self):
+        self.s = engine.account("50000")
+        self.days = Calendar(DAYS)
+        self.code = candidate(1)["etf"]
+
+    def run_event(self, e):
+        apply(self.s, e, self.days)
+
+    def opened(self):
+        self.run_event(published())
+        self.run_event(quote())
+        return self.s["positions"][self.code]
+
+    def test_cash_reserved_by_priority_then_released_on_fourth_observation(self):
+        self.run_event(published(3))
+        self.assertEqual([o["etf"] for o in self.s["orders"]], [candidate(i)["etf"] for i in (1, 2)])
+        for t in (5, 10, 15, 20):
+            self.run_event(quote(hour=f"09:35:{t:02}", ask1_depth_cny="19999"))
+        self.assertEqual(self.s["orders"][0]["close_reason"], "SKIP_THIN_BOOK")
+        self.assertEqual(self.s["orders"][-1]["etf"], candidate(3)["etf"])
+        self.run_event(quote(2, hour="09:35:25"))
+        self.assertEqual(D(self.s["cash"]), 40000)
+        self.run_event(quote(3, hour="09:35:30", bid1_cny="10", ask1_cny=None))
+        self.assertEqual(self.s["orders"][-1]["close_reason"], "SKIP_LIMIT_UP")
+
+    def test_early_window_ratchet_and_t1(self):
+        pos = self.opened()
+        self.run_event(quote(hour="10:00:00", price="10.5"))
+        self.assertFalse(pos["reduced"])
+        self.assertEqual(self.s["orders"][-1]["last_block"], "WAIT_T1")
+        self.run_event(quote(day=1, hour="09:30:00", price="10.1"))
+        self.assertFalse(pos["reduced"])
+        self.run_event(quote(day=1, hour="09:40:00", price="10.45"))
+        self.assertTrue(pos["target_filled"])
+        self.assertEqual(D(pos["breakeven_price"]), D("10.06"))
+        self.run_event(quote(day=1, hour="09:40:05", price="9.4"))
+        self.assertEqual(self.s["orders"][-1]["reason"], "BREAKEVEN_PROTECT")
+        self.assertFalse(self.s["stopped"])
+
+    def test_hard_stop_rebound_once_and_day_ban(self):
+        pos = self.opened()
+        self.run_event(quote(hour="10:00:00", price="9.5"))
+        self.run_event(quote(day=1, hour="09:30:00", price="10.1"))
+        self.assertIsNotNone(engine.active(self.s, self.code))
+        self.run_event(published(day=1))
+        self.run_event(
+            quote(
+                day=1,
+                hour="09:36:00",
+                price="10.1",
+                prev_close="10",
+                amount_cny="1000",
+                volume_shares="100",
+                low_cny="9.8",
+                high_cny="10.2",
+            )
+        )
+        self.assertTrue(pos["cancelled_stop"])
+        self.assertEqual(D(pos["stop_loss_price"]), D("9.95"))
+        self.run_event(quote(day=1, hour="09:37:00", price="9.94"))
+        self.run_event(published(day=1, hour="10:35:00"))
+        self.assertEqual(self.s["audit"][-1]["reason"], "SKIP_STOPPED_TODAY")
+
+    def test_reprice_only_tightens_and_audits_prior_values(self):
+        p = rules.open_position("10", DAYS[0], "BULL_OFFENSE", ".04", ".2")
+        rules.on_price(p, quote(price="11")["quote"], 0)
+        old_trail = D(p["trailing_price"])
+        rules.reprice(p, DAYS[1], REGIME)
+        tight = p["stop_loss_price"]
+        self.assertGreaterEqual(D(p["trailing_price"]), old_trail)
+        rules.reprice(p, DAYS[2], "BULL_OFFENSE")
+        self.assertEqual(tight, p["stop_loss_price"])
+        self.assertEqual(p["lines"]["max_days"], 7)
+        self.assertEqual(len(p["daily"]), 2)
+
+    def test_monitor_errors_back_off_and_recover(self):
+        class Store:
+            def read(inner):
+                return deepcopy(self.s)
+
+            def process(inner, e):
+                self.run_event(e)
+
+        now = moment(DAYS[0] + "T10:00:00+08:00")
+        stamps = iter(now + timedelta(seconds=i) for i in range(30))
+        values = iter([{}, {}, {"510001.SH": quote()["quote"]}])
+        monitor = QuoteMonitor(
+            Store(),
+            DAYS,
+            lambda: next(values),
+            lambda _: self.fail(),
+            lambda: next(stamps),
+            failure_threshold=2,
+        )
+        monitor.tick()
+        monitor.tick()
+        self.assertTrue(self.s["paused"])
+        self.assertEqual(monitor.delay, 20)
+        monitor.tick()
+        self.assertFalse(self.s["paused"])
+        self.assertEqual(monitor.delay, 5)
+
+    def test_tail_cutoff_and_failed_round_alert_dedup(self):
+        self.opened()
+        weak = published(hour="14:05:00")
+        weak.update(slot="14:05", sectors={"1": {"state": "WEAK"}}, choices=[])
+        self.run_event(weak)
+        self.run_event(quote(hour="14:40:00", price="9.99"))
+        for clock in ("14:45:00", "14:45:05"):
+            self.run_event(event("round_status", 0, clock, status="FAILED", slot="14:30"))
+        self.assertEqual(len(self.s["alerts"]), 1)
+        self.run_event(quote(hour="14:56:30", price="9"))
+        self.assertEqual(self.s["audit"][-1]["reason"], "SKIP_SELL_CUTOFF")
+
+    def test_target_cancellation_can_arm_again(self):
+        pos = self.opened()
+        self.run_event(quote(hour="10:00:00", price="10.35"))
+        self.run_event(quote(day=1, hour="09:40:00", price="10.16"))
+        self.assertFalse(pos["reduced"])
+        self.assertIsNone(pos["trailing_price"])
+        self.assertIsNotNone(pos["breakeven_price"])
+        self.run_event(quote(day=1, hour="09:41:00", price="10.35"))
+        self.assertTrue(pos["target_filled"])
+
+    def test_absent_both_sides_deviation_and_cutoff_release_cash(self):
+        self.run_event(published(2))
+        self.run_event(quote(bid1_cny=None, ask1_cny=None))
+        self.assertEqual(self.s["orders"][0]["state"], "PENDING")
+        self.run_event(quote(hour="09:35:10", price="10.30"))
+        self.assertEqual(self.s["orders"][0]["close_reason"], "SKIP_PRICE_DEVIATION")
+        self.run_event(event("cutoff", 0, "14:55:00"))
+        self.assertEqual(self.s["orders"][1]["close_reason"], "SKIP_ENTRY_CUTOFF")
+        self.assertEqual(D(self.s["cash"]), 50000)
+
+    def test_immediate_crash_only_for_overnight_exit(self):
+        self.opened()
+        self.run_event(quote(hour="10:05:00", price="9.5"))
+        self.run_event(quote(day=1, hour="09:30:00", price="9.3", prev_close="9.6", bid1_cny=None))
+        self.assertEqual(self.s["orders"][-1]["last_block"], "WAIT_BID")
+        self.run_event(quote(day=1, hour="09:30:05", price="9.32", prev_close="9.6"))
+        self.assertEqual(self.s["orders"][-1]["state"], "FILLED")
+
+    def test_dividend_cash_arrives_on_payment_date(self):
+        pos = self.opened()
+        row = dict(
+            id="div",
+            kind="CASH_DIVIDEND",
+            etf=self.code,
+            source="archived:test",
+            published_at=DAYS[0] + "T08:00:00+08:00",
+            record_date=DAYS[0],
+            ex_date=DAYS[1],
+            pay_date=DAYS[2],
+            cash_per_share_cny=".10",
+        )
+        self.run_event(event("action", 0, "15:00:00", step="RECORD", action=row))
+        self.run_event(event("action", 1, "00:00:00", step="EX", action=row))
+        self.assertEqual(D(pos["cost"]), D("9.9"))
+        self.assertEqual(D(self.s["cash"]), 40000)
+        self.run_event(event("action", 2, "00:00:00", step="PAY", action=row))
+        self.assertEqual(D(self.s["cash"]), 40100)
+
+    def test_overnight_target_does_not_bypass_morning_hard_stop(self):
+        self.opened()
+        self.run_event(quote(hour="10:05:00", price="10.4"))
+        self.run_event(quote(day=1, hour="09:30:00", price="9.5"))
+        self.assertEqual(self.s["orders"][-1]["reason"], "STOP_LOSS_HIT")
+        self.assertEqual(self.s["orders"][-1]["state"], "FILLED")
+
+    def test_five_second_monitor_batches_orders_and_keeps_only_held_quotes(self):
+        self.run_event(published(2))
+        stamp = moment(quote()["at"])
+        raw = {candidate(i)["etf"]: quote(i)["quote"] for i in (1, 2, 3)}
+        batches = []
+
+        def depth(codes):
+            batches.append(codes)
+            return {
+                c: dict(
+                    bid1_cny="9.99", ask1_cny="10", ask1_depth_cny="30000", book_observed_at=stamp.isoformat()
+                )
+                for c in codes
+            }
+
+        class Store:
+            def read(inner):
+                return deepcopy(self.s)
+
+            def process(inner, event):
+                self.run_event(event)
+
+        monitor = QuoteMonitor(Store(), DAYS, lambda: raw, depth, lambda: stamp, failure_threshold=2)
+        monitor.tick()
+        self.assertEqual(batches, [[candidate(i)["etf"] for i in (1, 2)]])
+        self.assertEqual(len(self.s["fills"]), 2)
+        self.assertEqual(len(self.s["quotes"]), 2)
+        self.assertEqual(len(monitor.latest), 3)
+        previous = deepcopy(monitor.latest)
+        stamp = moment(quote(hour="10:05:10")["at"])
+        raw = {candidate(i)["etf"]: quote(i, hour="09:30:00")["quote"] for i in (1, 2, 3)}
+        monitor.tick()
+        self.assertEqual(monitor.latest, previous)
+
+    def test_deadline_prevents_late_morning_report_rescinding_a_stop(self):
+        self.opened()
+        self.run_event(quote(hour="10:00:00", price="9.5"))
+        self.run_event(published(day=1, hour="09:51:00"))
+        self.run_event(
+            quote(
+                day=1,
+                hour="09:51:05",
+                price="10.1",
+                prev_close="10",
+                amount_cny="1000",
+                volume_shares="100",
+                low_cny="9.8",
+                high_cny="10.2",
+            )
+        )
+        self.assertEqual(self.s["orders"][-1]["state"], "FILLED")
+        self.assertEqual(self.s["stopped"][self.code], DAYS[1])
+
+    def test_missing_atr_entry_asymmetry(self):
+        event = published(2)
+        for c in event["choices"]:
+            c["atr"] = None
+        self.run_event(event)
+        self.run_event(quote(price="10.071"))
+        self.run_event(quote(2, hour="09:36:00", price="9.949"))
+        self.assertEqual(
+            [o["close_reason"] for o in self.s["orders"]], ["SKIP_PRICE_DEVIATION", "SKIP_PRICE_DEVIATION"]
+        )
+
+    def test_sale_releases_cost_and_same_day_report_must_be_newer_than_exit(self):
+        self.opened()
+        r = published(day=1)
+        r.update(choices=[], sectors={"1": dict(state="EXIT")})
+        self.run_event(r)
+        self.run_event(quote(day=1, hour="09:35:05", price="10.2"))
+        stale = published(day=1, hour="10:35:00")
+        stale["data_at"] = r["at"]
+        self.run_event(stale)
+        self.assertEqual(self.s["audit"][-1]["reason"], "SKIP_STALE_REPORT")
+        self.run_event(published(day=1, hour="13:05:00"))
+        self.assertEqual(self.s["orders"][-1]["state"], "PENDING")
+        self.assertEqual(D(self.s["cash"]), 50200)
+
+    def test_single_reduction_across_different_days_and_intervening_hold(self):
+        p = self.opened()
+        for day, clock, direction in [
+            (0, "10:35:00", "WEAK"),
+            (0, "13:05:00", "HOLD"),
+            (1, "09:35:00", "WEAK"),
+        ]:
+            r = published(day=day, hour=clock)
+            r.update(choices=[], sectors={"1": dict(state=direction)})
+            self.run_event(r)
+        self.assertEqual(self.s["orders"][-2]["close_reason"], "SUPERSEDED")
+        self.assertEqual(self.s["orders"][-1]["reason"], "AI_WEAK_CROSS_DAY_2")
+        self.assertEqual(len(p["weak_days"]), 2)
+
+    def test_expiry_exemption_and_wide_limit_protection(self):
+        p = rules.open_position("10", DAYS[0], REGIME, None, ".2")
+        q = quote(day=2, hour="14:06:00", price="10.05")["quote"]
+        self.assertIsNone(rules.on_price(p, q, 3, fresh_up=True))
+        self.assertEqual(rules.on_price(p, q, 3), "TIME_EXIT_MAX_DAYS")
+        rules.on_price(p, quote(price="10.35")["quote"], 0)
+        self.assertEqual(D(p["breakeven_price"]), D("10.10"))
+        self.assertEqual(rules.on_price(p, quote(price="9.3")["quote"], 1), "BREAKEVEN_PROTECT")
+
+    def test_trail_after_partial_and_stagnant_after_two_sessions(self):
+        pos = rules.open_position("10", DAYS[0], REGIME, ".03", ".1")
+        pos["reduced"] = True
+        self.assertIsNone(rules.on_price(pos, quote(price="10.7")["quote"], 0))
+        line = D(pos["trailing_price"])
+        self.assertEqual(line, D("10.7") * (1 - D(".012") * D(".75")))
+        self.assertEqual(rules.on_price(pos, quote(price="10.5")["quote"], 1), "TRAILING_TAKE_PROFIT")
+        idle = rules.open_position("10", DAYS[0], REGIME, None, ".1")
+        self.assertIsNone(rules.on_price(idle, quote(hour="14:04:59")["quote"], 2))
+        self.assertEqual(rules.on_price(idle, quote(hour="14:05:00")["quote"], 2), "TIME_EXIT_STAGNANT")
+
+    def test_retreat_and_weak_exit_cannot_be_rescinded(self):
+        for reason in ("AI_RETREAT", "AI_WEAK_CROSS_DAY_2", "BREAKEVEN_PROTECT", "TRAILING_TAKE_PROFIT"):
+            with self.subTest(reason=reason):
+                pos = rules.open_position("10", DAYS[0], REGIME, None, ".1")
+                order = dict(reason=reason, action="EXIT", trigger_price="10")
+                q = quote(
+                    day=1,
+                    hour="09:35:00",
+                    price="10.3",
+                    prev_close="10",
+                    low_cny="10",
+                    high_cny="10.4",
+                    amount_cny="1000",
+                    volume_shares="100",
+                )["quote"]
+                self.assertEqual(rules.overnight(order, pos, q, "UP"), "FILL")
+
+    def test_split_adjustments(self):
+        p = self.opened()
+        action = dict(
+            id="split1",
+            source="archived:test",
+            kind="SHARE_SPLIT",
+            etf=self.code,
+            effective_date=DAYS[1],
+            published_at=DAYS[0] + "T08:00:00+08:00",
+            numerator=2,
+            denominator=1,
+        )
+        self.run_event(event("action", 1, "00:00:00", step="SPLIT", action=action))
+        self.assertEqual(D(p["cost"]), 5)
+        self.assertEqual(p["book"]["lots"][0]["remaining"], 2000)
+        self.assertEqual(D(p["book"]["lots"][0]["basis"]), 10000)
+        action = dict(action, id="split2", numerator=3, effective_date=DAYS[2])
+        self.run_event(event("action", 2, "00:00:00", step="SPLIT", action=action))
+        self.assertEqual(p["book"]["lots"][0]["remaining"], 6000)
+        self.assertEqual(D(p["cost"]), D("1.666666666667"))
+        rules.reprice(p, DAYS[2], "BEAR_DEFENSE")
+        self.assertEqual(rules.on_price(p, quote(day=2, price="1.667")["quote"], 1), None)
+
+
+@skipUnless(os.environ.get("STAGE2_TEST_ENV_FILE"), "isolated PostgreSQL required")
+class Durable(TestCase):
+    def test_existing_worker_runs_the_frozen_monitor_on_its_own_thread(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from time import monotonic, sleep
+        from unittest.mock import patch
+        from modules.strategy_hermes.stage2.v22_worker import monitor_worker
+
+        settings = Settings.read(os.environ["STAGE2_TEST_ENV_FILE"])
+        ns = "stock-v4:test:v22:" + uuid4().hex
+        source = PostgresLedger(settings, "FROZEN")
+        source.migrate()
+        store = FrozenAccount(PostgresLedger(replace(settings, namespace=ns), "FROZEN"))
+        store.initialize("50000", DAYS)
+        store.process(published())
+        q = quote()
+        raw = dict(q["quote"], source="frozen:test", book_observed_at=q["at"])
+        snap = dict(
+            schema_version="hotspot_market_snapshot_v1",
+            snapshot_id="v22-thread",
+            source="frozen:test",
+            revision_seq=1,
+            trade_date=DAYS[0],
+            observed_at=q["at"],
+            mode="PARTIAL_REALTIME",
+            quality={},
+            sectors=[],
+            quotes={q["etf"]: raw},
+        )
+        config = dict(
+            namespace=ns,
+            capital="50000",
+            calendar=DAYS,
+            failure_threshold=2,
+            sessions={DAYS[0]: dict(regime=REGIME, regime_as_of="2026-11-19T15:00:00+08:00", atr_by_code={})},
+        )
+        try:
+            with TemporaryDirectory(dir=os.environ.get("STAGE1_TEST_ROOT")) as tmp:
+                market = Path(tmp, "market.json")
+                path = Path(tmp, "config.json")
+                market.write_text(json.dumps(snap))
+                path.write_text(json.dumps(config))
+                args = SimpleNamespace(snapshot_key=None, snapshot_file=market, received_at=q["at"])
+                with (
+                    patch.dict(os.environ, HERMES_V22_TEST_CONFIG=str(path)),
+                    monitor_worker(source, None, args, lambda: False),
+                ):
+                    deadline = monotonic() + 2
+                    while not store.read()["fills"] and monotonic() < deadline:
+                        sleep(0.02)
+                    self.assertEqual(len(store.read()["fills"]), 1)
+                self.assertFalse(hasattr(source, "v22_worker"))
+        finally:
+            with source._connect() as conn, conn.transaction():
+                conn.execute("DELETE FROM v22_test_receipts WHERE ns=%s", (ns,))
+                conn.execute("DELETE FROM v22_test_accounts WHERE ns=%s", (ns,))
+
+    def test_racing_events_apply_once_and_conflict_rolls_back(self):
+        settings = replace(
+            Settings.read(os.environ["STAGE2_TEST_ENV_FILE"]), namespace="stock-v4:test:v22:" + uuid4().hex
+        )
+        ledger = PostgresLedger(settings, "FROZEN")
+        ledger.migrate()
+        store = FrozenAccount(ledger)
+        store.initialize("50000", DAYS)
+        try:
+            store.process(published())
+            q = quote()
+            with ThreadPoolExecutor(2) as pool:
+                list(pool.map(store.process, [q, q]))
+            saved = FrozenAccount(ledger).read()
+            self.assertEqual(len(saved["fills"]), 1)
+            self.assertEqual(D(saved["cash"]), 40000)
+            with self.assertRaisesRegex(ValueError, "conflicting"):
+                store.process(q | {"data_at": published()["at"]})
+            self.assertEqual(saved, store.read())
+        finally:
+            with ledger._connect() as conn, conn.transaction():
+                conn.execute("DELETE FROM v22_test_receipts WHERE ns=%s", (ledger.ns,))
+                conn.execute("DELETE FROM v22_test_accounts WHERE ns=%s", (ledger.ns,))

@@ -1,0 +1,435 @@
+"""Transaction-local ETF account transitions for the test-side v2.2 simulator."""
+
+from collections import Counter
+from datetime import time, timedelta
+from decimal import Decimal as D
+
+from . import ratchet_v22 as exits
+from .simulator import (
+    ExecutionRules,
+    affordable,
+    buy,
+    decimal,
+    eligible_lots,
+    floor_lot,
+    moment,
+    money,
+    new_book,
+    sell,
+    shares,
+)
+
+# Broker charges are deferred until QMT integration. All amounts here are gross.
+GROSS = ExecutionRules(version=exits.VERSION)
+CAPS = {"BEAR_DEFENSE": (2, D(".4")), "RANGE_ROTATION": (3, D(".7")), "BULL_OFFENSE": (5, D(".9"))}
+
+
+def account(capital, parameters=None):
+    capital = money(decimal(capital))
+    if capital <= 0:
+        raise ValueError("positive account capital required")
+    parameters = exits.PARAMETERS if parameters is None else parameters
+    if set(parameters) != set(CAPS):
+        raise ValueError("missing regime exit parameters")
+    for regime in CAPS:
+        exits.levels(regime, None, ".1", parameters)
+    return dict(
+        parameters=parameters,
+        version=exits.VERSION,
+        capital=str(capital),
+        cash=str(capital),
+        positions={},
+        queue=[],
+        orders=[],
+        fills=[],
+        audit=[],
+        alerts=[],
+        closed={},
+        stopped={},
+        quotes={},
+        morning={},
+        latest_direction={},
+        failures=0,
+        paused=False,
+        actions=[],
+        closed_cycles=[],
+    )
+
+
+def record(state, event, reason, code=None):
+    state["audit"].append(
+        dict(event=event["id"], data_at=event["data_at"], published_at=event["at"], reason=reason, etf=code)
+    )
+
+
+def order(state, event, code, action, reason, **facts):
+    item = dict(
+        id=f"{event['id']}:{code}:{action}",
+        etf=code,
+        action=action,
+        reason=reason,
+        state="PENDING",
+        at=event["at"],
+        data_at=event["data_at"],
+        **facts,
+    )
+    state["orders"].append(item)
+    return item
+
+
+def active(state, code):
+    return next((o for o in reversed(state["orders"]) if o["etf"] == code and o["state"] == "PENDING"), None)
+
+
+def cancel(state, event, item, reason):
+    item.update(state="CANCELLED", closed_at=event["at"], close_reason=reason)
+    record(state, event, reason, item["etf"])
+
+
+def allocate(state, event):
+    if state["paused"] or not state["queue"]:
+        return
+    cap = decimal(state["capital"])
+    limit, ratio = CAPS[state["regime"]]
+    pending = [o for o in state["orders"] if o["action"] == "BUY" and o["state"] == "PENDING"]
+    reserved = sum(decimal(o["budget"]) for o in pending)
+    used = sum(decimal(lot["basis"]) for p in state["positions"].values() for lot in p["book"]["lots"])
+    count = len(state["positions"]) + len(pending)
+    while state["queue"]:
+        candidate = state["queue"][0]
+        code = candidate["etf"]
+        if moment(event["at"]).date() != moment(candidate["at"]).date() or moment(event["at"]).time() >= time(
+            14, 55
+        ):
+            state["queue"].pop(0)
+            record(state, event, "SKIP_ENTRY_CUTOFF", code)
+            continue
+        room = cap * ratio - used - reserved
+        budget = min(cap * ratio / limit, cap * D(".25"), room, decimal(state["cash"]) - reserved)
+        if count >= limit or room < cap * D(".10") or budget <= 0:
+            # Only a pending reservation can release quota to the next rank of this round.
+            if pending:
+                return
+            for row in state["queue"]:
+                record(state, event, "SKIP_ACCOUNT_LIMIT", row["etf"])
+            state["queue"].clear()
+            return
+        state["queue"].pop(0)
+        booked = budget.quantize(D(".01"), rounding="ROUND_DOWN")
+        item = order(
+            state, event, code, "BUY", "REPORT_ENTRY", candidate=candidate, budget=str(booked), retries=0
+        )
+        pending.append(item)
+        count += 1
+        reserved += booked
+
+
+def request_sale(state, event, code, reason, price):
+    pos = state["positions"][code]
+    if moment(event["at"]).time() >= time(14, 56, 30):
+        record(state, event, "SKIP_SELL_CUTOFF", code)
+        return
+    action = "REDUCE" if reason in ("TARGET_PROFIT_REDUCE", "AI_FIRST_WEAK_REDUCE") else "EXIT"
+    existing = active(state, code)
+    if existing:
+        if existing["action"] == "EXIT" or action == "REDUCE":
+            return
+        cancel(state, event, existing, "SUPERSEDED")
+    quantity = shares(pos["book"])
+    if action == "REDUCE":
+        quantity = floor_lot(D(quantity) / 2, 100)
+    if quantity == 0:
+        record(state, event, "BELOW_TRADING_UNIT", code)
+        return
+    order(
+        state,
+        event,
+        code,
+        action,
+        reason,
+        target=quantity,
+        remaining=quantity,
+        trigger_price=str(price) if price is not None else None,
+    )
+
+
+def report(state, event):
+    if event["regime"] not in CAPS:
+        raise ValueError("unknown market regime")
+    state["regime"] = event["regime"]
+    day = moment(event["at"]).date().isoformat()
+    signals = event["sectors"]
+    for code, pos in state["positions"].items():
+        signal = signals.get(pos["sector"], {})
+        direction = signal.get("state", "UNKNOWN")
+        state["latest_direction"][code] = [day, direction, signal.get("duplicate_evidence", False)]
+        if event["slot"] == "09:35":
+            state["morning"][code] = [day, direction, event["at"]]
+        if direction == "UP" and not signal.get("duplicate_evidence"):
+            pos["weak_days"] = []
+        if direction == "WEAK" and day not in pos["weak_days"]:
+            pos["weak_days"].append(day)
+        reason = None
+        if direction == "EXIT":
+            reason = "AI_RETREAT"
+        elif direction == "WEAK":
+            if len(pos["weak_days"]) >= 2:
+                reason = "AI_WEAK_CROSS_DAY_2"
+            elif not pos["reduced"]:
+                reason = "AI_FIRST_WEAK_REDUCE"
+        if reason:
+            request_sale(state, event, code, reason, (state["quotes"].get(code) or {}).get("price_cny"))
+    for o in state["orders"]:
+        if (
+            o["state"] == "PENDING"
+            and o["action"] == "BUY"
+            and signals.get(o["candidate"]["sector"], {}).get("state") in ("WEAK", "EXIT")
+        ):
+            cancel(state, event, o, "ENTRY_WITHDRAWN")
+    for old in state["queue"]:
+        record(state, event, "SUPERSEDED_REPORT", old["etf"])
+    state["queue"] = []
+    rows = event["choices"]
+    selected = {c["sector"] for c in rows}
+    ranks = {sid: s.get("buy_priority") for sid, s in signals.items() if sid in selected}
+    counts = Counter(v for v in ranks.values() if type(v) is int and v > 0)
+    priority = lambda r: ranks.get(r["sector"])
+
+    def key(row):
+        v = priority(row)
+        return (0, v) if type(v) is int and v > 0 and counts[v] == 1 else (1, 0)
+
+    seen = set()
+    for row in sorted(rows, key=key):
+        code = row["etf"]
+        if code in seen:
+            continue
+        reason = None
+        if signals.get(row["sector"], {}).get("state") != "UP":
+            reason = "SKIP_DIRECTION"
+        elif row["verified"] is not True or not row.get("limit_ratio") or decimal(row["limit_ratio"]) <= 0:
+            reason = "SKIP_UNVERIFIED"
+        elif (
+            not D(".15") <= D(row.get("exposure") or "0") <= 1
+            or decimal(row.get("turnover") or "0") < 5000000
+            or decimal(row.get("reference_price") or "0") <= 0
+        ):
+            reason = "SKIP_ENTRY_FACTS"
+        elif code in state["positions"] or active(state, code):
+            reason = "SKIP_ACTIVE"
+        elif code in state["closed"] and moment(event["data_at"]) < moment(state["closed"][code]):
+            reason = "SKIP_STALE_REPORT"
+        elif state["stopped"].get(code) == day:
+            reason = "SKIP_STOPPED_TODAY"
+        elif state["paused"]:
+            reason = "SKIP_FEED_PAUSED"
+        if reason:
+            record(state, event, reason, code)
+            continue
+        if key(row)[0]:
+            record(state, event, "BUY_PRIORITY_FALLBACK", code)
+        seen.add(code)
+        state["queue"].append(dict(row, at=event["at"], report_id=event["id"], data_at=event["data_at"]))
+    allocate(state, event)
+
+
+def retry_book(state, event, item):
+    if item.get("checked") and moment(event["at"]) < moment(item["checked"]) + timedelta(seconds=5):
+        return
+    if item["retries"] >= 3:
+        cancel(state, event, item, "SKIP_THIN_BOOK")
+        return
+    item.update(retries=item["retries"] + 1, checked=event["at"])
+
+
+def buy_quote(state, event, o, q, calendar):
+    clock = moment(q["observed_at"])
+    c = o["candidate"]
+    code = o["etf"]
+    if moment(event["at"]).time() >= time(14, 55) or clock.date() != moment(c["at"]).date():
+        cancel(state, event, o, "SKIP_ENTRY_CUTOFF")
+        return
+    if state["paused"] or clock < moment(o["at"]):
+        return
+    if o.get("checked") and moment(event["at"]) < moment(o["checked"]) + timedelta(seconds=5):
+        return
+    price = decimal(q["price_cny"])
+    basis = (
+        decimal(c["atr"]) if c.get("atr") is not None else decimal(state["parameters"][state["regime"]][0][1])
+    )
+    ref = decimal(c["reference_price"])
+    if not ref * (1 - D(".25") * basis) <= price <= ref * (1 + D(".35") * basis):
+        cancel(state, event, o, "SKIP_PRICE_DEVIATION")
+        return
+    ask, bid = (decimal(q.get(k) or "0") for k in ("ask1_cny", "bid1_cny"))
+    if q["tradeable"] and ask <= 0 < bid:
+        cancel(state, event, o, "SKIP_LIMIT_UP")
+        return
+    if (
+        not q["tradeable"]
+        or min(ask, bid) <= 0
+        or bid > ask
+        or (ask - bid) / ((ask + bid) / 2) > D(".0025")
+        or decimal(q.get("ask1_depth_cny") or "0") < 20000
+    ):
+        retry_book(state, event, o)
+        return
+    quantity = affordable(decimal(o["budget"]), GROSS, ask, 100)
+    if quantity == 0:
+        cancel(state, event, o, "BELOW_TRADING_UNIT")
+        return
+    day = clock.date()
+    p = exits.open_position(
+        str(ask), day.isoformat(), state["regime"], c.get("atr"), c["limit_ratio"], state["parameters"]
+    )
+    book = new_book(GROSS)
+    book["cash"] = state["cash"]
+    result = buy(book, GROSS, quantity, ask, day, calendar.next(day))
+    state["cash"] = book.pop("cash")
+    p.update(book=book, sector=c["sector"])
+    state["positions"][code] = p
+    finish(state, event, o, result, q)
+
+
+def finish(state, event, o, result, q):
+    fill = dict(
+        result,
+        order_id=o["id"],
+        action=o["action"],
+        etf=o["etf"],
+        at=event["at"],
+        data_at=q["observed_at"],
+        bid=q.get("bid1_cny"),
+        ask=q.get("ask1_cny"),
+        bid_depth_cny=q.get("bid1_depth_cny"),
+        ask_depth_cny=q.get("ask1_depth_cny"),
+    )
+    state["fills"].append(fill)
+    state["positions"][o["etf"]]["book"]["fills"].append(fill)
+    if o.get("remaining", 0) == 0:
+        o.update(state="FILLED", closed_at=event["at"])
+
+
+def sell_quote(state, event, o, q):
+    code = o["etf"]
+    pos = state["positions"][code]
+    clock = moment(q["observed_at"])
+    if moment(event["at"]).time() >= time(14, 57) or moment(q.get("book_observed_at", event["at"])) < moment(
+        o["at"]
+    ):
+        return
+    day = clock.date()
+    if moment(o["at"]).date() < day and o.get("reviewed_day") != day.isoformat():
+        morning = state["morning"].get(code)
+        decision = exits.overnight(
+            o,
+            pos,
+            q,
+            morning[1]
+            if morning and morning[0] == day.isoformat() and moment(morning[2]).time() <= time(9, 50)
+            else None,
+        )
+        if decision == "WAIT":
+            return
+        if decision == "CANCEL":
+            cancel(state, event, o, "OVERNIGHT_REVIEW_CANCELLED")
+            if o["reason"] == "STOP_LOSS_HIT":
+                pos.update(
+                    cancelled_stop=True,
+                    stop_loss_price=str(
+                        max(decimal(pos["stop_loss_price"]), decimal(pos["cost"]) * D(".995"))
+                    ),
+                )
+            else:
+                pos["trailing_price"] = None
+            return
+        o["reviewed_day"] = day.isoformat()
+    bid = decimal(q.get("bid1_cny") or "0")
+    if not q["tradeable"] or bid <= 0:
+        o["last_block"] = "WAIT_BID" if q["tradeable"] else "HALTED"
+        return
+    book = pos["book"]
+    n = min(o["remaining"], sum(lot["remaining"] for lot in eligible_lots(book, day)))
+    if not n:
+        o["last_block"] = "WAIT_T1"
+        return
+    book["cash"] = state["cash"]
+    result = sell(book, GROSS, n, bid, day)
+    state["cash"] = book.pop("cash")
+    o["remaining"] -= n
+    finish(state, event, o, result, q)
+    if o["action"] == "REDUCE":
+        pos["reduced"] = True
+        if o["reason"] == "TARGET_PROFIT_REDUCE":
+            pos["target_filled"] = True
+            exits.arm(pos, D("1.006"))
+    if not shares(book):
+        state["closed"][code] = event["at"]
+        if o["reason"] == "STOP_LOSS_HIT":
+            state["stopped"][code] = day.isoformat()
+        state["closed_cycles"].append(dict(pos, etf=code, closed_at=event["at"]))
+        del state["positions"][code]
+
+
+def quote(state, event, calendar):
+    code = event["etf"]
+    if code not in state["positions"] and active(state, code) is None:
+        return
+    q = event["quote"]
+    clock = moment(q["observed_at"])
+    if (
+        not calendar.legal(clock)
+        or clock.date() != moment(event["at"]).date()
+        or clock > moment(event["at"])
+        or decimal(q["price_cny"]) <= 0
+    ):
+        record(state, event, "SKIP_INVALID_QUOTE", code)
+        return
+    previous = state["quotes"].get(code)
+    if previous:
+        prior = moment(previous["observed_at"])
+        if clock < prior or (
+            clock == prior
+            and (
+                not q.get("book_observed_at")
+                or moment(q["book_observed_at"])
+                <= moment(previous.get("book_observed_at") or previous["observed_at"])
+            )
+        ):
+            return
+    state["quotes"][code] = q
+    o = active(state, code)
+    if o and o["action"] == "BUY":
+        buy_quote(state, event, o, q, calendar)
+        allocate(state, event)
+        return
+    if code not in state["positions"]:
+        return
+    if not q["tradeable"]:
+        if o:
+            o["last_block"] = "HALTED"
+        return
+    if o and o["action"] == "EXIT":
+        sell_quote(state, event, o, q)
+        allocate(state, event)
+        return
+    pos = state["positions"][code]
+    if (
+        o
+        and o["reason"] == "TARGET_PROFIT_REDUCE"
+        and moment(o["at"]).date() < clock.date()
+        and clock.time() >= time(9, 40)
+        and o.get("reviewed_day") != clock.date().isoformat()
+    ):
+        if exits.overnight(o, pos, q, None) == "CANCEL":
+            cancel(state, event, o, "OVERNIGHT_REVIEW_CANCELLED")
+            pos["trailing_price"] = None
+    held = sum(moment(pos["day"] + "T00:00:00+08:00").date() < d <= clock.date() for d in calendar.days)
+    fresh = state["latest_direction"].get(code) == [clock.date().isoformat(), "UP", False]
+    reason = exits.on_price(pos, q, held, fresh_up=fresh)
+    if reason:
+        request_sale(state, event, code, reason, q["price_cny"])
+    o = active(state, code)
+    if o:
+        sell_quote(state, event, o, q)
+    allocate(state, event)

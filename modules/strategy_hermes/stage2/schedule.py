@@ -164,7 +164,8 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
 
     previous_handlers = {sig: signal.signal(sig, shutdown) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        with connection(args) as client, executor:
+        from .v22_worker import monitor_worker
+        with connection(args) as client, executor, monitor_worker(ledger,cache,args,paused):
             qq = (lambda event: deliver_qq(ledger, client, event)) if args.qq else None
             while not stop.is_set():
                 pulse()

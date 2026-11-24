@@ -323,7 +323,7 @@ class PostgresLedger(Ledger):
         return result
 
     def publish(self, claim, report, days, instruments, input_meta, *, targets=("redis",), rule=None,
-                etf_projection=None):
+                etf_projection=None,v22_context=None):
         if report.get("kind") != "report" or set(targets) - {"redis","octop"}:
             raise ValueError("invalid report or destination")
         with self._connect() as conn, conn.transaction():
@@ -412,6 +412,8 @@ class PostgresLedger(Ledger):
             ).fetchone()
             if not changed:
                 raise LeaseLost("round publishing lease expired")
+            if v22_context is not None:
+                self.v22_worker.published(conn,published,v22_context)
         return published
 
     def inspect(self, ns=None):

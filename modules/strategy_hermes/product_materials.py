@@ -47,7 +47,7 @@ def material_seed_config(mapping):
             configured = json.loads(Path(__file__).with_name("etf_material_seeds.json").read_text(encoding="utf-8"))
         version, source, rows = (configured[key] for key in ("seed_config_version", "source_ref", "targets"))
         if (not isinstance(version, str) or not version or not isinstance(source, str) or not source
-                or not isinstance(rows, list) or len(rows) > 43):
+                or not isinstance(rows, list) or len(rows) > 47):
             return None, set()
         values = {row["etf"]: row for row in rows}
         if len(values) != len(rows) or any(not CODE.fullmatch(code) or type(row["materials_enabled"]) is not bool
@@ -257,7 +257,8 @@ def parse_szse_discovery(content,code,now,*,title='招募说明书'):
     for row in rows:
         codes=row.get('secCode') or row.get('seccode') or []
         if isinstance(codes,str): codes=[codes]
-        if code[:6] not in codes or title not in row.get('title',''): continue
+        if (code[:6] not in codes or title not in row.get('title','')
+                or '提示性公告' in row.get('title','')): continue
         date=str(row.get('publishTime',''))[:10]
         if not re.fullmatch(r'\d{4}-\d{2}-\d{2}',date) or date>now.date().isoformat(): continue
         path=row.get('attachPath')
@@ -498,6 +499,27 @@ def get_target(ledger,target_id):
     return result
 
 
+def review_target(ledger, target_id, now):
+    """Reuse stored exchange rules with their original source, digest and clock."""
+    target = get_target(ledger, target_id)
+    documents = dict(target['documents'])
+    for label, url in exchange_rule_sources(target['etf_code']):
+        if label in documents:
+            continue
+        with ledger._connect() as conn:
+            row = conn.execute(
+                """SELECT documents->%s FROM product_verification_targets
+                   WHERE ns=%s AND right(etf_code,3)=%s
+                     AND documents->%s->>'url'=%s
+                     AND (documents->%s->>'acquired_at')::timestamptz<=%s
+                   ORDER BY (documents->%s->>'acquired_at')::timestamptz DESC,target_id
+                   LIMIT 1""",
+                (label,ledger.ns,target['etf_code'][-3:],label,url,label,now,label)).fetchone()
+        if row:
+            documents[label] = decode(row[0])
+    return dict(target, documents=documents)
+
+
 def review_contract():
     """Exact submit shapes; examples describe structure, never approve a product."""
     from .product_verification import FIELDS
@@ -512,10 +534,11 @@ def review_contract():
                                     ('trade_unit','trade_guide'),('price_limit_ratio','price_rule'),('settlement_cycle','trade_guide'))},
         reason='说明全部字段依据及一般规则、例外条件如何适用于该产品')
     return dict(decisions=['APPROVE','NEEDS_MATERIALS'],fields=fields,
+        optional_fields=['index_name'],
         variants={
             'NEEDS_MATERIALS':dict(required=['decision','reason'],additional_properties=False,
                 example=dict(decision='NEEDS_MATERIALS',reason='缺少适用涨跌幅规则的官方条款，需补材料')),
-            'APPROVE':dict(required=fields,additional_properties=False,example=example)},
+            'APPROVE':dict(required=fields,optional=['index_name'],additional_properties=False,example=example)},
         example_notice='示例仅演示合法JSON形状，所有日期均非默认值；不同文档分别核定，不复制同一个日期。代码、数值、日期、文档标签、定位和原文都须按本目标返回材料核读替换。',
         scope_enum=['domestic_passive_sector'],required_claims=list(FIELDS),
         claims_shape='claims必须为对象，六个字段名各映射1至4条{document,locator,excerpt}数组；不是带field属性的列表。',
@@ -525,7 +548,7 @@ def review_contract():
         effective_dates='effective_at表示该产品/规则的实际生效或适用时间；documents各自保留原文生效/适用时间。按施行/生效条款核定，不以acquired_at或当前时间代替；区分合同生效日、正文截止日、发布日期、指数数据日期，不把后者自动当作法规生效日；缺少必要日期依据使用NEEDS_MATERIALS。',
         date_locator_example='例如现行交易规则第11.9条原文“本规则自2026年7月6日起施行”，应引用返回的该条真实locator并据此填写price_rule日期；招募说明书、指数资料及交易指南需分别查各自原文。',
         claims='每条引用使用返回的精确locator与该段落原文，保留规则适用条件。',
-        scalar_evidence='etf_code/index_code引用含实际代码；trade_unit含整数及份；price_limit_ratio含对应百分数；settlement_cycle含T+1。一般比例与例外条件都须判断适用性，不能仅按数字匹配批准。',
+        scalar_evidence='etf_code引用含实际代码；index_code由已保存产品目录绑定，可增加index_name填材料中的完整指数名称并引用含该名称的原文，无需材料重复指数代码；trade_unit含整数及份；price_limit_ratio含对应百分数；settlement_cycle含T+1。交易单位、T+1和涨跌幅可引用本目标已保存的交易所通用规则，无需产品材料重复；一般比例与例外条件都须判断适用性，不能仅按数字匹配批准。',
         attribution='Server records OCTOP AI-assisted review, not a human signature.',
         incomplete='任何必要字段缺证据时，只提交NEEDS_MATERIALS示例的decision和reason两个字段，不提交空值或半份APPROVE。')
 
@@ -575,7 +598,7 @@ def context_segments(segments,terms):
 
 
 def review_context(ledger,target_id):
-    target=get_target(ledger,target_id); documents={}
+    target=review_target(ledger,target_id,datetime.now(CHINA)); documents={}
     if target['request_id']:
         from .product_verification import status
         saved=status(ledger,target['request_id'])

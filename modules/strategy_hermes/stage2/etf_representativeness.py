@@ -6,7 +6,7 @@ import os
 
 from .settings import require_etf_mode
 
-VERSION = "etf-representativeness-v3"
+VERSION = "etf-representativeness-v4"
 PROMPT_VERSION = "etf-representativeness-v1"  # prompt wording is unchanged by v2 and v3
 METHOD = "etf-direction-first-v3"
 PARAMETERS = (
@@ -20,7 +20,7 @@ PARAMETERS = (
     ("observed_turnover_min_sessions", 3),
 )
 REJECTIONS = frozenset((
-    "NO_OVERLAP_CONFIRMED", "WEAK_OVERLAP_REJECTED",
+    "LOW_EXPOSURE_OBSERVATION", "NO_OVERLAP_CONFIRMED", "WEAK_OVERLAP_REJECTED",
     "SINGLE_STOCK_CROSSOVER_REJECTED", "WEAK_OVERLAP_UPPER_BOUND_REJECTED",
     "BROAD_SECTOR_UNATTRIBUTED", "LOW_TURNOVER_REJECTED", "TURNOVER_UNAVAILABLE",
 ))
@@ -33,7 +33,14 @@ def freeze_policy(mapping, cutoff, *, mode=None):
         mode = os.environ.get("ETF_REPRESENTATIVENESS_MODE")
     require_etf_mode(mode)
     parameters = dict(PARAMETERS)
-    return dict(policy_mode=mode, policy_version=VERSION, parameters=parameters,
+    activation = mapping.get("candidate_pool")
+    version = "etf-representativeness-v3"
+    if activation is not None:
+        if activation != {"version": "candidate-pool-d4-v1", "entry_exposure_floor": "0.15"}:
+            raise ValueError("invalid candidate pool policy")
+        parameters["entry_exposure_floor"] = activation["entry_exposure_floor"]
+        version = VERSION
+    return dict(policy_mode=mode, policy_version=version, parameters=parameters,
                 parameter_digest=sha256(json.dumps(parameters, sort_keys=True).encode()).hexdigest(),
                 mapping_version=mapping["version"], data_cutoff=cutoff.isoformat(),
                 taxonomy_version=(mapping.get("etf_taxonomy") or {}).get("version"),
@@ -90,6 +97,10 @@ def evaluate_pair_representativeness(frozen_sector_members, known_weights, *,
         status = "BROAD_SECTOR_UNATTRIBUTED"
     if status not in REJECTIONS and not associated:
         status = "ASSOCIATION_UNCONFIRMED"
+    entry_floor = parameters.get("entry_exposure_floor")
+    if (entry_floor is not None and status not in REJECTIONS
+            and (exposure is None or exposure < Decimal(entry_floor))):
+        status = "LOW_EXPOSURE_OBSERVATION"
     reasons = [] if status == "RELEVANCE_NOT_REJECTED" else [status]
     if explicit_relation and status == "NO_OVERLAP_CONFIRMED":
         reasons.append("EXPLICIT_RELATION_CONFLICT")

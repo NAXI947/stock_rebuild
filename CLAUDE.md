@@ -1,5 +1,11 @@
 # 个人股票系统开发约束（V1.4开发基线）
 
+2026-11-24 候选池 D1–D4。产品指数代码以已保存目录绑定，官方原文可按完整指数名称引用；
+交易单位、T+1、涨跌幅可复用同一交易所的已存规则。候选池按映射版本激活
+`candidate-pool-d4-v1`，新开仓暴露下限为 15%，成交额门槛为既有 500 万元。
+产品核验与权重、产业归属通过原维护队列保存，历史报告使用原冻结策略参数。
+
+
 2026-11-24 阶段零更新。自动交易周期仅执行 `hermes_signal_cycle_v2_1`；配置须显式指定
 `MODEL_EVALUATION_RULE=v2.1`、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop`。
 旧版周期快照用于历史查询，五轮研判统一由 OCTOP 触发。下文涉及旧模式或迁移工具的描述为历史记录。

@@ -67,7 +67,7 @@ def validate_dossier(value, now):
         raise ValueError('INVALID_VERIFICATION_DOSSIER')
     required = set(FIELDS) | {'schema_version', 'expected_mapping_version', 'effective_at',
                             'reviewed_at', 'reviewed_by', 'reason', 'documents', 'claims'}
-    if set(value) - (required | {'supersedes'}) or not required <= set(value) or value['schema_version'] != SCHEMA:
+    if set(value) - (required | {'supersedes', 'index_name'}) or not required <= set(value) or value['schema_version'] != SCHEMA:
         raise ValueError('INVALID_VERIFICATION_CONTRACT')
     result = deepcopy(value)
     if not isinstance(result['etf_code'], str) or not CODE.fullmatch(result['etf_code']):
@@ -177,6 +177,8 @@ def _identity(dossier, mapping):
     product = mapping.get('products', {}).get(dossier['etf_code'])
     if not isinstance(product, dict) or product.get('index_code') != dossier['index_code']:
         raise ValueError('PRODUCT_INDEX_MISMATCH')
+    if dossier.get('index_name') is not None:
+        validate_review_claim_values(dossier, dossier['etf_code'], dossier['index_code'], product=product)
     if product.get('list_status') not in (None, 'L'):
         raise ValueError('PRODUCT_NOT_LISTED')
 
@@ -473,11 +475,11 @@ def review_context(ledger,target_id):
     return read(ledger,target_id)
 
 
-def submit_review(ledger,target_id,review,now=None):
+def submit_review(ledger,target_id,review,now=None,*,reviewer='OCTOP AI-assisted official evidence review'):
     """Bound the model's semantic assessment to durable official text and server identity."""
-    from .product_materials import get_target,product_basis,_save_target
+    from .product_materials import review_target,product_basis,_save_target
     now=now or datetime.now(CHINA)
-    target=get_target(ledger,target_id)
+    target=review_target(ledger,target_id,now)
     if not isinstance(review,dict) or len(encode(review))>128000 or review.get('decision') not in ('APPROVE','NEEDS_MATERIALS'):
         raise ValueError('INVALID_AI_REVIEW')
     if target['request_id']:
@@ -491,7 +493,7 @@ def submit_review(ledger,target_id,review,now=None):
         _save_target(ledger,target_id,state='REVIEW_REQUIRED',reason=_text(review['reason'],1000))
         return dict(target_id=target_id,state='REVIEW_REQUIRED',request_id=None)
     allowed={'decision','scope','trade_unit','price_limit_ratio','settlement_cycle','effective_at','documents','claims','reason'}
-    if set(review)!=allowed: raise ValueError('INVALID_AI_REVIEW_FIELDS')
+    if set(review) - {'index_name'} != allowed: raise ValueError('INVALID_AI_REVIEW_FIELDS')
     with ledger._connect() as conn:
         row=conn.execute('SELECT body FROM maintained_mappings WHERE ns=%s AND available_at<=%s ORDER BY available_at DESC,version DESC LIMIT 1',
                          (ledger.ns,now)).fetchone()
@@ -524,18 +526,20 @@ def submit_review(ledger,target_id,review,now=None):
             excerpt=_text(citation['excerpt'],2000)
             if citation['locator'] not in segments or normalize(excerpt) not in normalize(segments[citation['locator']]):
                 raise ValueError('CITATION_NOT_IN_OFFICIAL_TEXT')
-    validate_review_claim_values(review,target['etf_code'],product['index_code'])
+    validate_review_claim_values(review,target['etf_code'],product['index_code'],product=product)
     dossier=dict(schema_version=SCHEMA,etf_code=target['etf_code'],index_code=product['index_code'],
         expected_mapping_version=mapping['version'],documents=documents,claims=claims,
-        reviewed_at=now.isoformat(),reviewed_by='OCTOP AI-assisted official evidence review',
+        reviewed_at=now.isoformat(),reviewed_by=_text(reviewer,100),
         **{key:review[key] for key in ('scope','trade_unit','price_limit_ratio','settlement_cycle','effective_at','reason')})
+    if review.get('index_name'):
+        dossier['index_name'] = review['index_name']
     if target['request_id']: dossier['supersedes']=target['request_id']
     receipt=submit(ledger,dossier,{},mapping,operator='octop-material-review',now=now)
     _save_target(ledger,target_id,state='QUEUED',request_id=receipt['request_id'])
     return dict(target_id=target_id,state=receipt['state'],request_id=receipt['request_id'])
 
 
-def validate_review_claim_values(review,etf_code,index_code):
+def validate_review_claim_values(review,etf_code,index_code,*,product=None):
     """Bind explicit scalar claims to their own citations; applicability remains AI-reviewed.
 
     Seeing a percentage elsewhere in a document is not its price-limit citation.
@@ -543,8 +547,16 @@ def validate_review_claim_values(review,etf_code,index_code):
     """
     def cited(field):
         text=' '.join(row['excerpt'] for row in review['claims'][field])
-        return re.sub(r'\s+','',unicodedata.normalize('NFKC',text)).upper()
-    for field,code in (('etf_code',etf_code),('index_code',index_code)):
+        return re.sub(r'\s+',' ' if field in ('etf_code','index_code') else '',unicodedata.normalize('NFKC',text)).upper()
+    named_index = review.get('index_name')
+    if named_index is not None:
+        named_index = _text(named_index, 100)
+        if (not product or product.get('index_code') != index_code or not product.get('catalog_batch')
+                or '指数' not in named_index or len(named_index) < 4
+                or re.sub(r'\s+', '', unicodedata.normalize('NFKC', named_index)).upper() not in re.sub(r'\s+', '', cited('index_code'))):
+            raise ValueError('CITATION_VALUE_MISMATCH:index_code')
+    fields = [('etf_code', etf_code)] if named_index else [('etf_code', etf_code), ('index_code', index_code)]
+    for field,code in fields:
         if not re.search(r'(?<![0-9A-Z])'+re.escape(code.split('.')[0])+r'(?![0-9A-Z])',cited(field)):
             raise ValueError('CITATION_VALUE_MISMATCH:'+field)
     unit=integer(review['trade_unit'])

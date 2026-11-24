@@ -1,6 +1,6 @@
 {
-  "seed_config_version": "etf-v3.2-r1-material-seeds",
-  "source_ref": "ETF V3.2-R1 appendix C / etf_v3_0 section 4.3",
+  "seed_config_version": "etf-candidate-pool-d1-20261124",
+  "source_ref": "Hermes ETF upgrade plan 2026-11-24 D1",
   "excluded_evidence": {
     "517090.SH": "https://www.sse.com.cn/disclosure/fund/announcement/c/new/2024-12-03/517090_20241203_AE49.pdf"
   },
@@ -47,6 +47,10 @@
     {"etf":"159996.SZ","materials_enabled":true,"reason":"V3_2_SCOPE_AND_IDENTITY_REVIEW"},
     {"etf":"159865.SZ","materials_enabled":true,"reason":"V3_2_SCOPE_AND_IDENTITY_REVIEW"},
     {"etf":"512200.SH","materials_enabled":true,"reason":"V3_2_SCOPE_AND_IDENTITY_REVIEW"},
-    {"etf":"516970.SH","materials_enabled":true,"reason":"V3_2_SCOPE_AND_IDENTITY_REVIEW"}
+    {"etf":"516970.SH","materials_enabled":true,"reason":"V3_2_SCOPE_AND_IDENTITY_REVIEW"},
+    {"etf":"158012.SZ","materials_enabled":true,"reason":"D1_REVIEW_EXISTING_OFFICIAL_MATERIALS"},
+    {"etf":"159176.SZ","materials_enabled":true,"reason":"D1_REVIEW_EXISTING_OFFICIAL_MATERIALS"},
+    {"etf":"159325.SZ","materials_enabled":true,"reason":"D1_REVIEW_EXISTING_OFFICIAL_MATERIALS"},
+    {"etf":"159582.SZ","materials_enabled":true,"reason":"D1_REVIEW_EXISTING_OFFICIAL_MATERIALS"}
   ]
 }

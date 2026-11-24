@@ -6,7 +6,7 @@ import json
 import os
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from modules.strategy_hermes import product_materials as materials
 from modules.strategy_hermes import product_verification as verification
@@ -260,6 +260,49 @@ class MaterialContract(unittest.TestCase):
         for ids in (None,[],['invalid'],['pv-'+'0'*40]*9):
             with self.subTest(ids=ids),self.assertRaises(ValueError):
                 verification.apply_queued(None,mapping(),mapping(),{'mode':'verify'},NOW,None,None,request_ids=ids)
+
+    def test_shared_exchange_rules_keep_their_saved_source_clock(self):
+        saved = dict(url=materials.SZSE_TRADE_GUIDE,sha256='a'*64,
+                     acquired_at='2026-01-01T00:00:00+08:00',segments=[])
+        conn = MagicMock()
+        conn.__enter__.return_value = conn
+        conn.execute.return_value.fetchone.side_effect = [(json.dumps(saved),), None]
+        ledger=SimpleNamespace(ns='stock-v4:test:shared',_connect=lambda:conn)
+        target=dict(etf_code='159176.SZ',documents={})
+        with patch.object(materials,'get_target',return_value=target):
+            result=materials.review_target(ledger,'pt-test',NOW)
+        self.assertEqual(result['documents']['trade_guide'],saved)
+        self.assertEqual(target['documents'],{})
+        for call in conn.execute.call_args_list:
+            self.assertIn('acquired_at',call.args[0])
+            self.assertIn('stock-v4:test:shared',call.args[1])
+            self.assertIn('.SZ',call.args[1])
+
+    def test_disclosure_prefers_full_material_over_newer_summary(self):
+        rows = [
+            dict(secCode=['159325'],title='上市交易公告书提示性公告',publishTime='2026-11-16',
+                 attachPath='/summary.pdf'),
+            dict(secCode=['159325'],title='上市交易公告书',publishTime='2024-11-04',
+                 attachPath='/full.pdf'),
+        ]
+        self.assertEqual(materials.parse_szse_discovery(json.dumps(dict(data=rows)), '159325.SZ',
+                         NOW,title='上市交易公告书'), 'https://disc.static.szse.cn/full.pdf')
+        self.assertIsNone(materials.parse_szse_discovery(json.dumps(dict(data=rows[:1])),
+                          '159325.SZ',NOW,title='上市交易公告书'))
+
+    def test_catalog_code_can_bind_a_named_index_without_printed_code(self):
+        context=dict(documents={'source':dict(segments=materials.extract_segments(TEXT))})
+        review=approval(context)
+        review['index_name']='中证全指家用电器指数'
+        review['claims']['index_code']=[dict(document='source',locator='paragraph:1',excerpt='本基金标的指数为中证全指家用电器指数')]
+        product=dict(index_code=INDEX,catalog_batch='saved-catalog-batch')
+        verification.validate_review_claim_values(review,ETF,INDEX,product=product)
+        for changed in ({}, dict(index_code='999999.CSI',catalog_batch='saved')):
+            with self.assertRaisesRegex(ValueError,'CITATION_VALUE_MISMATCH:index_code'):
+                verification.validate_review_claim_values(review,ETF,INDEX,product=changed)
+        review['index_name']='中证银行指数'
+        with self.assertRaisesRegex(ValueError,'CITATION_VALUE_MISMATCH:index_code'):
+            verification.validate_review_claim_values(review,ETF,INDEX,product=product)
 
     def test_each_scalar_must_be_supported_by_its_own_field_citations(self):
         context=dict(documents={'source':dict(segments=materials.extract_segments(TEXT))})

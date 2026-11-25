@@ -20,7 +20,8 @@ LOG = logging.getLogger(__name__)
 MAX_RESEARCH_SECTORS = 6
 COMPACT_REJECTED_PAIR_KEYS = (
     "sector_id", "etf", "index", "entry_allowed", "explicit_relation",
-    "matched_count", "upper_bound_status", "representativeness_status", "exposure_tier",
+    "matched_count", "known_exposure", "exposure_upper_bound",
+    "upper_bound_status", "representativeness_status", "exposure_tier", "reasons",
 )
 
 

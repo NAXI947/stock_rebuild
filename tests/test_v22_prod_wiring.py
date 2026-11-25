@@ -263,7 +263,7 @@ class V22ProdWiringTests(TestCase):
             cal,
         )
         self.assertEqual(state["orders"][0]["state"], "CANCELLED")
-        self.assertEqual(state["events"][-1]["reason"], "NEXT_TRADING_DAY_UNKNOWN")
+        self.assertEqual(state["audit"][-1]["reason"], "NEXT_TRADING_DAY_UNKNOWN")
 
     def test_quote_monitor_catches_provider_failure_and_backs_off(self):
         from modules.strategy_hermes.stage2.market_bootstrap import ProbeError

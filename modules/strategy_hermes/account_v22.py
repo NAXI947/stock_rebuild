@@ -270,6 +270,9 @@ def buy_quote(state, event, o, q, calendar):
         return
     if state["paused"] or clock < moment(o["at"]):
         return
+    if q.get("entry_paused"):
+        o["last_block"] = q.get("entry_pause_reason") or "PRODUCT_REVIEW_REQUIRED"
+        return
     if o.get("checked") and moment(event["at"]) < moment(o["checked"]) + timedelta(seconds=5):
         return
     price = decimal(q["price_cny"])

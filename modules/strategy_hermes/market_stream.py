@@ -26,6 +26,7 @@ from .manual_api import APIError, LocalServer, QuietHandler, authorized
 from .simulator import moment
 from .stage2.inputs import cache_client, read_file
 from .stage2.market_notices import stream_key
+from .stage2.market_snapshots import LIVE_ETFS, MARKET, merge_market_view
 
 BASE = "/api/v2/market"
 SNAPSHOT = BASE + "/snapshot"
@@ -56,17 +57,18 @@ return 1
 
 def read_market(ledger, fallback):
     with ledger._connect() as connection:
-        row = connection.execute(
-            "SELECT body FROM snapshot_state WHERE ns=%s AND dataset='market'", (ledger.ns,)
-        ).fetchone()
-    if row:
-        return json.loads(row[0])
-    if fallback:
+        snapshots = dict(connection.execute(
+            "SELECT dataset,body FROM snapshot_state WHERE ns=%s AND dataset IN (%s,%s)",
+            (ledger.ns, MARKET, LIVE_ETFS),
+        ).fetchall())
+    market = json.loads(snapshots[MARKET]) if MARKET in snapshots else None
+    if market is None and fallback:
         try:
-            return read_file(fallback)
+            market = read_file(fallback)
         except FileNotFoundError:
             pass
-    return None
+    live = json.loads(snapshots[LIVE_ETFS]) if LIVE_ETFS in snapshots else None
+    return merge_market_view(market, live)
 
 
 def public_snapshot(market, codes=()):

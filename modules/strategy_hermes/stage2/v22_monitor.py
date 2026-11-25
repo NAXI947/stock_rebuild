@@ -56,13 +56,15 @@ class QuoteMonitor:
     """Adapters supply one full-market snapshot, one bounded depth batch and a shared account store."""
 
     def __init__(
-        self, store, days, market, depth, clock, *, failure_threshold, maintenance=None, paused=lambda: False
+        self, store, days, market, depth, clock, *, failure_threshold, maintenance=None,
+        paused=lambda: False, fetch_enabled=lambda: True,
     ):
         if not 1 <= failure_threshold <= 100:
             raise ValueError("positive failure threshold required")
         self.store, self.market, self.depth, self.clock = store, market, depth, clock
         self.calendar = Calendar(days)
         self.maintenance, self.paused = maintenance, paused
+        self.fetch_enabled = fetch_enabled
         self.threshold = failure_threshold
         self.latest = None
         self.delay = 5
@@ -86,7 +88,7 @@ class QuoteMonitor:
             owner = getattr(self.maintenance, "__self__", None)
             if owner is not None and hasattr(owner, "calendar"):
                 self.calendar = owner.calendar
-        if not self.calendar.legal(now) or now.time() >= time(14, 57):
+        if not self.calendar.legal(now) or now.time() >= time(14, 57) or not self.fetch_enabled():
             return
         state = self.store.read()
         started = monotonic()

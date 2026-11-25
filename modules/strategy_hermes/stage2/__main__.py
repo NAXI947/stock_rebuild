@@ -11,6 +11,7 @@ from redis.exceptions import RedisError
 
 from ..simulator import CHINA, moment
 from .inputs import cache_client, mapping_file, shared_market, trading_days
+from .market_snapshots import dispatch_market
 from .outbox import dispatch, redis_delivery
 from .penetration import instrument_units
 from .postgres import LeaseLost, PostgresLedger
@@ -88,9 +89,12 @@ def main(argv=None):
             with cache_client(settings) as cache:
                 if args.command == "serve":
                     from .schedule import serve
-                    return serve(ledger, cache, args)
+                    from .redis_executor import RedisExecutor
+                    with RedisExecutor(ledger) as delivery:
+                        return serve(ledger, cache, args, pulse=delivery.pulse)
                 if args.command=="flush-redis":
-                    result={"delivery":dispatch(ledger,"redis",lambda event:redis_delivery(ledger,cache,event))}
+                    result={"delivery":dispatch(ledger,"redis",lambda event:redis_delivery(ledger,cache,event)),
+                            "market_delivery":dispatch_market(ledger,cache)}
                 else:
                     days=trading_days(args.calendar)
                     mapping=mapping_file(args.mapping)

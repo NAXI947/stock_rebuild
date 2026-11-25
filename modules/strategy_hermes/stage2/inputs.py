@@ -119,6 +119,14 @@ class SharedMarket:
         return events, issues
 
 
+def committed_market(ledger):
+    """Read the authoritative snapshot owned by the in-process collectors."""
+    with ledger._connect() as connection:
+        row = connection.execute("SELECT body FROM snapshot_state WHERE ns=%s AND dataset='market'",
+                                 (ledger.ns,)).fetchone()
+    return SharedMarket.read(document(row[0])) if row else None
+
+
 def shared_market(ledger, cache, *, key=None, path=None):
     """Save the newest source snapshot as the PostgreSQL read fallback."""
     if (key is None)==(path is None):

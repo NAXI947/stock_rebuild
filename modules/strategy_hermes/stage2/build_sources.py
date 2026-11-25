@@ -11,13 +11,12 @@ import re
 from urllib.request import Request, urlopen
 
 import xlrd
-from redis.exceptions import RedisError
 
 from shared_kernel.temp_manager import TempManager, store_file
 from ..ledger import encode, fingerprint
 from ..simulator import CHINA, decimal, moment, session
-from .inputs import SharedMarket, cache_client
-from .market_notices import NOTICE_LUA, notice_body, notice_keys
+from .inputs import SharedMarket
+from .market_snapshots import publish_snapshot
 from .postgres import PostgresLedger
 from .settings import Settings
 
@@ -240,44 +239,6 @@ def assemble(conn, refs, csi, membership_day):
     return market,calendar,mapping
 
 
-CACHE_LUA=NOTICE_LUA+"""
-local before=redis.call('GET',KEYS[2])
-local revision=tonumber(redis.call('GET',KEYS[3]) or '0')
-if before and (before > ARGV[2] or (before == ARGV[2] and revision > tonumber(ARGV[3]))) then return 0 end
-redis.call('SET',KEYS[1],ARGV[1],'EX',86400)
-redis.call('SET',KEYS[2],ARGV[2],'EX',86400)
-redis.call('SET',KEYS[3],ARGV[3],'EX',86400)
-notice(KEYS[4],KEYS[5],ARGV[4],ARGV[5])
-return 1
-"""
-
-
-def publish_snapshot(ledger, cache, market, *, key=None):
-    now=market["observed_at"]
-    with ledger._connect() as conn, conn.transaction():
-        conn.execute(
-            """INSERT INTO snapshot_state VALUES (%s,'market',%s,0,%s)
-               ON CONFLICT(ns,dataset) DO UPDATE SET observed_at=excluded.observed_at,
-                   revision=CASE WHEN snapshot_state.observed_at=excluded.observed_at
-                                 THEN snapshot_state.revision+1 ELSE 0 END,
-                   body=jsonb_set(excluded.body,'{revision_seq}',
-                        to_jsonb(CASE WHEN snapshot_state.observed_at=excluded.observed_at
-                                      THEN snapshot_state.revision+1 ELSE 0 END))
-               WHERE snapshot_state.observed_at<=excluded.observed_at
-                 AND snapshot_state.body->>'snapshot_id' IS DISTINCT FROM excluded.body->>'snapshot_id'""",
-            (ledger.ns,now,encode({**market, "revision_seq": 0})),
-        )
-        saved,=conn.execute("SELECT body FROM snapshot_state WHERE ns=%s AND dataset='market'",(ledger.ns,)).fetchone()
-    stored=json.loads(saved)
-    key=key or ledger.settings.redis_prefix+"source:market"
-    snapshot_id=stored["snapshot_id"]
-    keys=(key,key+":observed_at",key+":revision_seq",*notice_keys(ledger.ns,"market"))
-    notice=notice_body("market","rt_k",snapshot_id,stored["observed_at"])
-    cached=bool(cache.eval(CACHE_LUA,len(keys),*keys,encode(stored),stored["observed_at"],
-                           stored.get("revision_seq",0),snapshot_id,notice))
-    return key,cached,stored["snapshot_id"]
-
-
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--env-file",required=True)
@@ -310,13 +271,9 @@ def main():
         "calendar":store_file(manager,output,"calendar-"+calendar["source_batch"][:24]+".json",encode(calendar).encode()),
         "mapping":store_file(manager,output,mapping["version"]+".json",encode(mapping).encode()),
     }
-    with cache_client(settings) as cache:
-        try:
-            key,cached,active_id=publish_snapshot(ledger,cache,market)
-        except RedisError:
-            key,cached,active_id=None,False,market["snapshot_id"]
+    key,queued,active_id=publish_snapshot(ledger,market)
     sector=next(iter(mapping["sectors"].values()))
-    print(json.dumps(dict(paths=paths,redis_key=key,cached=cached,active_snapshot=active_id,
+    print(json.dumps(dict(paths=paths,redis_key=key,publication_queued=queued,active_snapshot=active_id,
         market=market["quality"],mapping=mapping["evidence_summary"],
         resolved_members=len(sector["members"]),unresolved_members=sector["unresolved_count"],
         index_weight_complete=mapping["weights"][PILOT_INDEX]["complete"]),

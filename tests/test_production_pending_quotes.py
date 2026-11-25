@@ -85,5 +85,5 @@ class PendingQuoteSample(TestCase):
             self.assertEqual(request_log.return_value.call.call_args.args[:2], ("tickflow:quotes", ["CN_ETF"]))
             quote_pool.assert_called_once_with(ledger, "fixture")
             assemble.assert_called_once_with(ledger, DAY, previous, {"batch": "fixture-batch"}, [])
-            publish.assert_called_once_with(ledger, cache, fresh.body, key=KEY)
+            publish.assert_called_once_with(ledger, fresh.body, key=KEY)
             ledger.apply_quotes.assert_not_called()

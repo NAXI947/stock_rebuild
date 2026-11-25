@@ -18,6 +18,7 @@
   `sessions` 按交易日给出 `atr_by_code` 与前收盘档位（`regime`、`regime_as_of`），
   或给出 `index_bars` 供既有双指数算法按上一交易日计算。启动使用已有 stage2 serve 的日历、映射、快照来源和 OCTOP transport。
 - `stage2/v22_monitor.py` 每 5 秒读取测试行情，按待成交代码批量取得盘口，每批至多 100 只。
+
   全市场快照保留在内存，账户仅保存相关 ETF 的观测、订单和成交。重试间隔按 5、10、20、30 秒变化。
   冻结测试使用缓存或文件中的已保存盘口。价格、卖一深度、两侧报价与盘口源时间由输入提供。
 - `stage2/v22_inputs.py` 使用已发布报告、显式 ETF 选择及同轮冻结事实生成账户事件。
@@ -25,6 +26,14 @@
 - `stage2/v22_replay.py` 是独立的测试回放入口。传入的 JSON 包含 `input_kind="FROZEN"`、
   `capital`、`calendar` 和按时间排序的 `events`。事件含唯一 `id`、到达时点 `at`、
   源时点 `data_at`。单元和数据库测试内有发布、盘口、分红、复核与故障事件示例。
+
+## LIVE 模式的共享 ETF 行情
+
+交易时段由同一命名空间内的一个 v2.2 worker 每 5 秒批量读取 TickFlow `CN_ETF`。Hermes 五轮和待价补价读取该 worker 已提交的当日报价。首批数据到达前按行情缺失处理。盘口和其他数据集沿用各自的采集规则。
+
+行情快照和变更通知在 PostgreSQL 中同事务提交。worker 启动一个独立子进程，领取并重试行情和报告 Redis Outbox，通过 Redis Streams 发布变更。短时超时保留待发事件，Redis 恢复后从已提交快照补发。官方采集模式下，Hermes 直接读取已提交快照。页面收到通知后重新读取本地快照，刷新和 WebSocket 重连均使用本地状态。板块和 ETF 保留各自的观测时间，板块轮次照常更新。
+
+运行入口为 `python -m modules.strategy_hermes.runtime worker` 和 `python -m modules.strategy_hermes.runtime api`。可在 PostgreSQL、Redis 已配置的隔离环境用 `python -m unittest discover -s tests -p test_market_stream.py` 检查实际 HTTP 读取、WebSocket 重连、事务回滚和投递重试。
 
 ## 复跑
 

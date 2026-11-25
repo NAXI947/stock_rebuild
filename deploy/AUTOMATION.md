@@ -31,7 +31,7 @@ systemctl enable --now stock-v4-octop.socket
 systemctl is-active stock-v4-octop.socket
 ```
 
-使用发布流程合并 deploy/docker-compose.automation.yml，显式设置 STOCK_AUTOMATION_HERMES=true、STOCK_HERMES_TRIGGER_MODE=octop 和 ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE。可先用已经批准的共享行情发布端，设置 STOCK_AUTOMATION_SNAPSHOT_KEY，默认 stock-v4:prod:source:market。使用本 worker 采集时将 STOCK_AUTOMATION_COLLECT 设为 true，先完成来源核验并关闭同一生产行情的另一发布端。使用现有请求预算，每轮批量请求一次 TickFlow 全量 ETF，开盘啦最多五页，来源时间随数据保存。共享 Redis 短时故障时从 PostgreSQL 读取已提交的快照。缺失个别报价和覆盖不足通过轮次质量记录体现。
+使用发布流程合并 deploy/docker-compose.automation.yml，显式设置 STOCK_AUTOMATION_HERMES=true、STOCK_HERMES_TRIGGER_MODE=octop 和 ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE。可先用已经批准的共享行情发布端，设置 STOCK_AUTOMATION_SNAPSHOT_KEY，默认 stock-v4:prod:source:market。使用本 worker 采集时将 STOCK_AUTOMATION_COLLECT 设为 true，先完成来源核验并关闭同一生产行情的另一发布端。五轮复用 v2.2 worker 已提交的 TickFlow ETF 报价，开盘啦每轮最多五页，来源时间随数据保存。快照和 Outbox 在同一事务保存，worker 管理的独立子进程负责 Redis 通知和重试。缺失个别报价和覆盖不足通过轮次质量记录体现。
 
 在 OCTOP 网页的 my-stock 专家设置中修改默认模型，后续轮次会读取已保存设置。默认模型留空或使用自动时，先读取 OCTOP 当前可用的全局默认模型，再按 OCTOP 的已启用模型顺序选择。唯一调度入口在 Stock V4 worker。OCTOP 的定时任务列表不重复注册这五轮。桥接分析优先使用 my-stock 网页已安装的板块轮动 SKILL.md（无效时回退到审核部署副本并标记），记录来源与散列，结合结构化输入，每轮模型研判最多一个 HTTP 请求。MX 由桥接按条件单独检索。经引用核验的研判依据、反证和失效条件保存到报告。应用在提交报告时把已经核验的简报字段写入投递队列。OCTOP 在发送前用 `qq-brief.md` 排版，应用先保存实际正文和模板版本，然后由 OCTOP 的 QQ 通道发送。投递重试复用这份正文。QQ 文本按消息长度选取完整条目，保留 ETF 本轮候选、穿透观察、未通过原因与个股缺口。工作台报告详情可以查看原样正文以及独立的排版与投递状态。
 

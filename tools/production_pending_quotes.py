@@ -163,12 +163,8 @@ def sample(ledger, cache, key, calendar, units, config, paused, *, apply, clock)
             return result | {"status": "PAUSED_AFTER_COLLECTION"}
         if latest and latest.body["trade_date"] == day:
             market["quality"]["board_reported_total"] = latest.body.get("quality", {}).get("board_reported_total")
-        try:
-            _, cached, snapshot_id = publish_snapshot(ledger, cache, market, key=key)
-        except RedisError:
-            # The publication commits PostgreSQL before updating Redis.
-            cached, snapshot_id = False, market["snapshot_id"]
-        return result | {"status": "PUBLISHED", "cache_available": cached,
+        _, queued, snapshot_id = publish_snapshot(ledger, market, key=key)
+        return result | {"status": "PUBLISHED", "publication_queued": queued,
                          "snapshot_id": snapshot_id, "covered": covered}
 
 

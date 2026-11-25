@@ -126,7 +126,7 @@ class WorkerSignalLifetimeTest(unittest.TestCase):
                     "modules.strategy_hermes.left_right_backfill.BackfillExecutor", Backfill
                 ), patch("modules.strategy_hermes.stage2.schedule.serve", side_effect=serve), patch.object(
                     runtime, "ManualExecutor", Manual
-                ):
+                ), patch.object(runtime, "RedisExecutor"):
                     self.assertEqual(runtime._worker(ledger, Mock()), 0)
                 self.assertEqual(seen, [True, True])
                 self.assertEqual({sig: signal.getsignal(sig) for sig in previous}, previous)

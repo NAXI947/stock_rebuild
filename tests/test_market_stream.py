@@ -5,19 +5,25 @@ from dataclasses import replace
 import json
 import os
 from threading import Thread
+from time import monotonic, sleep
 import unittest
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from modules.strategy_hermes.market_stream import BASE, make_workspace_server
+from modules.strategy_hermes.simulator import moment
+from modules.strategy_hermes.stage2 import market_snapshots
 from modules.strategy_hermes.stage2.build_sources import publish_snapshot
 from modules.strategy_hermes.stage2.inputs import cache_client
 from modules.strategy_hermes.stage2.market_notices import stream_key
 from modules.strategy_hermes.stage2.postgres import PostgresLedger
+from modules.strategy_hermes.stage2.redis_executor import RedisExecutor
 from modules.strategy_hermes.stage2.settings import Settings
 from modules.strategy_hermes.workspace_web import application
 
@@ -46,6 +52,7 @@ class MarketStreamTest(unittest.TestCase):
     def cleanup_data(self):
         with self.ledger._connect() as connection:
             connection.execute("DELETE FROM snapshot_state WHERE ns=%s", (self.ns,))
+            connection.execute("DELETE FROM outbox WHERE ns=%s", (self.ns,))
         keys = list(self.cache.scan_iter(self.ns + ":*"))
         if keys:
             self.cache.delete(*keys)
@@ -80,7 +87,9 @@ class MarketStreamTest(unittest.TestCase):
                         trade_date=at[:10], source="frozen:test", quotes={CODE: dict(observed_at=at, price_cny="0.81")},
                         quality={"etf_quote_count": 1})
         key = self.ns + ":source:market"
-        publish_snapshot(self.ledger, self.cache, snapshot, key=key)
+        _, queued, _ = publish_snapshot(self.ledger, snapshot, key=key)
+        if queued:
+            self.assertEqual(market_snapshots.dispatch_market(self.ledger, self.cache), "SENT")
 
     def test_auth_origin_ticket_reuse_and_snapshot_contract(self):
         self.publish("original")
@@ -149,3 +158,81 @@ class MarketStreamTest(unittest.TestCase):
                 self.connect()
             self.assertEqual(full.exception.response.status_code, 503)
             self.assertEqual(self.request("/health")[0], 200)
+
+    def test_live_etf_snapshot_rolls_back_with_outbox_and_retries_delivery(self):
+        self.publish("round")
+        at = "2026-11-13T09:35:05+08:00"
+        rows = {CODE: dict(observed_at=at, price_cny="0.82")}
+        original_encode = market_snapshots.encode
+
+        def fail_outbox(body):
+            if body.get("dataset") == market_snapshots.LIVE_ETFS:
+                raise ValueError("write failed before outbox insert")
+            return original_encode(body)
+
+        with patch.object(market_snapshots, "encode", side_effect=fail_outbox):
+            with self.assertRaisesRegex(ValueError, "outbox insert"):
+                market_snapshots.publish_live_etfs(self.ledger, rows, moment(at))
+        with self.ledger._connect() as conn:
+            self.assertIsNone(market_snapshots.read_snapshot(conn, self.ns, market_snapshots.LIVE_ETFS))
+
+        path = "/api/v2/workspace/sector-etf-info?kind=etfs&q=" + CODE
+        with self.connect() as ws:
+            ws.send(json.dumps({"ticket": self.ticket(), "topics": ["market"]}))
+            initial = json.loads(ws.recv(timeout=5))
+            failed_cache = Mock()
+            failed_cache.eval.side_effect = RedisConnectionError("unavailable")
+            market_snapshots.publish_live_etfs(self.ledger, rows, moment(at))
+            with self.ledger._connect() as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT state,attempts FROM outbox WHERE ns=%s AND payload->>'dataset'='etf-live'",
+                    (self.ns,),
+                ).fetchone(), ("PENDING", 0))
+            self.assertEqual(market_snapshots.dispatch_market(self.ledger, failed_cache), "PENDING")
+            with self.ledger._connect() as conn:
+                saved = conn.execute(
+                    "SELECT state,attempts FROM outbox WHERE ns=%s AND payload->>'dataset'='etf-live'",
+                    (self.ns,),
+                ).fetchone()
+                self.assertEqual(saved, ("PENDING", 1))
+                conn.execute("UPDATE outbox SET next_attempt=clock_timestamp() WHERE ns=%s", (self.ns,))
+            self.assertEqual(self.request(path)[1]["items"][0]["observed_at"], at)
+            self.assertEqual(market_snapshots.dispatch_market(self.ledger, self.cache), "SENT")
+            update = json.loads(ws.recv(timeout=5))
+            self.assertEqual((update["type"], update["data"]["dataset"], update["data"]["observed_at"]),
+                             ("update", "etf-live", at))
+
+        self.publish("late-round")
+        market_snapshots.publish_live_etfs(self.ledger, rows, moment(at))
+        market_snapshots.publish_live_etfs(
+            self.ledger, {CODE: dict(observed_at=AT, price_cny="0.79")}, moment(at)
+        )
+        self.assertEqual(self.cache.xlen(stream_key(self.ns)), 3)
+        with self.connect() as ws:
+            ws.send(json.dumps({"ticket": self.ticket(), "after_cursor": initial["cursor"]}))
+            self.assertEqual(json.loads(ws.recv(timeout=5))["data"]["observed_at"], at)
+        item = self.request(path)[1]["items"][0]
+        self.assertEqual((item["price_cny"], item["source"], item["observed_at"]), ("0.82", "tickflow", at))
+
+    def test_child_drains_committed_backlog_to_one_latest_websocket_update(self):
+        first = "2026-11-13T09:35:05+08:00"
+        latest = "2026-11-13T09:35:10+08:00"
+        with self.connect() as ws:
+            ws.send(json.dumps({"ticket": self.ticket(), "topics": ["market"]}))
+            self.assertEqual(json.loads(ws.recv(timeout=5))["type"], "snapshot")
+            for at, price in ((first, "0.82"), (latest, "0.83")):
+                market_snapshots.publish_live_etfs(self.ledger, {CODE: dict(observed_at=at, price_cny=price)}, moment(at))
+            self.assertEqual(self.cache.xlen(stream_key(self.ns)), 0)
+            with RedisExecutor(self.ledger):
+                update = json.loads(ws.recv(timeout=8))
+                self.assertEqual((update["type"], update["data"]["observed_at"]), ("update", latest))
+                deadline = monotonic() + 6
+                while True:
+                    with self.ledger._connect() as conn:
+                        sent, = conn.execute("SELECT count(*) FROM outbox WHERE ns=%s AND state='SENT'",
+                                             (self.ns,)).fetchone()
+                    if sent == 2 or monotonic() >= deadline:
+                        break
+                    sleep(0.1)
+            self.assertEqual(sent, 2)
+            self.assertEqual(self.cache.xlen(stream_key(self.ns)), 1)

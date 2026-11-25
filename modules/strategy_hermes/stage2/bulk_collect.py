@@ -11,6 +11,7 @@ from ..ledger import encode, fingerprint
 from ..simulator import CHINA, CODE
 from .market_bootstrap import (ProbeError, TICKFLOW_URL, capture_request, fetch,
                                normalize_kaipanla, normalize_tickflow, save, tickflow_config)
+from .market_snapshots import LIVE_ETFS, read_snapshot, uses_live_etf_feed
 from .postgres import PostgresLedger
 from .settings import Settings
 from .tushare_bootstrap import (INDEX_CODE, SourceFailure, Tushare, calendar_rows,
@@ -65,8 +66,16 @@ def quote_pool(store, config):
     now = datetime.now(CHINA)
     from .v22_worker import cached_live_etf_quotes
 
-    cached = cached_live_etf_quotes(now, max_age_seconds=10)
-    if cached is not None:
+    if uses_live_etf_feed(store):
+        with store._connect() as conn:
+            current = read_snapshot(conn, store.ns, LIVE_ETFS)
+        if not current or current["trade_date"] != now.date().isoformat():
+            raise ProbeError("no same-day shared TickFlow ETF quotes")
+        rows = [{k: v for k, v in row.items() if k not in ("source", "trade_date", "tradeable")}
+                | {"code": code} for code, row in current["quotes"].items()]
+        issues = current.get("issues", {})
+        now = datetime.fromisoformat(current["received_at"])
+    elif (cached := cached_live_etf_quotes(now, max_age_seconds=10)) is not None:
         rows, issues = cached
     else:
         request = Request(TICKFLOW_URL, data=encode({"universes": ["CN_ETF"]}).encode(),

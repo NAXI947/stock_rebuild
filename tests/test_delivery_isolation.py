@@ -10,14 +10,13 @@ from modules.strategy_hermes.stage2 import schedule
 
 
 class DeliveryIsolation(TestCase):
-    def run_once(self, *, failure='market', redis_failure=False, paused=lambda:False, native_result=None):
+    def run_once(self, *, failure='market', paused=lambda:False, native_result=None):
         ledger = SimpleNamespace(origin='LIVE',settings=SimpleNamespace(env='production'))
         args = SimpleNamespace(received_at=None,once=True,poll_seconds=15,qq=True,trial_day=None,
             tickflow_config=None,kaipanla_captures=None,manual_queue=False,octop_stdio=False,
             trigger_mode='octop',calendar='local',mapping='local',snapshot_key='local',snapshot_file=None)
         def delivery(store,target,send):
-            if target=='redis' and redis_failure:
-                raise ValueError('stored redis view unavailable')
+            self.assertEqual(target, "octop")
             return 'SENT'
         output=StringIO()
         with patch.object(schedule,'connection',return_value=nullcontext(Mock())), \
@@ -40,19 +39,19 @@ class DeliveryIsolation(TestCase):
         self.assertEqual(code,1)
         self.assertEqual(result['round'],'WORKER_ERROR')
         self.assertEqual(result['qq_delivery'],'SENT')
-        self.assertEqual([c.args[1] for c in dispatch.call_args_list],['redis','octop'])
+        self.assertEqual([c.args[1] for c in dispatch.call_args_list],['octop'])
 
-    def test_native_failure_and_redis_failure_cannot_starve_qq(self):
-        _,result,dispatch=self.run_once(failure='native',redis_failure=True)
-        self.assertEqual(result['redis_delivery'],'UNAVAILABLE')
+    def test_native_failure_still_delivers_qq_without_synchronous_redis(self):
+        _,result,dispatch=self.run_once(failure='native')
+        self.assertNotIn('redis_delivery',result)
         self.assertEqual(result['qq_delivery'],'SENT')
-        self.assertEqual(dispatch.call_count,2)
+        self.assertEqual(dispatch.call_count,1)
 
     def test_successful_iteration_dispatches_only_once_per_target(self):
         code,result,dispatch=self.run_once(failure=None)
         self.assertEqual(code,0)
         self.assertEqual(result['qq_delivery'],'SENT')
-        self.assertEqual(dispatch.call_count,2)
+        self.assertEqual(dispatch.call_count,1)
 
     def test_native_status_error_and_stage_are_retained_in_log(self):
         failed = dict(state='FAILED',run_id='fixture-run',slot='10:35',
@@ -60,7 +59,7 @@ class DeliveryIsolation(TestCase):
         _,result,dispatch=self.run_once(failure=None,native_result=failed)
         self.assertEqual(result['round'],'NATIVE_FAILED')
         self.assertEqual(result['native'],failed)
-        self.assertEqual(dispatch.call_count,2)
+        self.assertEqual(dispatch.call_count,1)
 
     def test_release_pause_after_processing_prevents_delivery(self):
         pause=Mock(side_effect=[False,True])

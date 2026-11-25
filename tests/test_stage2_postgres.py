@@ -649,12 +649,12 @@ class StageTwo(unittest.TestCase):
                     snapshot_id="board-only",quotes={})
         enriched = {**base,"snapshot_id":"board-and-etf","quotes":{ETF:{"price_cny":"10","observed_at":at}}}
         for body in (base,enriched,enriched):
-            publish_snapshot(self.store,self.cache,body,key=self.key)
+            publish_snapshot(self.store,body,key=self.key)
         current=shared_market(self.store,self.cache,key=self.key)
         self.assertEqual((current.snapshot_id,current.observed_at,current.revision),("board-and-etf",at,1))
         self.assertEqual(current.body["quotes"],enriched["quotes"])
         older={**base,"snapshot_id":"late","observed_at":stamp(D2,"13:14")}
-        publish_snapshot(self.store,self.cache,older,key=self.key)
+        publish_snapshot(self.store,older,key=self.key)
         self.cache.delete(self.key)
         self.assertEqual(shared_market(self.store,self.cache,key=self.key).revision,1)
 

@@ -10,14 +10,13 @@ from copy import deepcopy
 from datetime import datetime, time, timedelta
 import os
 
-from redis.exceptions import RedisError
 
 from ..ledger import encode, fingerprint
 from ..signal_cycle import pending
 from ..simulator import Calendar, CHINA, eligible_lots, moment
-from .build_sources import publish_snapshot
+from .market_snapshots import publish_snapshot, uses_live_etf_feed
 from .bulk_collect import RequestLog, quote_pool
-from .inputs import SharedMarket, document, shared_market
+from .inputs import SharedMarket, committed_market, document, shared_market
 from .intraday import assemble
 from .market_bootstrap import ProbeError
 from .entry_admission import read_states, update_waiting_buy
@@ -197,7 +196,12 @@ def tick(ledger, cache, key, days, config, *, paused=lambda: False, clock=lambda
         every = eligible_orders(cycles, calendar, now)
         if not anchors or not every:
             return None
-        previous = shared_market(ledger, cache, key=key)
+        live = uses_live_etf_feed(ledger)
+
+        def load_market():
+            return committed_market(ledger) if live else shared_market(ledger, cache, key=key)
+
+        previous = load_market()
         sells = {cycle["etf"] for cycle in cycles if (pending(cycle) or {}).get("action") in ("REDUCE", "EXIT")}
         for anchor in anchors:
             orders = {code: after for code, after in every.items() if code in sells} if anchor.get("sells_only") else every
@@ -220,7 +224,8 @@ def tick(ledger, cache, key, days, config, *, paused=lambda: False, clock=lambda
             if (not provider_enabled() or paused() or at.date().isoformat() != day or not calendar.legal(at)
                     or (late and at.time() >= LATE_CUTOFF)):
                 raise ProbeError("post-signal quote collection closed or paused")
-            result["physical_requests"] += 1
+            if not live:
+                result["physical_requests"] += 1
             return quote_pool(ledger, config)
 
         try:
@@ -230,7 +235,7 @@ def tick(ledger, cache, key, days, config, *, paused=lambda: False, clock=lambda
         current = clock()
         if paused() or current.date().isoformat() != day or not calendar.legal(current):
             return result | dict(status="DEFERRED_AFTER_COLLECTION")
-        latest = shared_market(ledger, cache, key=key) or previous
+        latest = load_market() or previous
         market = merge_quotes(ledger, day, latest, batch)
         if market and anchor.get("sells_only"):
             # Every other quote stays as it was, so this sample cannot fill a buy or raise a new order.
@@ -245,10 +250,7 @@ def tick(ledger, cache, key, days, config, *, paused=lambda: False, clock=lambda
         if not covered:
             result["status"] = "NO_NEW_PENDING_PRICE"
         else:
-            try:
-                _, cached, snapshot_id = publish_snapshot(ledger, cache, market, key=key)
-            except RedisError:
-                cached, snapshot_id = False, market["snapshot_id"]
-            result.update(status="PUBLISHED", cache_available=cached, snapshot_id=snapshot_id)
+            _, queued, snapshot_id = publish_snapshot(ledger, market, key=key)
+            result.update(status="PUBLISHED", publication_queued=queued, snapshot_id=snapshot_id)
         save_outcome(ledger, run_key, result)
         return result

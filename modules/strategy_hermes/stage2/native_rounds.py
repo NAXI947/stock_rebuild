@@ -14,7 +14,8 @@ import psycopg
 
 from ..ledger import encode, fingerprint
 from ..simulator import CHINA, moment
-from .inputs import SharedMarket, mapping_file, shared_market, trading_days
+from .inputs import SharedMarket, committed_market, mapping_file, shared_market, trading_days
+from .market_snapshots import uses_live_etf_feed
 from .reference_runtime import runtime_calendar
 from .maintenance_store import live_mapping
 from .octop_analyst import OctopAnalyst, MAX_RESEARCH_SECTORS
@@ -463,8 +464,11 @@ def _prepare_context(queue, cache, args, client, job, now):
     ledger,claim = queue.ledger,job['claim']
     days = runtime_calendar(ledger,queue.calendar,queue.clock(now))
     mapping = live_mapping(ledger,args.mapping,queue.clock(now))
-    market = shared_market(ledger,cache,key=args.snapshot_key,path=args.snapshot_file)
-    if args.tickflow_config and args.kaipanla_captures:
+    collect = args.tickflow_config and args.kaipanla_captures
+    live = collect and uses_live_etf_feed(ledger)
+    market = (committed_market(ledger) if live else
+              shared_market(ledger, cache, key=args.snapshot_key, path=args.snapshot_file))
+    if collect:
         from .intraday import refresh
         options = {}
         if getattr(args,'stock_research',False):
@@ -475,7 +479,7 @@ def _prepare_context(queue, cache, args, client, job, now):
                          market,args.tickflow_config,args.kaipanla_captures,**options)
         if result is None:
             return None
-        market = shared_market(ledger,cache,key=args.snapshot_key)
+        market = committed_market(ledger) if live else shared_market(ledger, cache, key=args.snapshot_key)
     from .etf_statistics import overlay_mapping
     cutoff = queue.clock(now)
     mapping = overlay_mapping(ledger,mapping,days,cutoff)

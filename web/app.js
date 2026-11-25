@@ -838,6 +838,7 @@ function sectorEtfRows(items,kind) {
     const identity=elt("div",undefined,"sector-etf-identity"),code=row.code || row.id;
     identity.append(elt("strong",row.name || code || "—"),elt("span",row.name?(code || "—"):"名称待补",row.name?"numeric muted":"muted"));
     const provenance=elt("details",undefined,"sector-etf-provenance");
+    provenance.dataset.code=code;
     provenance.append(elt("summary","查看来源与时间"),elt("p",row.source || "来源未提供"),
       elt("p",row.observed_at?"数据时间 "+time(row.observed_at):"数据时间未提供","numeric"));
     if(row.collected_at)provenance.append(elt("p","采集时间 "+time(row.collected_at),"numeric"));
@@ -918,7 +919,10 @@ async function renderSectorEtf() {
       const data=await api(apiRoot+"/sector-etf-info?"+params);
       if(request!==sectorEtfUI.request || state.page!=="sector-etf" || token!==state.token || !pageRoot.isConnected)return;
       const items=Array.isArray(data.items)?data.items:[];
-      summary.replaceChildren(sectorEtfSummary(data.summary));results.replaceChildren(sectorEtfRows(items,kind));
+      const openDetails=new Set(Array.from(results.querySelectorAll(".sector-etf-provenance[open]"),item=>item.dataset.code));
+      const content=sectorEtfRows(items,kind);
+      for(const item of content.querySelectorAll(".sector-etf-provenance"))item.open=openDetails.has(item.dataset.code);
+      summary.replaceChildren(sectorEtfSummary(data.summary));results.replaceChildren(content);
       sectorEtfUI.page=data.page;
       const pages=Math.max(1,data.pages || Math.ceil(data.total/data.page_size));
       pageLabel.textContent="共 "+panoramaCount(data.total)+" 项 · 第 "+data.page+" / "+pages+" 页";

@@ -1,6 +1,6 @@
 """Optional frozen-account execution in the existing test worker."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import datetime, time
 import json
@@ -10,10 +10,13 @@ from threading import Lock
 from urllib.parse import urlencode
 from urllib.request import Request
 
+import psycopg
+
 from ..ledger import encode
 from ..manual_actions import action_schedule
 from ..simulator import Calendar, CHINA, CODE, moment, session
 from .inputs import CLOSED_STATUS, SharedMarket, document, read_file
+from .market_snapshots import publish_live_etfs, uses_live_etf_feed
 from .market_bootstrap import (
     TICKFLOW_URL,
     fetch,
@@ -171,7 +174,7 @@ def clear_live_etf_quote_cache():
         _LIVE_QUOTE_CACHE["fetched_at"] = None
 
 
-def fetch_live_etf_quotes(config_path, now):
+def fetch_live_etf_quotes(config_path, now, *, publish=None):
     """Fetch full CN_ETF universe snapshot from TickFlow Pro (/v1/quotes)."""
     request = Request(
         TICKFLOW_URL,
@@ -185,7 +188,6 @@ def fetch_live_etf_quotes(config_path, now):
     )
     body = fetch(request, timeout=10)
     rows, issues = normalize_tickflow(body, None, now)
-    record_live_etf_quotes(rows, issues, now)
     result = {}
     for row in rows:
         observed = moment(row["observed_at"])
@@ -194,6 +196,9 @@ def fetch_live_etf_quotes(config_path, now):
             row,
             tradeable=session(observed) and status not in CLOSED_STATUS | {"HALTED", "DELISTED"},
         )
+    if publish is not None:
+        publish(result, issues)
+    record_live_etf_quotes(rows, issues, now)
     return result
 
 
@@ -216,6 +221,12 @@ def fetch_live_etf_depth(config_path, codes, now):
     raw = fetch(request, timeout=10)
     books, _ = normalize_tickflow_depth(raw, codes, now)
     return {row["code"]: row for row in books}
+
+
+def collect_live_etfs(ledger, config, now):
+    return fetch_live_etf_quotes(
+        config, now, publish=lambda rows, issues: publish_live_etfs(ledger, rows, now, issues=issues)
+    )
 
 
 class LiveV22Worker:
@@ -386,29 +397,55 @@ def monitor_worker(ledger, cache, args, paused):
             del ledger.v22_worker
         return
 
-    if (
-        getattr(ledger, "origin", None) == "LIVE"
-        and getattr(getattr(ledger, "settings", None), "evaluation_rule", None) == "hermes_signal_cycle_v2_2"
-        and getattr(args, "tickflow_config", None)
-    ):
-        worker = LiveV22Worker(ledger, args.calendar, qq_enabled=bool(getattr(args, "qq", False)))
-        ledger.v22_worker = worker
-        clock = lambda: datetime.now(CHINA)
-        monitor = QuoteMonitor(
-            worker.store,
-            [d.isoformat() for d in worker.calendar.days],
-            lambda: fetch_live_etf_quotes(args.tickflow_config, clock()),
-            lambda codes: fetch_live_etf_depth(args.tickflow_config, codes, clock()),
-            clock,
-            failure_threshold=worker.threshold,
-            maintenance=worker.maintenance,
-            paused=paused,
-        )
-        try:
-            with monitor:
-                yield
-        finally:
-            del ledger.v22_worker
+    if uses_live_etf_feed(ledger) and getattr(args, "tickflow_config", None):
+        from .pending_quotes import provider_enabled
+
+        with ExitStack() as ownership:
+            owner = None
+
+            def ensure_owner():
+                nonlocal owner
+                if owner is not None:
+                    try:
+                        owner.execute("SELECT 1")
+                        return
+                    except (psycopg.OperationalError, psycopg.InterfaceError):
+                        ownership.close()
+                        owner = None
+                with ExitStack() as attempt:
+                    conn = attempt.enter_context(ledger._connect())
+                    acquired, = conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s,0))",
+                                             (ledger.ns + ":tickflow-etf-owner",)).fetchone()
+                    if not acquired:
+                        raise ValueError("a worker already owns the TickFlow ETF feed")
+                    ownership.enter_context(attempt.pop_all())
+                    owner = conn
+
+            ensure_owner()
+            worker = LiveV22Worker(ledger, args.calendar, qq_enabled=bool(getattr(args, "qq", False)))
+            ledger.v22_worker = worker
+            clock = lambda: datetime.now(CHINA)
+
+            def market():
+                ensure_owner()
+                return collect_live_etfs(ledger, args.tickflow_config, clock())
+
+            monitor = QuoteMonitor(
+                worker.store,
+                [d.isoformat() for d in worker.calendar.days],
+                market,
+                lambda codes: fetch_live_etf_depth(args.tickflow_config, codes, clock()),
+                clock,
+                failure_threshold=worker.threshold,
+                maintenance=worker.maintenance,
+                paused=paused,
+                fetch_enabled=provider_enabled,
+            )
+            try:
+                with monitor:
+                    yield
+            finally:
+                del ledger.v22_worker
         return
 
     yield

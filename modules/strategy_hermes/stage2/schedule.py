@@ -14,28 +14,20 @@ from redis.exceptions import RedisError
 
 from ..ledger import encode
 from ..simulator import CHINA, moment
-from .inputs import shared_market
+from .inputs import committed_market, shared_market
+from .market_snapshots import uses_live_etf_feed
 from .reference_runtime import runtime_calendar
 from .maintenance_store import live_mapping
 from .notifications import deliver_qq
 from .octop_client import OctopClient
-from .outbox import dispatch, redis_delivery
+from .outbox import dispatch
 
 
-def dispatch_saved(ledger, cache, qq):
-    """Deliver already committed events independently of collection/ledger errors."""
-    result = {}
-    deliveries = [('redis', lambda event: redis_delivery(ledger, cache, event))]
-    if qq:
-        deliveries.append(('octop', qq))
-    for target, deliver in deliveries:
-        key = 'qq_delivery' if target == 'octop' else 'redis_delivery'
-        try:
-            result[key] = dispatch(ledger, target, deliver)
-        except (psycopg.Error, RedisError, OSError, ValueError, KeyError, TypeError) as exc:
-            result[key] = 'UNAVAILABLE'
-            result[key+'_error'] = type(exc).__name__
-    return result
+def dispatch_qq(ledger, deliver):
+    try:
+        return {"qq_delivery": dispatch(ledger, "octop", deliver)}
+    except (psycopg.Error, OSError, ValueError, KeyError, TypeError) as exc:
+        return {"qq_delivery": "UNAVAILABLE", "qq_delivery_error": type(exc).__name__}
 
 
 @contextmanager
@@ -159,6 +151,11 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
     from .worker import apply_market, planned_at
     native_queue = NativeRounds(ledger, args.calendar, paused=paused)
 
+    def load_market():
+        if intraday and uses_live_etf_feed(ledger):
+            return committed_market(ledger)
+        return shared_market(ledger, cache, key=args.snapshot_key, path=args.snapshot_file)
+
     def shutdown(*_):
         stop.set()
 
@@ -186,7 +183,7 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
                     update = native_tick(native_queue, cache, args, client)
                     days = runtime_calendar(ledger,args.calendar,now)
                     mapping = live_mapping(ledger,args.mapping,now)
-                    market = shared_market(ledger, cache, key=args.snapshot_key, path=args.snapshot_file)
+                    market = load_market()
                     result = apply_market(ledger, datetime.now(CHINA), days, mapping, market)
                     if intraday and not paused() and not stop.is_set() and update.get("state") in ("IDLE", "EMPTY", "PUBLISHED"):
                         from .pending_quotes import provider_enabled, tick as pending_quote_tick
@@ -196,7 +193,7 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
                             if followup is not None:
                                 result["pending_quotes"] = followup
                                 if followup["status"] == "PUBLISHED":
-                                    market = shared_market(ledger, cache, key=args.snapshot_key)
+                                    market = load_market()
                                     result.update(apply_market(ledger, datetime.now(CHINA), days, mapping, market))
                         except (psycopg.Error, RedisError, OSError, ValueError, KeyError, TypeError) as exc:
                             result["pending_quotes"] = {"status": "UNAVAILABLE", "error_type": type(exc).__name__}
@@ -207,8 +204,8 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
                                             if key in update}
                 except (psycopg.Error, RedisError, OSError, ValueError, KeyError, TypeError) as exc:
                     result = {"round": "WORKER_ERROR", "error_type": type(exc).__name__}
-                if not paused() and not stop.is_set():
-                    result.update(dispatch_saved(ledger, cache, qq))
+                if qq and not paused() and not stop.is_set():
+                    result.update(dispatch_qq(ledger, qq))
                 if args.once or result.get("pending_quotes") or result["round"] not in ("NO_DUE_ROUND", "ROUND_ALREADY_CLAIMED"):
                     print(encode(result), file=output, flush=True)
                 if args.once:

@@ -38,8 +38,7 @@ class Automation(unittest.TestCase):
              patch.object(schedule,"scheduled_tick",create=True,side_effect=AssertionError("duplicate internal clock")):
             self.assertEqual(schedule.serve(ledger,Mock(),args),0)
             tick.assert_called_once()
-            delivery.assert_called_once()
-            self.assertEqual(delivery.call_args.args[1],"redis")
+            delivery.assert_not_called()
 
     def test_socket_reconnects_to_fixed_rpc_protocol(self):
         with TemporaryDirectory() as work, socket.socket(socket.AF_UNIX) as listener:

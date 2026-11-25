@@ -4,13 +4,13 @@ from datetime import datetime
 
 import psycopg
 
-from redis.exceptions import RedisError
 
 from ..ledger import fingerprint
 from ..simulator import CHINA, moment
-from .build_sources import board_snapshot, publish_snapshot
+from .build_sources import board_snapshot
+from .market_snapshots import publish_snapshot, uses_live_etf_feed
 from .bulk_collect import RequestLog, board_page, quote_pool
-from .inputs import SharedMarket, document
+from .inputs import SharedMarket, committed_market, document
 from .market_bootstrap import ProbeError
 
 BOARD_PAGE_LIMIT = 5
@@ -135,7 +135,8 @@ def refresh(ledger, cache, key, due, previous, config, captures, *, stock_mappin
 def _refresh(ledger, cache, key, due, previous, config, captures, *, stock_mapping=None, findesk=None):
     from .inputs import shared_market
 
-    committed = shared_market(ledger,cache,key=key)
+    live = uses_live_etf_feed(ledger)
+    committed = committed_market(ledger) if live else shared_market(ledger, cache, key=key)
     previous = committed or previous
     day, slot, _ = due
     # Preserve development trial audit keys and bound custom production namespaces.
@@ -144,6 +145,8 @@ def _refresh(ledger, cache, key, due, previous, config, captures, *, stock_mappi
     budget = RequestLog(ledger, f"{scope}:feed:{day}:{slot.replace(':', '')}")
     def _fetch_quotes():
         try:
+            if live:
+                return quote_pool(ledger, config)
             return budget.call("tickflow:quotes", ["CN_ETF"], lambda: quote_pool(ledger, config), limit=1)
         except (ProbeError, OSError, ValueError, KeyError, TypeError):
             return None
@@ -209,17 +212,8 @@ def _refresh(ledger, cache, key, due, previous, config, captures, *, stock_mappi
         except (ProbeError, psycopg.Error, OSError, ValueError, KeyError, TypeError) as exc:
             books = {"status": "UNAVAILABLE", "error_type": type(exc).__name__, "valid": 0}
         market["quality"].update(book=books["status"], book_count=books["valid"])
-    if market:
-        try:
-            publish_snapshot(ledger, cache, market, key=key)
-        except RedisError:
-            # publish_snapshot has already committed PostgreSQL fallback.
-            cache_available = False
-        else:
-            cache_available = True
-    else:
-        cache_available = None
-    return dict(physical_requests=budget.new_calls, cache_available=cache_available, tickflow_available=tick is not None,
+    queued = publish_snapshot(ledger, market, key=key)[1] if market else False
+    return dict(physical_requests=budget.new_calls, publication_queued=queued, tickflow_available=tick is not None,
                 kaipanla_pages=len(pages), stock_collection=stocks, findesk_iopv=iopv, order_book=books,
                 snapshot_id=market["snapshot_id"] if market else None,
                 completed_at=datetime.now(CHINA).isoformat(timespec="seconds"))

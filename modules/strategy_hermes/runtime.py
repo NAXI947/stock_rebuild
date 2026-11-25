@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from datetime import datetime
 from hashlib import sha256
 import json
-import logging
 import os
 from pathlib import Path
 import signal
@@ -28,14 +27,12 @@ from .stage2.inputs import cache_client, mapping_file, trading_days
 from .stage2.reference_runtime import runtime_calendar
 from .stage2.maintenance_store import live_mapping
 from .stage2.market_bootstrap import ProbeError
-from .stage2.outbox import dispatch, redis_delivery
 from .stage2.postgres import MIGRATIONS, PostgresLedger
 from .stage2.settings import Settings, validate_automation_modes
-from .workspace_readiness import WORKER_STATUS_TTL, worker_status_key
+from .stage2.redis_executor import RedisExecutor
 from .workspace_web import ASSETS, WEB, application
 
 ROOT = Path(__file__).resolve().parents[2]
-LOG = logging.getLogger(__name__)
 RUNTIME_ERRORS = (OSError, ValueError, KeyError, TypeError, psycopg.Error, RedisError, ProbeError)
 
 
@@ -270,13 +267,14 @@ def _worker(ledger, cache):
         scheduler=UpdateSchedule(update_queue, enabled=lambda: collect and external_enabled()))
     # Keep signal handling installed until every background executor has joined.
     # serve() temporarily replaces these handlers and restores them on return.
-    with _shutdown_event() as stop, _worker_heartbeat(ledger) as heartbeat, backfill:
-        status_key = worker_status_key(ledger.ns)
+    with (_shutdown_event() as stop, _worker_heartbeat(ledger) as heartbeat,
+          RedisExecutor(ledger, pause_file=_file("APP_PAUSE_FILE")) as delivery, backfill):
         status_due = 0
 
         def pulse():
             nonlocal status_due
             heartbeat()
+            delivery.pulse()
             tick = monotonic()
             if maintenance:
                 maintenance.tick(now=tick)
@@ -299,10 +297,7 @@ def _worker(ledger, cache):
                           market_turnover=turnover.status if turnover else None)
             if maintenance:
                 status["temporary"] = maintenance.status()
-            try:
-                cache.set(status_key, encode(status), ex=WORKER_STATUS_TTL)
-            except (OSError, RedisError) as exc:
-                LOG.warning("Worker status unavailable: %s", type(exc).__name__)
+            delivery.publish_status(status)
 
         if args:
             from .stage2.schedule import serve
@@ -310,11 +305,6 @@ def _worker(ledger, cache):
         with ManualExecutor(ManualQueue(ledger), paused=paused):
             while not stop.is_set():
                 pulse()
-                if not paused():
-                    try:
-                        dispatch(ledger, "redis", lambda event: redis_delivery(ledger, cache, event))
-                    except (psycopg.Error, RedisError) as exc:
-                        LOG.warning("Redis outbox poll failed: %s", type(exc).__name__)
                 stop.wait(5)
     return 0
 
@@ -341,12 +331,12 @@ def main(argv=None):
             return 0
         _schema_ready(ledger)
         with cache_client(ledger.settings) as cache:
+            if args.command == "worker":
+                return _worker(ledger, cache)
             if not cache.ping():
                 raise ValueError("Redis ping failed")
             if args.command == "api":
                 _api(ledger)
-            elif args.command == "worker":
-                return _worker(ledger, cache)
             else:
                 print(json.dumps(_smoke()), flush=True)
     except RUNTIME_ERRORS as exc:

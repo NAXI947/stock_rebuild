@@ -33,24 +33,12 @@ def snapshot_event(state, event, calendar):
             tradeable=raw.get("tradeable") is True
             and raw.get("trading_status") not in CLOSED_STATUS | {"HALTED", "DELISTED"},
         )
-        for key in ("bid1_cny", "ask1_cny", "ask1_depth_cny", "bid1_depth_cny"):
+        for key in ("bid1_cny", "ask1_cny", "ask1_depth_cny", "bid1_depth_cny", "book_observed_at"):
             q.pop(key, None)
         if book and moment(q["observed_at"]) <= moment(book["book_observed_at"]) <= moment(event["at"]):
             for key in ("book_observed_at", "bid1_cny", "ask1_cny", "bid1_depth_cny", "ask1_depth_cny"):
                 if key in book:
                     q[key] = book[key]
-        previous = state["quotes"].get(code)
-        if (
-            item
-            and item["action"] == "BUY"
-            and previous
-            and not q.get("ask1_cny")
-            and not q.get("bid1_cny")
-            and moment(q["observed_at"]) == moment(previous["observed_at"])
-        ):
-            engine.retry_book(state, event, item)
-            engine.allocate(state, event)
-            continue
         child = dict(event, id=event["id"] + ":" + code, etf=code, quote=q, data_at=raw["observed_at"])
         engine.quote(state, child, calendar)
 

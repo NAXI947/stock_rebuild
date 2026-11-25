@@ -92,6 +92,24 @@ class Engine(TestCase):
         self.run_event(quote(3, hour="09:35:30", bid1_cny="10", ask1_cny=None))
         self.assertEqual(self.s["orders"][-1]["close_reason"], "SKIP_LIMIT_UP")
 
+    def test_repeated_thin_book_releases_budget_at_third_recheck(self):
+        self.run_event(published(3))
+        raw = quote()["quote"]
+        book = dict(raw, book_observed_at=raw["observed_at"], ask1_depth_cny="19999")
+        for second in (5, 6, 10, 15, 20):
+            tick = event("snapshot", 0, f"09:35:{second:02}", quotes={self.code: raw}, books={self.code: book})
+            self.run_event(tick)
+            if second == 6:
+                self.assertEqual(self.s["orders"][0]["retries"], 1)
+        first = self.s["orders"][0]
+        self.assertEqual(first["state"], "CANCELLED")
+        self.assertEqual(first["close_reason"], "SKIP_THIN_BOOK")
+        self.assertEqual(first["closed_at"], tick["at"])
+        self.assertEqual(self.s["quotes"][self.code]["observed_at"], raw["observed_at"])
+        self.assertEqual(self.s["orders"][-1]["etf"], candidate(3)["etf"])
+        self.run_event(quote(3, hour="09:35:25"))
+        self.assertEqual(self.s["fills"][-1]["etf"], candidate(3)["etf"])
+
     def test_early_window_ratchet_and_t1(self):
         pos = self.opened()
         self.run_event(quote(hour="10:00:00", price="10.5"))
@@ -391,6 +409,75 @@ class Engine(TestCase):
 
 @skipUnless(os.environ.get("STAGE2_TEST_ENV_FILE"), "isolated PostgreSQL required")
 class Durable(TestCase):
+    def test_restart_applies_overdue_actions_before_report_exactly_once(self):
+        from unittest.mock import patch
+        from modules.strategy_hermes.stage2.v22_worker import FrozenWorker
+
+        settings = Settings.read(os.environ["STAGE2_TEST_ENV_FILE"])
+        ledger = PostgresLedger(settings, "FROZEN")
+        ledger.migrate()
+        code = candidate(1)["etf"]
+        common = dict(etf=code, source="frozen:test", published_at=DAYS[0] + "T08:00:00+08:00")
+        actions = [
+            dict(common, id="d", kind="CASH_DIVIDEND", record_date=DAYS[0], ex_date=DAYS[1],
+                 pay_date=DAYS[2], cash_per_share_cny=".10"),
+            dict(common, id="s", kind="SHARE_SPLIT", effective_date=DAYS[2], numerator=2, denominator=1),
+        ]
+        config = dict(namespace="stock-v4:test:v22:" + uuid4().hex, capital="50000", calendar=DAYS,
+                      failure_threshold=2, corporate_actions=actions,
+                      sessions={DAYS[3]: dict(regime=REGIME, regime_as_of=DAYS[2] + "T15:00:00+08:00",
+                                              atr_by_code={})})
+        worker = FrozenWorker(ledger, config)
+        store = worker.store
+        store.process(published())
+        store.process(quote())
+        report = published(day=3)
+        try:
+            # First exercise monitor-only recovery using its own persistent account.
+            monitor_config = dict(config, namespace="stock-v4:test:v22:" + uuid4().hex)
+            monitor = FrozenWorker(ledger, monitor_config)
+            try:
+                monitor.store.process(published())
+                monitor.store.process(quote())
+                for _ in range(2):
+                    FrozenWorker(ledger, monitor_config).maintenance(moment(DAYS[3] + "T09:01:00+08:00"))
+                recovered = monitor.store.read()
+                self.assertEqual(D(recovered["cash"]), 40100)
+                self.assertEqual(recovered["positions"][code]["book"]["lots"][0]["remaining"], 2000)
+                # A retroactively supplied split after the ledger has moved on needs
+                # historical evidence. Never apply it to today's position.
+                late = dict(actions[1], id="late", effective_date=DAYS[1])
+                changed = FrozenWorker(ledger, dict(monitor_config, corporate_actions=actions + [late]))
+                with self.assertRaisesRegex(ValueError, "restore and replay"):
+                    changed.maintenance(moment(DAYS[3] + "T09:02:00+08:00"))
+                self.assertEqual(recovered, monitor.store.read())
+            finally:
+                with ledger._connect() as conn:
+                    conn.execute("DELETE FROM v22_test_receipts WHERE ns=%s", (monitor_config["namespace"],))
+                    conn.execute("DELETE FROM v22_test_accounts WHERE ns=%s", (monitor_config["namespace"],))
+            # A publication can arrive before the first monitor tick after restart.
+            with patch("modules.strategy_hermes.stage2.v22_worker.published_event", return_value=report):
+                with self.assertRaisesRegex(RuntimeError, "rollback"):
+                    with ledger._connect() as conn, conn.transaction():
+                        worker.published(conn, report, {})
+                        raise RuntimeError("rollback")
+                self.assertFalse(store.read()["actions"])
+                with ledger._connect() as conn, conn.transaction():
+                    worker.published(conn, report, {})
+            for _ in range(2):
+                FrozenWorker(ledger, config).maintenance(moment(DAYS[3] + "T10:00:00+08:00"))
+            state = store.read()
+            self.assertEqual([a["step"] for a in state["actions"]], ["RECORD", "EX", "SPLIT", "PAY"])
+            self.assertEqual(state["entitlements"]["d"]["quantity"], 1000)
+            self.assertEqual(D(state["cash"]), 40100)
+            pos = state["positions"][code]
+            self.assertEqual(D(pos["cost"]), D("4.95"))
+            self.assertEqual(pos["book"]["lots"][0]["remaining"], 2000)
+        finally:
+            with ledger._connect() as conn, conn.transaction():
+                conn.execute("DELETE FROM v22_test_receipts WHERE ns=%s", (config["namespace"],))
+                conn.execute("DELETE FROM v22_test_accounts WHERE ns=%s", (config["namespace"],))
+
     def test_existing_worker_runs_the_frozen_monitor_on_its_own_thread(self):
         import json
         from pathlib import Path

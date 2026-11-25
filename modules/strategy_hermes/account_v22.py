@@ -396,6 +396,21 @@ def quote(state, event, calendar):
                 <= moment(previous.get("book_observed_at") or previous["observed_at"])
             )
         ):
+            o = active(state, code)
+            if event["kind"] == "snapshot" and o and o["action"] == "BUY":
+                # A repeated source timestamp is still a scheduled book check.
+                # Only an identical confirmed book may be reused for execution.
+                fields = ("observed_at", "book_observed_at", "price_cny", "tradeable",
+                          "bid1_cny", "ask1_cny", "ask1_depth_cny")
+                if (
+                    clock >= moment(o["at"])
+                    and q.get("book_observed_at")
+                    and all(q.get(k) == previous.get(k) for k in fields)
+                ):
+                    buy_quote(state, event, o, q, calendar)
+                else:
+                    retry_book(state, event, o)
+                allocate(state, event)
             return
     state["quotes"][code] = q
     o = active(state, code)

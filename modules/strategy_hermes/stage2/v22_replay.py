@@ -24,6 +24,11 @@ def apply(state, event, calendar):
         if event["kind"] in ("snapshot", "quote"):
             engine.record(state, event, "SKIP_LATE_MARKET_EVENT", event.get("etf"))
             return
+        if event["kind"] == "action":
+            raise ValueError(
+                f"missing historical corporate action {event['id']} effective {at.isoformat()}; "
+                f"restore and replay the account from before this step (ledger at {last.isoformat()})"
+            )
         if (
             event["kind"] not in ("report", "feed", "round_status", "cutoff", "premarket")
             or at.date() != last.date()

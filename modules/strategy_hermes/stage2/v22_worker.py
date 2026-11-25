@@ -48,23 +48,22 @@ class FrozenWorker:
             self.calendar,
         )
 
+        self.actions.sort(key=lambda item: item[:3])
+        self.next_action = 0
+
+    def due_actions(self, now):
+        # Only committed maintenance transactions advance this cursor.
+        # On restart, durable event receipts discard already-applied steps.
+        for index in range(self.next_action, len(self.actions)):
+            at, _, key, (step, row) = self.actions[index]
+            if at > now:
+                break
+            yield dict(id=f"action:{key}:{step}", kind="action", at=at.isoformat(),
+                       data_at=at.isoformat(), action=row, step=step)
+
     def maintenance(self, now):
         day = now.date().isoformat()
-        if not self.actions and now.time() < time(9, 0):
-            return
-        due = []
-        for at, _, key, (step, row) in sorted(self.actions, key=lambda item: item[:3]):
-            if at.date() == now.date() and at <= now:
-                due.append(
-                    dict(
-                        id=f"action:{key}:{step}",
-                        kind="action",
-                        at=at.isoformat(),
-                        data_at=at.isoformat(),
-                        action=row,
-                        step=step,
-                    )
-                )
+        due = list(self.due_actions(now))
         if now.date() in self.calendar.days:
             if now.time() >= time(9, 0):
                 due.append(
@@ -87,6 +86,8 @@ class FrozenWorker:
                 )
         for event in sorted(due, key=lambda e: moment(e["at"])):
             self.store.process(event)
+            if event["kind"] == "action":
+                self.next_action += 1
         if time(14, 45) <= now.time() < time(15, 1) and self.store.read().get("review_day") != day:
             with self.source._connect() as conn:
                 row = conn.execute(
@@ -109,6 +110,8 @@ class FrozenWorker:
         day = moment(report["at"]).date().isoformat()
         session = self.sessions[day]
         event = published_event(report, context, session["regime"], session["atr_by_code"])
+        for action in self.due_actions(moment(report["at"])):
+            self.store.process_locked(conn, action)
         self.store.process_locked(conn, event)
 
 

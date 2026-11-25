@@ -548,9 +548,17 @@ def native_tick(queue, cache, args, client, now=None):
                 saved = publish_round(ledger,job['claim'],report,context['calendar'],context['mapping'],market,
                                       targets=('redis','octop') if args.qq else ('redis',),
                                       prepared=context['request'])
+                compact_context = {
+                    **context,
+                    'mapping_version': (context.get('mapping') or {}).get('version'),
+                    'market_snapshot_id': (context.get('market') or {}).get('snapshot_id'),
+                }
+                compact_context.pop('mapping', None)
+                compact_context.pop('market', None)
                 with ledger._connect() as conn:
-                    conn.execute(f'''UPDATE {job['table']} SET state='PUBLISHED',report_id=%s,
-                        updated_at=clock_timestamp() WHERE ns=%s AND run_id=%s''',(saved['id'],ledger.ns,run_id))
+                    conn.execute(f'''UPDATE {job['table']} SET state='PUBLISHED',report_id=%s,context=%s,
+                        updated_at=clock_timestamp() WHERE ns=%s AND run_id=%s''',
+                        (saved['id'],encode(compact_context),ledger.ns,run_id))
         except Exception as exc:
             # Preserve the report if publishing committed before an after-commit failure.
             current = queue.status(run_id)

@@ -6,6 +6,7 @@ from datetime import datetime, time
 import json
 import os
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urlencode
 from urllib.request import Request
 
@@ -135,6 +136,41 @@ ALERT_TITLES = {
 }
 
 
+_LIVE_QUOTE_CACHE_LOCK = Lock()
+_LIVE_QUOTE_CACHE = {"rows": None, "issues": None, "fetched_at": None}
+
+
+def record_live_etf_quotes(rows, issues, fetched_at):
+    """Cache the latest 5s monitor CN_ETF quote batch with its fetch timestamp."""
+    if not rows:
+        return
+    with _LIVE_QUOTE_CACHE_LOCK:
+        _LIVE_QUOTE_CACHE["rows"] = [dict(row) for row in rows]
+        _LIVE_QUOTE_CACHE["issues"] = dict(issues) if isinstance(issues, dict) else {}
+        _LIVE_QUOTE_CACHE["fetched_at"] = fetched_at
+
+
+def cached_live_etf_quotes(now, max_age_seconds=10):
+    """Return cached (rows, issues) if fetched within [0, max_age_seconds] of now."""
+    with _LIVE_QUOTE_CACHE_LOCK:
+        rows = _LIVE_QUOTE_CACHE["rows"]
+        issues = _LIVE_QUOTE_CACHE["issues"]
+        fetched_at = _LIVE_QUOTE_CACHE["fetched_at"]
+    if not rows or fetched_at is None:
+        return None
+    age = (now - fetched_at).total_seconds()
+    if age < 0 or age > max_age_seconds:
+        return None
+    return [dict(row) for row in rows], dict(issues or {})
+
+
+def clear_live_etf_quote_cache():
+    with _LIVE_QUOTE_CACHE_LOCK:
+        _LIVE_QUOTE_CACHE["rows"] = None
+        _LIVE_QUOTE_CACHE["issues"] = None
+        _LIVE_QUOTE_CACHE["fetched_at"] = None
+
+
 def fetch_live_etf_quotes(config_path, now):
     """Fetch full CN_ETF universe snapshot from TickFlow Pro (/v1/quotes)."""
     request = Request(
@@ -148,7 +184,8 @@ def fetch_live_etf_quotes(config_path, now):
         },
     )
     body = fetch(request, timeout=10)
-    rows, _ = normalize_tickflow(body, None, now)
+    rows, issues = normalize_tickflow(body, None, now)
+    record_live_etf_quotes(rows, issues, now)
     result = {}
     for row in rows:
         observed = moment(row["observed_at"])

@@ -1,7 +1,7 @@
 """Reference upkeep must never block or rewrite Hermes decisions."""
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -71,6 +71,112 @@ class MaintenanceIntegration(unittest.TestCase):
         body['etf_code']=code
         body['documents']['prospectus']['url']='https://www.sse.com.cn/disclosure/maintenance-'+self.ns.rsplit(':',1)[-1]+'.pdf'
         return submit(self.store,body,{DIGEST:CONTENT},self.map,operator='isolated-test',now=NOW)['request_id']
+
+    def test_etf_display_name_backfill_reuses_catalog_and_corrects_only_after_weekly_check(self):
+        from modules.strategy_hermes.sector_etf_info import read_info
+        from modules.strategy_hermes.stage2 import mapping_maintenance as maintenance
+        from modules.strategy_hermes.stage2.reference_policy import ReferencePolicy
+        from modules.strategy_hermes.stage2.tushare_bootstrap import SourceFailure, save
+
+        known, missing, cached, new, unavailable, out_of_scope = (
+            '599010.SH', '599011.SH', '599012.SH', '599013.SH', '599014.SH', '599015.SH')
+        codes = (known, missing, cached, new, unavailable, out_of_scope)
+        start = moment('2038-01-04T10:00:00+08:00')
+        api_calls = []
+
+        def row(code, name, index=None):
+            return dict(ts_code=code, index_code=index, list_status='L', etf_type='纯境内', csname=name)
+
+        def clean_catalog():
+            with self.store._connect() as conn, conn.transaction():
+                conn.execute('DELETE FROM supplier_etf_catalog WHERE code=ANY(%s)', (list(codes),))
+                conn.execute("""DELETE FROM supplier_batches WHERE api='etf_basic' AND EXISTS
+                    (SELECT FROM jsonb_array_elements(normalized) item WHERE item->>'ts_code'=ANY(%s))""", (list(codes),))
+                conn.execute("""DELETE FROM supplier_market_batches WHERE provider='maintenance'
+                    AND endpoint='etf_basic' AND collected_at=ANY(%s)""",
+                    ([start + timedelta(days=d) for d in (0, 1, 2, 7)]
+                     + [start + timedelta(days=7, hours=4, minutes=15)],))
+
+        self.addCleanup(clean_catalog)
+        existing = [row(known, '原简称', '000300.SH')]
+        save(self.store, 'etf_basic', {'fixture': self.ns}, existing, existing)
+        mapping = dict(products={known: dict(index_code='000300.SH', name='原简称',
+                       source_classification='纯境内', rule=dict(verified=True))})
+
+        def run(offset, quotes, rows, *, mode='market'):
+            now = start + timedelta(days=offset, minutes=255 if mode == 'retry' else 0)
+            market = {'quotes': {code: {'price_cny': '1'} for code in quotes}}
+            with self.store._connect() as conn:
+                conn.execute("""INSERT INTO snapshot_state(ns,dataset,body,observed_at,revision)
+                    VALUES (%s,'market',%s,%s,0) ON CONFLICT(ns,dataset) DO UPDATE SET
+                    body=excluded.body,observed_at=excluded.observed_at""", (self.ns, encode(market), now))
+
+            def fetch(api, params, **kwargs):
+                api_calls.append(params['list_status'])
+                self.assertEqual(api, 'etf_basic')
+                if params['list_status'] != 'L':
+                    return []
+                if rows is None:
+                    raise SourceFailure('test supplier unavailable', kind='NOT_PUBLISHED')
+                return rows
+
+            def request(source, scope, operation):
+                self.assertEqual(source, 'maintenance:etf_basic')
+                try:
+                    return dict(status='SAVED', receipt=operation())
+                except SourceFailure:
+                    return dict(status='FAILED', error_kind='NOT_PUBLISHED')
+
+            summary = {}
+            policy = ReferencePolicy(mapping, now, mode)
+            with patch.object(maintenance, 'Tushare', return_value=SimpleNamespace(config={}, fetch=fetch)), \
+                 patch.object(maintenance, 'datetime', SimpleNamespace(now=lambda *args: now)):
+                maintenance._catalog_maintenance(self.store, mapping, 'isolated', now, now.date(),
+                    request, lambda: None, summary, policy, market=market)
+            return summary
+
+        def page_names():
+            return {item['code']: item['name'] for item in read_info(self.store, 'kind=etfs')['items']}
+
+        quotes = [known, missing]
+        base = [row(known, '新简称', '000300.SH'), row(missing, '初次补录'), row(cached, '目录中已存')]
+        run(0, quotes, base + [row(out_of_scope, '不在行情中')])
+        self.assertEqual(page_names(), {known: '原简称', missing: '初次补录'})
+        self.assertEqual(api_calls, ['L', 'D', 'P'])
+        with self.store._connect() as conn:
+            self.assertEqual(conn.execute('SELECT index_code FROM supplier_etf_catalog WHERE code=%s', (missing,)).fetchone(), (None,))
+            self.assertIsNone(conn.execute('SELECT code FROM supplier_etf_catalog WHERE code=%s', (out_of_scope,)).fetchone())
+        self.assertNotIn(missing, mapping['products'])
+        self.assertTrue(mapping['products'][known]['rule']['verified'])
+
+        quotes.append(cached)
+        run(1, quotes, None)
+        self.assertEqual(page_names()[cached], '目录中已存')
+        self.assertEqual(api_calls.count('L'), 1)
+        quotes.append(new)
+        run(1, quotes, base + [row(new, '新增行情 ETF', 'INDEX.UNKNOWN')])
+        self.assertEqual(page_names()[new], '新增行情 ETF')
+        self.assertEqual(page_names()[known], '原简称')
+        quotes.append(unavailable)
+        run(1, quotes, None)
+        self.assertEqual(api_calls.count('L'), 2)
+        self.assertIsNone(page_names()[unavailable])
+
+        result = run(2, quotes, None)
+        self.assertEqual(result['catalog_names']['L']['status'], 'RETAINED')
+        run(2, quotes, None)
+        self.assertEqual(api_calls.count('L'), 3)
+        self.assertEqual(page_names()[known], '原简称')
+
+        run(7, quotes, None)
+        self.assertEqual(page_names()[known], '原简称')
+        run(7, quotes, [row(known, '新简称', '000300.SH'), row(missing, '  '), row(new, '新增行情更名')], mode='retry')
+        names = page_names()
+        self.assertEqual(names[known], '新简称')
+        self.assertEqual(names[missing], '初次补录')
+        self.assertEqual(names[new], '新增行情更名')
+        self.assertTrue(mapping['products'][known]['rule']['verified'])
+        self.assertNotIn(new, mapping['products'])
 
     def test_mixed_old_and_new_verification_scope_is_explicit_not_silently_omitted(self):
         from test_product_verification import NOW

@@ -27,7 +27,7 @@ from .membership_refresh import _page
 from .member_history import assemble_members, cached_members, saved_pages, usable_members
 from .provider_errors import error_diagnostic
 from .reference_policy import ReferencePolicy
-from .tushare_bootstrap import INDEX_CODE, SourceFailure, Tushare, save as save_reference, weight_rows
+from .tushare_bootstrap import INDEX_CODE, SourceFailure, Tushare, etf_display_name, save as save_reference, weight_rows
 
 MAX_SECTORS = 8
 MAX_PENDING_MEMBERS = 256
@@ -178,8 +178,84 @@ def _catalog_retry_cache(ledger, pending, state, now):
     return (dict(_decode(row[1]), source_batch=row[0]), row[2]) if row else None
 
 
-def _catalog_maintenance(ledger, updated, config, now, day, request, checkpoint, summary, policy):
+def _quote_codes(market):
+    quotes = (market or {}).get('quotes')
+    if not isinstance(quotes, dict):
+        return set()
+    return {code for code, row in quotes.items()
+            if isinstance(code, str) and CODE.fullmatch(code) and isinstance(row, dict)}
+
+
+def _saved_display_names(ledger, codes):
+    with ledger._connect() as conn:
+        return dict(conn.execute(
+            'SELECT code,display_name FROM supplier_etf_catalog WHERE code=ANY(%s) AND display_name IS NOT NULL',
+            (sorted(codes),)).fetchall())
+
+
+def _fill_display_names(ledger, body, quotes, checkpoint, *, correct=False):
+    names, duplicates = {}, set()
+    for row in body['rows']:
+        code, name = row['ts_code'], etf_display_name(row.get('csname'))
+        if CODE.fullmatch(code) and name:
+            if code in names and names[code] != name:
+                duplicates.add(code)
+            names[code] = name
+    codes = names.keys() - duplicates if correct else (names.keys() & quotes) - duplicates
+    if not codes:
+        return 0
+    saved = _saved_display_names(ledger, codes)
+    rows = [dict(ts_code=code, csname=names[code], list_status='L') for code in sorted(codes)
+            if (code not in saved and code in quotes) or (code in saved and correct and saved[code] != names[code])]
+    if rows:
+        checkpoint()
+        save_reference(ledger, 'etf_basic', dict(purpose='display_names', source_batch=body.get('source_batch'),
+            correct_names=correct), rows, rows, display_only=True, correct_names=correct)
+    return len(rows)
+
+
+def _latest_live_names(ledger, now):
+    with ledger._connect() as conn:
+        row = conn.execute("""SELECT batch_id,body FROM supplier_market_batches
+            WHERE provider='maintenance' AND endpoint='etf_basic' AND scope->'params'='{"list_status":"L"}'::jsonb
+            AND collected_at<=%s ORDER BY collected_at DESC,batch_id DESC LIMIT 1""", (now,)).fetchone()
+    return dict(_decode(row[1]), source_batch=row[0]) if row else None
+
+
+def _daily_display_names(ledger, updated, config, now, request, checkpoint, summary, policy, quotes):
+    if policy.mode != 'market' or not quotes:
+        return
+    key = 'catalog:names-fetch-attempt'
+    target = now.date().isoformat()
+    try:
+        missing = quotes - _saved_display_names(ledger, quotes).keys()
+        if not missing:
+            return
+        changed = 0
+        cached = _latest_live_names(ledger, now)
+        if cached:
+            try:
+                _catalog_review(updated, cached, 'L')
+            except SourceFailure:
+                pass
+            else:
+                changed = _fill_display_names(ledger, cached, missing, checkpoint)
+                missing -= _saved_display_names(ledger, missing).keys()
+        if missing and policy.due(key, days=0, target=target):
+            policy.succeeded(key, target)
+            body, _ = _obtain(ledger, 'etf_basic', {'list_status':'L'}, config, now, request, checkpoint)
+            _catalog_review(updated, body, 'L')
+            changed += _fill_display_names(ledger, body, missing, checkpoint)
+        remaining = len(missing - _saved_display_names(ledger, missing).keys()) if missing else 0
+        _record(summary, 'catalog_names', 'L', 'RETAINED' if remaining else 'UPDATED' if changed else 'CURRENT',
+                changed=changed, missing=remaining)
+    except (SourceFailure, OSError, ValueError, TypeError, KeyError, psycopg.Error) as exc:
+        _record(summary, 'catalog_names', 'L', 'RETAINED', **error_diagnostic(exc))
+
+
+def _catalog_maintenance(ledger, updated, config, now, day, request, checkpoint, summary, policy, *, market=None):
     summary['catalog_review'] = deepcopy(updated.get('catalog_review', {}))
+    quotes = _quote_codes(market)
     for state in ('L', 'D', 'P'):
         key = 'catalog:' + state
         cached = None
@@ -210,11 +286,26 @@ def _catalog_maintenance(ledger, updated, config, now, day, request, checkpoint,
                     changed=count, manual_review_count=excluded, source_batch=body.get('source_batch'))
             if policy:
                 policy.succeeded(key, day.isoformat())
+            if state == 'L' and policy:
+                names_key = 'catalog:names-review'
+                try:
+                    last_check = policy.checks.get(names_key, {}).get('checked_at')
+                    correct = bool(last_check and now - moment(last_check) >= timedelta(days=7))
+                    changed = _fill_display_names(ledger, body, quotes, checkpoint, correct=correct)
+                    remaining = len(quotes - _saved_display_names(ledger, quotes).keys()) if quotes else 0
+                    _record(summary, 'catalog_names', 'L', 'RETAINED' if remaining else 'UPDATED' if changed else 'CURRENT',
+                            changed=changed, missing=remaining)
+                    if correct or names_key not in policy.checks:
+                        policy.succeeded(names_key, day.isoformat())
+                except (SourceFailure, OSError, ValueError, TypeError, KeyError, psycopg.Error) as exc:
+                    _record(summary, 'catalog_names', 'L', 'RETAINED', **error_diagnostic(exc))
         except (SourceFailure, OSError, ValueError, TypeError, KeyError, psycopg.Error) as exc:
             diagnostic = error_diagnostic(exc)
             _record(summary, 'catalog', state, 'RETAINED', error=type(exc).__name__, **diagnostic)
             if policy:
                 policy.failed(key, diagnostic)
+    if policy and 'L' not in summary.get('catalog', {}):
+        _daily_display_names(ledger, updated, config, now, request, checkpoint, summary, policy, quotes)
 
 
 def weight_basis(rows, index, first, last, classes, previous=None, *, identity_batch=None, previous_identity_batch=None):
@@ -753,7 +844,7 @@ def _maintain(ledger, mapping, market, calendar, config, captures, now, request,
                 stats.update(aum_verified=False, aum_status='HISTORICAL_REFERENCE')
         _hydrate_members(ledger, updated, market, identities, identity_batch, day, now, checkpoint, summary, policy=policy)
     if mode != 'preopen':
-        _catalog_maintenance(ledger, updated, config, now, day, request, checkpoint, summary, policy)
+        _catalog_maintenance(ledger, updated, config, now, day, request, checkpoint, summary, policy, market=market)
         if not identities:
             summary['identity_status'] = 'UNAVAILABLE'
         _members(ledger,updated,market,identities,identity_batch,priorities,day,captures,now,request,checkpoint,summary,

@@ -163,7 +163,7 @@ class Rules(ExecutionRules):
 
     @classmethod
     def v2_2(cls, regime_mode, **changes):
-        values = dict(version=V2_2, initial_cash="50000.00", exit_table=EXIT_TABLE_V2_2,
+        values = dict(version=V2_2, exit_table=EXIT_TABLE_V2_2,
                       breakeven_arm_return="0.018", breakeven_buffer="1.003", time_exit_enabled=True,
                       bear_early_weak_exit=False, weak_exit_trade_days=2, regime_mode=regime_mode,
                       regime_bull_volume_ratio="1.10", regime_bear_volume_ratio="0.90", hold_clears_weak_days=False)

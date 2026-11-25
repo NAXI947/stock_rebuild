@@ -213,6 +213,23 @@ class LiveAccount(_BaseAccount):
             raise ValueError("live v2.2 account requires LIVE origin and hermes_signal_cycle_v2_2")
         super().__init__(ledger)
 
+    def refresh_calendar(self, calendar):
+        Calendar(calendar)
+        target = list(calendar)
+        with self.ledger._connect() as conn, conn.transaction():
+            row = conn.execute(
+                f"SELECT config FROM {self.accounts_table} WHERE ns=%s FOR UPDATE", (self.ledger.ns,)
+            ).fetchone()
+            if not row:
+                return
+            cfg = json.loads(row[0])
+            if cfg.get("calendar") != target:
+                cfg["calendar"] = target
+                conn.execute(
+                    f"UPDATE {self.accounts_table} SET config=%s WHERE ns=%s",
+                    (encode(cfg), self.ledger.ns),
+                )
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

@@ -83,6 +83,9 @@ class QuoteMonitor:
             return
         if self.maintenance:
             self.maintenance(now)
+            owner = getattr(self.maintenance, "__self__", None)
+            if owner is not None and hasattr(owner, "calendar"):
+                self.calendar = owner.calendar
         if not self.calendar.legal(now) or now.time() >= time(14, 57):
             return
         state = self.store.read()

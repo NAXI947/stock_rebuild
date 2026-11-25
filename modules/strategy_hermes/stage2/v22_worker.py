@@ -230,7 +230,9 @@ class LiveV22Worker:
 
     def maintenance(self, now):
         days = runtime_calendar(self.source, self.calendar_path, now)
-        self.calendar = Calendar(days)
+        if [d.isoformat() for d in self.calendar.days] != list(days):
+            self.store.refresh_calendar(days)
+            self.calendar = Calendar(days)
         day = now.date().isoformat()
         due = []
         if now.date() in self.calendar.days:

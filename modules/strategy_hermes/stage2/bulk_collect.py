@@ -4,6 +4,7 @@ from datetime import date, datetime
 import json
 from pathlib import Path
 import re
+from threading import Lock
 from urllib.request import Request
 
 from ..ledger import encode, fingerprint
@@ -22,6 +23,7 @@ class RequestLog:
             raise ValueError("invalid collection run key")
         self.store, self.run_key = store, run_key
         self.new_calls=0
+        self._lock = Lock()
 
     def call(self, source, scope, operation, *, limit):
         key=fingerprint(scope)
@@ -42,7 +44,8 @@ class RequestLog:
                 raise ProbeError("logical collection budget exhausted")
             conn.execute("""INSERT INTO collection_requests (run_key,source,request_key,status)
                             VALUES (%s,%s,%s,'STARTED')""",identity)
-        self.new_calls+=1
+        with self._lock:
+            self.new_calls+=1
         try:
             result=operation()
         except Exception as exc:
@@ -59,12 +62,19 @@ class RequestLog:
 
 
 def quote_pool(store, config):
-    request = Request(TICKFLOW_URL, data=encode({"universes": ["CN_ETF"]}).encode(),
-                      headers={"Content-Type": "application/json", "Accept": "application/json",
-                               "User-Agent": "stock-v4-tickflow-client/1.0", "x-api-key": tickflow_config(config)})
-    body = fetch(request, timeout=15)
-    now=datetime.now(CHINA)
-    rows, issues=normalize_tickflow(body,None,now)
+    now = datetime.now(CHINA)
+    from .v22_worker import cached_live_etf_quotes
+
+    cached = cached_live_etf_quotes(now, max_age_seconds=10)
+    if cached is not None:
+        rows, issues = cached
+    else:
+        request = Request(TICKFLOW_URL, data=encode({"universes": ["CN_ETF"]}).encode(),
+                          headers={"Content-Type": "application/json", "Accept": "application/json",
+                                   "User-Agent": "stock-v4-tickflow-client/1.0", "x-api-key": tickflow_config(config)})
+        body = fetch(request, timeout=15)
+        now = datetime.now(CHINA)
+        rows, issues = normalize_tickflow(body, None, now)
     source=max(row["observed_at"] for row in rows)
     from collections import Counter
     status=dict(Counter(issues.values()))

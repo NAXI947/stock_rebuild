@@ -677,7 +677,13 @@ def _visual_card(sid, name, state, raw, octop):
     explanation = octop.get("research_explanations", {}).get(sid, {})
     rationale = _visual_phrase(explanation.get("qualitative_rationale", explanation.get("rationale")), 160)
     if not rationale:
-        rationale = "见首行已核验事实" if valid and explanation.get("source") == "PROGRAM_FACTS" else "本轮未选入详细解释"
+        reasons = explanation.get("review_reasons") or ()
+        if "RATIONALE_NUMERIC_FACT_UNBOUND" in reasons:
+            rationale = "AI理由含未绑定数字待复核"
+        elif reasons:
+            rationale = "AI判断依据待复核"
+        else:
+            rationale = "见首行已核验事实" if valid and explanation.get("source") == "PROGRAM_FACTS" else "本轮未选入详细解释"
     program = [fact["text"] for fact in explanation.get("program_facts", ())]
     if program:
         rationale = "；".join([rationale, *program])

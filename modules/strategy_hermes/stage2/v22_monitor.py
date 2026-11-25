@@ -89,6 +89,7 @@ class QuoteMonitor:
         if not self.calendar.legal(now) or now.time() >= time(14, 57):
             return
         state = self.store.read()
+        started = monotonic()
         try:
             snapshot = self.market()
             if not snapshot:
@@ -122,8 +123,10 @@ class QuoteMonitor:
                     event["at"] = self.clock().isoformat()
                     self.store.process(event)
                     raise
-        except (ValueError, OSError, RedisError, ProviderFailure):
+        except (ValueError, OSError, RedisError, ProviderFailure) as exc:
             stamp = self.clock().isoformat()
+            elapsed_ms = int((monotonic() - started) * 1000)
+            error_code = getattr(exc, "code", None) or getattr(exc, "kind", None) or type(exc).__name__
             self.store.process(
                 dict(
                     kind="feed",
@@ -132,6 +135,9 @@ class QuoteMonitor:
                     data_at=stamp,
                     success=False,
                     threshold=self.threshold,
+                    error_code=str(error_code)[:64],
+                    error=str(exc)[:160],
+                    elapsed_ms=elapsed_ms,
                 )
             )
             self.delay = min(30, self.delay * 2)

@@ -18,6 +18,37 @@ from .research_contract import CONTRACT
 
 LOG = logging.getLogger(__name__)
 MAX_RESEARCH_SECTORS = 6
+COMPACT_REJECTED_PAIR_KEYS = (
+    "sector_id", "etf", "index", "entry_allowed", "explicit_relation",
+    "matched_count", "known_exposure", "exposure_upper_bound",
+    "upper_bound_status", "representativeness_status", "exposure_tier", "reasons",
+)
+
+
+def _compact_pair_facts(representation, options, mapping, policy):
+    taxonomy = mapping.get("etf_taxonomy") or {}
+    attributed = (
+        {(row["sector_id"], row["index_code"]) for row in taxonomy.get("rows", ())
+         if row.get("evidence_refs")}
+        if policy.get("taxonomy_version") and taxonomy.get("version") == policy["taxonomy_version"]
+        else set()
+    )
+    compact = {}
+    for sid, pairs in representation.items():
+        opts = options.get(sid) or {}
+        visible = {
+            row["etf"]
+            for key in ("products", "observation_products")
+            for row in opts.get(key, ())
+        }
+        slim = {}
+        for code, fact in pairs.items():
+            if fact.get("entry_allowed") or code in visible or (sid, fact.get("index")) in attributed:
+                slim[code] = fact
+            else:
+                slim[code] = {k: fact[k] for k in COMPACT_REJECTED_PAIR_KEYS if k in fact}
+        compact[sid] = slim
+    return compact
 MAX_PRIOR_REPORTS = 8
 PROVIDER_ERRORS = frozenset({
     "APIConnectionError", "APITimeoutError", "APIStatusError", "AuthenticationError",
@@ -219,8 +250,9 @@ class OctopAnalyst:
                 row["etf_options"]["entry_block"] = policy["parameters"]["entry_block"]
             row.update(numeric_contract=NUMERIC_CONTRACT, etf_selection_contract=ETF_SELECTION_CONTRACT,
                        fact_catalog=fact_catalog(row, common))
+        compact_pairs = _compact_pair_facts(representation, options, self.mapping, policy)
         return {**request, "evidence": evidence, "mx": mx, "discovery": discovery,
-                "etf_policy": policy, "etf_pair_facts": representation,
+                "etf_policy": policy, "etf_pair_facts": compact_pairs,
                 "numeric_contract": NUMERIC_CONTRACT, "etf_selection_contract": ETF_SELECTION_CONTRACT}
 
     def _analyze(self, request, budget):

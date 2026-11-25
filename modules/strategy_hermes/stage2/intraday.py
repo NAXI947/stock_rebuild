@@ -1,4 +1,5 @@
 """Refresh the shared research snapshot with bounded, batched intraday requests."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import psycopg
@@ -141,38 +142,64 @@ def _refresh(ledger, cache, key, due, previous, config, captures, *, stock_mappi
     scope = ("prod:" + fingerprint(ledger.ns)[:24]
              if ledger.settings.env == "production" else ledger.ns)
     budget = RequestLog(ledger, f"{scope}:feed:{day}:{slot.replace(':', '')}")
-    try:
-        tick = budget.call("tickflow:quotes", ["CN_ETF"], lambda: quote_pool(ledger, config), limit=1)
-    except (ProbeError, OSError, ValueError, KeyError, TypeError):
-        tick = None
-    pages = collect_boards(ledger, budget, captures, day)
+    def _fetch_quotes():
+        try:
+            return budget.call("tickflow:quotes", ["CN_ETF"], lambda: quote_pool(ledger, config), limit=1)
+        except (ProbeError, OSError, ValueError, KeyError, TypeError):
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tick_future = pool.submit(_fetch_quotes)
+        boards_future = pool.submit(collect_boards, ledger, budget, captures, day)
+        tick = tick_future.result()
+        pages = boards_future.result()
     market = assemble(ledger, day, previous, tick, pages)
     stocks = {"status": "DISABLED", "new_requests": 0}
-    if stock_mapping is not None:
-        stocks = {"status": "NO_SHARED_SNAPSHOT", "new_requests": 0}
-        if market:
-            from .stock_research import attach, collect, read_batch
-
-            try:
-                stocks = collect(ledger, config, stock_mapping, SharedMarket.read(market),
-                                 datetime.now(CHINA), budget.run_key, enabled=True)
-                if stocks.get("batch"):
-                    data = read_batch(ledger, stocks["batch"])
-                    attach(market, data, stocks["batch"], slot)
-            except (ProbeError, psycopg.Error, OSError, ValueError, KeyError, TypeError) as exc:
-                stocks = {"status": "UNAVAILABLE", "error_type": type(exc).__name__}
-                market["quality"]["stock_quotes"] = "UNAVAILABLE"
     iopv = {"status": "DISABLED"}
-    if findesk is not None:
+    if stock_mapping is not None and not market:
+        stocks = {"status": "NO_SHARED_SNAPSHOT", "new_requests": 0}
+    if findesk is not None and not market:
         iopv = {"status": "NO_SHARED_SNAPSHOT"}
-        if market:
-            from .findesk_iopv import collect, mark_quality
+    if market and (stock_mapping is not None or findesk is not None):
+        from .stock_research import attach as attach_stocks, collect as collect_stocks, read_batch as read_stock_batch
+        from .findesk_iopv import collect as collect_iopv, mark_quality
 
+        def _fetch_stocks():
+            try:
+                return collect_stocks(ledger, config, stock_mapping, SharedMarket.read(market),
+                                      datetime.now(CHINA), budget.run_key, enabled=True)
+            except (ProbeError, psycopg.Error, OSError, ValueError, KeyError, TypeError) as exc:
+                return {"status": "UNAVAILABLE", "error_type": type(exc).__name__}
+
+        def _fetch_iopv():
             findesk_config, mapping = findesk
             try:
-                iopv = collect(ledger, budget, findesk_config, mapping, market, datetime.now(CHINA))
+                return collect_iopv(ledger, budget, findesk_config, mapping, market, datetime.now(CHINA))
             except (ProbeError, psycopg.Error, OSError, ValueError, KeyError, TypeError) as exc:
-                iopv = {"status": "UNAVAILABLE", "error_type": type(exc).__name__}
+                return {"status": "UNAVAILABLE", "error_type": type(exc).__name__}
+
+        if stock_mapping is not None and findesk is not None:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                stocks_future = pool.submit(_fetch_stocks)
+                iopv_future = pool.submit(_fetch_iopv)
+                stocks = stocks_future.result()
+                iopv = iopv_future.result()
+        elif stock_mapping is not None:
+            stocks = _fetch_stocks()
+        elif findesk is not None:
+            iopv = _fetch_iopv()
+
+        if stock_mapping is not None:
+            if stocks.get("batch"):
+                try:
+                    data = read_stock_batch(ledger, stocks["batch"])
+                    attach_stocks(market, data, stocks["batch"], slot)
+                except (ProbeError, psycopg.Error, OSError, ValueError, KeyError, TypeError) as exc:
+                    stocks = {"status": "UNAVAILABLE", "error_type": type(exc).__name__}
+                    market["quality"]["stock_quotes"] = "UNAVAILABLE"
+            elif stocks.get("status") == "UNAVAILABLE":
+                market["quality"]["stock_quotes"] = "UNAVAILABLE"
+        if findesk is not None:
             mark_quality(market, iopv)
     books = {"status": "DISABLED", "requested": 0, "valid": 0}
     depth_mapping = stock_mapping if stock_mapping is not None else findesk[1] if findesk else None

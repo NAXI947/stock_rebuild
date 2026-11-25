@@ -162,6 +162,26 @@ def health(state, event):
         state.update(failures=0, paused=False)
         return
     state["failures"] += 1
+    if event.get("error_code") or event.get("elapsed_ms") is not None:
+        detail = dict(
+            at=event["at"],
+            error_code=event.get("error_code"),
+            error=event.get("error"),
+            elapsed_ms=event.get("elapsed_ms"),
+        )
+        state["last_feed_error"] = detail
+        state["audit"].append(
+            dict(
+                event=event["id"],
+                data_at=event["data_at"],
+                published_at=event["at"],
+                reason="FEED_FAILED",
+                etf=None,
+                error_code=detail["error_code"],
+                error=detail["error"],
+                elapsed_ms=detail["elapsed_ms"],
+            )
+        )
     if state["failures"] >= event["threshold"]:
         state["paused"] = True
         alert(state, event, "MARKET_FEED_UNAVAILABLE")

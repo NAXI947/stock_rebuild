@@ -426,6 +426,9 @@ def quote(state, event, calendar):
         ):
             o = active(state, code)
             if event["kind"] == "snapshot" and o and o["action"] == "BUY":
+                if q.get("entry_paused"):
+                    o["last_block"] = q.get("entry_pause_reason") or "PRODUCT_REVIEW_REQUIRED"
+                    return
                 # A repeated source timestamp is still a scheduled book check.
                 # Only an identical confirmed book may be reused for execution.
                 fields = ("observed_at", "book_observed_at", "price_cny", "tradeable",

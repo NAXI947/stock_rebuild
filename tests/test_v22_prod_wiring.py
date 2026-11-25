@@ -239,6 +239,29 @@ class V22ProdWiringTests(TestCase):
         self.assertEqual(state["orders"][0]["last_block"], "PRODUCT_REVIEW_REQUIRED")
         self.assertEqual(state["orders"][0]["retries"], 0)
 
+        # 1b. Repeated snapshot without book while entry_paused must not spend retries
+        engine.quote(
+            state,
+            dict(
+                id="q1b",
+                kind="snapshot",
+                etf="512480.SH",
+                at="2026-11-24T09:35:15+08:00",
+                data_at="2026-11-24T09:35:15+08:00",
+                quote=dict(
+                    observed_at="2026-11-24T09:35:10+08:00",
+                    price_cny="1.000",
+                    pre_close_cny="1.000",
+                    tradeable=True,
+                    entry_paused=True,
+                    entry_pause_reason="PRODUCT_REVIEW_REQUIRED",
+                ),
+            ),
+            cal,
+        )
+        self.assertEqual(state["orders"][0]["state"], "PENDING")
+        self.assertEqual(state["orders"][0]["retries"], 0)
+
         # 2. Unpaused quote on last known calendar day cancels with NEXT_TRADING_DAY_UNKNOWN
         engine.quote(
             state,

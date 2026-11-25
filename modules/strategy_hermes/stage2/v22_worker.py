@@ -371,7 +371,7 @@ def monitor_worker(ledger, cache, args, paused):
                 with ledger._connect() as conn:
                     states = read_states(conn, ledger.ns, pending)
                 for code, adm in states.items():
-                    if adm.get("status") != "ALLOWED" and code in rows:
+                    if adm.get("status") != "READY" and code in rows:
                         rows[code] = dict(
                             rows[code],
                             entry_paused=True,

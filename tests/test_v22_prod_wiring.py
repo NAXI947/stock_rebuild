@@ -182,3 +182,112 @@ class V22ProdWiringTests(TestCase):
         skill_text = Path("skills/a-share-hotspot-scout/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("当前运行引擎为 `hermes_signal_cycle_v2_2`", skill_text)
         self.assertNotIn("当前运行引擎为 `hermes_signal_cycle_v2_1`", skill_text)
+
+    def test_buy_quote_pauses_on_entry_paused_and_cancels_on_last_calendar_day(self):
+        state = engine.account("50000.00")
+        cal = Calendar(["2026-11-24"])
+        engine.report(
+            state,
+            dict(
+                id="r1",
+                kind="report",
+                at="2026-11-24T09:35:00+08:00",
+                data_at="2026-11-24T09:35:00+08:00",
+                slot="09:35",
+                regime="BEAR_DEFENSE",
+                sectors={"sec1": {"state": "UP", "buy_priority": 1}},
+                choices=[
+                    dict(
+                        sector="sec1",
+                        etf="512480.SH",
+                        verified=True,
+                        limit_ratio="0.10",
+                        exposure="0.60",
+                        turnover="100000000",
+                        reference_price="1.000",
+                        atr="0.025",
+                    )
+                ],
+            ),
+        )
+        # 1. entry_paused keeps order PENDING without consuming retries or filling
+        engine.quote(
+            state,
+            dict(
+                id="q1",
+                kind="quote",
+                etf="512480.SH",
+                at="2026-11-24T09:35:10+08:00",
+                data_at="2026-11-24T09:35:10+08:00",
+                quote=dict(
+                    observed_at="2026-11-24T09:35:10+08:00",
+                    book_observed_at="2026-11-24T09:35:10+08:00",
+                    price_cny="1.000",
+                    pre_close_cny="1.000",
+                    bid1_cny="0.999",
+                    ask1_cny="1.000",
+                    ask1_depth_cny="50000.00",
+                    bid1_depth_cny="50000.00",
+                    tradeable=True,
+                    entry_paused=True,
+                    entry_pause_reason="PRODUCT_REVIEW_REQUIRED",
+                ),
+            ),
+            cal,
+        )
+        self.assertEqual(state["orders"][0]["state"], "PENDING")
+        self.assertEqual(state["orders"][0]["last_block"], "PRODUCT_REVIEW_REQUIRED")
+        self.assertEqual(state["orders"][0]["retries"], 0)
+
+        # 2. Unpaused quote on last known calendar day cancels with NEXT_TRADING_DAY_UNKNOWN
+        engine.quote(
+            state,
+            dict(
+                id="q2",
+                kind="quote",
+                etf="512480.SH",
+                at="2026-11-24T09:35:20+08:00",
+                data_at="2026-11-24T09:35:20+08:00",
+                quote=dict(
+                    observed_at="2026-11-24T09:35:20+08:00",
+                    book_observed_at="2026-11-24T09:35:20+08:00",
+                    price_cny="1.000",
+                    pre_close_cny="1.000",
+                    bid1_cny="0.999",
+                    ask1_cny="1.000",
+                    ask1_depth_cny="50000.00",
+                    bid1_depth_cny="50000.00",
+                    tradeable=True,
+                ),
+            ),
+            cal,
+        )
+        self.assertEqual(state["orders"][0]["state"], "CANCELLED")
+        self.assertEqual(state["actions"][-1]["reason"], "NEXT_TRADING_DAY_UNKNOWN")
+
+    def test_quote_monitor_catches_provider_failure_and_backs_off(self):
+        from modules.strategy_hermes.stage2.market_bootstrap import ProbeError
+        from modules.strategy_hermes.stage2.v22_monitor import QuoteMonitor
+
+        events = []
+
+        class FakeStore:
+            def read(self):
+                return {"orders": [], "failures": 0}
+
+            def process(self, event):
+                events.append(event)
+
+        at = datetime(2026, 11, 24, 10, 0, 0, tzinfo=CHINA)
+        monitor = QuoteMonitor(
+            FakeStore(),
+            ["2026-11-24"],
+            market=lambda: (_ for _ in ()).throw(ProbeError("tickflow 502")),
+            depth=lambda codes: {},
+            clock=lambda: at,
+        )
+        monitor.tick()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["kind"], "feed")
+        self.assertFalse(events[0]["success"])
+        self.assertEqual(monitor.delay, 10)

@@ -11,6 +11,7 @@ from time import monotonic
 
 from .. import account_v22 as engine
 from ..simulator import Calendar, moment
+from .provider_errors import ProviderFailure
 from .inputs import CLOSED_STATUS
 
 
@@ -82,6 +83,9 @@ class QuoteMonitor:
             return
         if self.maintenance:
             self.maintenance(now)
+            owner = getattr(self.maintenance, "__self__", None)
+            if owner is not None and hasattr(owner, "calendar"):
+                self.calendar = owner.calendar
         if not self.calendar.legal(now) or now.time() >= time(14, 57):
             return
         state = self.store.read()
@@ -112,13 +116,13 @@ class QuoteMonitor:
             if codes:
                 try:
                     event["books"] = self.depth(codes)
-                except (ValueError, OSError, RedisError):
+                except (ValueError, OSError, RedisError, ProviderFailure):
                     # Keep price-trigger evidence even during a depth transport outage.
                     event["books"] = {}
                     event["at"] = self.clock().isoformat()
                     self.store.process(event)
                     raise
-        except (ValueError, OSError, RedisError):
+        except (ValueError, OSError, RedisError, ProviderFailure):
             stamp = self.clock().isoformat()
             self.store.process(
                 dict(
@@ -153,7 +157,7 @@ class QuoteMonitor:
             start = monotonic()
             try:
                 self.tick()
-            except (psycopg.Error, RedisError, OSError, ValueError, KeyError) as error:
+            except (psycopg.Error, RedisError, OSError, ValueError, KeyError, ProviderFailure) as error:
                 logging.getLogger(__name__).error("v2.2 test worker tick failed: %s", error)
                 self.delay = min(30, self.delay * 2)
             self.stop.wait(max(0, self.delay - (monotonic() - start)))

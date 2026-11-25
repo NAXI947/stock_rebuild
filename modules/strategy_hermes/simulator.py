@@ -65,7 +65,19 @@ class Calendar:
 
 
 V2_1 = "hermes_signal_cycle_v2_1"
+V2_2 = "hermes_signal_cycle_v2_2"
 REGIMES = ("BEAR_DEFENSE", "RANGE_ROTATION", "BULL_OFFENSE")
+EXIT_TABLE_V2_2 = {
+    "BEAR_DEFENSE": dict(stop_loss=["0.80", "0.020", "0.038"], trail_start=["0.50", "0.018", "0.028"],
+                         trail_drawdown=["0.38", "0.012", "0.020"], target_reduce=["0.70", "0.022", "0.035"],
+                         stagnant_days=2, stagnant_return="0.010", max_days=3),
+    "RANGE_ROTATION": dict(stop_loss=["0.90", "0.025", "0.045"], trail_start=["0.55", "0.020", "0.032"],
+                           trail_drawdown=["0.45", "0.015", "0.024"], target_reduce=["0.80", "0.028", "0.042"],
+                           stagnant_days=3, stagnant_return="0.010", max_days=5),
+    "BULL_OFFENSE": dict(stop_loss=["1.00", "0.025", "0.050"], trail_start=["0.65", "0.025", "0.038"],
+                         trail_drawdown=["0.55", "0.018", "0.028"], target_reduce=["1.00", "0.035", "0.052"],
+                         stagnant_days=4, stagnant_return="0.015", max_days=7),
+}
 # Triples are (ATR20 multiple, floor, cap); a line is clamp(multiple * ATR20, floor, cap).
 EXIT_TABLE = {
     "BEAR_DEFENSE": dict(stop_loss=["0.9", "0.025", "0.040"], trail_start=["0.40", "0.020", "0.030"],
@@ -149,8 +161,16 @@ class Rules(ExecutionRules):
                       regime_bear_volume_ratio="0.90", hold_clears_weak_days=False)
         return cls(**(values | changes))
 
+    @classmethod
+    def v2_2(cls, regime_mode, **changes):
+        values = dict(version=V2_2, exit_table=EXIT_TABLE_V2_2,
+                      breakeven_arm_return="0.018", breakeven_buffer="1.003", time_exit_enabled=True,
+                      bear_early_weak_exit=False, weak_exit_trade_days=2, regime_mode=regime_mode,
+                      regime_bull_volume_ratio="1.10", regime_bear_volume_ratio="0.90", hold_clears_weak_days=False)
+        return cls(**(values | changes))
+
     def _check_exits(self):
-        if self.version != V2_1 or self.hold_clears_weak_days is not False or self.regime_mode != "DUAL" or not self.exit_table or set(self.exit_table) != set(REGIMES):
+        if self.version not in (V2_1, V2_2) or self.hold_clears_weak_days is not False or self.regime_mode != "DUAL" or not self.exit_table or set(self.exit_table) != set(REGIMES):
             raise ValueError("invalid exit rules")
         for row in self.exit_table.values():
             if set(row) != {*LINES, "stagnant_days", "stagnant_return", "max_days"}:

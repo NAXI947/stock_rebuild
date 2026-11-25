@@ -200,6 +200,7 @@ def _overview(ledger, fallback, calendar):
                 rotation_window=window,rotation=rotation,cycles=view.get("cycles",[]),
                 evaluation=view.get("evaluation",{}), evaluation_recent=view.get("evaluation_recent"),
                 new_cycle_rule=ledger._rules().snapshot(),
+                v22_account=view.get("v22_account"),
                 market=_background(read_market(ledger,fallback)))
 
 

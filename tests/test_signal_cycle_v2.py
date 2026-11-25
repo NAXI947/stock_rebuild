@@ -334,14 +334,15 @@ class Versions(TestCase):
         base = dict(APP_ENV="test", DATABASE_URL="postgresql://u:p@127.0.0.1:54320/stock_v4_test",
                     REDIS_URL="redis://127.0.0.1:63794/1", REDIS_KEY_PREFIX="stock-v4:test:",
                     AUTO_RUN_NAMESPACE="stock-v4:test:baseline")
-        for missing in ({}, {"REGIME_MODE": "DUAL"}, {"MODEL_EVALUATION_RULE": "v2.1"}):
+        for missing in ({}, {"REGIME_MODE": "DUAL"}, {"MODEL_EVALUATION_RULE": "v2.2"}):
             with self.subTest(missing=missing), self.assertRaises(ValueError):
                 Settings.from_values(base | missing)
-        for name in ("v2.1", "hermes_signal_cycle_v2_1"):
+        for name in ("v2.2", "hermes_signal_cycle_v2_2"):
             chosen = Settings.from_values(base | dict(MODEL_EVALUATION_RULE=name, REGIME_MODE="DUAL")).rules()
-            self.assertEqual(chosen, Rules.v2_1("DUAL"))
+            self.assertEqual(chosen, Rules.v2_2("DUAL"))
         for values in (dict(MODEL_EVALUATION_RULE="hermes_signal_cycle_v3"), dict(MODEL_EVALUATION_RULE="v2"),
-                       dict(MODEL_EVALUATION_RULE="v2.1"), dict(MODEL_EVALUATION_RULE="v2.0.1", REGIME_MODE="DUAL"),
+                       dict(MODEL_EVALUATION_RULE="v2.1", REGIME_MODE="DUAL"),
+                       dict(MODEL_EVALUATION_RULE="v2.2"), dict(MODEL_EVALUATION_RULE="v2.0.1", REGIME_MODE="DUAL"),
                        dict(MODEL_EVALUATION_RULE="v2", REGIME_MODE="AUTO"), dict(REGIME_MODE="dual")):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 Settings.from_values(base | values)

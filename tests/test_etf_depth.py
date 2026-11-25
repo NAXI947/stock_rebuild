@@ -22,7 +22,11 @@ class EtfDepth(TestCase):
 
     def test_official_depth_shape_and_absent_sides_remain_unknown(self):
         rows, issues = adapter.normalize_tickflow_depth({"data": {ETF: self.row()}}, [ETF], AT)
-        self.assertEqual(rows, [dict(code=ETF, book_observed_at=AT.isoformat(), bid1_cny="10.19", ask1_cny="10.2")])
+        self.assertEqual(
+            rows,
+            [dict(code=ETF, book_observed_at=AT.isoformat(), bid1_cny="10.19",
+                  bid1_depth_cny="101900.00", ask1_cny="10.2", ask1_depth_cny="204000.00")],
+        )
         self.assertEqual(issues, {})
         rows, issues = adapter.normalize_tickflow_depth({"data": {ETF:self.row(ask=0)}}, [ETF,"512480.SH"], AT)
         self.assertNotIn("ask1_cny", rows[0])

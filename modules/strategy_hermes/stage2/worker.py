@@ -120,6 +120,8 @@ def publish_round(ledger, claim, envelope, days, mapping, market, *, targets=("r
 def apply_market(ledger, now, days, mapping, market):
     if ledger.origin == "LIVE":
         ledger.refresh_entry_admission()
+    if getattr(getattr(ledger, "v22_worker", None), "is_live", False):
+        return {"quote_events": 0, "quote_issues": {}}
     if (market is None or now.date().isoformat() not in days
             or (ledger.origin == "LIVE" and moment(market.observed_at).date() != now.date())):
         return {"quote_events": 0, "quote_issues": {}}

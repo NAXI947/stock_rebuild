@@ -10,7 +10,7 @@ from urllib.request import Request
 import psycopg
 
 from ..ledger import encode, fingerprint
-from ..simulator import CHINA, CODE, decimal
+from ..simulator import CHINA, CODE, decimal, money
 from .http_json import ProviderHTTPError, post_json, get_json
 from .provider_errors import ProviderFailure
 from .inputs import document
@@ -140,13 +140,22 @@ def normalize_tickflow_depth(body, requested, received):
         try:
             observed = instant(row["timestamp"], received, milliseconds=True)
             result = dict(code=code, book_observed_at=observed)
-            for key, target in (("bid_prices", "bid1_cny"), ("ask_prices", "ask1_cny")):
+            for key, vol_key, target, depth_target in (
+                ("bid_prices", "bid_volumes", "bid1_cny", "bid1_depth_cny"),
+                ("ask_prices", "ask_volumes", "ask1_cny", "ask1_depth_cny"),
+            ):
                 prices = row.get(key)
                 if not isinstance(prices, list) or not prices:
                     continue
                 value = optional_positive(prices[0], zero=True)
                 if value is not None and value > 0:
                     result[target] = str(value)
+                    volumes = row.get(vol_key)
+                    if isinstance(volumes, list) and volumes:
+                        vol = optional_positive(volumes[0], zero=True)
+                        if vol is not None and vol > 0:
+                            # TickFlow Pro reports order-book volumes in 100-share lots.
+                            result[depth_target] = str(money(value * vol * 100))
             if ("bid1_cny" in result and "ask1_cny" in result
                     and decimal(result["ask1_cny"]) < decimal(result["bid1_cny"])):
                 raise ProbeError("crossed TickFlow order book")

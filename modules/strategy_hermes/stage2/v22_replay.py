@@ -94,8 +94,108 @@ def apply(state, event, calendar):
     state["last_event_at"] = max(last, at).isoformat() if last else event["at"]
 
 
-class FrozenAccount:
+class _BaseAccount:
     """The locked account row serializes all positions, reservations and event receipts."""
+
+    accounts_table = "v22_test_accounts"
+    receipts_table = "v22_test_receipts"
+    quotes_table = "v22_test_quotes"
+    lock_id = 224102
+    allow_calendar_refresh = False
+
+    def __init__(self, ledger):
+        self.ledger = ledger
+
+    def initialize(self, capital, calendar, parameters=None, costs=None):
+        initial = engine.account(capital, parameters, costs=costs)
+        Calendar(calendar)
+        config_dict = dict(capital=initial["capital"], calendar=list(calendar), parameters=initial["parameters"])
+        if "execution_rules" in initial:
+            config_dict["execution_rules"] = initial["execution_rules"]
+        config = encode(config_dict)
+        with self.ledger._connect() as conn, conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (self.lock_id,))
+            conn.execute(f"""CREATE TABLE IF NOT EXISTS {self.accounts_table}
+                (ns text PRIMARY KEY, config jsonb NOT NULL, body jsonb NOT NULL)""")
+            conn.execute(f"""CREATE TABLE IF NOT EXISTS {self.receipts_table}
+                (ns text NOT NULL REFERENCES {self.accounts_table}, event_id text NOT NULL, digest text NOT NULL,
+                 PRIMARY KEY(ns,event_id))""")
+            conn.execute(f"""CREATE TABLE IF NOT EXISTS {self.quotes_table}
+                (ns text NOT NULL REFERENCES {self.accounts_table} ON DELETE CASCADE,
+                 etf text NOT NULL, event_id text NOT NULL, observed_at timestamptz NOT NULL,
+                 quote jsonb NOT NULL, PRIMARY KEY(ns,event_id,etf))""")
+            conn.execute(
+                f"INSERT INTO {self.accounts_table} VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+                (self.ledger.ns, config, encode(initial)),
+            )
+            (saved,) = conn.execute(
+                f"SELECT config FROM {self.accounts_table} WHERE ns=%s", (self.ledger.ns,)
+            ).fetchone()
+            saved_dict = json.loads(saved)
+            target_dict = json.loads(config)
+            if saved_dict != target_dict:
+                if self.allow_calendar_refresh and (
+                    {k: v for k, v in saved_dict.items() if k != "calendar"}
+                    == {k: v for k, v in target_dict.items() if k != "calendar"}
+                ):
+                    conn.execute(
+                        f"UPDATE {self.accounts_table} SET config=%s WHERE ns=%s",
+                        (config, self.ledger.ns),
+                    )
+                else:
+                    raise ValueError("account configuration changed")
+
+    def _annotate_admission(self, conn, state, event):
+        return event
+
+    def read_locked(self, conn):
+        row = conn.execute(
+            f"SELECT body FROM {self.accounts_table} WHERE ns=%s", (self.ledger.ns,)
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def read(self):
+        with self.ledger._connect() as conn:
+            return self.read_locked(conn)
+
+    def process(self, event):
+        with self.ledger._connect() as conn, conn.transaction():
+            return self.process_locked(conn, event)
+
+    def _acquire_locks(self, conn):
+        pass
+
+    def process_locked(self, conn, event):
+        ns = self.ledger.ns
+        digest = fingerprint(event)
+        self._acquire_locks(conn)
+        raw, config = conn.execute(
+            f"SELECT body,config FROM {self.accounts_table} WHERE ns=%s FOR UPDATE", (ns,)
+        ).fetchone()
+        saved = conn.execute(
+            f"SELECT digest FROM {self.receipts_table} WHERE ns=%s AND event_id=%s", (ns, event["id"])
+        ).fetchone()
+        if saved:
+            if saved[0] != digest:
+                raise ValueError("conflicting event identity")
+            return json.loads(raw)
+        state = json.loads(raw)
+        before = state["quotes"].copy()
+        effective = self._annotate_admission(conn, state, event)
+        apply(state, effective, Calendar(json.loads(config)["calendar"]))
+        for code, row in state["quotes"].items():
+            if before.get(code) != row:
+                conn.execute(
+                    f"INSERT INTO {self.quotes_table} VALUES (%s,%s,%s,%s,%s)",
+                    (ns, code, event["id"], row["observed_at"], encode(row)),
+                )
+        conn.execute(f"UPDATE {self.accounts_table} SET body=%s WHERE ns=%s", (encode(state), ns))
+        conn.execute(f"INSERT INTO {self.receipts_table} VALUES (%s,%s,%s)", (ns, event["id"], digest))
+        return state
+
+
+class FrozenAccount(_BaseAccount):
+    """Isolated frozen v2.2 test account."""
 
     def __init__(self, ledger):
         if (
@@ -104,66 +204,83 @@ class FrozenAccount:
             or not ledger.ns.startswith("stock-v4:test:v22:")
         ):
             raise ValueError("dedicated frozen v2.2 test namespace required")
-        self.ledger = ledger
+        super().__init__(ledger)
 
-    def initialize(self, capital, calendar, parameters=None):
-        initial = engine.account(capital, parameters)
+
+class LiveAccount(_BaseAccount):
+    """Formal LIVE v2.2 account stored on its own production/development tables."""
+
+    accounts_table = "v22_accounts"
+    receipts_table = "v22_receipts"
+    quotes_table = "v22_quotes"
+    lock_id = 224103
+    allow_calendar_refresh = True
+
+    def __init__(self, ledger):
+        if ledger.origin != "LIVE" or ledger.settings.evaluation_rule != "hermes_signal_cycle_v2_2":
+            raise ValueError("live v2.2 account requires LIVE origin and hermes_signal_cycle_v2_2")
+        super().__init__(ledger)
+
+    def _acquire_locks(self, conn):
+        # Match PostgresLedger.publish lock order (namespace lock before account row) to prevent deadlocks.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (self.ledger.ns,))
+
+    def _annotate_admission(self, conn, state, event):
+        if event.get("kind") not in ("quote", "snapshot"):
+            return event
+        pending_orders = {
+            o["etf"]: o
+            for o in state.get("orders", [])
+            if o["action"] == "BUY" and o["state"] == "PENDING"
+        }
+        if not pending_orders:
+            return event
+        from .entry_admission import read_states
+        states = read_states(conn, self.ledger.ns, sorted(pending_orders))
+
+        def maybe_pause(code, q):
+            adm = states.get(code)
+            if not adm:
+                return q
+            if adm.get("status") != "READY":
+                return dict(q, entry_paused=True, entry_pause_reason=adm.get("reason") or "PRODUCT_REVIEW_REQUIRED")
+            eligible_after = adm.get("eligible_after")
+            if (
+                pending_orders[code].get("was_paused")
+                and eligible_after
+                and q.get("observed_at")
+                and moment(q["observed_at"]) < moment(eligible_after)
+            ):
+                return dict(q, entry_paused=True, entry_pause_reason="PRE_APPROVAL_QUOTE")
+            return q
+
+        if event["kind"] == "quote":
+            code = event.get("etf")
+            if code in states and isinstance(event.get("quote"), dict):
+                return dict(event, quote=maybe_pause(code, event["quote"]))
+            return event
+        quotes = event.get("quotes")
+        if not isinstance(quotes, dict):
+            return event
+        updated = {code: (maybe_pause(code, q) if code in states else q) for code, q in quotes.items()}
+        return dict(event, quotes=updated)
+
+    def refresh_calendar(self, calendar):
         Calendar(calendar)
-        config = encode(dict(capital=initial["capital"], calendar=calendar, parameters=initial["parameters"]))
+        target = list(calendar)
         with self.ledger._connect() as conn, conn.transaction():
-            conn.execute("SELECT pg_advisory_xact_lock(224102)")
-            conn.execute("""CREATE TABLE IF NOT EXISTS v22_test_accounts
-                (ns text PRIMARY KEY, config jsonb NOT NULL, body jsonb NOT NULL)""")
-            conn.execute("""CREATE TABLE IF NOT EXISTS v22_test_receipts
-                (ns text NOT NULL REFERENCES v22_test_accounts, event_id text NOT NULL, digest text NOT NULL,
-                 PRIMARY KEY(ns,event_id))""")
-            conn.execute("""CREATE TABLE IF NOT EXISTS v22_test_quotes
-                (ns text NOT NULL REFERENCES v22_test_accounts ON DELETE CASCADE,
-                 etf text NOT NULL, event_id text NOT NULL, observed_at timestamptz NOT NULL,
-                 quote jsonb NOT NULL, PRIMARY KEY(ns,event_id,etf))""")
-            conn.execute(
-                "INSERT INTO v22_test_accounts VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
-                (self.ledger.ns, config, encode(initial)),
-            )
-            (saved,) = conn.execute(
-                "SELECT config FROM v22_test_accounts WHERE ns=%s", (self.ledger.ns,)
+            row = conn.execute(
+                f"SELECT config FROM {self.accounts_table} WHERE ns=%s FOR UPDATE", (self.ledger.ns,)
             ).fetchone()
-            if json.loads(saved) != json.loads(config):
-                raise ValueError("account configuration changed")
-
-    def read(self):
-        with self.ledger._connect() as conn:
-            row = conn.execute("SELECT body FROM v22_test_accounts WHERE ns=%s", (self.ledger.ns,)).fetchone()
-            return json.loads(row[0])
-
-    def process(self, event):
-        with self.ledger._connect() as conn, conn.transaction():
-            self.process_locked(conn, event)
-
-    def process_locked(self, conn, event):
-        ns = self.ledger.ns
-        digest = fingerprint(event)
-        raw, config = conn.execute(
-            "SELECT body,config FROM v22_test_accounts WHERE ns=%s FOR UPDATE", (ns,)
-        ).fetchone()
-        saved = conn.execute(
-            "SELECT digest FROM v22_test_receipts WHERE ns=%s AND event_id=%s", (ns, event["id"])
-        ).fetchone()
-        if saved:
-            if saved[0] != digest:
-                raise ValueError("conflicting event identity")
-            return
-        state = json.loads(raw)
-        before = state["quotes"].copy()
-        apply(state, event, Calendar(json.loads(config)["calendar"]))
-        for code, row in state["quotes"].items():
-            if before.get(code) != row:
+            if not row:
+                return
+            cfg = json.loads(row[0])
+            if cfg.get("calendar") != target:
+                cfg["calendar"] = target
                 conn.execute(
-                    "INSERT INTO v22_test_quotes VALUES (%s,%s,%s,%s,%s)",
-                    (ns, code, event["id"], row["observed_at"], encode(row)),
+                    f"UPDATE {self.accounts_table} SET config=%s WHERE ns=%s",
+                    (encode(cfg), self.ledger.ns),
                 )
-        conn.execute("UPDATE v22_test_accounts SET body=%s WHERE ns=%s", (encode(state), ns))
-        conn.execute("INSERT INTO v22_test_receipts VALUES (%s,%s,%s)", (ns, event["id"], digest))
 
 
 def main():

@@ -37,7 +37,7 @@ version: scoped-facts-v2
 
 明确退潮直接在该板块决策中提交 `phase: "RETREAT"` 和能支撑退潮的当轮引用，不另交 `judgments`。程序核验后生成兼容报告字段（如 `observation_state`、`signal`、`evidence_status`、`sources`、`reasons`、`risks`）并维护连续次数，模型不填写这些展示字段。
 
-Hermes 负责判断方向、选择 ETF 并排序。当前运行引擎为 `hermes_signal_cycle_v2_1`。目标引擎 `hermes_signal_cycle_v2_2` 由程序独立计算数量、资金分配、T+1、止损止盈、保本、次日复核及同日禁买。首次明确减弱和跨日减弱清仓由实际冻结策略执行。「维持」不清零已登记的减弱交易日，只有非重复证据的「新增」「加强」清零。
+Hermes 负责判断方向、选择 ETF 并排序。当前运行引擎为 `hermes_signal_cycle_v2_2`，由程序独立计算数量、资金分配、T+1、止损止盈、保本、次日复核及同日禁买。首次明确减弱和跨日减弱清仓由实际冻结策略执行。「维持」不清零已登记的减弱交易日，只有非重复证据的「新增」「加强」清零。
 
 ## 板块发现、普涨和核心股（hybrid-v2）
 

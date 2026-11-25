@@ -6,18 +6,32 @@ from datetime import datetime, time
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import Request
 
+from ..ledger import encode
 from ..manual_actions import action_schedule
-from ..simulator import Calendar, CHINA, moment
-from .inputs import SharedMarket, document, read_file
-from .postgres import PostgresLedger
+from ..simulator import Calendar, CHINA, CODE, moment, session
+from .inputs import CLOSED_STATUS, SharedMarket, document, read_file
+from .market_bootstrap import (
+    TICKFLOW_URL,
+    fetch,
+    normalize_tickflow,
+    normalize_tickflow_depth,
+    tickflow_config,
+)
 from .market_regime import classify
+from .postgres import BoundConnection, PostgresLedger
+from .reference_runtime import runtime_calendar
+from .settings import parse_costs_config
 from .v22_inputs import published_event
 from .v22_monitor import QuoteMonitor
-from .v22_replay import FrozenAccount
+from .v22_replay import FrozenAccount, LiveAccount
 
 
 class FrozenWorker:
+    is_live = False
+
     def __init__(self, ledger, config):
         self.source = ledger
         if ledger.settings.env != "test" or ledger.origin != "FROZEN":
@@ -115,53 +129,249 @@ class FrozenWorker:
         self.store.process_locked(conn, event)
 
 
+ALERT_TITLES = {
+    "MARKET_FEED_UNAVAILABLE": "⚠️ v2.2 实时行情连续异常，已暂停新开仓",
+    "ROUND_1430_FAILED_RISK": "⚠️ 14:30 研判失败，请核查持仓风险",
+}
+
+
+def fetch_live_etf_quotes(config_path, now):
+    """Fetch full CN_ETF universe snapshot from TickFlow Pro (/v1/quotes)."""
+    request = Request(
+        TICKFLOW_URL,
+        data=encode({"universes": ["CN_ETF"]}).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "stock-v4-tickflow-client/1.0",
+            "x-api-key": tickflow_config(config_path),
+        },
+    )
+    body = fetch(request, timeout=10)
+    rows, _ = normalize_tickflow(body, None, now)
+    result = {}
+    for row in rows:
+        observed = moment(row["observed_at"])
+        status = str(row.get("trading_status") or "").upper()
+        result[row["code"]] = dict(
+            row,
+            tradeable=session(observed) and status not in CLOSED_STATUS | {"HALTED", "DELISTED"},
+        )
+    return result
+
+
+def fetch_live_etf_depth(config_path, codes, now):
+    """Fetch bounded on-demand five-level depth from TickFlow Pro (/v1/depth/batch)."""
+    codes = sorted({c for c in codes if isinstance(c, str) and CODE.fullmatch(c)})
+    if not codes:
+        return {}
+    if len(codes) > 100:
+        raise ValueError("depth scope exceeds 100 ETF codes")
+    url = TICKFLOW_URL.removesuffix("/quotes") + "/depth/batch?" + urlencode({"symbols": ",".join(codes)}, safe=",")
+    request = Request(
+        url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "stock-v4-tickflow-client/1.0",
+            "x-api-key": tickflow_config(config_path),
+        },
+    )
+    raw = fetch(request, timeout=10)
+    books, _ = normalize_tickflow_depth(raw, codes, now)
+    return {row["code"]: row for row in books}
+
+
+class LiveV22Worker:
+    """Production/development LIVE v2.2 worker wired to real TickFlow 5s quotes and depth."""
+
+    is_live = True
+
+    def __init__(self, ledger, calendar_path, *, capital=None, costs=None, failure_threshold=None, qq_enabled=False):
+        self.source = ledger
+        self.calendar_path = calendar_path
+        self.qq_enabled = bool(qq_enabled)
+        self.capital = capital or os.environ.get("AUTO_CYCLE_REFERENCE_CAPITAL") or "50000.00"
+        self.costs = costs if costs is not None else parse_costs_config(os.environ.get("MODEL_COSTS_CONFIG"))
+        raw_threshold = failure_threshold or int(os.environ.get("HERMES_V22_FAILURE_THRESHOLD") or "6")
+        if not 1 <= raw_threshold <= 100:
+            raise ValueError("HERMES_V22_FAILURE_THRESHOLD must be within 1-100")
+        self.threshold = raw_threshold
+        days = runtime_calendar(ledger, calendar_path, datetime.now(CHINA))
+        self.calendar = Calendar(days)
+        self.store = LiveAccount(ledger)
+        self.store.initialize(self.capital, days, costs=self.costs)
+
+    def _regime(self, conn, at, cal):
+        info = self.source._stored_regime(conn, at, cal.days, self.source._rules())
+        regime = info.get("market_regime") or "RANGE_ROTATION"
+        prior = [d.isoformat() for d in cal.days if d < at.date()]
+        data_at = (prior[-1] + "T15:00:00+08:00") if prior else at.isoformat()
+        return regime, data_at
+
+    def _enqueue_alerts(self, state):
+        if not self.qq_enabled or not state:
+            return
+        alerts = state.get("alerts") or []
+        if not alerts:
+            return
+        with self.source._connect() as conn, conn.transaction():
+            for item in alerts:
+                day, reason, code = item["key"]
+                event_key = f"v22-alert:{day}:{reason}:{code or 'ACCOUNT'}"
+                title = ALERT_TITLES.get(reason, f"⚠️ v2.2 风控提醒：{reason}")
+                detail = f"标的：{code}｜" if code else ""
+                text = f"{title}\n{detail}时间：{item['at']}（北京时间）"
+                payload = dict(kind="v22_alert", reason=reason, etf=code, text=text, at=item["at"])
+                conn.execute(
+                    """INSERT INTO outbox(ns,report_id,event_key,target,payload)
+                       VALUES(%s,%s,%s,'octop',%s) ON CONFLICT DO NOTHING""",
+                    (self.source.ns, event_key, event_key, encode(payload)),
+                )
+
+    def maintenance(self, now):
+        days = runtime_calendar(self.source, self.calendar_path, now)
+        if [d.isoformat() for d in self.calendar.days] != list(days):
+            self.store.refresh_calendar(days)
+            self.calendar = Calendar(days)
+        day = now.date().isoformat()
+        due = []
+        if now.date() in self.calendar.days:
+            if now.time() >= time(9, 0):
+                with self.source._connect() as conn:
+                    regime, data_at = self._regime(conn, now, self.calendar)
+                due.append(
+                    dict(
+                        id="regime:" + day,
+                        kind="premarket",
+                        at=day + "T09:00:00+08:00",
+                        data_at=min(data_at, day + "T09:00:00+08:00"),
+                        regime=regime,
+                    )
+                )
+            if now.time() >= time(14, 55):
+                due.append(
+                    dict(
+                        id="cutoff:" + day,
+                        kind="cutoff",
+                        at=day + "T14:55:00+08:00",
+                        data_at=day + "T14:55:00+08:00",
+                    )
+                )
+        state = None
+        for event in sorted(due, key=lambda e: moment(e["at"])):
+            state = self.store.process(event)
+        if time(14, 45) <= now.time() < time(15, 1):
+            current = state if state is not None else self.store.read()
+            if current and current.get("review_day") != day:
+                with self.source._connect() as conn:
+                    row = conn.execute(
+                        "SELECT state FROM round_tasks WHERE ns=%s AND trade_date=%s AND slot='14:30'",
+                        (self.source.ns, day),
+                    ).fetchone()
+                if row and row[0] == "FAILED":
+                    state = self.store.process(
+                        dict(
+                            id="failed1430:" + day,
+                            kind="round_status",
+                            at=now.isoformat(),
+                            data_at=now.isoformat(),
+                            slot="14:30",
+                            status="FAILED",
+                        )
+                    )
+        self._enqueue_alerts(state if state is not None else self.store.read())
+
+    def published(self, conn, report, context):
+        at = moment(report["at"])
+        days = runtime_calendar(self.source, self.calendar_path, at)
+        cal = Calendar(days)
+        regime, _ = self._regime(conn, at, cal)
+        octop = report.get("input_meta", {}).get("octop", {})
+        codes = sorted({code for group in octop.get("etf_choices", {}).values() for code in group})
+        db = BoundConnection(conn)
+        rule = self.source._rules()
+        atr_by_code = {}
+        for code in codes:
+            inputs = self.source._exit_inputs(db, code, at, cal, rule)
+            if inputs.get("atr20") is not None:
+                atr_by_code[code] = inputs["atr20"]
+        event = published_event(report, context, regime, atr_by_code)
+        return self.store.process_locked(conn, event)
+
+
 @contextmanager
 def monitor_worker(ledger, cache, args, paused):
     path = os.environ.get("HERMES_V22_TEST_CONFIG")
-    if not path:
-        yield
+    if path:
+        worker = FrozenWorker(ledger, json.loads(Path(path).read_text(encoding="utf-8")))
+        ledger.v22_worker = worker
+        clock = (lambda: moment(args.received_at)) if args.received_at else (lambda: datetime.now(CHINA))
+        snapshot = {}
+
+        def market():
+            if args.snapshot_key:
+                raw = cache.get(args.snapshot_key)
+                if raw is None:
+                    raise ValueError("missing shared market snapshot")
+                body = document(raw)
+            else:
+                body = read_file(args.snapshot_file)
+            data = SharedMarket.read(body)
+            if not data or data.body["trade_date"] != clock().date().isoformat():
+                raise ValueError("missing current frozen snapshot")
+            rows = data.body["quotes"]
+            normalized, _ = data.quote_events(rows, clock())
+            snapshot.clear()
+            snapshot.update({q["etf"]: {**rows[q["etf"]], **q} for q in normalized})
+            return dict(snapshot)
+
+        def depth(codes):
+            return {
+                code: snapshot[code]
+                for code in codes
+                if code in snapshot and snapshot[code].get("book_observed_at")
+            }
+
+        monitor = QuoteMonitor(
+            worker.store,
+            [d.isoformat() for d in worker.calendar.days],
+            market,
+            depth,
+            clock,
+            failure_threshold=worker.threshold,
+            maintenance=worker.maintenance,
+            paused=paused,
+        )
+        try:
+            with monitor:
+                yield
+        finally:
+            del ledger.v22_worker
         return
-    worker = FrozenWorker(ledger, json.loads(Path(path).read_text(encoding="utf-8")))
-    ledger.v22_worker = worker
-    clock = (lambda: moment(args.received_at)) if args.received_at else (lambda: datetime.now(CHINA))
-    snapshot = {}
 
-    def market():
-        if args.snapshot_key:
-            raw = cache.get(args.snapshot_key)
-            if raw is None:
-                raise ValueError("missing shared market snapshot")
-            body = document(raw)
-        else:
-            body = read_file(args.snapshot_file)
-        data = SharedMarket.read(body)
-        if not data or data.body["trade_date"] != clock().date().isoformat():
-            raise ValueError("missing current frozen snapshot")
-        rows = data.body["quotes"]
-        normalized, _ = data.quote_events(rows, clock())
-        snapshot.clear()
-        snapshot.update({q["etf"]: {**rows[q["etf"]], **q} for q in normalized})
-        return dict(snapshot)
+    if (
+        getattr(ledger, "origin", None) == "LIVE"
+        and getattr(getattr(ledger, "settings", None), "evaluation_rule", None) == "hermes_signal_cycle_v2_2"
+        and getattr(args, "tickflow_config", None)
+    ):
+        worker = LiveV22Worker(ledger, args.calendar, qq_enabled=bool(getattr(args, "qq", False)))
+        ledger.v22_worker = worker
+        clock = lambda: datetime.now(CHINA)
+        monitor = QuoteMonitor(
+            worker.store,
+            [d.isoformat() for d in worker.calendar.days],
+            lambda: fetch_live_etf_quotes(args.tickflow_config, clock()),
+            lambda codes: fetch_live_etf_depth(args.tickflow_config, codes, clock()),
+            clock,
+            failure_threshold=worker.threshold,
+            maintenance=worker.maintenance,
+            paused=paused,
+        )
+        try:
+            with monitor:
+                yield
+        finally:
+            del ledger.v22_worker
+        return
 
-    def depth(codes):
-        return {
-            code: snapshot[code]
-            for code in codes
-            if code in snapshot and snapshot[code].get("book_observed_at")
-        }
-
-    monitor = QuoteMonitor(
-        worker.store,
-        [d.isoformat() for d in worker.calendar.days],
-        market,
-        depth,
-        clock,
-        failure_threshold=worker.threshold,
-        maintenance=worker.maintenance,
-        paused=paused,
-    )
-    try:
-        with monitor:
-            yield
-    finally:
-        del ledger.v22_worker
+    yield

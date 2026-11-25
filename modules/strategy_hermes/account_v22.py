@@ -19,12 +19,27 @@ from .simulator import (
     shares,
 )
 
-# Broker charges are deferred until QMT integration. All amounts here are gross.
+# Default gross execution rules when broker fee config is not supplied.
 GROSS = ExecutionRules(version=exits.VERSION)
 CAPS = {"BEAR_DEFENSE": (2, D(".4")), "RANGE_ROTATION": (3, D(".7")), "BULL_OFFENSE": (5, D(".9"))}
 
 
-def account(capital, parameters=None):
+def execution_rules(state):
+    saved = state.get("execution_rules")
+    if not saved:
+        return GROSS
+    return ExecutionRules.accounting_from_snapshot(saved)
+
+
+def _build_rules(costs):
+    if costs is None:
+        return None
+    if isinstance(costs, ExecutionRules):
+        return costs
+    return ExecutionRules(version=exits.VERSION, **costs)
+
+
+def account(capital, parameters=None, costs=None):
     capital = money(decimal(capital))
     if capital <= 0:
         raise ValueError("positive account capital required")
@@ -33,7 +48,8 @@ def account(capital, parameters=None):
         raise ValueError("missing regime exit parameters")
     for regime in CAPS:
         exits.levels(regime, None, ".1", parameters)
-    return dict(
+    rules = _build_rules(costs)
+    state = dict(
         parameters=parameters,
         version=exits.VERSION,
         capital=str(capital),
@@ -54,6 +70,9 @@ def account(capital, parameters=None):
         actions=[],
         closed_cycles=[],
     )
+    if rules is not None:
+        state["execution_rules"] = rules.snapshot()
+    return state
 
 
 def record(state, event, reason, code=None):
@@ -251,6 +270,10 @@ def buy_quote(state, event, o, q, calendar):
         return
     if state["paused"] or clock < moment(o["at"]):
         return
+    if q.get("entry_paused"):
+        o["was_paused"] = True
+        o["last_block"] = q.get("entry_pause_reason") or "PRODUCT_REVIEW_REQUIRED"
+        return
     if o.get("checked") and moment(event["at"]) < moment(o["checked"]) + timedelta(seconds=5):
         return
     price = decimal(q["price_cny"])
@@ -274,17 +297,22 @@ def buy_quote(state, event, o, q, calendar):
     ):
         retry_book(state, event, o)
         return
-    quantity = affordable(decimal(o["budget"]), GROSS, ask, 100)
+    rules = execution_rules(state)
+    quantity = affordable(decimal(o["budget"]), rules, ask, 100)
     if quantity == 0:
         cancel(state, event, o, "BELOW_TRADING_UNIT")
         return
     day = clock.date()
+    next_day = calendar.next(day)
+    if next_day is None:
+        cancel(state, event, o, "NEXT_TRADING_DAY_UNKNOWN")
+        return
     p = exits.open_position(
         str(ask), day.isoformat(), state["regime"], c.get("atr"), c["limit_ratio"], state["parameters"]
     )
-    book = new_book(GROSS)
+    book = new_book(rules)
     book["cash"] = state["cash"]
-    result = buy(book, GROSS, quantity, ask, day, calendar.next(day))
+    result = buy(book, rules, quantity, ask, day, next_day)
     state["cash"] = book.pop("cash")
     p.update(book=book, sector=c["sector"])
     state["positions"][code] = p
@@ -353,8 +381,9 @@ def sell_quote(state, event, o, q):
     if not n:
         o["last_block"] = "WAIT_T1"
         return
+    rules = execution_rules(state)
     book["cash"] = state["cash"]
-    result = sell(book, GROSS, n, bid, day)
+    result = sell(book, rules, n, bid, day)
     state["cash"] = book.pop("cash")
     o["remaining"] -= n
     finish(state, event, o, result, q)
@@ -398,6 +427,10 @@ def quote(state, event, calendar):
         ):
             o = active(state, code)
             if event["kind"] == "snapshot" and o and o["action"] == "BUY":
+                if q.get("entry_paused"):
+                    o["was_paused"] = True
+                    o["last_block"] = q.get("entry_pause_reason") or "PRODUCT_REVIEW_REQUIRED"
+                    return
                 # A repeated source timestamp is still a scheduled book check.
                 # Only an identical confirmed book may be reused for execution.
                 fields = ("observed_at", "book_observed_at", "price_cny", "tradeable",

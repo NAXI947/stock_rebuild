@@ -263,7 +263,7 @@ class V22ProdWiringTests(TestCase):
             cal,
         )
         self.assertEqual(state["orders"][0]["state"], "CANCELLED")
-        self.assertEqual(state["actions"][-1]["reason"], "NEXT_TRADING_DAY_UNKNOWN")
+        self.assertEqual(state["events"][-1]["reason"], "NEXT_TRADING_DAY_UNKNOWN")
 
     def test_quote_monitor_catches_provider_failure_and_backs_off(self):
         from modules.strategy_hermes.stage2.market_bootstrap import ProbeError
@@ -285,6 +285,7 @@ class V22ProdWiringTests(TestCase):
             market=lambda: (_ for _ in ()).throw(ProbeError("tickflow 502")),
             depth=lambda codes: {},
             clock=lambda: at,
+            failure_threshold=6,
         )
         monitor.tick()
         self.assertEqual(len(events), 1)

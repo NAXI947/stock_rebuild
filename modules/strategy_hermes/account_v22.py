@@ -271,6 +271,7 @@ def buy_quote(state, event, o, q, calendar):
     if state["paused"] or clock < moment(o["at"]):
         return
     if q.get("entry_paused"):
+        o["was_paused"] = True
         o["last_block"] = q.get("entry_pause_reason") or "PRODUCT_REVIEW_REQUIRED"
         return
     if o.get("checked") and moment(event["at"]) < moment(o["checked"]) + timedelta(seconds=5):
@@ -427,6 +428,7 @@ def quote(state, event, calendar):
             o = active(state, code)
             if event["kind"] == "snapshot" and o and o["action"] == "BUY":
                 if q.get("entry_paused"):
+                    o["was_paused"] = True
                     o["last_block"] = q.get("entry_pause_reason") or "PRODUCT_REVIEW_REQUIRED"
                     return
                 # A repeated source timestamp is still a scheduled book check.

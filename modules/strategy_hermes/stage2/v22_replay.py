@@ -162,9 +162,13 @@ class _BaseAccount:
         with self.ledger._connect() as conn, conn.transaction():
             return self.process_locked(conn, event)
 
+    def _acquire_locks(self, conn):
+        pass
+
     def process_locked(self, conn, event):
         ns = self.ledger.ns
         digest = fingerprint(event)
+        self._acquire_locks(conn)
         raw, config = conn.execute(
             f"SELECT body,config FROM {self.accounts_table} WHERE ns=%s FOR UPDATE", (ns,)
         ).fetchone()
@@ -217,18 +221,22 @@ class LiveAccount(_BaseAccount):
             raise ValueError("live v2.2 account requires LIVE origin and hermes_signal_cycle_v2_2")
         super().__init__(ledger)
 
+    def _acquire_locks(self, conn):
+        # Match PostgresLedger.publish lock order (namespace lock before account row) to prevent deadlocks.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (self.ledger.ns,))
+
     def _annotate_admission(self, conn, state, event):
         if event.get("kind") not in ("quote", "snapshot"):
             return event
-        pending = sorted({
-            o["etf"]
+        pending_orders = {
+            o["etf"]: o
             for o in state.get("orders", [])
             if o["action"] == "BUY" and o["state"] == "PENDING"
-        })
-        if not pending:
+        }
+        if not pending_orders:
             return event
         from .entry_admission import read_states
-        states = read_states(conn, self.ledger.ns, pending)
+        states = read_states(conn, self.ledger.ns, sorted(pending_orders))
 
         def maybe_pause(code, q):
             adm = states.get(code)
@@ -237,7 +245,12 @@ class LiveAccount(_BaseAccount):
             if adm.get("status") != "READY":
                 return dict(q, entry_paused=True, entry_pause_reason=adm.get("reason") or "PRODUCT_REVIEW_REQUIRED")
             eligible_after = adm.get("eligible_after")
-            if eligible_after and q.get("observed_at") and moment(q["observed_at"]) < moment(eligible_after):
+            if (
+                pending_orders[code].get("was_paused")
+                and eligible_after
+                and q.get("observed_at")
+                and moment(q["observed_at"]) < moment(eligible_after)
+            ):
                 return dict(q, entry_paused=True, entry_pause_reason="PRE_APPROVAL_QUOTE")
             return q
 

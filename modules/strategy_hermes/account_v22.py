@@ -299,12 +299,16 @@ def buy_quote(state, event, o, q, calendar):
         cancel(state, event, o, "BELOW_TRADING_UNIT")
         return
     day = clock.date()
+    next_day = calendar.next(day)
+    if next_day is None:
+        cancel(state, event, o, "NEXT_TRADING_DAY_UNKNOWN")
+        return
     p = exits.open_position(
         str(ask), day.isoformat(), state["regime"], c.get("atr"), c["limit_ratio"], state["parameters"]
     )
     book = new_book(rules)
     book["cash"] = state["cash"]
-    result = buy(book, rules, quantity, ask, day, calendar.next(day))
+    result = buy(book, rules, quantity, ask, day, next_day)
     state["cash"] = book.pop("cash")
     p.update(book=book, sector=c["sector"])
     state["positions"][code] = p

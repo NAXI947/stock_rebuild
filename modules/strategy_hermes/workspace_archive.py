@@ -40,15 +40,15 @@ def totals(conn, ns, first=None, last=None):
 def snapshot(ledger, calendar):
     with ledger._connect() as conn, conn.transaction():
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        from .v22_views import account_summary, project_cycles, project_totals, read_etf_names, read_live_account
+        v22_state = read_live_account(conn, ledger.ns)
         record=conn.execute("SELECT watermark FROM runs WHERE ns=%s",(ledger.ns,)).fetchone()
-        if not record or not record[0]:
+        watermark = (record[0] if record and record[0] else None) or (v22_state.get("last_event_at") if v22_state else None)
+        if not watermark and not v22_state:
             return {}
-        now=moment(record[0])
-        rows=conn.execute("""SELECT c.id,c.body,l.quote FROM cycles c LEFT JOIN latest l ON (c.ns,c.etf)=(l.ns,l.etf)
-            WHERE c.ns=%s AND (c.status IN ('WAIT_BUY','OPEN','WAIT_EXIT') OR c.id IN
-                (SELECT id FROM cycles WHERE ns=%s ORDER BY opened_at DESC,id DESC LIMIT 50))
-            ORDER BY c.opened_at,c.id""",(ledger.ns,ledger.ns)).fetchall()
-        cycles=[dict(id=rid,**view(json.loads(body),json.loads(quote) if quote else None,now)) for rid,body,quote in rows]
+        from datetime import datetime
+        from .simulator import CHINA
+        now = moment(watermark) if watermark else datetime.now(CHINA)
         rotation={}
         for sid,body in conn.execute("SELECT sector_id,body FROM rotation WHERE ns=%s",(ledger.ns,)):
             with ledger.connection() as adapter:
@@ -57,6 +57,18 @@ def snapshot(ledger, calendar):
             if state["member"]:
                 rotation[sid]=dict(state,**describe(state["phase"],state["streak"]))
         days=[day for day in calendar if day<=now.date().isoformat()][-20:]
+        if v22_state is not None:
+            names = read_etf_names(conn, ledger.ns, now)
+            cycles = project_cycles(v22_state, now, calendar, names=names)
+            evaluation = project_totals(v22_state)
+            recent = dict(project_totals(v22_state, days[0], days[-1]), start=days[0], end=days[-1], as_of=watermark) if days else None
+            return dict(watermark=watermark, cycles=cycles, rotation=rotation, evaluation=evaluation,
+                        evaluation_recent=recent, v22_account=account_summary(v22_state))
+        rows=conn.execute("""SELECT c.id,c.body,l.quote FROM cycles c LEFT JOIN latest l ON (c.ns,c.etf)=(l.ns,l.etf)
+            WHERE c.ns=%s AND (c.status IN ('WAIT_BUY','OPEN','WAIT_EXIT') OR c.id IN
+                (SELECT id FROM cycles WHERE ns=%s ORDER BY opened_at DESC,id DESC LIMIT 50))
+            ORDER BY c.opened_at,c.id""",(ledger.ns,ledger.ns)).fetchall()
+        cycles=[dict(id=rid,**view(json.loads(body),json.loads(quote) if quote else None,now)) for rid,body,quote in rows]
         recent=dict(totals(conn,ledger.ns,days[0],days[-1]),start=days[0],end=days[-1],as_of=record[0]) if days else None
         return dict(watermark=record[0],cycles=cycles,rotation=rotation,evaluation=totals(conn,ledger.ns),evaluation_recent=recent)
 
@@ -91,6 +103,20 @@ def archive(ledger, query):
 
 def cycle_detail(ledger, identifier):
     with ledger._connect() as conn:
+        if identifier.startswith("v22:"):
+            from datetime import datetime
+            from .simulator import CHINA
+            from .v22_views import project_cycles, read_etf_names, read_live_account
+            v22_state = read_live_account(conn, ledger.ns)
+            if v22_state is not None:
+                cfg_row = conn.execute("SELECT config FROM v22_accounts WHERE ns=%s", (ledger.ns,)).fetchone()
+                cal = json.loads(cfg_row[0]).get("calendar", []) if cfg_row else []
+                at = moment(v22_state["last_event_at"]) if v22_state.get("last_event_at") else datetime.now(CHINA)
+                names = read_etf_names(conn, ledger.ns, at)
+                for item in project_cycles(v22_state, at, cal, names=names):
+                    if item["id"] == identifier:
+                        return item
+            raise ValueError("cycle not found")
         row=conn.execute("""SELECT c.id,c.body,l.quote,r.watermark FROM cycles c
             JOIN runs r ON r.ns=c.ns LEFT JOIN latest l ON (c.ns,c.etf)=(l.ns,l.etf)
             WHERE c.ns=%s AND c.id=%s""",(ledger.ns,identifier)).fetchone()

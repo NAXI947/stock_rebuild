@@ -10,12 +10,12 @@ from modules.strategy_hermes import runtime
 
 class RuntimeModes(TestCase):
     def test_missing_and_retired_modes_fail_before_connecting(self):
-        modes = dict(MODEL_EVALUATION_RULE="v2.1", REGIME_MODE="DUAL",
+        modes = dict(MODEL_EVALUATION_RULE="v2.2", REGIME_MODE="DUAL",
                      ETF_REPRESENTATIVENESS_MODE="V3_ENFORCE", HERMES_TRIGGER_MODE="octop")
         base = dict(APP_ENV="test", DATABASE_URL="postgresql://127.0.0.1:54320/stock_v4_test",
                     REDIS_URL="redis://127.0.0.1:63794/1", REDIS_KEY_PREFIX="stock-v4:test:",
                     AUTO_RUN_NAMESPACE="stock-v4:test:baseline")
-        retired = dict(MODEL_EVALUATION_RULE=("v1", "v2"), REGIME_MODE=("SINGLE",),
+        retired = dict(MODEL_EVALUATION_RULE=("v1", "v2", "v2.1"), REGIME_MODE=("SINGLE",),
                        ETF_REPRESENTATIVENESS_MODE=("V2", "V3_SHADOW"), HERMES_TRIGGER_MODE=("internal",))
         for key, invalid_values in retired.items():
             for value in (None, *invalid_values):

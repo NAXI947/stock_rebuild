@@ -358,6 +358,9 @@ class PostgresLedger(Ledger):
                 if etf_projection["policy"].get("policy_mode") != "V3_ENFORCE":
                     raise ValueError("invalid frozen ETF mode")
                 db.etf_anchor = {decoded["id"]: etf_projection["pairs"]}
+            live_v22 = v22_context is not None and getattr(getattr(self, "v22_worker", None), "is_live", False)
+            if live_v22:
+                db.skip_legacy_cycles = True
             rule = rule or self._rules()
             committed,_=self._store(db,[report],execution_days,units,rule)
             if len(committed)!=1:
@@ -372,6 +375,7 @@ class PostgresLedger(Ledger):
             published["round_slot"]=claim.slot
             db.execute("UPDATE events SET payload=? WHERE ns=? AND kind='report' AND id=?",
                        (encode(published),self.ns,published["id"]))
+            v22_state = self.v22_worker.published(conn,published,v22_context) if live_v22 else None
             payload={"input_kind":self.origin,"report_id":published["id"],"published_at":published["at"],
                      "trade_date":claim.day,"round_slot":claim.slot}
             for target in targets:
@@ -379,23 +383,35 @@ class PostgresLedger(Ledger):
                 if target == "octop":
                     from ..qq_templates import MESSAGE_FORMAT
                     from .notifications import visual_brief_sections
-                    orders = conn.execute(
-                        # Exits raised by a quote since the previous report are listed even when already filled;
-                        # one that a later exit replaced is not a node any more.
-                        """SELECT c.etf,o.action,o.remaining_quantity,o.status,o.evidence->>'eligible_at',
-                                  (o.evidence->>'report_id'=%s) AS is_new,o.evidence->>'last_block',
-                                  o.evidence->>'trigger_reason',o.evidence->>'trigger_price',o.target_quantity
-                           FROM simulation_orders o JOIN cycles c ON (c.ns,c.id)=(o.ns,o.cycle_id)
-                           WHERE o.ns=%s AND (o.status='PENDING' OR o.evidence->>'report_id'=%s
-                               OR (o.evidence->'evidence'->>'quote_id' IS NOT NULL AND o.status<>'SUPERSEDED'
-                                   AND o.requested_at > COALESCE(
-                                   (SELECT max(at)::timestamptz FROM events
-                                    WHERE ns=%s AND kind='report' AND id<>%s), '-infinity')))
-                           ORDER BY is_new DESC NULLS LAST,o.requested_at DESC,c.etf,o.action""",
-                        (published["id"],self.ns,published["id"],self.ns,published["id"])).fetchall()
                     at, trade_days = moment(published["at"]), Calendar(execution_days).days
                     regime = self._stored_regime(conn, at, trade_days, rule) if self.origin == "LIVE" else {}
-                    holdings = self._qq_holdings(conn, at, trade_days)
+                    if live_v22 and v22_state is not None:
+                        from ..v22_views import qq_orders_and_holdings, read_etf_names
+                        prev_row = conn.execute(
+                            "SELECT max(at) FROM events WHERE ns=%s AND kind='report' AND id<>%s",
+                            (self.ns, published["id"]),
+                        ).fetchone()
+                        prev_at = moment(prev_row[0]) if prev_row and prev_row[0] else None
+                        names = read_etf_names(conn, self.ns, at)
+                        orders, holdings = qq_orders_and_holdings(
+                            v22_state, published["id"], prev_at, at, trade_days, names=names
+                        )
+                    else:
+                        orders = conn.execute(
+                            # Exits raised by a quote since the previous report are listed even when already filled;
+                            # one that a later exit replaced is not a node any more.
+                            """SELECT c.etf,o.action,o.remaining_quantity,o.status,o.evidence->>'eligible_at',
+                                      (o.evidence->>'report_id'=%s) AS is_new,o.evidence->>'last_block',
+                                      o.evidence->>'trigger_reason',o.evidence->>'trigger_price',o.target_quantity
+                               FROM simulation_orders o JOIN cycles c ON (c.ns,c.id)=(o.ns,o.cycle_id)
+                               WHERE o.ns=%s AND (o.status='PENDING' OR o.evidence->>'report_id'=%s
+                                   OR (o.evidence->'evidence'->>'quote_id' IS NOT NULL AND o.status<>'SUPERSEDED'
+                                       AND o.requested_at > COALESCE(
+                                       (SELECT max(at)::timestamptz FROM events
+                                        WHERE ns=%s AND kind='report' AND id<>%s), '-infinity')))
+                               ORDER BY is_new DESC NULLS LAST,o.requested_at DESC,c.etf,o.action""",
+                            (published["id"],self.ns,published["id"],self.ns,published["id"])).fetchall()
+                        holdings = self._qq_holdings(conn, at, trade_days)
                     target_payload = {**payload, "format":MESSAGE_FORMAT, "template_kind":"research",
                                       "sections":visual_brief_sections(claim.slot, published, orders, cycles=holdings,
                                           regime=regime.get("market_regime") if not regime.get("flags") else None)}
@@ -412,7 +428,7 @@ class PostgresLedger(Ledger):
             ).fetchone()
             if not changed:
                 raise LeaseLost("round publishing lease expired")
-            if v22_context is not None:
+            if v22_context is not None and not live_v22:
                 self.v22_worker.published(conn,published,v22_context)
         return published
 

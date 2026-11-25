@@ -1,5 +1,6 @@
 """Isolated database and cache configuration for each environment."""
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import os
 import re
@@ -24,6 +25,24 @@ def validate_automation_modes():
     require_etf_mode(os.environ.get("ETF_REPRESENTATIVENESS_MODE"))
 
 
+def parse_costs_config(raw):
+    """Parse optional MODEL_COSTS_CONFIG JSON into ExecutionRules cost kwargs, or None for gross."""
+    if raw is None or not str(raw).strip():
+        return None
+    data = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(data, dict):
+        raise ValueError("MODEL_COSTS_CONFIG must be a JSON object")
+    if not data:
+        return None
+    allowed = {"fee_rate", "minimum_fee", "slippage_bps"}
+    if set(data) - allowed:
+        raise ValueError("unsupported keys in MODEL_COSTS_CONFIG")
+    return {
+        key: str(data[key]) if data.get(key) is not None else "0"
+        for key in ("fee_rate", "minimum_fee", "slippage_bps")
+    }
+
+
 @dataclass(frozen=True)
 class Settings:
     env: str
@@ -37,9 +56,11 @@ class Settings:
     def rules(self):
         """Rules for cycles opened from now on; open cycles keep their own frozen copy."""
         from ..simulator import Rules
-        if self.evaluation_rule != "hermes_signal_cycle_v2_1":
-            raise ValueError("unsupported cycle rule")
-        return Rules.v2_1(self.regime_mode)
+        if self.evaluation_rule == "hermes_signal_cycle_v2_2":
+            return Rules.v2_2(self.regime_mode)
+        if self.evaluation_rule == "hermes_signal_cycle_v2_1":
+            return Rules.v2_1(self.regime_mode)
+        raise ValueError("unsupported cycle rule")
 
     @classmethod
     def read(cls, path):
@@ -86,9 +107,9 @@ class Settings:
                 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", namespace.removeprefix(prefix))):
             raise ValueError("invalid production namespace")
         rule = values.get("MODEL_EVALUATION_RULE")
-        if rule not in ("v2.1", "hermes_signal_cycle_v2_1"):
-            raise ValueError("MODEL_EVALUATION_RULE requires hermes_signal_cycle_v2_1")
-        rule = "hermes_signal_cycle_v2_1"
+        if rule not in ("v2.2", "hermes_signal_cycle_v2_2"):
+            raise ValueError("MODEL_EVALUATION_RULE requires hermes_signal_cycle_v2_2")
+        rule = "hermes_signal_cycle_v2_2"
         mode = values.get("REGIME_MODE")
         if mode != "DUAL":
             raise ValueError("REGIME_MODE requires DUAL")

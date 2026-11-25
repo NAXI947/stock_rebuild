@@ -64,7 +64,7 @@ jobs:
           cat > "$STAGE2_TEST_ENV_FILE" <<'ENV'
           APP_ENV=test
           REGIME_MODE=DUAL
-          MODEL_EVALUATION_RULE=v2.1
+          MODEL_EVALUATION_RULE=v2.2
           DATABASE_URL=postgresql://stock_v4_test:stock_v4_ci_test_only@127.0.0.1:54320/stock_v4_test
           REDIS_URL=redis://127.0.0.1:63794/1
           REDIS_KEY_PREFIX=stock-v4:test:

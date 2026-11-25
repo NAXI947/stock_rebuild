@@ -156,10 +156,12 @@ class Ledger:
             (ns,cid,cycle["etf"],opened,cycle["status"],encode(cycle)))
 
     def _apply(self,db,ns,events,calendar,units,rules):
-        rows = db.execute("SELECT etf,id,body,opened_at FROM cycles WHERE ns=? AND status IN ('WAIT_BUY','OPEN','WAIT_EXIT')",(ns,))
-        active = {code:(cid,json.loads(body),opened) for code,cid,body,opened in rows}
         reports=[v for k,v in events if k=="report"]
         self._advance_rotation(db,ns,reports)
+        if getattr(db, "skip_legacy_cycles", False):
+            return
+        rows = db.execute("SELECT etf,id,body,opened_at FROM cycles WHERE ns=? AND status IN ('WAIT_BUY','OPEN','WAIT_EXIT')",(ns,))
+        active = {code:(cid,json.loads(body),opened) for code,cid,body,opened in rows}
         blocked=set(active)
         for code,(_,cycle,_) in active.items():
             # Use the original primary sector. Full retreat outranks a simultaneous weakening.

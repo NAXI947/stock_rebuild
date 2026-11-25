@@ -196,8 +196,12 @@ def assemble(conn, refs, csi, membership_day):
     sector_id="kaipanla:"+PILOT_PLATE
     sector=membership(conn,membership_day,PILOT_PLATE,identities)
     sector["sector_name"]=boards[sector_id]["sector_name"]
-    etf_raw,etf_batch=conn.execute(
-        "SELECT reference_data,batch_id FROM supplier_etf_catalog WHERE code=%s",(PILOT_ETF,)).fetchone()
+    etf=conn.execute(
+        "SELECT reference_data,batch_id FROM supplier_etf_catalog WHERE code=%s AND index_code IS NOT NULL",
+        (PILOT_ETF,)).fetchone()
+    if not etf:
+        raise ValueError("pilot ETF reference unavailable")
+    etf_raw,etf_batch=etf
     product=json.loads(etf_raw)
     if product["index_code"]!=PILOT_INDEX or product["etf_type"]!="纯境内":
         raise ValueError("unexpected pilot ETF scope")

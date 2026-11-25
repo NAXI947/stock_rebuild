@@ -2,7 +2,9 @@
 from decimal import Decimal, InvalidOperation, localcontext
 import json
 import math
+import threading
 from urllib.parse import parse_qs
+from weakref import WeakKeyDictionary
 
 from .adapter import BOARD
 from .market_stream import read_market
@@ -164,7 +166,23 @@ def _report_sector_names(report):
     return names
 
 
-def _saved(ledger, codes, issues):
+_name_cache = WeakKeyDictionary()
+_name_cache_lock = threading.Lock()
+
+
+def _catalog_names(ledger, conn):
+    with _name_cache_lock:
+        stamp = conn.execute("""SELECT batch_id FROM supplier_batches WHERE api='etf_basic'
+            ORDER BY collected_at DESC,batch_id DESC LIMIT 1""").fetchone()
+        cached = _name_cache.get(ledger)
+        if cached is None or stamp != cached[0]:
+            names = dict(conn.execute("""SELECT code,display_name FROM supplier_etf_catalog
+                WHERE display_name IS NOT NULL""").fetchall())
+            cached = _name_cache[ledger] = (stamp, names)
+        return cached[1]
+
+
+def _saved(ledger, issues):
     with ledger._connect() as conn:
         row = conn.execute("""SELECT id,at,payload FROM events WHERE ns=%s AND kind='report'
             ORDER BY at DESC,id DESC LIMIT 1""", (ledger.ns,)).fetchone()
@@ -177,17 +195,7 @@ def _saved(ledger, codes, issues):
             except (ValueError, TypeError):
                 issues.add("SAVED_REPORT_INVALID")
         links = _relations(report)
-        relevant = sorted(set(codes) | {code for _, code in links})
-        catalog = conn.execute("SELECT code,reference_data FROM supplier_etf_catalog WHERE code=ANY(%s)", (relevant,)).fetchall() if relevant else []
-    names = {}
-    for code, raw in catalog:
-        try:
-            reference = _object(raw)
-        except (ValueError, TypeError):
-            issues.add("ETF_CATALOG_ROW_INVALID")
-            continue
-        if name := _text(reference.get("csname")):
-            names[code] = name
+        names = _catalog_names(ledger, conn)
     return report_id, report_at, report, links, names
 
 
@@ -255,7 +263,7 @@ def read_info(ledger, query="", fallback=None, mapping_file=None):
     market = read_market(ledger, fallback) or {}
     sectors, etfs = _rows(market)
     issues = set()
-    report_id, report_at, report, links, names = _saved(ledger, etfs, issues)
+    report_id, report_at, report, links, names = _saved(ledger, issues)
     names = _mapping_names(mapping_file, issues) | names
     sector_names = _report_sector_names(report)
     sector_names.update({sid: row["name"] for sid, row in sectors.items() if row["name"]})

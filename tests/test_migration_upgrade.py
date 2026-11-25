@@ -124,6 +124,16 @@ class MigrationUpgrade(unittest.TestCase):
             conn.execute('INSERT INTO maintained_mappings(ns,version,body,summary) VALUES(%s,%s,%s,%s)',
                          (ledger.ns,mapping_before['version'],json.dumps(mapping_before),'{}'))
 
+        with patch.object(postgres, "MIGRATIONS") as pre_names:
+            pre_names.glob.return_value = [migrations / f"{number:04d}.sql" for number in range(1, 19)]
+            ledger.migrate()
+        with ledger._connect() as conn:
+            conn.execute("""INSERT INTO supplier_batches VALUES
+                ('etf-name-upgrade','etf_basic','{}','2026-11-14T12:00:00Z',3,'[]','[]')""")
+            for code, csname in (('588100.SH', ' 原有ETF '), ('512800.SH', '  '), ('512480.SH', 42)):
+                conn.execute("""INSERT INTO supplier_etf_catalog VALUES
+                    (%s,'000685.SH','L','etf-name-upgrade',%s)""", (code, json.dumps(dict(csname=csname))))
+
         ledger.migrate()
         ledger.migrate()
         _schema_ready(ledger)
@@ -131,6 +141,14 @@ class MigrationUpgrade(unittest.TestCase):
         self.assertEqual(ledger.report("entry"), old_report)
         self.assertEqual(ManualQueue(ledger).get(draft), old_draft)
         with ledger._connect() as conn:
+            self.assertEqual(conn.execute("""SELECT code,index_code,batch_id,display_name,display_name_batch_id
+                FROM supplier_etf_catalog ORDER BY code""").fetchall(), [
+                    ('512480.SH','000685.SH','etf-name-upgrade',None,None),
+                    ('512800.SH','000685.SH','etf-name-upgrade',None,None),
+                    ('588100.SH','000685.SH','etf-name-upgrade','原有ETF','etf-name-upgrade'),
+                ])
+            conn.execute("DELETE FROM supplier_etf_catalog WHERE batch_id='etf-name-upgrade'")
+            conn.execute("DELETE FROM supplier_batches WHERE batch_id='etf-name-upgrade'")
             self.assertEqual(json.loads(conn.execute('SELECT body FROM maintained_mappings WHERE ns=%s AND version=%s',
                 (ledger.ns,mapping_before['version'])).fetchone()[0]),mapping_before)
             for table in ('product_verification_documents','product_verification_requests'):

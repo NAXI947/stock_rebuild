@@ -46,7 +46,8 @@ class Store:
 
     def __init__(self):
         self.latest = ("saved-report-old", REPORT_AT, json.dumps(report()))
-        self.catalog = [("512800.SH", json.dumps({"csname": "华宝中证银行ETF"}))]
+        self.catalog = [("512800.SH", "华宝中证银行ETF")]
+        self.stamp_at = "2026-11-13T00:00:00+00:00"
         self.sql = []
         self.rows = []
 
@@ -57,12 +58,15 @@ class Store:
     def execute(self, sql, args=()):
         assert sql.strip().startswith("SELECT"), sql
         self.sql.append((sql, args))
-        if "FROM events" in sql:
+        if "FROM supplier_batches" in sql:
+            assert "api='etf_basic'" in sql
+            self.rows = [(self.stamp_at,)]
+        elif "FROM events" in sql:
             assert "ns=%s" in sql and args == (self.ns,)
             assert "ORDER BY at DESC,id DESC LIMIT 1" in sql
             self.rows = [self.latest] if self.latest else []
         elif "supplier_etf_catalog" in sql:
-            self.rows = [row for row in self.catalog if row[0] in args[0]]
+            self.rows = list(self.catalog)
         else:
             raise AssertionError(sql)
         return self
@@ -220,7 +224,7 @@ class SectorEtfInfoTest(TestCase):
              patch("modules.strategy_hermes.stage2.http_json.get_json", side_effect=AssertionError("no collection")), \
              patch("modules.strategy_hermes.stage2.penetration.explain_sector", side_effect=AssertionError("do not recompute associations")):
             self.read()
-        self.assertEqual(len(self.store.sql), 2)
+        self.assertEqual(len(self.store.sql), 3)
         self.assertTrue(all(sql.strip().startswith("SELECT") for sql, _ in self.store.sql))
 
     def test_bad_numeric_values_stay_missing_and_empty_snapshot_is_valid(self):
@@ -233,3 +237,24 @@ class SectorEtfInfoTest(TestCase):
         self.assertEqual(result["items"], [])
         self.assertEqual((result["total"], result["pages"]), (0, 1))
         self.assertIsNone(result["summary"]["etf_amount_cny"])
+
+    def catalog_loads(self):
+        return sum(1 for sql, _ in self.store.sql if "FROM supplier_etf_catalog" in sql)
+
+    def test_catalog_names_are_cached_until_the_catalog_changes(self):
+        self.read()
+        self.read("kind=etfs&page=2")
+        self.assertEqual(self.catalog_loads(), 1)
+        self.store.stamp_at = "2026-11-14T00:00:00+00:00"
+        self.store.catalog = [("512800.SH", "华宝中证银行ETF"), ("512480.SH", "国泰中证全指证券公司ETF")]
+        result = self.read("kind=etfs&q=证券")
+        self.assertEqual(self.catalog_loads(), 2)
+        self.assertEqual([row["code"] for row in result["items"]], ["512480.SH"])
+        self.assertEqual(result["items"][0]["name"], "国泰中证全指证券公司ETF")
+
+    def test_equal_catalog_stamps_do_not_share_names_between_stores(self):
+        other = Store()
+        other.catalog = [("512800.SH", "另一隔离环境的简称")]
+        self.read()
+        result = info.read_info(other, "kind=etfs&q=512800")
+        self.assertEqual(result["items"][0]["name"], "另一隔离环境的简称")

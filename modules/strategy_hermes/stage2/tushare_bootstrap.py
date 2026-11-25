@@ -152,10 +152,17 @@ def daily_rows(rows, code, start, end):
     return [result[day] for day in sorted(result)]
 
 
-def save(store, api, params, raw, normalized):
+def etf_display_name(value):
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
+def save(store, api, params, raw, normalized, *, display_only=False, correct_names=False):
     batch=fingerprint([api,params,raw])
     rows=normalized["rows"] if api=="index_weight" else normalized
     with store._connect() as conn, conn.transaction():
+        if api=="etf_basic":
+            # The latest batch doubles as the display-name cache revision.
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('supplier_etf_catalog',0))")
         changed=conn.execute(
             """INSERT INTO supplier_batches VALUES (%s,%s,%s,clock_timestamp(),%s,%s,%s)
                ON CONFLICT DO NOTHING RETURNING batch_id""",
@@ -169,13 +176,28 @@ def save(store, api, params, raw, normalized):
                     """INSERT INTO supplier_trade_calendar VALUES (%s,%s,%s,%s)
                        ON CONFLICT(exchange,cal_date) DO UPDATE SET is_open=excluded.is_open,batch_id=excluded.batch_id""",
                     (row["exchange"],row["cal_date"],row["is_open"],batch))
-        elif api=="etf_basic":
+        elif api=="etf_basic" and display_only:
             for row in rows:
                 conn.execute(
-                    """INSERT INTO supplier_etf_catalog VALUES (%s,%s,%s,%s,%s)
+                    """INSERT INTO supplier_etf_catalog AS c
+                        (code,index_code,list_status,batch_id,reference_data,display_name,display_name_batch_id)
+                        VALUES (%s,NULL,'L',%s,%s,%s,%s)
+                       ON CONFLICT(code) DO UPDATE SET display_name=excluded.display_name,
+                        display_name_batch_id=excluded.display_name_batch_id
+                       WHERE c.display_name IS NULL OR (%s AND c.display_name IS DISTINCT FROM excluded.display_name)""",
+                    (row["ts_code"],batch,encode(row),row["csname"],batch,correct_names))
+        elif api=="etf_basic":
+            for row in rows:
+                name=etf_display_name(row.get("csname"))
+                conn.execute(
+                    """INSERT INTO supplier_etf_catalog AS c
+                        (code,index_code,list_status,batch_id,reference_data,display_name,display_name_batch_id)
+                        VALUES (%s,%s,%s,%s,%s,%s,%s)
                        ON CONFLICT(code) DO UPDATE SET index_code=excluded.index_code,list_status=excluded.list_status,
-                        batch_id=excluded.batch_id,reference_data=excluded.reference_data""",
-                    (row["ts_code"],row["index_code"],row["list_status"],batch,encode(row)))
+                        batch_id=excluded.batch_id,reference_data=excluded.reference_data,
+                        display_name=COALESCE(c.display_name,excluded.display_name),
+                        display_name_batch_id=COALESCE(c.display_name_batch_id,excluded.display_name_batch_id)""",
+                    (row["ts_code"],row["index_code"],row["list_status"],batch,encode(row),name,batch if name else None))
         elif api=="stock_basic":
             for row in rows:
                 conn.execute(

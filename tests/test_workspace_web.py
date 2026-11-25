@@ -455,6 +455,126 @@ class WorkspaceWebTest(unittest.TestCase):
             self.ledger.inspect()
 
 
+    def test_v22_workbench_reads_saved_account_and_copies_manual_replay(self):
+        from urllib.parse import urlencode
+        from test_entry_admission import product
+        from modules.strategy_hermes.manual_api import BASE
+        from modules.strategy_hermes.stage2.v22_replay import LiveAccount
+
+        # The database is still the isolated test fixture. Use LIVE wiring for recorded evidence.
+        ledger = PostgresLedger(replace(self.ledger.settings, env="development"), "LIVE")
+        account = LiveAccount(ledger)
+        account.initialize("50000.00", DAYS)
+        self.app = application(ledger, self.token, calendar=DAYS)
+
+        def cleanup_account():
+            with ledger._connect() as conn:
+                conn.execute("DELETE FROM v22_receipts WHERE ns=%s", (ledger.ns,))
+                conn.execute("DELETE FROM v22_accounts WHERE ns=%s", (ledger.ns,))
+                conn.execute("DELETE FROM maintained_mappings WHERE ns=%s", (ledger.ns,))
+                conn.execute("DELETE FROM manual_drafts WHERE ns=%s", (ledger.ns,))
+
+        self.addCleanup(cleanup_account)
+        code = "159253.SZ"
+        entry_day = "2026-11-10"
+        mapping = dict(schema_version="stock-v4-etf-mapping-v1", version="v1", sectors={}, weights={},
+                       products={code: product()})
+        with ledger._connect() as conn:
+            conn.execute("INSERT INTO maintained_mappings VALUES (%s,%s,%s,%s,'{}')",
+                         (ledger.ns, "v1", f"{entry_day}T09:00:00+08:00", encode(mapping)))
+
+        def stamp(clock, day=entry_day):
+            return f"{day}T{clock}+08:00"
+
+        def receive(clock, source_clock, price, *, day=entry_day):
+            observed = stamp(source_clock, day)
+            account.process(dict(
+                id="quotes:" + stamp(clock, day), kind="snapshot", at=stamp(clock, day), data_at=observed,
+                quotes={code:dict(observed_at=observed, price_cny=price, tradeable=True)},
+                books={code:dict(book_observed_at=observed, ask1_cny="1.001", bid1_cny="1.000",
+                                 ask1_depth_cny="120000.00", bid1_depth_cny="140000.00")},
+            ))
+
+        account.process(dict(
+            id="report-entry", kind="report", published=True, at=stamp("14:06:01"), data_at=stamp("14:05:00"),
+            slot="14:05", regime="BEAR_DEFENSE", sectors={"chip":dict(state="UP", buy_priority=1)},
+            choices=[dict(etf=code, sector="chip", verified=True, limit_ratio="0.10", exposure="0.60",
+                          turnover="100000000", reference_price="1.000", atr=None)],
+        ))
+        receive("14:06:42", "14:06:30", "1.000")
+        receive("14:57:00", "14:56:36", "1.005")
+
+        status, raw = self.request("GET", API+"/overview")
+        self.assertEqual(status, 200, raw)
+        cycle, = json.loads(raw)["cycles"]
+        self.assertEqual(cycle["opened_at"], stamp("14:06:42"))
+        self.assertEqual(cycle["valuation_price_at"], stamp("14:56:36"))
+        self.assertEqual(cycle["valuation"]["basis"], "GROSS")
+        self.assertEqual(cycle["valuation"]["shares"], 9900)
+        self.assertEqual(cycle["valuation"]["unrealized"], "39.60")
+        self.assertEqual(cycle["book"]["fills"][0]["raw_price"], "1.001")
+        self.assertEqual(cycle["book"]["lots"][0]["sellable_from"], "2026-11-11")
+        self.assertTrue(cycle["exit_view"]["atr_missing"])
+        self.assertEqual(cycle["exit_view"]["stop_loss_price"], "0.980980")
+        self.assertIsNone(cycle["orders"][0]["target"])
+        self.assertEqual(cycle["orders"][0]["budget"], "10000.00")
+
+        archive = API+"/archive?"+urlencode(dict(kind="cycles", etf=code, date=entry_day))
+        status, raw = self.request("GET", archive)
+        self.assertEqual(status, 200, raw)
+        item, = json.loads(raw)["items"]
+        self.assertEqual(item["id"], cycle["id"])
+        status, raw = self.request("GET", API+"/cycle?"+urlencode(dict(id=cycle["id"])))
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw), cycle)
+        status, raw = self.request("POST", API+"/history", dict(
+            etf=code, **{"from":stamp("14:05:00")}, cutoff=stamp("15:00:00"),
+        ))
+        self.assertEqual(status, 200, raw)
+        evidence = json.loads(raw)["quotes"]
+        self.assertEqual(evidence[0]["observed_at"], stamp("14:06:30"))
+        self.assertEqual(evidence[0]["received_at"], stamp("14:06:42"))
+        self.assertEqual(len(evidence), 2)
+
+        status, raw = self.request("POST", API+"/copy-auto", dict(cycle_id=cycle["id"]))
+        self.assertEqual(status, 201, raw)
+        draft_id = json.loads(raw)["id"]
+        status, raw = self.request("GET", BASE+"/"+draft_id)
+        self.assertEqual(status, 200, raw)
+        bundle = json.loads(raw)["bundle"]
+        self.assertEqual(bundle["source"]["automatic_fills"][0]["quantity"], 9900)
+        status, raw = self.request("POST", API+"/preview", dict(bundle=bundle))
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["nodes"][0]["status"], "FILLED")
+        self.assertEqual(len(account.read()["orders"]), 1)
+        next_day = "2026-11-11"
+        account.process(dict(
+            id="report-exit", kind="report", published=True, at=stamp("10:35:01", next_day),
+            data_at=stamp("10:35:00", next_day), slot="10:35", regime="BEAR_DEFENSE",
+            sectors={"chip":dict(state="EXIT")}, choices=[],
+        ))
+        receive("10:35:12", "10:35:10", "1.000", day=next_day)
+        account.process(dict(
+            id="report-reopen", kind="report", published=True, at=stamp("13:05:01", next_day),
+            data_at=stamp("13:05:00", next_day), slot="13:05", regime="BEAR_DEFENSE",
+            sectors={"chip":dict(state="UP", buy_priority=1)},
+            choices=[dict(etf=code, sector="chip", verified=True, limit_ratio="0.10", exposure="0.60",
+                          turnover="100000000", reference_price="1.000", atr=None)],
+        ))
+        receive("13:05:13", "13:05:10", "1.000", day=next_day)
+        status, raw = self.request("GET", API+"/overview")
+        self.assertEqual(status, 200, raw)
+        active, closed = json.loads(raw)["cycles"]
+        self.assertEqual(closed["id"], cycle["id"])
+        self.assertEqual(closed["status"], "CLOSED")
+        self.assertIsNone(closed["valuation_price_at"])
+        self.assertEqual(closed["valuation"]["realized"], "-9.90")
+        self.assertEqual([o["action"] for o in closed["orders"]], ["BUY", "EXIT"])
+        self.assertEqual([o["action"] for o in active["orders"]], ["BUY"])
+        from modules.strategy_hermes.v22_views import project_totals
+        self.assertEqual(project_totals(account.read(), entry_day, entry_day)["entered"], 1)
+        self.assertEqual(project_totals(account.read(), next_day, next_day)["closed"], 0)
+
     def test_archived_quote_history_retains_timestamps_and_origin(self):
         from test_stage1 import quote
         code="512480.SH"

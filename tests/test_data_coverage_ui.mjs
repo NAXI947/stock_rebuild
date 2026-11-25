@@ -10,6 +10,7 @@ class Element {
   }
   toggleClass(name,value){const values=new Set(this.className.split(/\s+/).filter(Boolean));if(value??!values.has(name))values.add(name);else values.delete(name);this.className=[...values].join(" ");}
   append(...nodes){for(let node of nodes){if(typeof node==="string")node=this.ownerDocument.createTextNode(node);node.parent=this;this.children.push(node);if(this.tagName==="select"&&!this.value)this.value=node.value;}}
+  prepend(...nodes){const existing=this.children;this.children=[];this.append(...nodes,...existing);}
   appendElement(tag){const node=this.ownerDocument.createElement(tag);this.append(node);return node;}
   createTHead(){return this.appendElement("thead");}
   createTBody(){return this.appendElement("tbody");}
@@ -176,4 +177,31 @@ test("partially saved assessments show archived rows instead of a complete-looki
   assert.ok(css(screen,"coverage-detail")[0].textContent.includes("归档 5,000 条 · 可评分 0 条"));
   assert.ok(css(screen,"coverage-detail")[0].textContent.includes("应归档 11,142 条"));
   assert.equal(css(screen,"coverage-record__state--partial").length,1);
+});
+
+test("v2.2 workbench renders stored exit, valuation and fill facts",()=>{
+  const nodes=new Map();
+  const document={createElement(tag){return new Element(tag,this);},
+    createTextNode(text){const node=this.createElement("#text");node.textContent=text;return node;},
+    getElementById(id){if(!nodes.has(id))nodes.set(id,this.createElement("div"));return nodes.get(id);},
+    querySelectorAll(){return [];}};
+  const context=vm.createContext({window:{},document,Node:Element,Intl,Date,URLSearchParams});
+  vm.runInContext(readFileSync(new URL("../web/app.js",import.meta.url),"utf8"),context);
+  const root=document.createElement("section"), rule={version:"hermes_signal_cycle_v2_2"};
+  const executed="2026-11-25T14:06:42.397602+08:00", sampled="2026-11-25T14:56:36+08:00";
+  const cycle={id:"v22:159253.SZ:2026-11-25",etf:"159253.SZ",status:"OPEN",rule,
+    opened_at:executed,position_duration_seconds:3018,elapsed_trade_days:0,valuation_price_at:sampled,
+    valuation:{basis:"GROSS",shares:9000,price_cny:"1.102",realized:"0.00",unrealized:"27.00",return_pct:"0.2730"},
+    exit_view:{regime:"BEAR_DEFENSE",stop_loss_price:"1.077020",atr_missing:true,max_days:3},
+    orders:[{id:"report-entry",action:"BUY",status:"FILLED",trigger_reason:"REPORT_ENTRY",budget:"10000.00",requested_at:executed}],
+    book:{fills:[{action:"BUY",order_id:"report-entry",filled_at:executed,raw_price:"1.099",price:"1.099",quantity:9000}],
+      lots:[{bought_on:"2026-11-25",sellable_from:"2026-11-26",remaining:9000}]}};
+  context.renderAutomaticBacktests(root,{cycles:[cycle],evaluation:{entered:1,closed:0,basis:"GROSS"},v22_account:{capital:"50000.00"}});
+  for(const value of ["1.077020","ATR20 缺失","27.00","0.27%","2026-11-25 14:06:42","2026-11-25 14:56:36","2026-11-26","研判入场","10000.00"]) {
+    assert.ok(root.textContent.includes(value),value);
+  }
+  assert.ok(!root.textContent.includes("无价格退出"));
+  const ruleText=context.backtestRulesNotice(rule).textContent;
+  assert.ok(ruleText.includes("盘前重算"));
+  assert.ok(ruleText.includes("资金池与盘口"));
 });

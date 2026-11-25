@@ -1,8 +1,10 @@
 """Project LIVE v2.2 account state into QQ brief and workbench read models."""
 
+from collections import defaultdict
 from decimal import Decimal
 import json
 
+from .account_v22 import CAPS
 from .simulator import decimal, moment, money, shares
 
 
@@ -59,6 +61,10 @@ def account_summary(state):
         paused=bool(state.get("paused", False)),
         alerts=list(state.get("alerts", [])),
         last_event_at=state.get("last_event_at"),
+        allocation={key: dict(positions=limit, invested_ratio=str(ratio)) for key,(limit,ratio) in CAPS.items()},
+        exit_table={key:dict(stop_loss=row[0], trail_start=row[1], target_reduce=row[2], trail_drawdown=row[3],
+                             stagnant_days=row[5], stagnant_return=row[6], max_days=row[7])
+                    for key,row in state["parameters"].items()},
     )
 
 
@@ -67,8 +73,12 @@ def _format_order(item):
         id=item["id"],
         action=item["action"],
         status=item["state"],
-        target=item.get("target") or 0,
-        remaining=item.get("remaining") or 0,
+        target=item.get("target"),
+        remaining=item.get("remaining"),
+        budget=item.get("budget"),
+        reference_price=(item.get("candidate") or {}).get("reference_price"),
+        close_reason=item.get("close_reason"),
+        reviewed_day=item.get("reviewed_day"),
         eligible_at=item.get("eligible_at"),
         trigger_reason=item.get("reason"),
         trigger_price=item.get("trigger_price"),
@@ -82,111 +92,207 @@ def _elapsed_days(entry_day, at_day, days):
     return sum(1 for d in days if entry_day < d <= at_day)
 
 
-def _position_view(code, pos, state, at, days, names, *, closed=False):
+def _fill_time(fill):
+    return fill.get("at") or fill.get("filled_at")
+
+
+def position_opened_at(pos):
+    fills = pos["book"]["fills"]
+    return (fills and _fill_time(fills[0])) or pos["day"] + "T09:30:00+08:00"
+
+
+def position_id(code, pos):
+    return f"v22:{code}:{pos['day']}"
+
+
+def buy_attempt_id(order):
+    return f"v22:pending:{order['id']}"
+
+
+def _rules(state):
+    return state.get("execution_rules") or {"version": state["version"], "fee_rate": None}
+
+
+def _basis(state):
+    return "NET" if _rules(state).get("fee_rate") is not None else "GROSS"
+
+
+def _position_orders(pos, orders):
+    fills = pos["book"]["fills"]
+    fill_ids = {f.get("order_id") for f in fills}
+    start = moment(position_opened_at(pos))
+    end = moment(pos["closed_at"]) if pos.get("closed_at") else None
+    migrated = {o["id"]: dict(o) for o in (pos.get("migration") or {}).get("orders", [])}
+    for order in orders:
+        at = moment(order["at"])
+        if order["id"] in fill_ids or (order["action"] != "BUY" and at >= start and (end is None or at <= end)):
+            migrated[order["id"]] = _format_order(order)
+    return sorted(migrated.values(), key=lambda o: (moment(o["requested_at"]), o["id"]))
+
+
+def _position_view(code, pos, state, at, days, names, orders):
     book = pos["book"]
-    quote = state.get("quotes", {}).get(code)
+    filled = [
+        dict(f, filled_at=_fill_time(f), raw_price=f.get("raw_price") or f.get("ask" if f["action"] == "BUY" else "bid"))
+        for f in book["fills"]
+    ]
+    opened_at = position_opened_at(pos)
+    closed_at = pos.get("closed_at")
+    end = moment(closed_at) if closed_at else at
+    quote = None if closed_at else state.get("quotes", {}).get(code)
     qty = shares(book)
     basis = sum((decimal(lot["basis"]) for lot in book["lots"]), Decimal(0))
+    initial = sum((decimal(f["amount"]) + decimal(f["fee"]) for f in filled if f["action"] == "BUY"), Decimal(0))
     price = decimal(quote["price_cny"]) if quote and quote.get("price_cny") else None
-    market_value = money(price * qty) if (price is not None and qty > 0) else Decimal(0)
-    unrealized = money(market_value - basis) if (price is not None and qty > 0) else None
+    market_value = Decimal(0) if not qty else money(price * qty) if price is not None else None
+    unrealized = market_value - basis if market_value is not None and qty else None
+    realized = decimal(book.get("realized", "0.00"))
+    profit = realized if closed_at else realized + unrealized if unrealized is not None else None
     cost = decimal(pos["cost"])
     peak = decimal(pos["peak"])
     peak_ratio = (peak - cost) / cost if cost > 0 else None
     cur_ratio = (price - cost) / cost if (price is not None and cost > 0) else None
-    related = [_format_order(o) for o in state["orders"] if o["etf"] == code]
-    pending = next((o for o in reversed(related) if o["status"] == "PENDING"), None)
-    if closed:
-        status = "CLOSED"
-    elif pending and pending["action"] == "EXIT":
-        status = "WAIT_EXIT"
-    else:
-        status = "OPEN"
-    at_day = (moment(pos["closed_at"]).date().isoformat() if closed and pos.get("closed_at") else at.date().isoformat())
-    rules_snap = state.get("execution_rules") or {"version": state["version"], "fee_rate": None}
-    cycle_id = f"v22:{code}:{pos['day']}" + (f":{pos['closed_at']}" if closed and pos.get("closed_at") else "")
+    related = _position_orders(pos, orders)
+    pending = next((o for o in reversed(related) if o["status"] == "PENDING"), None) if not closed_at else None
+    status = "CLOSED" if closed_at else "WAIT_EXIT" if pending and pending["action"] == "EXIT" else "OPEN"
+    sampled_at = quote.get("observed_at") if quote else None
+    elapsed = _elapsed_days(pos["day"], end.date().isoformat(), days)
+    lines = pos.get("lines") or {}
+    pending_reason = None
+    if pending:
+        overnight = moment(pending["requested_at"]).date() < end.date()
+        awaiting_review = overnight and pending.get("reviewed_day") != end.date().isoformat()
+        pending_reason = "WAIT_REVIEW" if awaiting_review else pending.get("last_block") or "PENDING"
     return dict(
-        id=cycle_id,
+        id=position_id(code, pos),
         etf=code,
         display_name=(names or {}).get(code),
         primary_sector=pos["sector"],
         status=status,
-        opened_at=pos["day"] + "T09:30:00+08:00",
-        closed_at=pos.get("closed_at") if closed else None,
-        rule=rules_snap,
-        book=book,
+        opened_at=opened_at,
+        closed_at=closed_at,
+        rule=_rules(state),
+        book=dict(book, fills=filled),
         orders=related,
-        pending_reason=pending.get("last_block") if pending else None,
-        elapsed_trade_days=_elapsed_days(pos["day"], at_day, days),
+        pending_reason=pending_reason,
+        elapsed_trade_days=elapsed,
+        position_duration_seconds=max(0, int((end - moment(opened_at)).total_seconds())) if filled and filled[0]["filled_at"] else None,
+        valuation_price_at=sampled_at,
         valuation=dict(
-            basis=str(money(basis)),
-            market_value=str(market_value) if price is not None else None,
+            basis=_basis(state),
+            cost_basis=str(money(basis)),
+            entry_cost=str(money(initial)),
+            price_cny=str(price) if price is not None else None,
+            shares=qty,
+            market_value=str(market_value) if market_value is not None else None,
             unrealized=str(unrealized) if unrealized is not None else None,
-            realized=book.get("realized", "0.00"),
+            realized=str(realized),
+            return_pct=str((profit / initial * 100).quantize(Decimal(".0001"))) if profit is not None and initial else None,
         ),
         exit_view=dict(
             regime=pos.get("regime"),
+            atr20=pos.get("atr"),
+            atr_missing=lines.get("atr_missing"),
             stop_loss_price=pos.get("stop_loss_price"),
             breakeven_price=pos.get("breakeven_price"),
             breakeven_armed=pos.get("breakeven_price") is not None,
             trailing_price=pos.get("trailing_price"),
+            target_ratio=lines.get("target"),
+            arm_ratio=lines.get("arm"),
+            drawdown_ratio=lines.get("drawdown"),
             peak_price=pos.get("peak"),
             peak_return_ratio=str(peak_ratio) if peak_ratio is not None else None,
             return_ratio=str(cur_ratio) if cur_ratio is not None else None,
-            max_days=(pos.get("lines") or {}).get("max_days"),
-            stagnant_days=(pos.get("lines") or {}).get("stagnant_days"),
+            max_days=lines.get("max_days"),
+            stagnant_days=lines.get("stagnant_days"),
+            stagnant_return=lines.get("stagnant_return"),
+            last_reprice=pos.get("last_reprice"),
+            adjustments=pos.get("daily", []),
             reduced=bool(pos.get("reduced", False)),
             weak_days=list(pos.get("weak_days", [])),
-            sampled_at=quote.get("observed_at") if quote else None,
+            sampled_at=sampled_at,
         ),
     )
 
 
 def _pending_buy_view(order, state, names):
     code = order["etf"]
-    rules_snap = state.get("execution_rules") or {"version": state["version"], "fee_rate": None}
+    cancelled = order["state"] == "CANCELLED"
     return dict(
-        id=f"v22:pending:{order['id']}",
+        id=buy_attempt_id(order),
         etf=code,
         display_name=(names or {}).get(code),
         primary_sector=(order.get("candidate") or {}).get("sector"),
-        status="WAIT_BUY",
+        status="CANCELLED" if cancelled else "WAIT_BUY",
         opened_at=order["at"],
-        closed_at=None,
-        rule=rules_snap,
+        closed_at=order.get("closed_at"),
+        rule=_rules(state),
         book={"lots": [], "fills": [], "realized": "0.00"},
         orders=[_format_order(order)],
-        pending_reason=order.get("last_block") or "WAIT_BOOK",
+        pending_reason=order.get("close_reason") if cancelled else order.get("last_block") or "WAIT_BOOK",
         elapsed_trade_days=0,
-        valuation=dict(basis="0.00", market_value=None, unrealized=None, realized="0.00"),
+        valuation=dict(basis=_basis(state), shares=0, market_value=None, unrealized=None, realized="0.00"),
         exit_view={},
     )
 
 
-def project_cycles(state, at, days, names=None):
-    """Project active positions, pending buys, and recent closed cycles."""
+def project_cycles(state, at, days, names=None, *, recent_closed=50, recent_cancelled=20):
+    """Project current cycles and bounded recent history."""
     days_iso = [d.isoformat() if hasattr(d, "isoformat") else str(d) for d in days]
-    cycles = []
-    for code, pos in sorted(state.get("positions", {}).items()):
-        cycles.append(_position_view(code, pos, state, at, days_iso, names, closed=False))
+    orders_by_etf = defaultdict(list)
+    pending, cancelled = [], []
     for order in state.get("orders", []):
-        if order["action"] == "BUY" and order["state"] == "PENDING":
-            cycles.append(_pending_buy_view(order, state, names))
-    for pos in state.get("closed_cycles", [])[-50:]:
-        cycles.append(_position_view(pos["etf"], pos, state, at, days_iso, names, closed=True))
+        orders_by_etf[order["etf"]].append(order)
+        if order["action"] == "BUY":
+            if order["state"] == "PENDING":
+                pending.append(order)
+            elif order["state"] == "CANCELLED":
+                cancelled.append(order)
+    cycles = [
+        _position_view(code, pos, state, at, days_iso, names, orders_by_etf[code])
+        for code, pos in sorted(state.get("positions", {}).items())
+    ]
+    cycles.extend(_pending_buy_view(o, state, names) for o in pending)
+    if recent_closed:
+        cycles.extend(
+            _position_view(pos["etf"], pos, state, at, days_iso, names, orders_by_etf[pos["etf"]])
+            for pos in state.get("closed_cycles", [])[-recent_closed:]
+        )
+    if recent_cancelled:
+        cycles.extend(_pending_buy_view(o, state, names) for o in cancelled[-recent_cancelled:])
     return cycles
 
+
+def cycle_index(state):
+    """Yield current and archived identifiers with their original entry timestamps."""
+    for code, pos in state.get("positions", {}).items():
+        yield position_id(code, pos), code, position_opened_at(pos), pos
+    for pos in state.get("closed_cycles", []):
+        yield position_id(pos["etf"], pos), pos["etf"], position_opened_at(pos), pos
+    for order in state.get("orders", []):
+        if order["action"] == "BUY" and order["state"] in ("PENDING", "CANCELLED"):
+            yield buy_attempt_id(order), order["etf"], order["at"], order
+
+
+def project_cycle(state, identifier, at, days, names=None):
+    for key, code, _, row in cycle_index(state):
+        old_closed_id = row.get("closed_at") and f"{key}:{row['closed_at']}"
+        if identifier == key or identifier == old_closed_id:
+            if "book" not in row:
+                return _pending_buy_view(row, state, names)
+            orders = [o for o in state.get("orders", []) if o["etf"] == code]
+            return _position_view(code, row, state, at, days, names, orders)
+    raise ValueError("cycle not found")
 
 def project_totals(state, first=None, last=None):
     """Project win/loss evaluation statistics from v2.2 account state."""
     basis = "NET" if (state.get("execution_rules") or {}).get("fee_rate") is not None else "GROSS"
     result = {b: dict(closed=0, wins=0, win_pct=None) for b in ("GROSS", "NET")}
     result.update(open_or_pending=0, cancelled_before_entry=0, entered=0, closed=0, profit_statistics={})
+    in_range = lambda day: first is None or first <= day <= last
     closed_rows = []
     for pos in state.get("closed_cycles", []):
-        fills = (pos.get("book") or {}).get("fills") or []
-        entry_day = (fills[0].get("at") or fills[0].get("filled_at") or pos["day"])[:10] if fills else pos["day"]
-        if first is not None and not (first <= entry_day <= last):
+        if not in_range(position_opened_at(pos)[:10]):
             continue
         closed_rows.append(decimal((pos.get("book") or {}).get("realized") or "0"))
     if closed_rows:
@@ -206,11 +312,11 @@ def project_totals(state, first=None, last=None):
             average_loss=str(avg_loss) if avg_loss is not None else None,
             payoff_ratio=str(avg_gain / abs(avg_loss)) if (avg_gain is not None and avg_loss) else None,
         )
-    pending_buys = [o for o in state.get("orders", []) if o["action"] == "BUY" and o["state"] == "PENDING"]
-    cancelled_buys = [o for o in state.get("orders", []) if o["action"] == "BUY" and o["state"] == "CANCELLED"]
-    active_pos = len(state.get("positions", {}))
-    result["open_or_pending"] = active_pos + len(pending_buys)
-    result["cancelled_before_entry"] = len(cancelled_buys)
+    buy_orders = [o for o in state.get("orders", []) if o["action"] == "BUY" and in_range(o["at"][:10])]
+    active_pos = sum(in_range(position_opened_at(p)[:10]) for p in state.get("positions", {}).values())
+    result["open_or_pending"] = active_pos + sum(o["state"] == "PENDING" for o in buy_orders)
+    result["cancelled_before_entry"] = sum(o["state"] == "CANCELLED" for o in buy_orders)
+    result["basis"] = basis
     result["entered"] = active_pos + result["closed"]
     return result
 
@@ -242,10 +348,5 @@ def qq_orders_and_holdings(state, report_id, prev_report_at, at, days, names=Non
             o.get("trigger_price"),
             o.get("target") or 0,
         ))
-    holdings = []
-    for code, pos in sorted(state.get("positions", {}).items()):
-        holdings.append(_position_view(code, pos, state, at, days_iso, names, closed=False))
-    for o in state.get("orders", []):
-        if o["action"] == "BUY" and o["state"] == "PENDING":
-            holdings.append(_pending_buy_view(o, state, names))
+    holdings = project_cycles(state, at, days_iso, names, recent_closed=0, recent_cancelled=0)
     return orders, holdings

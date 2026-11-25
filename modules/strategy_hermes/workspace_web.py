@@ -17,7 +17,7 @@ from .manual_api import (
     APIError, BASE, TOKEN, _body, application as manual_application,
     authorized, read_token,
 )
-from .manual_cases import copy_auto
+from .manual_cases import copy_auto, v22_quote_history
 from .manual_queue import ManualQueue
 from .market_stream import make_workspace_server, market_application, read_market
 from .rotation_chain import COUNTED_PHASES, archive_phase
@@ -237,6 +237,18 @@ def _history(ledger, body):
         raise ValueError("invalid saved quote range")
     with ledger._connect() as conn, conn.transaction():
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        if ledger.origin == "LIVE":
+            from .v22_views import read_live_account
+            if read_live_account(conn, ledger.ns) is not None:
+                quotes = v22_quote_history(conn, ledger.ns, code, first, cutoff, 4000)
+                if quotes is None:
+                    raise APIError(413,"HISTORY_RANGE_TOO_LARGE")
+                if quotes:
+                    row = conn.execute("SELECT config FROM v22_accounts WHERE ns=%s",(ledger.ns,)).fetchone()
+                    return dict(schema_version="stock-v4-manual-v1", calendar=json.loads(row[0])["calendar"],
+                                cutoff=cutoff.isoformat(), instruments={code:100}, price_mode="HISTORICAL",
+                                initial_cash="10000.00", nodes=[], quotes=quotes,
+                                source=dict(kind="V22_ARCHIVED_QUOTES", origin=ledger.origin, namespace=ledger.ns))
         row = conn.execute("SELECT config FROM runs WHERE ns=%s",(ledger.ns,)).fetchone()
         if row is None:
             raise APIError(404,"NO_LOCAL_HISTORY")

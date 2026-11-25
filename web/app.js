@@ -2,7 +2,7 @@
 
 const apiRoot = "/api/v2/workspace";
 const backtests = "/api/v2/backtests";
-const state = {token: "", page: "overview", view: null, draft: null, editor: null, parent: null, mode: "manual", timer: null, compareDraftIds: []};
+const state = {token: "", page: "overview", view: null, draft: null, editor: null, parent: null, mode: "manual", timer: null, compareDraftIds: [], autoPeriod: "recent"};
 const panoramaUI = {request:0, token:"", data:null, slot:null};
 const sectorEtfUI = {request:0, timer:null, reload:null, kind:"sectors", q:"", sort:"return_desc", page:1};
 const lrDefaults = () => ({min_left:70,min_right_gain:3,max_ma20_distance:0.10});
@@ -20,8 +20,9 @@ const statuses = {PARTIAL:"局部证据",READY:"就绪",UNAVAILABLE:"数据待�
   RULE_REVIEW_REQUIRED:"产品规则待复核，暂停新入场",SETTLEMENT_RULE_CONFLICT:"结算规则冲突待核验",
   ENTRY_ADMISSION_UNAVAILABLE:"准入资料读取失败，暂停新买",ENTRY_REFERENCE_UNPUBLISHED:"正式准入资料未发布",
   PRODUCT_RULE_UNVERIFIED:"交易规则待核验",TRADE_UNIT_CHANGED:"交易单位与冻结规则冲突"};
+const v22Version = "hermes_signal_cycle_v2_2";
 const regimes = {BULL_OFFENSE:["强势进攻","bull"],RANGE_ROTATION:["震荡轮动","range"],BEAR_DEFENSE:["弱势防御","bear"]};
-const exitReasons = {STOP_LOSS_HIT:"成本止损",BREAKEVEN_PROTECT:"余仓保本",TRAILING_TAKE_PROFIT:"移动止盈",
+const exitReasons = {REPORT_ENTRY:"研判入场",STOP_LOSS_HIT:"成本止损",BREAKEVEN_PROTECT:"余仓保本",TRAILING_TAKE_PROFIT:"移动止盈",
   TIME_EXIT_STAGNANT:"滞涨到期",TIME_EXIT_MAX_DAYS:"持有到期",TARGET_PROFIT_REDUCE:"目标止盈减半",AI_RETREAT:"明确退潮",
   AI_WEAK_CROSS_DAY_2:"跨日第2次转弱",BEAR_EARLY_WEAK_EXIT:"弱势档早衰",AI_FIRST_WEAK_REDUCE:"首次转弱减半"};
 const exitFlags = {ATR_UNAVAILABLE:"ATR20 缺失，各线取下限",REGIME_FALLBACK_RANGE:"大盘数据不足，按震荡档",
@@ -371,7 +372,7 @@ function renderOverview() {
   const holding=card("自动持仓与待执行");
   holding.append(table(["ETF","关联板块","状态","执行进度"],view.cycles
     .filter(c=>["WAIT_BUY","OPEN","WAIT_EXIT"].includes(c.status))
-    .map(c=>[c.etf,c.primary_sector,statusName(c.status),statusName(c.pending_reason)]),"暂无活动周期"));
+    .map(c=>[c.etf,c.primary_sector,statusName(c.status),executionLabel(c.pending_reason)]),"暂无活动周期"));
   screen.replaceChildren(header,strip,panes,chain,timeline,holding,archiveSearch("reports",openReport));
 }
 function qqDeliveryLabel(brief) {
@@ -1318,7 +1319,32 @@ function ruleSection(key, number, name, gist) {
   section.append(summary);
   return section;
 }
+function backtestV22Rules(rule) {
+  const notice=elt("aside",undefined,"backtest-rules");
+  const heading=elt("div",undefined,"backtest-rules-heading");
+  heading.append(elt("h2","板块穿透 ETF · 自动模拟规则"),elt("span","新周期规则 "+rule.version,"tag"));
+  notice.append(heading);
+  const entry=ruleSection("entry-v22","01","入场与资金","五轮研判、入场门槛与按账户额度撮合");
+  entry.append(flowChain([
+    ["五轮研判","按模型选择的 ETF 与跨板块优先级排队，维持、转弱和退潮不新开仓"],
+    ["入场检查","已核验产品，板块暴露至少 15%，成交额至少 500 万元，具备有效参考价；已有持仓、当日硬止损和暂停状态限制新买"],
+    ["资金池与盘口","按大盘档位、持仓资金、待买预占和现金分配额度；买入读取卖一价并检查盘口、停牌、涨停和价格偏离"],
+  ],"入场流程"));
+  if (rule.allocation) entry.append(table(["大盘档位","持仓与待买上限","资金占用上限"],
+    Object.entries(rule.allocation).map(([key,a])=>[regimes[key]?.[0] ?? key,a.positions,pct(a.invested_ratio,100)]),"暂无额度配置"));
+  const exit=ruleSection("exit-v22","02","持仓与退出","盘中采样、盘前重算和 T+1 撮合");
+  exit.append(flowChain([
+    ["退出阈值","按前收盘双指数档位与 ETF ATR20 计算，ATR20 缺失时取阈值下限；盘前可重算，周期详情记录调整"],
+    ["盘中监控","依据落库行情判断硬止损、余仓保本、移动止盈、目标止盈减半和时间退出；报告可触发转弱减半、跨日第二次转弱或退潮清仓"],
+    ["待卖与复核","按 T+1 可卖份额和买一盘口撮合。隔夜订单先复核，目标止盈减半单在 09:40 起复核"],
+  ],"退出流程"));
+  if (rule.exit_table) exit.append(exitLineTable(rule));
+  notice.append(entry,exit);
+  return notice;
+}
+
 function backtestRulesNotice(rule) {
+  if (rule?.version === v22Version) return backtestV22Rules(rule);
   const exits=rule?.exit_table ? rule : null,half=rulePercent(rule?.reduce_ratio ?? "0.50").replace(".0%","%");
   const notice=elt("aside",undefined,"backtest-rules");
   notice.setAttribute("aria-labelledby","backtest-rules-title");
@@ -1404,7 +1430,10 @@ async function renderBacktests() {
     b.setAttribute("aria-pressed",String(state.mode===mode)); tabs.append(b);
   }
   const screen=$("screen");
-  screen.replaceChildren(title("回测工作台","查阅自动周期，或独立重放手动组合"),backtestRulesNotice(state.view.new_cycle_rule),tabs);
+  const reload=state.mode==="auto"?button("刷新账本",renderBacktests):null;
+  const account=state.view.v22_account;
+  const rule={...state.view.new_cycle_rule,...(account?{exit_table:account.exit_table,allocation:account.allocation}:null)};
+  screen.replaceChildren(title("回测工作台","查阅自动周期，或独立重放手动组合",reload),backtestRulesNotice(rule),tabs);
   if (state.mode==="auto") {
     stopPoll();
     renderAutomaticBacktests(screen,state.view);
@@ -1471,6 +1500,107 @@ async function renderBacktests() {
   ]),"暂无已接入的三日触达结果"));
   screen.append(section);
 }
+function cycleLabel(cycle) {
+  return [cycle.etf,cycle.display_name].filter(Boolean).join(" ");
+}
+
+const executionReasons = {
+  WAIT_BOOK:"等待盘口", WAIT_BID:"等待买一报价", HALTED:"停牌",
+  WAIT_REVIEW:"等待隔夜复核", ENTRY_WITHDRAWN:"研判撤回买入",
+  SKIP_THIN_BOOK:"盘口深度不足", SKIP_PRICE_DEVIATION:"价格偏离",
+  SKIP_LIMIT_UP:"涨停", SKIP_ENTRY_CUTOFF:"超出买入时段",
+  PRODUCT_REVIEW_REQUIRED:"产品资料待复核", PRE_APPROVAL_QUOTE:"等待审核后的报价",
+  OVERNIGHT_REVIEW_CANCELLED:"隔夜复核取消", BELOW_TRADING_UNIT:"不足一手",
+  MARKET_FEED_UNAVAILABLE:"行情连续异常",
+};
+const executionLabel=reason=>executionReasons[reason] ?? statusName(reason);
+const regimeLabel=value=>regimes[value]?.[0] ?? value;
+const fractionPct=value=>pct(value,100);
+const backtestTime=value=>time(value).replace(/(\d{2}:\d{2}:\d{2})\.\d+$/, "$1");
+
+function automaticCycleButton(cycle) {
+  if (!cycle.book.fills.length && cycle.rule.version===v22Version) return null;
+  return button("复制到手动",async()=>{
+    const result=await api(apiRoot+"/copy-auto","POST",{cycle_id:cycle.id});
+    state.mode="manual"; await openDraft(result.id);
+  });
+}
+
+function automaticExitTable(cycles) {
+  const rows=cycles.filter(c=>c.book.fills.length).map(cycle=>{
+    const seen=cycle.exit_view, plan=cycle.exit_plan;
+    if (cycle.rule.version===v22Version && seen?.stop_loss_price!=null) {
+      const protection=seen.trailing_price ?? "未激活";
+      const window=seen.max_days==null?"—":"T+"+cycle.elapsed_trade_days+" / T+"+seen.max_days;
+      const notes=[
+        seen.atr_missing?"ATR20 缺失，阈值取下限":null,
+        seen.last_reprice?"更新 "+seen.last_reprice:null,
+        seen.weak_days?.length?"转弱 "+seen.weak_days.length+" 日":null,
+      ].filter(Boolean).join(" · ");
+      return [cycleLabel(cycle),cycle.rule.version,regimeLabel(seen.regime),fractionPct(seen.atr20),
+        seen.stop_loss_price,protection+" · 保本启动 "+fractionPct(seen.arm_ratio)+" / 回撤 "+fractionPct(seen.drawdown_ratio),
+        fractionPct(seen.target_ratio),fractionPct(seen.return_ratio),fractionPct(seen.peak_return_ratio),
+        seen.breakeven_price ?? "未激活",window,notes || null];
+    }
+    if (!plan) {
+      const note=cycle.rule.version===v22Version?"退出数据待核实":"无价格退出";
+      return [cycleLabel(cycle),cycle.rule.version,null,null,null,null,null,null,null,null,null,note];
+    }
+    return [cycleLabel(cycle),cycle.rule.version,regimeLabel(plan.market_regime),fractionPct(plan.atr20),
+      "-"+fractionPct(plan.stop_loss),fractionPct(plan.trail_start)+" / "+fractionPct(plan.trail_drawdown),fractionPct(plan.target_reduce),
+      fractionPct(seen?.return_ratio),fractionPct(seen?.peak_return_ratio),
+      seen?.breakeven_armed ? (seen.remainder?"已武装 · 余仓生效":"已武装 · 待减仓") : "未武装",
+      seen?.held_days==null ? "— / T+"+plan.max_days : "T+"+seen.held_days+" / T+"+plan.max_days,
+      plan.flags.map(flag=>exitFlags[flag] || flag).join(" · ") || null];
+  });
+  return table(["ETF","规则版本","大盘档位","ATR20","止损线","移动止盈 / 阈值","目标止盈减半","采样浮盈","采样峰值","余仓保本","持有日 / 上限","标注"],rows,"暂无已成交的自动周期");
+}
+
+function automaticOrdersTable(cycles) {
+  if (cycles.length && cycles.every(c=>c.rule.version!==v22Version)) {
+    const rows=cycles.flatMap(cycle=>{
+      const price=new Map(cycle.book.fills.map(f=>[f.order_id,f.price]));
+      return cycle.orders.map(o=>[
+        cycleLabel(cycle),actions[o.action],backtestTime(o.requested_at),o.theoretical,o.target,o.remaining,
+        o.action==="REDUCE" && Number(o.theoretical)>0 ? pct(Number(o.target)*Number(cycle.rule.reduce_ratio)/Number(o.theoretical),100) : null,
+        statusName(o.status),exitReasons[o.trigger_reason] ?? o.trigger_reason,o.trigger_price,price.get(o.id),
+      ]);
+    });
+    return table(["ETF","动作","节点时间","理论份额","取整后目标","剩余份额","取整后减仓比例","状态","触发原因","触发价","成交价"],rows,"暂无自动节点");
+  }
+  const rows=cycles.flatMap(cycle=>{
+    const fills=new Map();
+    for (const f of cycle.book.fills) {
+      const items=fills.get(f.order_id) ?? [];
+      items.push(f);
+      fills.set(f.order_id,items);
+    }
+    return cycle.orders.map(order=>{
+      const matched=fills.get(order.id) ?? [];
+      return [
+        cycleLabel(cycle),actions[order.action],backtestTime(order.requested_at),order.budget,order.target,
+        matched.length?matched.reduce((n,f)=>n+f.quantity,0):null,order.remaining,statusName(order.status),
+        exitReasons[order.trigger_reason] ?? order.trigger_reason,
+        executionLabel(order.close_reason ?? (order.status==="PENDING"?order.last_block:null)),
+        order.trigger_price ?? order.reference_price,matched.at(-1)?.price,
+      ];
+    });
+  });
+  return table(["ETF","动作","节点时间（北京）","预占（元）","目标份额","已成交份额","待成交份额","状态","触发原因","执行原因","触发 / 参考价","末次成交价"],rows,"暂无自动节点");
+}
+
+function automaticFillsTable(cycles) {
+  return table(["ETF","动作","成交时间（北京）","行情源时间（北京）","参考价","成交价","成交份额","成交额（元）","费用（元）"],cycles.flatMap(c=>c.book.fills.map(f=>[
+    cycleLabel(c),actions[f.action],backtestTime(f.filled_at),backtestTime(f.data_at),f.raw_price,f.price,f.quantity,f.amount,f.fee,
+  ])),"暂无成交");
+}
+
+function automaticLotsTable(cycles) {
+  return table(["ETF","买入日","可卖日期","剩余份额"],cycles.flatMap(c=>c.book.lots.filter(l=>l.remaining).map(l=>[
+    cycleLabel(c),l.bought_on,l.sellable_from,l.remaining,
+  ])),"暂无持仓批次");
+}
+
 function renderAutomaticBacktests(screen,view) {
   const cycles=view.cycles;
   const entered=cycles.filter(cycle=>cycle.book.fills.length>0);
@@ -1479,85 +1609,75 @@ function renderAutomaticBacktests(screen,view) {
   const recent=view.evaluation_recent;
   const summary=card("周期统计"), statistics=elt("div");
   const period=select("period",[
-    ...(recent?[["recent","最近 20 个交易日入场"]]:[]),["all","全部已归档周期"],
+    ...(recent?[["recent","最近 20 个交易日入场"]]:[]),["all",view.v22_account?"全部 v2.2 周期":"全部已归档周期"],
   ]);
+  period.value=recent?state.autoPeriod:"all";
   const renderSummary=()=>{
     const evaluation=period.value==="recent"?recent:archived;
-    const gross={...evaluation.GROSS,...evaluation.profit_statistics?.GROSS}, net={...evaluation.NET,...evaluation.profit_statistics?.NET};
-    const closedRate=evaluation.entered ? pct(evaluation.closed/evaluation.entered,100) : "—";
+    const bases=(evaluation.basis?[evaluation.basis]:["GROSS","NET"]).map(key=>{
+      const v={...evaluation[key],...evaluation.profit_statistics?.[key]};
+      return [resultBasisName(key),v.closed??0,v.wins??0,pct(v.win_pct),v.average_profit,v.average_loss,v.payoff_ratio];
+    });
+    const open=evaluation.entered-evaluation.closed;
     statistics.replaceChildren(
       metrics([
         ["已入场",evaluation.entered],["已闭合",evaluation.closed],
-        ["闭合率",closedRate],["已入场未退出",evaluation.entered-evaluation.closed],
+        ["闭合率",evaluation.entered?pct(evaluation.closed/evaluation.entered,100):"—"],["已入场未退出",open],
+        ["未成交买单",Math.max(0,(evaluation.open_or_pending??open)-open)],["入场前取消",evaluation.cancelled_before_entry??0],
       ]),
-      table(["收益口径","可计胜率的闭合周期","盈利周期","胜率","平均盈利（元）","平均亏损（元）","盈亏比"],[
-        ["毛收益",gross?.closed??0,gross?.wins??0,pct(gross?.win_pct),gross?.average_profit,gross?.average_loss,gross?.payoff_ratio],
-        ["净收益",net?.closed??0,net?.wins??0,pct(net?.win_pct),net?.average_profit,net?.average_loss,net?.payoff_ratio],
-      ],"暂无已闭合周期"),
+      table(["收益口径","可计胜率的闭合周期","盈利周期","胜率","平均盈利（元）","平均亏损（元）","盈亏比"],bases,"暂无已闭合周期"),
     );
+    if (evaluation.basis==="GROSS") statistics.append(elt("p","已按毛收益统计。净收益待配置费用。","muted"));
     if (evaluation.start && evaluation.end) {
-      statistics.prepend(elt("p",evaluation.start+" 至 "+evaluation.end+" 入场 · 截至 "+time(evaluation.as_of),"muted"));
+      statistics.prepend(elt("p",evaluation.start+" 至 "+evaluation.end+" 入场 · 截至 "+backtestTime(evaluation.as_of),"muted"));
     }
   };
-  period.addEventListener("change",renderSummary);
+  period.addEventListener("change",()=>{state.autoPeriod=period.value; renderSummary();});
   renderSummary();
   summary.append(field("统计区间",period),statistics);
+  if (view.v22_account) {
+    const a=view.v22_account, account=card("自动模拟账户");
+    account.append(metrics([
+      ["总资金（元）",a.capital],["现金（元）",a.cash],["持仓成本（元）",a.used],["待买预占（元）",a.reserved],
+      ["大盘档位",regimeLabel(a.regime)],["新开仓",a.paused?"暂停":"启用"],["待执行订单",a.pending_orders_count],
+      ["账本时间（北京）",backtestTime(a.last_event_at)],
+    ]));
+    if (a.failures) account.append(elt("p","行情连续异常 "+a.failures+" 次","muted"));
+    screen.append(account);
+  }
+
   const auto=card("自动模拟周期");
   auto.append(table([
-    "ETF","状态","持有时长","估值时间（北京）","收益口径","收益率",
+    "ETF","状态","持仓份额","持有时长","估值时间（北京）","估值价","收益口径","收益率",
     "已实现（元）","未退出浮盈亏（元）","执行进度","操作",
   ],cycles.map(cycle=>{
-    const valuation=cycle.valuation;
-    return [
-      cycle.etf,statusName(cycle.status),cycleHoldingTime(cycle),
-      time(cycle.valuation_price_at),resultBasisName(valuation.basis),pct(valuation.return_pct),
-      valuation.realized,valuation.shares ? valuation.unrealized : null,statusName(cycle.pending_reason),
-      button("复制到手动",async()=>{
-        const result=await api(apiRoot+"/copy-auto","POST",{cycle_id:cycle.id});
-        state.mode="manual"; await openDraft(result.id);
-      }),
-    ];
+    const v=cycle.valuation;
+    return [cycleLabel(cycle),statusName(cycle.status),v.shares,cycleHoldingTime(cycle),backtestTime(cycle.valuation_price_at),
+      v.price_cny,resultBasisName(v.basis),pct(v.return_pct),v.realized,v.unrealized,executionLabel(cycle.pending_reason),automaticCycleButton(cycle)];
   }),"暂无自动周期"));
-  const ratio=value=>value==null ? null : pct(value,100);
   const exits=card("退出计划");
-  exits.append(elt("p","v2 周期在买入成交时按大盘档位和 ETF 的 ATR20 冻结各条线；浮盈与峰值只取轮次采样报价。v1 周期没有价格和时间退出。","muted"));
-  exits.append(table(["ETF","规则版本","大盘档位","ATR20","止损线","移动止盈（启动 / 回撤）","目标止盈减半","采样浮盈","采样峰值","余仓保本","持有日 / 上限","标注"],
-    cycles.filter(cycle=>cycle.book.fills.length).map(cycle=>{
-      const plan=cycle.exit_plan,seen=cycle.exit_view;
-      if (!plan) return [cycle.etf,cycle.rule.version,"—","—","—","—","—","—","—","—","—","无价格退出"];
-      return [cycle.etf,cycle.rule.version,regimes[plan.market_regime]?.[0] || plan.market_regime,ratio(plan.atr20),
-        "-"+ratio(plan.stop_loss),ratio(plan.trail_start)+" / "+ratio(plan.trail_drawdown),ratio(plan.target_reduce),
-        ratio(seen?.return_ratio),ratio(seen?.peak_return_ratio),
-        seen?.breakeven_armed ? (seen.remainder?"已武装 · 余仓生效":"已武装 · 待减仓") : "未武装",
-        seen?.held_days==null ? "— / T+"+plan.max_days : "T+"+seen.held_days+" / T+"+plan.max_days,
-        plan.flags.map(flag=>exitFlags[flag] || flag).join("；") || null];
-    }),"暂无已成交的自动周期"));
-  const fillPrices=cycle=>Object.fromEntries(cycle.book.fills.map(fill=>[fill.order_id,fill.price]));
-  const rows=cycles.flatMap(cycle=>cycle.orders.map(order=>[
-    cycle.etf,actions[order.action],time(order.requested_at),order.theoretical,order.target,order.remaining,
-    order.action==="REDUCE" && Number(order.theoretical)>0 ? pct(Number(order.target)*Number(cycle.rule.reduce_ratio)/Number(order.theoretical),100) : null,
-    statusName(order.status),order.trigger_reason ? exitReasons[order.trigger_reason] || order.trigger_reason : null,
-    order.trigger_price,fillPrices(cycle)[order.id],
-  ]));
+  exits.append(automaticExitTable(cycles));
   const orders=card("自动节点");
-  orders.append(table(["ETF","动作","节点时间","理论份额","取整后目标","剩余份额","取整后减仓比例","状态","触发原因","触发价","成交价"],rows,"暂无自动节点"));
+  orders.append(automaticOrdersTable(cycles));
   const execution=card("自动成交与 T+1 批次");
-  execution.append(table(["ETF","动作","成交时间","参考价","成交价","成交份额"],cycles.flatMap(c=>c.book.fills.map(f=>[
-    c.etf,actions[f.action],time(f.filled_at),f.raw_price,f.price,f.quantity,
-  ])),"暂无成交"));
-  execution.append(table(["ETF","买入日","可卖日期","剩余份额"],cycles.flatMap(c=>c.book.lots.filter(l=>l.remaining).map(l=>[
-    c.etf,l.bought_on,l.sellable_from,l.remaining,
-  ])),"暂无持仓批次"));
-  const historyDetail=card("历史周期详情");historyDetail.hidden=true;
+  execution.append(automaticFillsTable(cycles),automaticLotsTable(cycles));
+  const historyDetail=card("历史周期详情");
+  historyDetail.hidden=true;
   screen.append(summary,auto,exits,orders,execution,archiveSearch("cycles",async id=>{
     const c=await api(apiRoot+"/cycle?id="+encodeURIComponent(id));
+    const copy=automaticCycleButton(c);
     historyDetail.hidden=false;
-    historyDetail.replaceChildren(elt("h2",c.etf+" · "+statusName(c.status)),
+    historyDetail.replaceChildren(elt("h2",cycleLabel(c)+" · "+statusName(c.status)),
       metrics([["收益率",pct(c.valuation.return_pct)],["持有时长",cycleHoldingTime(c)],["收益口径",resultBasisName(c.valuation.basis)]]),
-      table(["动作","成交时间","价格","份额"],c.book.fills.map(f=>[actions[f.action],time(f.filled_at),f.price,f.quantity])),
-      button("复制到手动",async()=>{const result=await api(apiRoot+"/copy-auto","POST",{cycle_id:c.id});state.mode="manual";await openDraft(result.id);}));
+      automaticExitTable([c]),automaticOrdersTable([c]),automaticFillsTable([c]),automaticLotsTable([c]));
+    if (c.exit_view?.adjustments?.length) {
+      historyDetail.append(elt("h3","盘前调整"),table(["交易日","调整前档位","调整后档位","止损线","保本线","移动止盈线"],
+        c.exit_view.adjustments.map(a=>[a.day,regimeLabel(a.previous_regime),regimeLabel(a.regime),...a.prices_after]),"暂无盘前调整"));
+    }
+    if (copy) historyDetail.append(copy);
   }),historyDetail);
 }
+
 function cycleHoldingTime(cycle) {
   const first=cycle.book.fills[0]?.filled_at;
   if (!first) return "—";
@@ -1673,7 +1793,7 @@ function archiveSearch(kind,open) {
     next.disabled=!cursor;
   };
   const next=button("下一页",()=>load(false));next.disabled=true;
-  panel.append(field("日期（可空）",day),field("完整报告 / 修订标识（可空）",identifier),button("检索",()=>load(true)),next,results);
+  panel.append(field("日期（可空）",day),field(kind==="cycles"?"周期标识（可空）":"完整报告 / 修订标识（可空）",identifier),button("检索",()=>load(true)),next,results);
   if(kind==="cycles")panel.prepend(field("ETF（可空，如 512800.SH）",etf));
   return panel;
 }
@@ -1712,6 +1832,9 @@ function renderEditor(section) {
   const row=elt("div",undefined,"toolbar");
   const caption=elt("p","报价 "+bundle.quotes.length+" 条 · 截止 "+time(bundle.cutoff),"muted");
   row.append(initial,caption); section.append(row);
+  if (bundle.source?.kind==="V22_AUTOMATIC_CYCLE") {
+    section.append(elt("p","来源周期 "+bundle.source.cycle_id+"。手动组合按历史报价重放，原自动盘口成交可在周期详情核对。","muted"));
+  }
   const form=elt("form",undefined,"fields");
   const code=select("etf",Object.keys(bundle.instruments).map(k=>[k,k]));
   const at=input("datetime-local","at",true); at.step="1";

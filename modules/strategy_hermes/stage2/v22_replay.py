@@ -187,7 +187,7 @@ class _BaseAccount:
             if before.get(code) != row:
                 conn.execute(
                     f"INSERT INTO {self.quotes_table} VALUES (%s,%s,%s,%s,%s)",
-                    (ns, code, event["id"], row["observed_at"], encode(row)),
+                    (ns, code, event["id"], row["observed_at"], encode(dict(row, received_at=event["at"]))),
                 )
         conn.execute(f"UPDATE {self.accounts_table} SET body=%s WHERE ns=%s", (encode(state), ns))
         conn.execute(f"INSERT INTO {self.receipts_table} VALUES (%s,%s,%s)", (ns, event["id"], digest))

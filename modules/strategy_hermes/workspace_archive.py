@@ -1,10 +1,12 @@
 """Bounded workspace reads and keyset navigation over durable evidence."""
+from datetime import date, datetime
 import json
 from decimal import Decimal
 from urllib.parse import parse_qs
 
 from .signal_cycle import view
-from .simulator import moment
+from .simulator import CHINA, moment
+from .v22_views import account_summary, cycle_index, project_cycle, project_cycles, project_totals, read_etf_names, read_live_account
 from .rotation_chain import describe
 
 
@@ -40,14 +42,12 @@ def totals(conn, ns, first=None, last=None):
 def snapshot(ledger, calendar):
     with ledger._connect() as conn, conn.transaction():
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        from .v22_views import account_summary, project_cycles, project_totals, read_etf_names, read_live_account
         v22_state = read_live_account(conn, ledger.ns)
         record=conn.execute("SELECT watermark FROM runs WHERE ns=%s",(ledger.ns,)).fetchone()
-        watermark = (record[0] if record and record[0] else None) or (v22_state.get("last_event_at") if v22_state else None)
+        account_stamp = v22_state.get("last_event_at") if v22_state is not None else None
+        watermark = account_stamp or (record[0] if record else None)
         if not watermark and not v22_state:
             return {}
-        from datetime import datetime
-        from .simulator import CHINA
         now = moment(watermark) if watermark else datetime.now(CHINA)
         rotation={}
         for sid,body in conn.execute("SELECT sector_id,body FROM rotation WHERE ns=%s",(ledger.ns,)):
@@ -82,12 +82,12 @@ def archive(ledger, query):
         raise ValueError("unknown archive kind")
     table,stamp,where=definitions[kind]
     where+=" AND ns=%s"; params=[ledger.ns]
+    before=None
     if get("cursor"):
         at,rid=json.loads(get("cursor"))
-        moment(at)
+        before=(moment(at),rid)
         where+=f" AND ({stamp},id)<(%s,%s)";params.extend((at,rid))
     if get("date"):
-        from datetime import date
         date.fromisoformat(get("date"))
         where+=f" AND substring({stamp}::text,1,10)=%s";params.append(get("date"))
     if get("id"):
@@ -96,27 +96,39 @@ def archive(ledger, query):
         where+=" AND etf=%s";params.append(get("etf"))
     with ledger._connect() as conn:
         rows=conn.execute(f"SELECT id,{stamp} FROM {table} WHERE {where} ORDER BY {stamp} DESC,id DESC LIMIT 51",params).fetchall()
+        if kind=="cycles":
+            state=read_live_account(conn,ledger.ns)
+            if state is not None:
+                for rid,code,opened,entry in cycle_index(state):
+                    opened_at=moment(opened)
+                    alias=entry.get("closed_at") and "book" in entry and f"{rid}:{entry['closed_at']}"
+                    if (get("id") and get("id") not in (rid,alias)) or (get("etf") and code!=get("etf")):
+                        continue
+                    if (get("date") and opened_at.date().isoformat()!=get("date")) or (before and (opened_at,rid)>=before):
+                        continue
+                    rows.append((rid,opened_at))
+                rows.sort(key=lambda row:(moment(row[1].isoformat() if isinstance(row[1],datetime) else row[1]),row[0]),reverse=True)
     items=[dict(id=rid,at=at.isoformat() if hasattr(at,"isoformat") else at) for rid,at in rows[:50]]
     cursor=json.dumps([items[-1]["at"],items[-1]["id"]]) if len(rows)>50 else None
     return dict(items=items,next_cursor=cursor)
 
 
+def live_cycle(conn, ns, identifier):
+    state=read_live_account(conn,ns)
+    if state is None:
+        raise ValueError("cycle not found")
+    row=conn.execute("SELECT config FROM v22_accounts WHERE ns=%s",(ns,)).fetchone()
+    calendar=json.loads(row[0])["calendar"]
+    at=moment(state["last_event_at"]) if state.get("last_event_at") else datetime.now(CHINA)
+    names=read_etf_names(conn,ns,at)
+    return project_cycle(state,identifier,at,calendar,names),state,calendar
+
+
 def cycle_detail(ledger, identifier):
-    with ledger._connect() as conn:
+    with ledger._connect() as conn, conn.transaction():
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         if identifier.startswith("v22:"):
-            from datetime import datetime
-            from .simulator import CHINA
-            from .v22_views import project_cycles, read_etf_names, read_live_account
-            v22_state = read_live_account(conn, ledger.ns)
-            if v22_state is not None:
-                cfg_row = conn.execute("SELECT config FROM v22_accounts WHERE ns=%s", (ledger.ns,)).fetchone()
-                cal = json.loads(cfg_row[0]).get("calendar", []) if cfg_row else []
-                at = moment(v22_state["last_event_at"]) if v22_state.get("last_event_at") else datetime.now(CHINA)
-                names = read_etf_names(conn, ledger.ns, at)
-                for item in project_cycles(v22_state, at, cal, names=names):
-                    if item["id"] == identifier:
-                        return item
-            raise ValueError("cycle not found")
+            return live_cycle(conn,ledger.ns,identifier)[0]
         row=conn.execute("""SELECT c.id,c.body,l.quote,r.watermark FROM cycles c
             JOIN runs r ON r.ns=c.ns LEFT JOIN latest l ON (c.ns,c.etf)=(l.ns,l.etf)
             WHERE c.ns=%s AND c.id=%s""",(ledger.ns,identifier)).fetchone()

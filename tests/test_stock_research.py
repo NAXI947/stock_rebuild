@@ -92,7 +92,7 @@ class StockResearch(TestCase):
         self.assertEqual(result["snapshot_id"], "base")
         self.assertEqual(body["quality"]["stock_quotes"], "UNAVAILABLE")
         self.assertEqual(collect.call_args.args[5], "fixture")
-        publish.assert_called_once_with(ledger, cache, body, key="stock-v4:prod:source:market")
+        publish.assert_called_once_with(ledger, body, key="stock-v4:prod:source:market")
 
     def test_default_and_outside_session_do_not_allocate_request_budget(self):
         with patch.object(stocks, "RequestLog") as budget:

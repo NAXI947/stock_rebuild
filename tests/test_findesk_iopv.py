@@ -136,7 +136,7 @@ class FindeskIOPV(TestCase):
                                        None, None, None, findesk=("/fixture/findesk.json", {}))
         collect.assert_called_once()
         self.assertIs(collect.call_args.args[1], log.return_value)
-        publish.assert_called_once_with(ledger, None, market, key="fixture")
+        publish.assert_called_once_with(ledger, market, key="fixture")
         self.assertEqual(result["findesk_iopv"]["status"], "UNAVAILABLE")
         self.assertEqual(result["physical_requests"], 2)
         self.assertEqual(market["quality"]["iopv_count"], 0)

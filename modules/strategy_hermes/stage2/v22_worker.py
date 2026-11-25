@@ -357,32 +357,10 @@ def monitor_worker(ledger, cache, args, paused):
         worker = LiveV22Worker(ledger, args.calendar, qq_enabled=bool(getattr(args, "qq", False)))
         ledger.v22_worker = worker
         clock = lambda: datetime.now(CHINA)
-        def live_market():
-            now = clock()
-            rows = fetch_live_etf_quotes(args.tickflow_config, now)
-            state = worker.store.read()
-            pending = sorted({
-                o["etf"]
-                for o in (state or {}).get("orders", [])
-                if o["action"] == "BUY" and o["state"] == "PENDING"
-            })
-            if pending:
-                from .entry_admission import read_states
-                with ledger._connect() as conn:
-                    states = read_states(conn, ledger.ns, pending)
-                for code, adm in states.items():
-                    if adm.get("status") != "READY" and code in rows:
-                        rows[code] = dict(
-                            rows[code],
-                            entry_paused=True,
-                            entry_pause_reason=adm.get("reason") or "PRODUCT_REVIEW_REQUIRED",
-                        )
-            return rows
-
         monitor = QuoteMonitor(
             worker.store,
             [d.isoformat() for d in worker.calendar.days],
-            live_market,
+            lambda: fetch_live_etf_quotes(args.tickflow_config, clock()),
             lambda codes: fetch_live_etf_depth(args.tickflow_config, codes, clock()),
             clock,
             failure_threshold=worker.threshold,

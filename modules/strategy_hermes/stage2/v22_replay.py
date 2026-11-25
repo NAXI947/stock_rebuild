@@ -145,6 +145,9 @@ class _BaseAccount:
                 else:
                     raise ValueError("account configuration changed")
 
+    def _annotate_admission(self, conn, state, event):
+        return event
+
     def read_locked(self, conn):
         row = conn.execute(
             f"SELECT body FROM {self.accounts_table} WHERE ns=%s", (self.ledger.ns,)
@@ -174,7 +177,8 @@ class _BaseAccount:
             return json.loads(raw)
         state = json.loads(raw)
         before = state["quotes"].copy()
-        apply(state, event, Calendar(json.loads(config)["calendar"]))
+        effective = self._annotate_admission(conn, state, event)
+        apply(state, effective, Calendar(json.loads(config)["calendar"]))
         for code, row in state["quotes"].items():
             if before.get(code) != row:
                 conn.execute(
@@ -212,6 +216,41 @@ class LiveAccount(_BaseAccount):
         if ledger.origin != "LIVE" or ledger.settings.evaluation_rule != "hermes_signal_cycle_v2_2":
             raise ValueError("live v2.2 account requires LIVE origin and hermes_signal_cycle_v2_2")
         super().__init__(ledger)
+
+    def _annotate_admission(self, conn, state, event):
+        if event.get("kind") not in ("quote", "snapshot"):
+            return event
+        pending = sorted({
+            o["etf"]
+            for o in state.get("orders", [])
+            if o["action"] == "BUY" and o["state"] == "PENDING"
+        })
+        if not pending:
+            return event
+        from .entry_admission import read_states
+        states = read_states(conn, self.ledger.ns, pending)
+
+        def maybe_pause(code, q):
+            adm = states.get(code)
+            if not adm:
+                return q
+            if adm.get("status") != "READY":
+                return dict(q, entry_paused=True, entry_pause_reason=adm.get("reason") or "PRODUCT_REVIEW_REQUIRED")
+            eligible_after = adm.get("eligible_after")
+            if eligible_after and q.get("observed_at") and moment(q["observed_at"]) < moment(eligible_after):
+                return dict(q, entry_paused=True, entry_pause_reason="PRE_APPROVAL_QUOTE")
+            return q
+
+        if event["kind"] == "quote":
+            code = event.get("etf")
+            if code in states and isinstance(event.get("quote"), dict):
+                return dict(event, quote=maybe_pause(code, event["quote"]))
+            return event
+        quotes = event.get("quotes")
+        if not isinstance(quotes, dict):
+            return event
+        updated = {code: (maybe_pause(code, q) if code in states else q) for code, q in quotes.items()}
+        return dict(event, quotes=updated)
 
     def refresh_calendar(self, calendar):
         Calendar(calendar)

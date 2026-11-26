@@ -237,6 +237,7 @@ def _schedule_args(ledger, qq, collect, *, stock_research=False, findesk=False):
 def _worker(ledger, cache):
     from .left_right_backfill import BackfillExecutor, BackfillQueue
     from .data_updates import UpdateSchedule
+    from .weekly_report import WeeklyReport
     collect = _enabled("ENABLE_OFFICIAL_COLLECTION")
     schedule = _enabled("ENABLE_HERMES_SCHEDULE")
     qq = _enabled("ENABLE_QQ_PUSH")
@@ -265,6 +266,7 @@ def _worker(ledger, cache):
         macro = MacroRefresh(ledger, _file("APP_KAIPANLA_CAPTURES"))
         turnover = TurnoverRefresh(ledger, _file("APP_TICKFLOW_CONFIG"), _file("APP_CALENDAR_FILE"))
     maintenance = TempMaintenance.from_environment()
+    weekly_report = WeeklyReport(ledger, maintenance.manager) if maintenance else None
     update_queue = BackfillQueue(ledger, _file("APP_CALENDAR_FILE"))
     external_enabled = lambda: ledger.settings.env == "production" and not _enabled("DISABLE_EXTERNAL_PROVIDER_HTTP")
     backfill = BackfillExecutor(update_queue,
@@ -281,6 +283,8 @@ def _worker(ledger, cache):
         tick = monotonic()
         if maintenance:
             maintenance.tick(now=tick)
+        if weekly_report and not stop.is_set() and not paused():
+            weekly_report.tick(tick)
         for job in (lr_refresh, macro, turnover):
             if job and not stop.is_set() and not paused():
                 job.tick(tick)

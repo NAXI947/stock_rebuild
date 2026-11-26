@@ -260,7 +260,7 @@ function openOverview(view) {
 
 test("five-round card lays sectors against rounds with entry, streaks, exit and carried state",()=>{
   const {card,grid,heads}=openOverview(overview());
-  assert.deepEqual(heads().map(th=>th.textContent),["板块","09:35查看报告","10:35查看报告","13:05查看报告","14:05查看报告","14:30待报告"]);
+  assert.deepEqual(heads().map(th=>th.textContent),["板块","09:35","10:35","13:05","14:05","14:30待报告"]);
   const rows=grid(), text=name=>rows[name].map(cell=>cell.textContent), kinds=name=>rows[name].map(cell=>cell.children[0]?.className ?? cell.className);
   // Sectors that never were an active direction today stay folded away until asked for.
   assert.deepEqual(Object.keys(rows),["连续","沿用","入场后离场"]);
@@ -298,23 +298,27 @@ test("active directions are grouped by phase with sector names and the longest s
   assert.ok(openOverview(overview()).root.textContent.includes("当前暂无已确认的活动方向"));
 });
 
-test("five-round card unfolds idle sectors, falls back to the source text and still opens a report",async()=>{
-  const {card,grid,heads,calls,root}=openOverview(overview());
+test("five-round card unfolds idle sectors, shows report summaries and the weekly review file",async()=>{
+  const {card,grid,calls,root}=openOverview(overview({weekly_report:{
+    directory:"/server/reports",filename:"latest-report.json",
+    report_at:"2026-11-23T14:30:01+08:00",saved_at:"2026-11-23T16:00:00+08:00",
+  }}));
   const idle=button(card(),"非活动板块 1");
   assert.equal(idle.attributes["aria-pressed"],"false");
   await idle.dispatch("click");
   assert.deepEqual(Object.keys(grid()).at(-1),"kaipanla:4");
   assert.equal(grid()["kaipanla:4"][0].textContent,"维持");
   assert.equal(button(card(),"非活动板块 1").attributes["aria-pressed"],"true");
-  await heads()[2].children[1].dispatch("click");
-  await settle();
-  assert.ok(calls.some(call=>call.url.endsWith("/report?id=report-10%3A35")));
-  await button(card(),"看原文").dispatch("click");
+  await button(card(),"看摘要").dispatch("click");
   assert.equal(css(card(),"round-matrix").length,0);
-  assert.deepEqual(css(card(),"slot").map(row=>row.textContent),["09:3509:35 的原文摘要查看报告","10:3510:35 的原文摘要查看报告",
-    "13:0513:05 的原文摘要查看报告","14:0514:05 的原文摘要查看报告","14:30待报告"]);
-  await button(card(),"看原文").dispatch("click");
+  assert.deepEqual(css(card(),"slot").map(row=>row.textContent),["09:3509:35 的原文摘要","10:3510:35 的原文摘要",
+    "13:0513:05 的原文摘要","14:0514:05 的原文摘要","14:30待报告"]);
+  await button(card(),"看摘要").dispatch("click");
   assert.equal(css(card(),"round-matrix").length,1);
+  assert.match(root.textContent,/报告目录 \/server\/reports/);
+  assert.match(root.textContent,/最新留存报告 2026-11-23 14:30:01/);
+  assert.match(root.textContent,/文件更新时间 2026-11-23 16:00:00/);
+  assert.equal(calls.length,0);
   assert.ok(root.textContent.includes("活动轮动方向"));
 });
 

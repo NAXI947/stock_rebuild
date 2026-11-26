@@ -130,6 +130,30 @@ class TempManager:
                 finally:
                     lease.close()
 
+    def replace_worker_snapshot(self, directory, name, source):
+        """Keep one replaceable worker file within the managed temporary budget."""
+        if self.jobs != self.root / "worker" / "jobs" or not LEAF.fullmatch(directory):
+            raise ValueError("invalid worker snapshot directory")
+        parent = self.jobs.parent / directory
+        with self._locked():
+            if not parent.exists():
+                self._check(entries=1)
+                parent.mkdir(mode=0o700, exist_ok=True)
+            self._safe_dir(parent)
+        with self.task() as work:
+            staged = work.stage(name, source)
+            with staged.open("rb") as file:
+                os.fsync(file.fileno())
+            with self._locked():
+                self._safe_dir(parent)
+                destination = parent / name
+                os.replace(staged, destination)
+                fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+
     def _discard(self,path,*,limit=None):
         self._safe_dir(path)
         # Keep files while a local response/SDK still owns a descriptor. A lost

@@ -47,6 +47,7 @@ services:
       APP_TOUCH_FILE: /app/data/three-day-touch.json
       APP_TMP_ROOT: /app/tmp
       APP_SERVICE_NAME: api
+      APP_REPORT_HOST_DIR: ${STOCK_DEPLOY_ROOT}/runtime/tmp/worker/reports
       HOME: /app/tmp/api/system
       TMPDIR: /app/tmp/api/system
       TMP: /app/tmp/api/system

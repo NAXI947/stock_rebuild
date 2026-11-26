@@ -335,7 +335,10 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
     if path in (API+"/left-right-backfill", API+"/left-right-backfill/cancel"):
         return _backfill_route(env, ledger, calendar)
     if method=="GET" and path==API+"/overview":
-        return 200,_overview(ledger,fallback,calendar)
+        from .weekly_report import status as weekly_report_status
+        view = _overview(ledger,fallback,calendar)
+        view["weekly_report"] = weekly_report_status(maintenance.manager if maintenance else None)
+        return 200,view
     if method=="GET" and path==API+"/status":
         return 200,runtime_status(ledger,paused(),calendar,maintenance=maintenance)
     if method=="GET" and path==API+"/macro-background":

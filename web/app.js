@@ -267,7 +267,7 @@ function rotationGroups(rotation) {
   return list;
 }
 // Rows are sectors, columns the five rounds; sectors that were never active today stay folded away.
-function roundMatrix(view, day, openReport, repaint) {
+function roundMatrix(view, day, repaint) {
   const slots=view.slots || [], order=["STRENGTHEN","NEW","MAINTAIN","WEAKEN"];
   const reports=slots.map(slot=>day ? (view.reports || []).find(r=>r.slot===slot && r.at.slice(0,10)===day) : undefined);
   const sectors=(view.round_sectors || []).map((sector,index)=>{
@@ -297,14 +297,14 @@ function roundMatrix(view, day, openReport, repaint) {
   };
   const switches=elt("div",undefined,"tabs round-switches");
   if (idle) switches.append(toggle("非活动板块 "+idle,"idle"));
-  switches.append(toggle("看原文","source"));
+  switches.append(toggle("看摘要","source"));
   bar.append(legend,switches);
   wrap.append(bar);
   if (roundsUI.source) {
     slots.forEach((slot,index)=>{
       const report=reports[index], row=elt("div",undefined,"slot");
       row.append(elt("strong",slot,"numeric"));
-      if (report) row.append(elt("p",report.summary || statusName(report.status)),button("查看报告",()=>openReport(report.id)));
+      if (report) row.append(elt("p",report.summary || statusName(report.status)));
       else row.append(elt("span","待报告","muted"));
       wrap.append(row);
     });
@@ -318,12 +318,7 @@ function roundMatrix(view, day, openReport, repaint) {
     const th=elt("th"), report=reports[index];
     th.scope="col";
     th.append(elt("strong",slot,"numeric"));
-    if (report) {
-      const open=button("",()=>openReport(report.id),"rm-open");
-      open.append(elt("span","查看","rm-word"),document.createTextNode("报告"));
-      open.setAttribute("aria-label","查看 "+slot+" 报告");
-      th.append(open);
-    } else {
+    if (!report) {
       const round=day && (view.rotation_window || []).find(r=>r.trade_date===day && r.slot===slot);
       th.append(elt("span",["FAILED","MISSING"].includes(round?.status) ? roundStates[round.status] : "待报告","muted"));
     }
@@ -351,18 +346,22 @@ function renderOverview() {
     ["最新报告日",dayReports],["活动方向",Object.keys(view.rotation).length],
     ["自动持仓与待执行",view.evaluation.open_or_pending],["ETF 报价",market?.quality.etf_quote_count],
   ]);
-  const panes=elt("div",undefined,"split");
-  const rounds=elt("section",undefined,"card round-card"), selected=card("报告详情");
-  selected.append(empty("选择一份已落库的报告"));
-  let detailRequest = 0;
-  async function openReport(id) {
-    const request = ++detailRequest;
-    const detail = await api(apiRoot+"/report?id="+encodeURIComponent(id));
-    if (request === detailRequest && selected.isConnected) reportDetail(selected,detail,()=>openReport(id));
-  }
-  const paintRounds=()=>rounds.replaceChildren(elt("h2","五轮报告"),roundMatrix(view,dayReports,openReport,paintRounds));
+  const rounds=elt("section",undefined,"card round-card");
+  const paintRounds=()=>rounds.replaceChildren(elt("h2","五轮报告"),roundMatrix(view,dayReports,paintRounds));
   paintRounds();
-  panes.append(rounds,selected);
+  const review=card("复核报告");
+  const saved=view.weekly_report;
+  if (saved) {
+    review.append(elt("p","报告目录 "+saved.directory),elt("p","文件 "+saved.filename));
+    if (saved.report_at) {
+      review.append(elt("p","最新留存报告 "+time(saved.report_at)),elt("p","文件更新时间 "+time(saved.saved_at)));
+    } else {
+      review.append(elt("p",saved.error ? "暂时无法读取留存信息" : "等待首次留存","muted"));
+    }
+    review.append(elt("p","北京时间每周一 16:00 更新","muted"));
+  } else {
+    review.append(empty("当前环境未配置报告留存"));
+  }
   const chain=card("活动轮动方向");
   chain.append(rotationGroups(view.rotation));
   const timeline=card("1.5 日轮动轨迹");
@@ -373,7 +372,7 @@ function renderOverview() {
   holding.append(table(["ETF","关联板块","状态","执行进度"],view.cycles
     .filter(c=>["WAIT_BUY","OPEN","WAIT_EXIT"].includes(c.status))
     .map(c=>[c.etf,c.primary_sector,statusName(c.status),executionLabel(c.pending_reason)]),"暂无活动周期"));
-  screen.replaceChildren(header,strip,panes,chain,timeline,holding,archiveSearch("reports",openReport));
+  screen.replaceChildren(header,strip,rounds,review,chain,timeline,holding,archiveSearch("reports"));
 }
 function qqDeliveryLabel(brief) {
   if (brief.format_state==="FAILED") return "尚未发送";
@@ -1793,7 +1792,9 @@ function archiveSearch(kind,open) {
     if(cursor)params.set("cursor",cursor);
     const data=await api(apiRoot+"/archive?"+params);
     cursor=data.next_cursor;
-    results.replaceChildren(table(["时间","标识",""],data.items.map(r=>[time(r.at),r.id,button("打开",()=>open(r.id))]),"没有匹配记录"));
+    const headings=open ? ["时间","标识",""] : ["时间","标识"];
+    results.replaceChildren(table(headings,data.items.map(r=>open
+      ? [time(r.at),r.id,button("打开",()=>open(r.id))] : [time(r.at),r.id]),"没有匹配记录"));
     next.disabled=!cursor;
   };
   const next=button("下一页",()=>load(false));next.disabled=true;

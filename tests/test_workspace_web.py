@@ -204,6 +204,65 @@ class WorkspaceWebTest(unittest.TestCase):
         self.assertEqual([(row["id"], row["name"], row["rounds"]["14:05"]["judged"]) for row in result["round_sectors"]],
                          [(sid, "芯片", "NEW")])
 
+    def test_weekly_review_rotates_one_complete_copy_and_reports_its_metadata(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from modules.strategy_hermes.temp_maintenance import TempMaintenance
+        from modules.strategy_hermes.weekly_report import save_due_report
+        from shared_kernel.temp_manager import BudgetError, TempManager
+
+        reports = {
+            "friday": "2026-11-13T14:30:00+08:00",
+            "monday": "2026-11-16T14:30:00+08:00",
+            "tuesday": "2026-11-17T14:30:00+08:00",
+            "next-monday": "2026-11-23T14:30:00+08:00",
+        }
+        payloads = {
+            rid: dict(id=rid, status="PARTIAL", raw=encode(dict(summary="归档复核")),
+                      data_as_of=at, round_slot="14:30", input_meta=dict(evidence="x" * 65536))
+            for rid, at in reports.items()
+        }
+        with self.ledger._connect() as conn:
+            conn.execute("INSERT INTO runs(ns,config,origin) VALUES (%s,'{}','FROZEN')", (self.ns,))
+            for rid, at in reports.items():
+                conn.execute(
+                    "INSERT INTO events VALUES (%s,'report',%s,%s,'hash',%s)",
+                    (self.ns, rid, at, encode(payloads[rid])),
+                )
+        with TemporaryDirectory(dir=os.environ.get("STAGE1_TEST_ROOT")) as root:
+            manager = TempManager(root, service="worker", min_free=0)
+            self.app = application(self.ledger, self.token, calendar=DAYS, maintenance=TempMaintenance(manager))
+            directory = Path(root) / "worker" / "reports"
+            copy = directory / "latest-report.json"
+            save = lambda at: save_due_report(self.ledger, manager, moment(at))
+            save("2026-11-16T15:59:59+08:00")
+            self.assertFalse(copy.exists())
+            save("2026-11-18T08:00:00+08:00")
+            first = copy.read_bytes()
+            self.assertEqual(json.loads(first)["report"], payloads["tuesday"])
+            save("2026-11-22T08:00:00+08:00")
+            self.assertEqual(copy.read_bytes(), first)
+            with patch.object(manager, "per_task", 32768):
+                with self.assertRaises(BudgetError):
+                    save("2026-11-23T16:00:00+08:00")
+            self.assertEqual(copy.read_bytes(), first)
+            save("2026-11-23T16:05:00+08:00")
+            self.assertEqual(list(directory.iterdir()), [copy])
+            self.assertEqual(json.loads(copy.read_bytes())["report"], payloads["next-monday"])
+            with patch.dict(os.environ, {"APP_REPORT_HOST_DIR": "/host/reports"}):
+                result, body = self.request("GET", API + "/overview")
+            self.assertEqual(result, 200, body)
+            self.assertEqual(json.loads(body)["weekly_report"], dict(
+                directory="/host/reports", filename=copy.name, report_id="next-monday",
+                report_at=reports["next-monday"], saved_at="2026-11-23T16:05:00+08:00",
+            ))
+        with self.ledger._connect() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT count(*) FROM events WHERE ns=%s AND kind='report'", (self.ns,)
+            ).fetchone()[0], len(reports))
+
     def test_report_detail_reads_only_its_saved_qq_body_and_delivery(self):
         at = "2026-11-10T14:05:31+08:00"
         route = API + "/report?id=report"

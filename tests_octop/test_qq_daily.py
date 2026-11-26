@@ -11,6 +11,25 @@ from deploy import octop_qq_daily as daily
 
 
 class DailyFormattingTests(unittest.TestCase):
+    def test_reconciliation_uses_fresh_position_even_after_an_incorrect_reply(self):
+        from langchain_core.messages import AIMessage
+        messages = [AIMessage(content="已清仓"), HumanMessage(content="今天 10:35 减仓后持有多少份？")]
+        request = self.request.override(messages=messages)
+        receipt = dict(trade_date="2025-01-02", slot="10:35", qq_text="", orders=[],
+                       round_execution=dict(new_orders=0, fills_for_new_orders=0),
+                       reduced_positions=[dict(etf="510000.SH", position_shares_at_report=300,
+                           reduction_fills=[dict(at="2025-01-02T09:40:00+08:00", source_slot="09:35",
+                               quantity=300, price="1.2", amount="360.00", position_shares_after_fill=300)])])
+        with daily.qq_daily_scope("my-stock", "qq", "example"), patch.object(daily, "ledger_allowed", return_value=True), \
+                patch.object(daily, "DAILY_TEMPLATE", self.path), patch.object(daily, "stock_qq_ledger") as tool:
+            tool.invoke.return_value = receipt
+            handler = Mock(side_effect=AssertionError("receipt already answers the question"))
+            reply = self.middleware.wrap_model_call(request, handler)
+            self.assertIn("成交后持有 300 份", reply.content)
+            self.assertIn("10:35 报告时持有 300 份", reply.content)
+            self.assertIn("本轮新增订单 0 笔", reply.content)
+        self.assertIsNone(daily.reduction_reply(request))
+
     def test_timed_ledger_question_reads_once_per_private_turn(self):
         question = self.request.override(messages=[HumanMessage(content="10：37 成交了什么？")])
         with patch.object(daily, "ledger_allowed", return_value=True), daily.qq_daily_scope("my-stock","qq","test"):

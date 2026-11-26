@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import AIMessage, SystemMessage
 from langchain_core.tools import tool
 
 
@@ -68,7 +68,11 @@ def stock_qq_ledger(trade_date: str = "", clock: str = "", report_id: str = "") 
         with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=12) as response:
             body = response.read(262145)
             if len(body) <= 262144:
-                return json.loads(body)
+                receipt = json.loads(body)
+                reads = _TURN_READS.get()
+                if reads is not None:
+                    reads[tuple((k, v) for k, v in args.items() if v)] = receipt
+                return receipt
     except (OSError, ValueError):
         pass
     return {"state": "LEDGER_QUERY_UNAVAILABLE"}
@@ -92,6 +96,60 @@ def explicit_round(messages, today):
         return None
     hour, minute = times[0]
     return {"trade_date": days[0] if days else today, "clock": f"{int(hour):02d}:{minute}"}
+
+
+def reduction_reply(request):
+    """Answer position reconciliation from this private turn's receipt, even in an old chat."""
+    reads = _TURN_READS.get()
+    if not reads or len(reads) != 1:
+        return None
+    question = next((m.content for m in reversed(request.messages) if m.type == "human"), "")
+    if not isinstance(question, str) or not re.search(r"减半|减仓|卖了多少|卖出多少|成交后.*持仓", question):
+        return None
+    if re.search(r"策略|建议|预测|推荐|比较|对比|顺位|妙想|实盘|手续费", question):
+        return None
+    receipt = next(iter(reads.values()))
+    positions = receipt.get("reduced_positions") or []
+    counts = receipt.get("round_execution")
+    if not positions or counts is None:
+        return None
+    titles = dict(re.findall(r"^\s*(\d{6}\.(?:SH|SZ)) ([^｜\n]+)｜", receipt["qq_text"], re.M))
+    lines = [f"{receipt['trade_date']} {receipt['slot']} 轮模拟账本"]
+    for position in positions:
+        sales = position["reduction_fills"]
+        if not sales or position["position_shares_at_report"] is None:
+            return None
+        code = position["etf"]
+        lines.append(f"\n{code} {titles.get(code, '')} 减仓")
+        for sale in sales:
+            shares = sale["position_shares_after_fill"]
+            if shares is None:
+                return None
+            when = datetime.fromisoformat(sale["at"]).astimezone(timezone(timedelta(hours=8)))
+            slot = f"{sale['source_slot']} 轮，" if sale.get("source_slot") else ""
+            lines.append(f"{slot}{when:%m-%d %H:%M:%S} 卖出 {sale['quantity']:,} 份，"
+                         f"成交价 {sale['price']} 元，成交额 {sale['amount']} 元。成交后持有 {shares:,} 份。")
+        lines.append(f"{receipt['slot']} 报告时持有 {position['position_shares_at_report']:,} 份。")
+    for row in receipt["orders"]:
+        order = row["order"]
+        origin = "本轮新增" if row["origin"] == "THIS_REPORT" else "报告发布时已有"
+        action = {"EXIT": "平仓", "BUY": "买入", "REDUCE": "减仓"}.get(order["action"], order["action"])
+        if order.get("reason") == "STOP_LOSS_HIT":
+            action = "止损" + action
+        code = order["etf"]
+        lines.append(f"\n{code} {titles.get(code, '')} {action}单（{origin}）")
+        if order.get("last_block") == "WAIT_T1" and order["state"] == "PENDING":
+            lines.append("仍在等 T+1，可卖日到达后才能执行。")
+        else:
+            lines.append(f"订单状态 {order['state']}。")
+        if order.get("remaining") is not None:
+            lines.append(f"该委托尚待成交 {order['remaining']:,} 份。")
+        for fill in row["fills"]:
+            lines.append(f"{fill['at']} 成交 {fill['quantity']:,} 份，成交价 {fill['price']} 元。")
+    lines.append(f"\n本轮新增订单 {counts['new_orders']} 笔，本轮新增订单成交 {counts['fills_for_new_orders']} 笔。")
+    return AIMessage(content="\n".join(lines))
+
+
 _FORMAT_RULES = """本轮答复经 QQ 渠道发送。以下模板只约束最终答复的内容分组与排版。
 保留现有任务目标、资料来源和研究流程；不得改研究结论，不补事实，不把模板示例当作事实。
 模板中的占位符用本轮已知信息替换；不适用的区块省略，缺失但必要的信息简要注明待核实。
@@ -159,7 +217,8 @@ class StockQQDailyMiddleware(AgentMiddleware):
         return request.override(system_message=system)
 
     def wrap_model_call(self, request, handler):
-        return handler(self._format_request(request))
+        request = self._format_request(request)
+        return reduction_reply(request) or handler(request)
 
     async def awrap_model_call(self, request, handler):
         if _QQ_DAILY.get():
@@ -172,4 +231,4 @@ class StockQQDailyMiddleware(AgentMiddleware):
                     raise
         else:
             request = self._format_request(request)
-        return await handler(request)
+        return reduction_reply(request) or await handler(request)

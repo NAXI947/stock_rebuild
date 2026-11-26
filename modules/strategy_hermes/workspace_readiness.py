@@ -26,6 +26,31 @@ def worker_status_key(namespace):
     return namespace + ":ops:worker-status"
 
 
+def _quote_health(body):
+    result = {key: body[key] for key in ("feed_alive", "account_alive", "alerts_alive", "backpressure")
+              if type(body.get(key)) is bool}
+    stages = {}
+    raw = body.get("stages")
+    if isinstance(raw, dict):
+        for name in ("quotes", "depth", "account", "maintenance", "alerts", "collection"):
+            stage = raw.get(name)
+            if not isinstance(stage, dict) or stage.get("state") not in ("OK", "ERROR"):
+                continue
+            view = {"state": stage["state"]}
+            if type(stage.get("failures")) is int and stage["failures"] >= 0:
+                view["failures"] = stage["failures"]
+            error = stage.get("error_type")
+            if isinstance(error, str) and ERROR_CATEGORY.fullmatch(error):
+                view["error_type"] = error
+            for key in ("at", "last_success_at", "last_error_at"):
+                try:
+                    view[key] = moment(stage[key]).isoformat()
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue
+            stages[name] = view
+    return {**result, "stages": stages}
+
+
 def _read_worker_status(ledger, now):
     try:
         with cache_client(ledger.settings) as cache:
@@ -45,6 +70,8 @@ def _read_worker_status(ledger, now):
         if isinstance(body.get("temporary"), dict):
             fields["temporary"] = {key: body["temporary"].get(key) for key in
                                    ("managed_bytes","managed_entries","usage_error","last_cleanup")}
+        if isinstance(body.get("quote_monitor"), dict):
+            fields["quote_monitor"] = _quote_health(body["quote_monitor"])
         return fields
     except (OSError, RedisError, ValueError, TypeError, KeyError, RecursionError):
         return None

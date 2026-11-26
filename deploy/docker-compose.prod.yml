@@ -61,7 +61,8 @@ services:
     expose: ["8000"]
     mem_limit: 4096m
     cpus: "1.0"
-    stop_grace_period: 30s
+    # Includes the 90-second saved-screen deadline and the HTTP/MCP drain.
+    stop_grace_period: 150s
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
       interval: 10s
@@ -93,7 +94,8 @@ services:
       - ${STOCK_DEPLOY_ROOT}/runtime/tmp/worker/system:/var/tmp
     mem_limit: 3072m
     cpus: "3.0"
-    stop_grace_period: 150s
+    # SIGTERM drains the scheduler, quote/notice workers and database jobs before exit.
+    stop_grace_period: 480s
     healthcheck:
       test: ["CMD", "python", "-m", "modules.strategy_hermes.runtime", "worker-health"]
       interval: 10s

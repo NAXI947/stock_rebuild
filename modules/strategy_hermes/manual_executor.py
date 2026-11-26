@@ -86,8 +86,12 @@ class ManualExecutor:
 
     def __exit__(self, *_):
         self.stop.set()
+        deadline = monotonic() + 35
         for thread in self.threads:
-            thread.join(timeout=8)
+            thread.join(timeout=max(0, deadline - monotonic()))
+        pending = [thread.name for thread in self.threads if thread.is_alive()]
+        if pending:
+            raise RuntimeError("Manual backtest threads failed to drain: " + ", ".join(pending))
 
     def _loop(self):
         while not self.stop.is_set():
@@ -103,6 +107,8 @@ class ManualExecutor:
     def execute(self, claim):
         process = None
         try:
+            if self.stop.is_set():
+                return self.queue.finish(claim, error="WORKER_STOPPED", interrupted=True)
             command = [sys.executable,"-B","-m",__name__,str(os.getpid())]
             process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=subprocess.DEVNULL)

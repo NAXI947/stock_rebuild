@@ -7,7 +7,8 @@ from time import monotonic
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .simulator import CHINA, decimal
-from .stage2.http_json import get_json, post_json
+from .stage2.http_json import get_json
+from .stage2.tushare_transport import post_json
 from .stage2.market_bootstrap import instant, save as save_market
 from .stage2.tushare_bootstrap import FIELDS, Tushare, calendar_rows, daily_rows, save as save_reference
 
@@ -37,7 +38,7 @@ class HistoricalTushare(Tushare):
             raise ValueError("invalid provider configuration")
         fields = FEATURE_FIELDS[api]
         response = post_json(endpoint, dict(api_name=api, token=token.strip(), params=params,
-                                          fields=",".join(fields)), timeout=timeout, protocols="=http,https")
+                                          fields=",".join(fields)), config=self.config, store=self.store, timeout=timeout, protocols="=http,https")
         if type(response.get("code")) is not int or response["code"] != 0:
             raise ValueError("provider status rejected")
         data = response.get("data", {})
@@ -252,7 +253,7 @@ def collect(store, body, config, captures, request, checkpoint, progress=None):
         if _existing_tushare(store, api, scope):
             return
         def operation():
-            raw = HistoricalTushare(config).fetch(api, scope)
+            raw = HistoricalTushare(config, store=store).fetch(api, scope)
             if api == "trade_cal":
                 normalized = calendar_rows(raw, warmup, end)
                 if len(normalized) != (end - warmup).days + 1:

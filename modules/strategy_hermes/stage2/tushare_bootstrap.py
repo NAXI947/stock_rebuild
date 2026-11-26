@@ -11,7 +11,8 @@ import psycopg
 
 from ..ledger import encode, fingerprint
 from ..simulator import CHINA, CODE, decimal
-from .http_json import ProviderHTTPError, post_json
+from .http_json import ProviderHTTPError
+from .tushare_transport import post_json
 from .provider_errors import ProviderFailure
 from .postgres import PostgresLedger
 from .settings import Settings
@@ -35,7 +36,10 @@ class SourceFailure(ProviderFailure):
 
 
 class Tushare:
-    def __init__(self, config):
+    store = None
+
+    def __init__(self, config, *, store=None):
+        self.store = store
         path=Path(config)
         if not path.is_absolute() or not path.is_file() or path.is_symlink() or path.stat().st_mode & 0o077:
             raise ValueError("Tushare config requires a private absolute file")
@@ -62,7 +66,7 @@ class Tushare:
             raise ValueError("invalid provider timeout")
         payload=dict(api_name=api,token=token.strip(),params=params,fields=",".join(FIELDS[api]))
         try:
-            result=post_json(endpoint,payload,timeout=timeout,protocols="=http,https")
+            result=post_json(endpoint,payload,config=self.config,store=self.store,timeout=timeout,protocols="=http,https")
         except ProviderHTTPError as exc:
             raise SourceFailure('provider request failed', kind=exc.kind, details=exc.details) from None
         code=result.get("code")
@@ -288,8 +292,8 @@ def main():
             raise ValueError("invalid index weight date range")
         if a.eod_stock and a.calendar_end>=today:
             raise ValueError("EOD probe uses completed dates before today")
-        client=Tushare(a.tushare_config)
         store=PostgresLedger(settings,"FROZEN")
+        client=Tushare(a.tushare_config, store=store)
         if a.eod_stock:
             result=collect_eod(store,client,a.eod_stock,a.calendar_start,a.calendar_end)
         else:

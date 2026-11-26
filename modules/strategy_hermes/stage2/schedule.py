@@ -12,6 +12,7 @@ from time import monotonic
 import psycopg
 from redis.exceptions import RedisError
 
+from ..background import periodic
 from ..ledger import encode
 from ..simulator import CHINA, moment
 from .inputs import committed_market, shared_market
@@ -28,6 +29,25 @@ def dispatch_qq(ledger, deliver):
         return {"qq_delivery": dispatch(ledger, "octop", deliver)}
     except (psycopg.Error, OSError, ValueError, KeyError, TypeError) as exc:
         return {"qq_delivery": "UNAVAILABLE", "qq_delivery_error": type(exc).__name__}
+
+
+@contextmanager
+def qq_lane(ledger, args, main_client, paused):
+    if not args.qq:
+        yield lambda: {}
+        return
+    if args.once or args.octop_stdio:
+        # One-shot callers return a receipt. A single stdio peer cannot multiplex two RPC streams.
+        yield lambda: dispatch_qq(ledger, lambda event: deliver_qq(ledger, main_client, event))
+        return
+    with connection(args) as notice_client:
+        def send(stop):
+            if stop.is_set() or paused():
+                return {}
+            return dispatch_qq(ledger, lambda event: deliver_qq(ledger, notice_client, event))
+
+        with periodic("qq-outbox", send, interval=2, drain_seconds=90) as status:
+            yield status
 
 
 @contextmanager
@@ -162,8 +182,8 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
     previous_handlers = {sig: signal.signal(sig, shutdown) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         from .v22_worker import monitor_worker
-        with connection(args) as client, executor, monitor_worker(ledger,cache,args,paused):
-            qq = (lambda event: deliver_qq(ledger, client, event)) if args.qq else None
+        with (connection(args) as client, executor, monitor_worker(ledger,cache,args,paused),
+              qq_lane(ledger, args, client, lambda: stop.is_set() or paused()) as qq_status):
             while not stop.is_set():
                 pulse()
                 if paused():
@@ -204,8 +224,8 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
                                             if key in update}
                 except (psycopg.Error, RedisError, OSError, ValueError, KeyError, TypeError) as exc:
                     result = {"round": "WORKER_ERROR", "error_type": type(exc).__name__}
-                if qq and not paused() and not stop.is_set():
-                    result.update(dispatch_qq(ledger, qq))
+                if args.qq and not paused() and not stop.is_set():
+                    result.update(qq_status())
                 if args.once or result.get("pending_quotes") or result["round"] not in ("NO_DUE_ROUND", "ROUND_ALREADY_CLAIMED"):
                     print(encode(result), file=output, flush=True)
                 if args.once:

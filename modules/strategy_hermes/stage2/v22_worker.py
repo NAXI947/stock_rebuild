@@ -248,6 +248,8 @@ class LiveV22Worker:
         self.calendar = Calendar(days)
         self.store = LiveAccount(ledger)
         self.store.initialize(self.capital, days, costs=self.costs)
+        self._maintenance_day = None
+        self._done = set()
 
     def _regime(self, conn, at, cal):
         info = self.source._stored_regime(conn, at, cal.days, self.source._rules())
@@ -282,9 +284,16 @@ class LiveV22Worker:
             self.store.refresh_calendar(days)
             self.calendar = Calendar(days)
         day = now.date().isoformat()
+        if self._maintenance_day != day:
+            ids = ["regime:" + day, "cutoff:" + day, "failed1430:" + day]
+            with self.source._connect() as conn:
+                rows = conn.execute("SELECT event_id FROM v22_receipts WHERE ns=%s AND event_id=ANY(%s)",
+                                    (self.source.ns, ids)).fetchall()
+            self._done = {row[0] for row in rows}
+            self._maintenance_day = day
         due = []
         if now.date() in self.calendar.days:
-            if now.time() >= time(9, 0):
+            if now.time() >= time(9, 0) and "regime:" + day not in self._done:
                 with self.source._connect() as conn:
                     regime, data_at = self._regime(conn, now, self.calendar)
                 due.append(
@@ -296,7 +305,7 @@ class LiveV22Worker:
                         regime=regime,
                     )
                 )
-            if now.time() >= time(14, 55):
+            if now.time() >= time(14, 55) and "cutoff:" + day not in self._done:
                 due.append(
                     dict(
                         id="cutoff:" + day,
@@ -308,7 +317,8 @@ class LiveV22Worker:
         state = None
         for event in sorted(due, key=lambda e: moment(e["at"])):
             state = self.store.process(event)
-        if time(14, 45) <= now.time() < time(15, 1):
+            self._done.add(event["id"])
+        if time(14, 45) <= now.time() < time(15, 1) and "failed1430:" + day not in self._done:
             current = state if state is not None else self.store.read()
             if current and current.get("review_day") != day:
                 with self.source._connect() as conn:
@@ -327,7 +337,11 @@ class LiveV22Worker:
                             status="FAILED",
                         )
                     )
-        self._enqueue_alerts(state if state is not None else self.store.read())
+                    self._done.add("failed1430:" + day)
+
+    def deliver_alerts(self):
+        if self.qq_enabled:
+            self._enqueue_alerts(self.store.read())
 
     def published(self, conn, report, context):
         at = moment(report["at"])
@@ -417,7 +431,7 @@ def monitor_worker(ledger, cache, args, paused):
                     acquired, = conn.execute("SELECT pg_try_advisory_lock(hashtextextended(%s,0))",
                                              (ledger.ns + ":tickflow-etf-owner",)).fetchone()
                     if not acquired:
-                        raise ValueError("a worker already owns the TickFlow ETF feed")
+                        raise RuntimeError("a worker already owns the TickFlow ETF feed")
                     ownership.enter_context(attempt.pop_all())
                     owner = conn
 
@@ -440,7 +454,10 @@ def monitor_worker(ledger, cache, args, paused):
                 maintenance=worker.maintenance,
                 paused=paused,
                 fetch_enabled=provider_enabled,
+                alerts=worker.deliver_alerts if worker.qq_enabled else None,
+                independent_feed=True,
             )
+            worker.quote_monitor = monitor
             try:
                 with monitor:
                     yield

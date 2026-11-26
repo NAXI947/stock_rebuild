@@ -15,7 +15,7 @@ import psycopg
 from .bulk_eod_collect import BulkTushare, STOCK_CODE, _cached_page, _save_page, collect_day
 from .ledger import encode, fingerprint
 from .simulator import CHINA, decimal
-from .stage2.http_json import post_json
+from .stage2.tushare_transport import post_json
 
 SCHEMA = "tushare-reference-restored-v1"
 # Reference archives include retired alphanumeric identifiers (e.g. T600018.SH).
@@ -67,7 +67,7 @@ class UpdateTushare(BulkTushare):
     def fetch_reference_page(self, api, scope):
         endpoint, token, timeout = self.endpoint(api)
         response = post_json(endpoint, dict(api_name=api, token=token, params=scope,
-                             fields=",".join(self.fields(api))), timeout=timeout, protocols="=http,https")
+                             fields=",".join(self.fields(api))), config=self.config, store=self.store, timeout=timeout, protocols="=http,https")
         if type(response.get("code")) is not int or response["code"] != 0:
             raise ValueError("SOURCE_BUSINESS_ERROR")
         data = response.get("data")
@@ -298,11 +298,21 @@ def planned_units(body):
 
 def execute_update(store, body, config, captures, request, checkpoint, record, progress=None):
     units = planned_units(body)
-    client = UpdateTushare(config)
-    completed, failed, recompute = 0, 0, None
+    client = None
+    completed, failed, has_fina = 0, 0, False
     for dataset, day in units:
         checkpoint()
-        record(dataset,day,dict(status="RUNNING"))
+        saved = record(dataset,day,dict(status="RUNNING"))
+        if saved in ("OK", "EMPTY", "FAILED"):
+            if saved == "FAILED":
+                failed += 1
+            else:
+                completed += 1
+                if dataset == "fina_indicator":
+                    has_fina = True
+            continue
+        if client is None:
+            client = UpdateTushare(config, store=store)
         try:
             if dataset in ("daily","adj_factor","daily_basic","cyq_perf","weekly"):
                 when = date.fromisoformat(day)
@@ -320,17 +330,19 @@ def execute_update(store, body, config, captures, request, checkpoint, record, p
                 receipt = dict(status="OK",row_count=collected["rows"],batch_id=collected["batch"],observed_at=observed.isoformat(),details={})
             else:
                 receipt = collect_reference(store,client,dataset,date.fromisoformat(day),body,request,checkpoint)
-            if dataset == "fina_indicator":
-                with store._connect() as conn:
-                    latest = conn.execute("SELECT max(trade_date) FROM supplier_daily_bars").fetchone()[0]
-                recompute = latest.isoformat() if latest else None
             checkpoint()
             record(dataset,day,receipt)
             completed += 1
+            if dataset == "fina_indicator":
+                has_fina = True
         except (ValueError,TypeError,KeyError,OSError,psycopg.Error) as exc:
             failed += 1
             known = str(exc) if isinstance(exc,ValueError) and str(exc).startswith("SOURCE_") else type(exc).__name__
             record(dataset,day,dict(status="FAILED",error_code=known))
         if progress:
             progress(dataset=dataset,trade_date=day,completed_units=completed+failed,total_units=len(units))
-    return dict(completed=completed,failed=failed,recompute_date=recompute)
+    latest = None
+    if has_fina:
+        with store._connect() as conn:
+            latest = conn.execute("SELECT max(trade_date) FROM supplier_daily_bars").fetchone()[0]
+    return dict(completed=completed,failed=failed,recompute_date=latest.isoformat() if latest else None)

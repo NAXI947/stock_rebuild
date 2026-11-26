@@ -1,6 +1,9 @@
 """Scheduled LEFT/RIGHT refresh from already committed evidence only."""
+from concurrent.futures import ProcessPoolExecutor, wait
+from contextlib import nullcontext
 from datetime import date, datetime, time
 import logging
+from multiprocessing import get_context
 
 import psycopg
 
@@ -163,7 +166,26 @@ def persist_archive(ledger, archive, *, indexed_only=False):
     return dict(changes, state="PUBLISHED" if changes["latest"] else "ARCHIVED" if changes["history"] else "UNCHANGED")
 
 
+def _score_chunk(pool, day, calendar, as_of, evidence, checkpoint):
+    if pool is None:
+        return produce(day, calendar, as_of, evidence)
+    # One bounded chunk in flight. The child receives only frozen values;
+    # lease renewal and every database connection stay in the owner process.
+    future = pool.submit(produce, day, calendar, as_of, evidence)
+    while not wait([future], timeout=2).done:
+        if checkpoint:
+            checkpoint()
+    return future.result()
+
+
 def build_manual_archives(ledger, dates, codes, as_of, *, checkpoint=None, persist=False, progress=None):
+    pool = ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) if codes is None else nullcontext()
+    with pool as scorer:
+        return _build_manual_archives(ledger, dates, codes, as_of, checkpoint=checkpoint,
+                                      persist=persist, progress=progress, scorer=scorer)
+
+
+def _build_manual_archives(ledger, dates, codes, as_of, *, checkpoint, persist, progress, scorer):
     """Construct requested historical assessments only from committed inputs."""
     dates = [value.isoformat() if isinstance(value, date) else value for value in dates]
     all_market = codes is None
@@ -221,7 +243,7 @@ def build_manual_archives(ledger, dates, codes, as_of, *, checkpoint=None, persi
             if context is not None:
                 kwargs["context"] = context
             evidence = _database_input(ledger, day, chunk, as_of, **kwargs)
-            archive = produce(day, calendar, as_of, evidence)
+            archive = _score_chunk(scorer, day, calendar, as_of, evidence, checkpoint)
             if checkpoint:
                 checkpoint()
             represented = set()

@@ -70,6 +70,12 @@ class WorkerReadinessTest(TestCase):
         with patch.object(readiness.json, "loads", side_effect=AssertionError("oversized JSON must not be parsed")):
             self.assertIsNone(self.read(raw + b" "))
 
+    def test_monitor_failure_and_last_success_survive_public_status_projection(self):
+        stage = {"state":"ERROR", "failures":2, "last_success_at":NOW.isoformat(), "error_type":"TimeoutError"}
+        monitor = dict(feed_alive=True, backpressure=False, stages={"quotes":{**stage, "private":"hidden"}})
+        self.assertEqual(self.read(encode(heartbeat() | {"quote_monitor":monitor}))["quote_monitor"],
+                         dict(feed_alive=True, backpressure=False, stages={"quotes":stage}))
+
     def test_utf8_byte_bound_is_enforced(self):
         body = heartbeat() | {"extra": "数" * 6000}
         raw = encode(body)

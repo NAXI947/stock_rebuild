@@ -321,7 +321,7 @@ drain_worker() {
     if [[ "$running" == true ]]; then
         wait_background_jobs "$bundle" || return
     fi
-    compose_bundle "$bundle" stop --timeout 150 stock-worker || return
+    compose_bundle "$bundle" stop stock-worker || return
     exit_state=$(docker inspect --format '{{.State.ExitCode}} {{.State.OOMKilled}}' "$worker") || return
     if [[ "$exit_state" != '0 false' ]]; then
         printf 'Worker did not exit cleanly (%s); maintenance stays paused.\n' "$exit_state" >&2

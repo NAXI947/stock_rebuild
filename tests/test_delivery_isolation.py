@@ -2,6 +2,7 @@
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 import json
+from threading import Event, current_thread
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -10,6 +11,32 @@ from modules.strategy_hermes.stage2 import schedule
 
 
 class DeliveryIsolation(TestCase):
+    def test_slow_notification_uses_its_own_connection_and_drains_once(self):
+        started, release, done = Event(), Event(), Event()
+        notice_client, main_client, ledger = Mock(), Mock(), Mock()
+        args = SimpleNamespace(qq=True, once=False, octop_stdio=False)
+        def slow_send(store, peer, event):
+            self.assertIs(peer, notice_client)
+            self.assertEqual(current_thread().name, "qq-outbox")
+            started.set()
+            self.assertTrue(release.wait(4))
+            done.set()
+            return "SENT"
+        with patch.object(schedule, "connection", return_value=nullcontext(notice_client)), \
+             patch.object(schedule, "dispatch", side_effect=lambda store, target, send: send("notice")) as dispatch, \
+             patch.object(schedule, "deliver_qq", side_effect=slow_send):
+            with schedule.qq_lane(ledger, args, main_client, lambda: False) as status:
+                try:
+                    self.assertTrue(started.wait(4))
+                    self.assertEqual(status(), {})
+                    main_client.call("round", {}, timeout=1)
+                    self.assertFalse(done.is_set())
+                finally:
+                    release.set()
+            self.assertTrue(done.is_set())
+            self.assertEqual(status(), {"qq_delivery": "SENT"})
+            dispatch.assert_called_once()
+
     def run_once(self, *, failure='market', paused=lambda:False, native_result=None):
         ledger = SimpleNamespace(origin='LIVE',settings=SimpleNamespace(env='production'))
         args = SimpleNamespace(received_at=None,once=True,poll_seconds=15,qq=True,trial_day=None,

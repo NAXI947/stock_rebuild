@@ -207,6 +207,8 @@ def execute_job(executor, claim, *, collector=None, builder=None, board_collecto
     queue, body = executor.queue, claim.body
     result = dict(completed=0, failed=0, progress={})
     receipts = {}
+    settled = {}
+    resumed_yearly_day = None
     def checkpoint():
         if not queue.pulse(claim):
             raise Interrupted("LEASE_LOST_OR_CANCELLED")
@@ -231,6 +233,9 @@ def execute_job(executor, claim, *, collector=None, builder=None, board_collecto
                       (u["business_date"] == day or dataset == "daily_assessment" and body["mode"] == "yearly")]
         if len(candidates) != 1 or receipt["status"] not in ("RUNNING", "OK", "EMPTY", "FAILED"):
             raise ValueError("unexpected update unit receipt")
+        key = candidates[0]["unit_key"]
+        if key in settled:
+            return settled[key]
         terminal = receipt["status"] != "RUNNING"
         with queue.ledger._connect() as conn, conn.transaction():
             active = conn.execute("""SELECT 1 FROM left_right_backfill_jobs
@@ -239,22 +244,26 @@ def execute_job(executor, claim, *, collector=None, builder=None, board_collecto
                 (queue.ns,claim.job_id,claim.token)).fetchone()
             if not active:
                 raise Interrupted("LEASE_LOST_OR_CANCELLED")
-            conn.execute("""UPDATE data_update_units SET business_date=%s,status=%s,
+            started_at, = conn.execute("""UPDATE data_update_units SET business_date=%s,status=%s,
                 row_count=CASE WHEN %s THEN %s ELSE row_count END,
                 source_at=CASE WHEN %s THEN %s ELSE source_at END,
                 details=CASE WHEN %s THEN %s::jsonb ELSE details END,error_code=%s,
                 started_at=coalesce(started_at,clock_timestamp()),
                 finished_at=CASE WHEN %s THEN clock_timestamp() ELSE NULL END
-                WHERE ns=%s AND job_id=%s AND unit_key=%s""",
+                WHERE ns=%s AND job_id=%s AND unit_key=%s RETURNING started_at""",
                 (day,receipt["status"],terminal,receipt.get("row_count"),terminal,receipt.get("observed_at"),
                  terminal,encode(receipt.get("details") or {}),receipt.get("error_code"),terminal,
-                 queue.ns,claim.job_id,candidates[0]["unit_key"]))
+                 queue.ns,claim.job_id,key)).fetchone()
         if terminal:
+            settled[key] = receipt["status"]
             receipts[(dataset,day)] = receipt["status"]
             result["failed" if receipt["status"] == "FAILED" else "completed"] += 1
+        return started_at
     def assessment(day):
-        record("daily_assessment",day,dict(status="RUNNING"))
-        as_of = datetime.now(CHINA)
+        started_at = record("daily_assessment",day,dict(status="RUNNING"))
+        if isinstance(started_at, str):  # This unit already has a terminal receipt.
+            return
+        as_of = started_at.astimezone(CHINA)
         try:
             built = (builder or build_manual_archives)(queue.ledger,[day],None,as_of,
                 persist=True,checkpoint=checkpoint,progress=progress)
@@ -268,9 +277,19 @@ def execute_job(executor, claim, *, collector=None, builder=None, board_collecto
             error_code=None if usable else "ASSESSMENT_INPUT_MISSING"))
     try:
         checkpoint()
+        with queue.ledger._connect() as conn:
+            units = conn.execute("""SELECT unit_key,dataset,business_date,status FROM data_update_units
+                WHERE ns=%s AND job_id=%s AND status<>'PENDING'""", (queue.ns, claim.job_id)).fetchall()
+        for key, dataset, business_day, status in units:
+            if dataset == "daily_assessment" and body["mode"] == "yearly":
+                resumed_yearly_day = business_day.isoformat()
+            if status in ("OK", "EMPTY", "FAILED"):
+                settled[key] = status
+                receipts[(dataset,business_day.isoformat())] = status
+                result["failed" if status == "FAILED" else "completed"] += 1
         collected = (collector or execute_update)(queue.ledger, body, executor.config, executor.captures,
                                                   request, checkpoint, record, progress)
-        if body["mode"] == "daily":
+        if body["mode"] == "daily" and any(("daily_assessment", day) not in receipts for day in body["trade_dates"]):
             # The retained LR assessment depends on dated Kaipanla sectors and
             # memberships. This helper only fills the requested sector window;
             # it does not expand the user's requested daily-bar date range.
@@ -287,7 +306,7 @@ def execute_job(executor, claim, *, collector=None, builder=None, board_collecto
             for day in body["trade_dates"]:
                 assessment(day)
         if body["mode"] == "yearly":
-            day = collected.get("recompute_date")
+            day = resumed_yearly_day or collected.get("recompute_date")
             if not day:
                 record("daily_assessment",body["latest_business_date"],dict(status="FAILED",error_code="NO_SAVED_MARKET_CLOSES"))
             else:
@@ -297,7 +316,8 @@ def execute_job(executor, claim, *, collector=None, builder=None, board_collecto
         return queue.finish(claim,status="SUCCEEDED" if complete else "PARTIAL",result=result)
     except Interrupted as exc:
         code = str(exc)
-        return queue.finish(claim,status="QUEUED" if code == "PAUSED" else "FAILED",result=result,error=code)
+        return queue.finish(claim,status="QUEUED" if code in ("PAUSED", "WORKER_STOPPED") else "FAILED",
+                            result=result,error=code)
     except (ValueError,TypeError,KeyError,OSError,psycopg.Error) as exc:
         return queue.finish(claim,result=result,error=type(exc).__name__)
 

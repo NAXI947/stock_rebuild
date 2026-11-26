@@ -1,4 +1,5 @@
 """Ephemeral QQ-only presentation context for the existing my-stock assistant."""
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 import logging
@@ -29,6 +30,10 @@ def qq_daily_scope(agent_id, source):
 
 
 class StockQQDailyMiddleware(AgentMiddleware):
+    def __init__(self):
+        super().__init__()
+        self._template_reads = asyncio.Semaphore(2)
+
     def _format_request(self, request):
         if not _QQ_DAILY.get():
             return request
@@ -56,4 +61,12 @@ class StockQQDailyMiddleware(AgentMiddleware):
         return handler(self._format_request(request))
 
     async def awrap_model_call(self, request, handler):
-        return await handler(self._format_request(request))
+        if _QQ_DAILY.get():
+            async with self._template_reads:
+                read = asyncio.create_task(asyncio.to_thread(self._format_request, request))
+                try:
+                    request = await asyncio.shield(read)
+                except asyncio.CancelledError:
+                    await read
+                    raise
+        return await handler(request)

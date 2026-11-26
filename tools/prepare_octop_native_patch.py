@@ -74,6 +74,117 @@ DELIVERY_INSERT = '''    async def _deliver_agent(self, command, session):
 '''
 
 
+TASK_METHODS = '''    def _keep_task(self, task):
+        self._stock_tasks.add(task)
+        def finished(done):
+            self._stock_tasks.discard(done)
+            if not done.cancelled():
+                failure = done.exception()
+                if failure is not None:
+                    logger.error("OCTOP task %s failed", done.get_name(), exc_info=failure)
+        task.add_done_callback(finished)
+        return task
+
+    def _forward_to_owner(self, callback, *args):
+        owner = self._stock_loop
+        if owner is None:
+            return False
+        try:
+            current = asyncio.get_running_loop()
+        except RuntimeError:
+            current = None
+        if current is owner:
+            return False
+        if not owner.is_closed():
+            try:
+                owner.call_soon_threadsafe(callback, *args)
+            except RuntimeError:
+                if not owner.is_closed():
+                    raise
+        return True
+
+    async def _compact_without_abandoning_thread(self, agent_id):
+        task = asyncio.create_task(asyncio.to_thread(self._compact_agent_database_sync, agent_id))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+
+'''
+
+
+def patch_task_lifecycle(text):
+    """Patch the reviewed manager without copying its other runtime or security logic."""
+    changes = [
+        ('        self._reclaim_pending: set[str] = set()', '''        self._stock_tasks: set[asyncio.Task] = set()
+        self._stock_loop = None
+        self._stock_stopping = False
+        self._reclaim_pending: set[str] = set()'''),
+        ('    async def boot(self) -> None:\n', TASK_METHODS + '''    async def boot(self) -> None:
+        self._stock_loop = asyncio.get_running_loop()
+        self._stock_stopping = False
+'''),
+        ('        self._reclaim_pending.clear()\n        reclaim_task', '''        self._stock_stopping = True
+        self._reclaim_pending.clear()
+        reclaim_task'''),
+        ('        await self.memory_slim.close()', '''        while self._stock_tasks:
+            await asyncio.gather(*tuple(self._stock_tasks), return_exceptions=True)
+        await self.memory_slim.close()'''),
+        ('''                asyncio.create_task(
+                    self._complete_create_bootstrap(row),
+                    name=f"bootstrap-agent-{agent_id}",
+                )''', '''                self._keep_task(asyncio.create_task(
+                    self._complete_create_bootstrap(row),
+                    name=f"bootstrap-agent-{agent_id}",
+                ))'''),
+        ('''            asyncio.get_running_loop().create_task(
+                self._sweep_bloated_stores(), name="store-reclaim-sweep"
+            )''', '''            if self._stock_stopping:
+                return
+            if self._forward_to_owner(self.schedule_idle_reclaim_sweep):
+                return
+            self._keep_task(asyncio.get_running_loop().create_task(
+                self._sweep_bloated_stores(), name="store-reclaim-sweep"
+            ))'''),
+        ('        self._reload_dirty.add(agent_id)', '''        if self._stock_stopping:
+            return
+        if self._forward_to_owner(self._schedule_reload, agent_id):
+            return
+        self._reload_dirty.add(agent_id)'''),
+        ('        self._reclaim_pending.add(agent_id)\n        self._ensure_reclaim_task()', '''        if self._stock_stopping:
+            return
+        if self._forward_to_owner(self.schedule_store_reclaim, agent_id):
+            return
+        self._reclaim_pending.add(agent_id)
+        self._ensure_reclaim_task()'''),
+        ('        asyncio.create_task(self._reload_worker(agent_id), name=f"reload-agent-{agent_id}")',
+         '        self._keep_task(asyncio.create_task(self._reload_worker(agent_id), name=f"reload-agent-{agent_id}"))'),
+        ('    def _ensure_reclaim_task(self) -> None:\n', '''    def _ensure_reclaim_task(self) -> None:
+        if self._stock_stopping:
+            return
+'''),
+        ('        self._reclaim_task = loop.create_task(self._reclaim_pending_loop(), name="store-reclaim")',
+         '        self._reclaim_task = self._keep_task(loop.create_task(self._reclaim_pending_loop(), name="store-reclaim"))'),
+        ('        if queued:\n            self._ensure_reclaim_task()', '''        if queued and not self._stock_stopping:
+            self._reclaim_pending.update(queued)
+            self._ensure_reclaim_task()'''),
+        ('    def _queue_bloated_sqlite_stores(self) -> int:', '    def _queue_bloated_sqlite_stores(self) -> list[str]:'),
+        ('        queued = 0\n        for row in self._repos.agent_repo.list_all(include_disabled=True):',
+         '        queued = []\n        for row in self._repos.agent_repo.list_all(include_disabled=True):'),
+        ('            self._reclaim_pending.add(row.agent_id)\n            queued += 1', '            queued.append(row.agent_id)'),
+    ]
+    compact = 'await asyncio.to_thread(self._compact_agent_database_sync, agent_id)'
+    if text.count(compact) != 2:
+        raise ValueError("OCTOP compact anchors changed")
+    text = text.replace(compact, 'await self._compact_without_abandoning_thread(agent_id)')
+    for old, new in changes:
+        if text.count(old) != 1:
+            raise ValueError("OCTOP task lifecycle anchor is not unique: " + old.splitlines()[0])
+        text = text.replace(old, new)
+    return text
+
+
 def prepare(source, guard, output, image_ref, image_id, delivery_source=None):
     raw = source.read_bytes()
     if (image_ref, image_id, sha256(raw).hexdigest()) != (IMAGE_REF, IMAGE_ID, SOURCE_SHA256):
@@ -81,7 +192,7 @@ def prepare(source, guard, output, image_ref, image_id, delivery_source=None):
     text = raw.decode("utf-8")
     if any(text.count(anchor) != 1 for anchor in (ANCHOR, CONFIG_ANCHOR, STREAM_ANCHOR, CALL_ANCHOR)):
         raise ValueError("OCTOP patch anchor is not unique")
-    patched = text.replace(ANCHOR, INSERT + ANCHOR)
+    patched = patch_task_lifecycle(text).replace(ANCHOR, INSERT + ANCHOR)
     patched = patched.replace(CONFIG_ANCHOR, CONFIG_INSERT + CONFIG_ANCHOR)
     patched = patched.replace(STREAM_ANCHOR, STREAM_INSERT).replace(CALL_ANCHOR, CALL_INSERT)
     ast.parse(patched)

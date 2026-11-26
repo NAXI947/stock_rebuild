@@ -55,7 +55,7 @@ def collect(store, config, symbol, first, last, calendar, run_key):
 
     def fetch_batch():
         params = {"ts_code": symbol, "start_date": first.strftime("%Y%m%d"), "end_date": last.strftime("%Y%m%d")}
-        raw = Tushare(config).fetch(ENDPOINT, params)
+        raw = Tushare(config, store=store).fetch(ENDPOINT, params)
         received = datetime.now(CHINA)
         bars = normalize_bars(raw, symbol, first, last, calendar)
         return save(store, "tushare", ENDPOINT, scope, {"bars": bars}, len(bars), None, received)

@@ -9,7 +9,7 @@ import subprocess
 import sys
 from threading import Event, Thread
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from modules.strategy_hermes.manual_api import BASE, application
@@ -20,6 +20,19 @@ from modules.strategy_hermes.stage2.settings import Settings
 
 ENV = os.environ.get("STAGE2_TEST_ENV_FILE")
 FIXTURE = Path(__file__).with_name("fixtures") / "stage3_manual_v14.json"
+
+
+class ManualDrainTest(unittest.TestCase):
+    def test_reports_an_unjoined_thread(self):
+        executor = ManualExecutor(Mock(concurrency=1))
+        stuck = Mock()
+        stuck.name = "manual-backtest-0"
+        stuck.is_alive.return_value = True
+        executor.threads = [stuck]
+        with self.assertRaisesRegex(RuntimeError, "manual-backtest-0"):
+            executor.__exit__(None, None, None)
+        self.assertTrue(executor.stop.is_set())
+        stuck.join.assert_called_once()
 
 
 @unittest.skipUnless(ENV, "set STAGE2_TEST_ENV_FILE to run queue integration")

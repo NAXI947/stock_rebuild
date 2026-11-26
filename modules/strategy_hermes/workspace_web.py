@@ -348,6 +348,8 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
         from .sector_etf_info import read_info
         return 200,read_info(ledger,env.get("QUERY_STRING",""),fallback,mapping_file)
     if method=="GET" and path==API+"/left-right-info":
+        if "stock.screen_reader" in env:
+            return 200,env["stock.screen_reader"].read(ledger,env.get("QUERY_STRING",""),eod_file,lr_history_file)
         from .left_right_info import read_info
         return 200,read_info(ledger,env.get("QUERY_STRING",""),eod_file,lr_history_file)
     if method=="GET" and path==API+"/left-right-history":
@@ -446,6 +448,8 @@ def application(ledger,token,*,calendar=(),fallback=None,touch_file=None,eod_fil
         headers=SECURITY+[("Content-Type",kind+"; charset=utf-8"),("Content-Length",str(len(raw)))]
         if status==401:
             headers=headers+[("WWW-Authenticate","Bearer")]
+        elif status==503:
+            headers=headers+[("Retry-After","2")]
         start_response(f"{status} {HTTPStatus(status).phrase}",headers)
         return [raw]
     return market_application(handle,ledger,fallback,expected)

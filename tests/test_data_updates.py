@@ -216,6 +216,28 @@ class UpdateQueueTest(unittest.TestCase):
         self.assertEqual(execute_job(executor, claim, collector=collector), "CANCELLED")
         collector.assert_not_called()
 
+    def test_sigterm_resumes_only_unfinished_units_with_original_provider_budget(self):
+        self.enqueue("basic")
+        first = self.queue.claim()
+        executor = self.executor()
+        def partial(ledger, body, config, captures, request, checkpoint, record, progress):
+            request("tushare:stock_basic", ["first"], lambda: {"rows": 12})
+            record("stock_basic", body["latest_business_date"], dict(status="OK", row_count=12, observed_at=SOURCE_AT))
+            executor.stop.set()
+            checkpoint()
+        self.assertEqual(execute_job(executor, first, collector=partial), "QUEUED")
+        resumed = self.queue.claim()
+        self.assertEqual(resumed.job_id, first.job_id)
+        with patch("modules.strategy_hermes.data_updates_collect.UpdateTushare"), \
+             patch("modules.strategy_hermes.data_updates_collect.collect_reference",
+                   return_value=dict(status="EMPTY", row_count=0, observed_at=SOURCE_AT)) as fetch:
+            self.assertEqual(execute_job(self.executor(), resumed), "SUCCEEDED")
+        self.assertEqual([call.args[2] for call in fetch.call_args_list], ["trade_cal", "index_member_all"])
+        parent = self.queue.get(first.job_id)
+        self.assertEqual((parent["attempts"], parent["requests_used"], parent["result"]["completed"]), (2, 1, 3))
+        stock = next(row for row in self.unit_rows() if row[0] == "stock_basic")
+        self.assertEqual((stock[1], stock[2]), ("OK", 12))
+
     def test_snapshot_has_original_fields_no_collection_and_zero_is_empty(self):
         self.enqueue()
         claim = self.queue.claim()

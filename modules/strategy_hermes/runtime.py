@@ -1,6 +1,6 @@
 """Run the packaged workspace, worker, migration and release checks."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from hashlib import sha256
 import json
@@ -9,12 +9,13 @@ from pathlib import Path
 import signal
 import socket
 import sys
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from time import monotonic
 
 import psycopg
 from redis.exceptions import RedisError
 
+from .background import periodic
 from .ledger import encode, fingerprint
 from .manual_api import read_token
 from .manual_executor import ManualExecutor
@@ -129,11 +130,11 @@ def _api(ledger):
     native = listener(NativeRounds(ledger, calendar, paused=_paused()), native_token,
                       int(os.environ.get("APP_OCTOP_MCP_PORT", "8001")),
                       maintenance=MaintenanceQueue(ledger,calendar,paused=_paused()))
-    with _shutdown_event() as stop, native, make_workspace_server("0.0.0.0", port, app) as server:
+    cleanup = (periodic("workspace-cleanup", lambda _: maintenance.tick(), interval=30, drain_seconds=25)
+               if maintenance else nullcontext())
+    with _shutdown_event() as stop, native, make_workspace_server("0.0.0.0", port, app) as server, cleanup:
         server.timeout = 0.5
         while not stop.is_set():
-            if maintenance:
-                maintenance.tick()
             server.handle_request()
 
 
@@ -146,10 +147,12 @@ def _worker_socket(ledger):
 @contextmanager
 def _worker_heartbeat(ledger):
     last_tick = monotonic()
+    tick_lock = Lock()
 
     def pulse():
         nonlocal last_tick
-        last_tick = monotonic()
+        with tick_lock:
+            last_tick = monotonic()
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(_worker_socket(ledger))
@@ -166,7 +169,9 @@ def _worker_heartbeat(ledger):
                 with client:
                     client.settimeout(0.5)
                     try:
-                        client.sendall(b"1" if monotonic() - last_tick <= 180 else b"0")
+                        with tick_lock:
+                            healthy = monotonic() - last_tick <= 180
+                        client.sendall(b"1" if healthy else b"0")
                     except OSError:
                         pass
 
@@ -177,6 +182,8 @@ def _worker_heartbeat(ledger):
         finally:
             stop.set()
             thread.join(timeout=2)
+            if thread.is_alive():
+                raise RuntimeError("worker heartbeat listener did not stop")
 
 
 def _worker_health(ledger):
@@ -265,10 +272,32 @@ def _worker(ledger, cache):
         captures=_file("APP_KAIPANLA_CAPTURES"), paused=paused,
         external_enabled=external_enabled,
         scheduler=UpdateSchedule(update_queue, enabled=lambda: collect and external_enabled()))
+
+    temporary_status = None
+    temporary_due = 0
+
+    def service_work(stop):
+        nonlocal temporary_status, temporary_due
+        tick = monotonic()
+        if maintenance:
+            maintenance.tick(now=tick)
+        for job in (lr_refresh, macro, turnover):
+            if job and not stop.is_set() and not paused():
+                job.tick(tick)
+        details = dict(macro_background=macro.status if macro else None,
+                       market_turnover=turnover.status if turnover else None)
+        if maintenance:
+            if tick >= temporary_due:
+                temporary_status = maintenance.status()
+                temporary_due = tick + 30
+            details["temporary"] = temporary_status
+        return details
+
+    services = periodic("worker-maintenance", service_work, interval=2, drain_seconds=120)
     # Keep signal handling installed until every background executor has joined.
     # serve() temporarily replaces these handlers and restores them on return.
     with (_shutdown_event() as stop, _worker_heartbeat(ledger) as heartbeat,
-          RedisExecutor(ledger, pause_file=_file("APP_PAUSE_FILE")) as delivery, backfill):
+          RedisExecutor(ledger, pause_file=_file("APP_PAUSE_FILE")) as delivery, backfill, services as auxiliary):
         status_due = 0
 
         def pulse():
@@ -276,27 +305,17 @@ def _worker(ledger, cache):
             heartbeat()
             delivery.pulse()
             tick = monotonic()
-            if maintenance:
-                maintenance.tick(now=tick)
-            if lr_refresh and not paused():
-                lr_refresh.tick(tick)
-            if macro and not paused():
-                macro.tick(tick)
-                heartbeat()
-            if turnover and not paused():
-                turnover.tick(tick)
-                heartbeat()
             if tick < status_due:
                 return
             status_due = tick + 30
             status = dict(observed_at=datetime.now(CHINA).isoformat(), hermes_schedule=schedule,
                           hermes_trigger="octop",
                           official_collection=collect, qq_push=qq, stock_research=stock_research,
-                          findesk_iopv=findesk, etf_statistics=statistics_status,
-                          macro_background=macro.status if macro else None,
-                          market_turnover=turnover.status if turnover else None)
-            if maintenance:
-                status["temporary"] = maintenance.status()
+                          findesk_iopv=findesk, etf_statistics=statistics_status)
+            status.update(auxiliary())
+            monitor = getattr(getattr(ledger, "v22_worker", None), "quote_monitor", None)
+            if monitor is not None:
+                status["quote_monitor"] = monitor.health()
             delivery.publish_status(status)
 
         if args:

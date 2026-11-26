@@ -252,6 +252,12 @@ def report(state, event):
     allocate(state, event)
 
 
+def book_covered(event, item):
+    # Older events omit the plan. New snapshots always carry the frozen order IDs.
+    planned = event.get("depth_order_ids")
+    return planned is None or item["id"] in planned
+
+
 def retry_book(state, event, item):
     if item.get("checked") and moment(event["at"]) < moment(item["checked"]) + timedelta(seconds=5):
         return
@@ -283,6 +289,8 @@ def buy_quote(state, event, o, q, calendar):
     ref = decimal(c["reference_price"])
     if not ref * (1 - D(".25") * basis) <= price <= ref * (1 + D(".35") * basis):
         cancel(state, event, o, "SKIP_PRICE_DEVIATION")
+        return
+    if not book_covered(event, o):
         return
     ask, bid = (decimal(q.get(k) or "0") for k in ("ask1_cny", "bid1_cny"))
     if q["tradeable"] and ask <= 0 < bid:
@@ -376,6 +384,8 @@ def sell_quote(state, event, o, q):
     if not q["tradeable"] or bid <= 0:
         o["last_block"] = "WAIT_BID" if q["tradeable"] else "HALTED"
         return
+    if not book_covered(event, o):
+        return
     book = pos["book"]
     n = min(o["remaining"], sum(lot["remaining"] for lot in eligible_lots(book, day)))
     if not n:
@@ -441,7 +451,7 @@ def quote(state, event, calendar):
                     and all(q.get(k) == previous.get(k) for k in fields)
                 ):
                     buy_quote(state, event, o, q, calendar)
-                else:
+                elif book_covered(event, o):
                     retry_book(state, event, o)
                 allocate(state, event)
             return

@@ -1,7 +1,9 @@
 """Full-market archive sizing and SQL reads against an isolated PostgreSQL DB."""
 from copy import deepcopy
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from datetime import date, timedelta
+from multiprocessing import get_context
 import os
 import re
 import time
@@ -13,7 +15,7 @@ from modules.strategy_hermes import left_right_info as info
 from modules.strategy_hermes.ledger import encode
 from modules.strategy_hermes.simulator import moment
 from modules.strategy_hermes.stage2.left_right_eod import _database_input, produce
-from modules.strategy_hermes.stage2.left_right_refresh import build_manual_archives, load_archive, persist_archive
+from modules.strategy_hermes.stage2.left_right_refresh import _score_chunk, build_manual_archives, load_archive, persist_archive
 from modules.strategy_hermes.stage2.postgres import PostgresLedger
 from modules.strategy_hermes.stage2.settings import Settings
 from modules.strategy_hermes.workspace_readiness import eod_body
@@ -41,6 +43,23 @@ def dated_fixture():
     evidence["symbols"][CODE]["sectors"] = [dict(id=SECTOR, name="银行", membership_date=str(DAY_BULK),
         source="isolated 046 fixture", source_batch="fixture-members")]
     return shifted(calendar), evidence
+
+
+def score_with_pid(*args):
+    return os.getpid(), produce(*args)
+
+
+class ScoringProcessTest(unittest.TestCase):
+    def test_spawned_scorer_returns_original_formula_and_is_reaped(self):
+        calendar, evidence = dated_fixture()
+        expected = produce(DAY_BULK, calendar, AS_OF, evidence)
+        with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
+            with patch("modules.strategy_hermes.stage2.left_right_refresh.produce", new=score_with_pid):
+                pid, archive = _score_chunk(pool, DAY_BULK, calendar, AS_OF, evidence, None)
+        self.assertNotEqual(pid, os.getpid())
+        self.assertEqual(archive, expected)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
 
 
 @unittest.skipUnless(ENV, "requires isolated PostgreSQL STAGE2_TEST_ENV_FILE")
@@ -164,11 +183,12 @@ class BulkArchiveTests(unittest.TestCase):
             if stop["requested"]:
                 raise RuntimeError("cancelled")
         def calculate(*args):
+            result = _score_chunk(*args)
             stop["requested"] = True
-            return produce(*args)
+            return result
         with patch("modules.strategy_hermes.stage2.left_right_refresh._database_context", return_value={}), \
              patch("modules.strategy_hermes.stage2.left_right_refresh._database_input", side_effect=self.reader), \
-             patch("modules.strategy_hermes.stage2.left_right_refresh.produce", side_effect=calculate), \
+             patch("modules.strategy_hermes.stage2.left_right_refresh._score_chunk", side_effect=calculate), \
              patch("modules.strategy_hermes.stage2.left_right_refresh.persist_archive") as writer:
             with self.assertRaisesRegex(RuntimeError, "cancelled"):
                 build_manual_archives(self.store, [str(DAY_BULK)], None, AS_OF, persist=True, checkpoint=checkpoint)

@@ -174,12 +174,51 @@ class BackfillQueueTest(unittest.TestCase):
         self.queue.request(claim, "tushare:daily", ["one"], lambda: dict(rows=1))
         with self.ledger._connect() as conn:
             conn.execute("UPDATE left_right_backfill_jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE ns=%s", (self.ns,))
-        self.assertIsNone(self.queue.claim())
+        resumed = self.queue.claim()
+        self.assertEqual(resumed.job_id, claim.job_id)
+        self.assertNotEqual(resumed.token, claim.token)
         self.assertEqual(self.queue.get(claim.job_id)["error_code"], "WORKER_LEASE_EXPIRED")
         self.assertEqual(self.queue.finish(claim, status="SUCCEEDED"), "LEASE_LOST")
         with self.assertRaises(Interrupted):
             self.queue.request(claim, "tushare:daily", ["two"], Mock())
+        duplicate = Mock()
+        self.assertEqual(self.queue.request(resumed, "tushare:daily", ["one"], duplicate)["receipt"], {"rows": 1})
+        duplicate.assert_not_called()
         self.assertEqual(self.queue.get(claim.job_id)["requests_used"], 1)
+
+    def test_unknown_provider_outcome_is_not_reissued_after_worker_loss(self):
+        self.submit(mode="collect")
+        claim = self.queue.claim()
+        with self.assertRaises(SystemExit):
+            self.queue.request(claim, "tushare:daily", ["one"], Mock(side_effect=SystemExit))
+        with self.ledger._connect() as conn:
+            conn.execute("UPDATE left_right_backfill_jobs SET lease_until=clock_timestamp() WHERE ns=%s", (self.ns,))
+        resumed = self.queue.claim()
+        duplicate = Mock()
+        receipt = self.queue.request(resumed, "tushare:daily", ["one"], duplicate)
+        self.assertEqual(receipt["error_code"], "PREVIOUS_REQUEST_UNCERTAIN")
+        duplicate.assert_not_called()
+        self.assertEqual(self.queue.get(claim.job_id)["requests_used"], 1)
+
+    def test_stop_between_days_resumes_same_cutoff_and_does_not_repeat_saved_day(self):
+        self.submit()
+        calls = []
+        def build(ledger, days, codes, as_of, *, checkpoint):
+            calls.append((days[0], as_of))
+            if len(calls) == 2:
+                first.stop.set()
+                checkpoint()
+            return dict(archives=[dict(items=[dict(status="READY"), dict(status="READY")])],
+                        missing=[], expected_items=2)
+        writer = Mock()
+        first = self.executor(builder=build, persist=writer)
+        claim = self.queue.claim()
+        self.assertEqual(first.execute(claim), "QUEUED")
+        self.assertEqual(self.executor(builder=build, persist=writer).execute(self.queue.claim()), "SUCCEEDED")
+        result = self.queue.get(claim.job_id)["result"]
+        self.assertEqual([day for day, _ in calls], ["2026-11-12", "2026-11-13", "2026-11-13"])
+        self.assertEqual(len({cutoff for _, cutoff in calls}), 1)
+        self.assertEqual((writer.call_count, result["archives_saved"], result["ready_items"]), (2, 2, 4))
 
     def test_empty_queue_never_loads_provider_and_disabled_collect_never_calls(self):
         with patch("modules.strategy_hermes.left_right_backfill_collectors.HistoricalTushare") as provider:

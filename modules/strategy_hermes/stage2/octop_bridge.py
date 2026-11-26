@@ -292,25 +292,35 @@ def _analysis_output_valid(output, sectors):
         return False
 
 
-async def analyze(request, timeout):
-    from langchain_core.messages import HumanMessage, SystemMessage
-    from octop.infra.agents.providers.store import ProviderStore
-    from octop.infra.db.repos.providers import ProviderRow
-    from octop_harness.llm.factory import ChatModelFactory
+def _analysis_setup():
+    with closing(_open_db()) as db:
+        if _skill_disabled(db):
+            return None
+        from octop.infra.agents.providers.store import ProviderStore
+        from octop.infra.db.repos.providers import ProviderRow
 
+        model_ref, configs = _select_model(db, ProviderStore, ProviderRow)
+    skill = _selected_skill() if _provider_protocol(configs, model_ref) == "openai" else None
+    return model_ref, configs, skill
+
+
+async def analyze(request, timeout):
     sectors = request["sectors"]
     if not isinstance(sectors, list) or not 1 <= len(sectors) <= 300:
         raise ValueError("invalid round sectors")
-    with closing(_open_db()) as db:
-        if _skill_disabled(db):
-            return dict(status="UNAVAILABLE", error_type="OCTOP_SKILL_DISABLED", retryable=False,
-                        requests=0, http_status=[], tool_calls=0)
-        model_ref, configs = _select_model(db, ProviderStore, ProviderRow)
-    if _provider_protocol(configs, model_ref) != "openai":
+    setup = await asyncio.to_thread(_analysis_setup)
+    if setup is None:
+        return dict(status="UNAVAILABLE", error_type="OCTOP_SKILL_DISABLED", retryable=False,
+                    requests=0, http_status=[], tool_calls=0)
+    model_ref, configs, skill_info = setup
+    if skill_info is None:
         return dict(status="UNAVAILABLE", error_type="UNSUPPORTED_MODEL_PROTOCOL", retryable=False,
                     requests=0, http_status=[], tool_calls=0, model_expert=MODEL_EXPERT,
                     configured_model=model_ref)
-    skill, skill_meta = _selected_skill()
+    skill, skill_meta = skill_info
+    from langchain_core.messages import HumanMessage, SystemMessage
+    from octop_harness.llm.factory import ChatModelFactory
+
     prompt = PROMPT
     if str(request.get("etf_policy_version") or "").startswith("etf-representativeness-"):
         prompt += ("\nobservation_products 仅用于定性解释及引用 fact_refs。仅从 products 选择 ETF。"
@@ -517,16 +527,7 @@ def format_qq(request):
                 **({"workspace_template_invalid": True} if invalid_workspace else {}))
 
 
-async def send_qq(request, timeout):
-    from octop_gateway.channels.qq.channel import QQChannel, QQConfig
-
-    target = os.environ.get("STOCK_V4_QQ_ROUTE_SHA256", "")
-    if not re.fullmatch(r"[a-f0-9]{64}", target):
-        return dict(status="DISABLED", message_posts=0)
-    text = request.get("text")
-    if not isinstance(text, str) or not 1 <= len(text) <= QQ_LIMIT:
-        return dict(status="REJECTED", message_posts=0)
-    route = None
+def _qq_route(target):
     with closing(_open_db()) as db:
         rows = db.execute(
             """SELECT s.channel_metadata,c.channel_id,c.config_json FROM sessions s
@@ -540,10 +541,22 @@ async def send_qq(request, timeout):
                 continue
             digest = sha256((channel_id + "\n" + handle).encode()).hexdigest()
             if digest == target:
-                route = (channel_id, handle, json.loads(config))
-                break
+                return channel_id, handle, json.loads(config)
+    return None
+
+
+async def send_qq(request, timeout):
+    target = os.environ.get("STOCK_V4_QQ_ROUTE_SHA256", "")
+    if not re.fullmatch(r"[a-f0-9]{64}", target):
+        return dict(status="DISABLED", message_posts=0)
+    text = request.get("text")
+    if not isinstance(text, str) or not 1 <= len(text) <= QQ_LIMIT:
+        return dict(status="REJECTED", message_posts=0)
+    route = await asyncio.to_thread(_qq_route, target)
     if route is None:
         return dict(status="REJECTED", message_posts=0)
+    from octop_gateway.channels.qq.channel import QQChannel, QQConfig
+
     channel_id, handle, config = route
     channel = QQChannel(None, config=QQConfig.from_dict(config), channel_id=channel_id)
     endpoint = channel._resolve_send_endpoint(handle, "c2c", {"user_openid": handle})

@@ -1,5 +1,6 @@
 """Real ModelRequest verification of ephemeral, channel-specific presentation."""
 import asyncio
+from threading import get_ident
 from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -72,6 +73,24 @@ class DailyFormattingTests(unittest.TestCase):
             qq, web = asyncio.run(scenario())
         self.assertIsNot(qq, self.request)
         self.assertIs(web, self.request)
+
+    def test_async_template_read_uses_worker_thread_and_preserves_scope(self):
+        loop_thread = get_ident()
+        read_threads = []
+        def read_template(_size):
+            read_threads.append(get_ident())
+            return "版式"
+        self.stream.__enter__.return_value.read.side_effect = read_template
+        async def passthrough(request):
+            return request
+        async def scenario():
+            with daily.qq_daily_scope("my-stock", "qq/channel"):
+                return await self.middleware.awrap_model_call(self.request, passthrough)
+        with patch.object(daily, "DAILY_TEMPLATE", self.path):
+            result = asyncio.run(scenario())
+        self.assertIn("版式", result.system_message.content)
+        self.assertEqual(len(read_threads), 1)
+        self.assertNotEqual(read_threads[0], loop_thread)
 
     def test_structured_system_blocks_are_preserved(self):
         original = SystemMessage(content=[{"type": "text", "text": "原规则"}], id="structured")

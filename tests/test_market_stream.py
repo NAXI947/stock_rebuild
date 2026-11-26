@@ -159,6 +159,20 @@ class MarketStreamTest(unittest.TestCase):
             self.assertEqual(full.exception.response.status_code, 503)
             self.assertEqual(self.request("/health")[0], 200)
 
+    def test_screen_reader_routes_authenticated_requests_to_its_own_process(self):
+        from modules.strategy_hermes.left_right_info import read_info
+        path = "/api/v2/workspace/left-right-info"
+        query = "family=RIGHT&structure_mode=STARTUP&page_size=1"
+        reader = self.server.screen_reader
+        self.assertEqual(self.request(path + "?" + query, auth=False)[0], 401)
+        self.assertIsNone(reader.pool)
+        expected = read_info(self.ledger, query)
+        self.assertEqual(self.request(path + "?" + query), (200, expected))
+        self.assertNotEqual(reader.pool.submit(os.getpid).result(5), os.getpid())
+        with reader.slot:
+            self.assertEqual(self.request(path + "?" + query), (503, {"error": "SCREEN_BUSY"}))
+            self.assertEqual(self.request("/health")[0], 200)
+
     def test_live_etf_snapshot_rolls_back_with_outbox_and_retries_delivery(self):
         self.publish("round")
         at = "2026-11-13T09:35:05+08:00"

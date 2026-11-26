@@ -22,7 +22,9 @@ from websockets.protocol import OPEN
 from websockets.server import ServerProtocol
 
 from .ledger import encode
-from .manual_api import APIError, LocalServer, QuietHandler, authorized
+from .http_capacity import BoundedHTTPServer
+from .manual_api import APIError, QuietHandler, authorized
+from .screen_reader import ScreenReader
 from .simulator import moment
 from .stage2.inputs import cache_client, read_file
 from .stage2.market_notices import stream_key
@@ -299,8 +301,8 @@ def market_application(app, ledger, fallback, expected):
     return handle
 
 
-class WorkspaceServer(LocalServer):
-    """Reserve the main HTTP request loop while limiting upgraded connections."""
+class WorkspaceServer(BoundedHTTPServer):
+    """Keep bulk workspace reads away from the accept loop and reserve control capacity."""
 
     def __init__(self, *args, **kwargs):
         self.ws_slots = BoundedSemaphore(4)
@@ -308,6 +310,9 @@ class WorkspaceServer(LocalServer):
         self.ws_lock = Lock()
         self.ws_active = {}
         self.ws_handed_off = set()
+        self.read_slots = BoundedSemaphore(4)
+        self.snapshot_slots = BoundedSemaphore(2)
+        self.screen_reader = ScreenReader()
         super().__init__(*args, **kwargs)
 
     def hand_off(self, connection, protocol):
@@ -316,12 +321,12 @@ class WorkspaceServer(LocalServer):
         thread = Thread(target=self._stream, args=(connection, protocol), name="market-websocket")
         with self.ws_lock:
             self.ws_active[connection] = thread
-        self.ws_handed_off.add(connection)
+            self.ws_handed_off.add(connection)
         try:
             thread.start()
         except RuntimeError:
-            self.ws_handed_off.remove(connection)
             with self.ws_lock:
+                self.ws_handed_off.remove(connection)
                 del self.ws_active[connection]
             self.ws_slots.release()
             return False
@@ -342,10 +347,11 @@ class WorkspaceServer(LocalServer):
             self.ws_slots.release()
 
     def shutdown_request(self, request):
-        if request in self.ws_handed_off:
-            self.ws_handed_off.remove(request)
-        else:
-            super().shutdown_request(request)
+        with self.ws_lock:
+            if request in self.ws_handed_off:
+                self.ws_handed_off.remove(request)
+                return
+        super().shutdown_request(request)
 
     def server_close(self):
         self.ws_stop.set()
@@ -359,6 +365,7 @@ class WorkspaceServer(LocalServer):
                 pass
         for _, thread in active:
             thread.join()
+        self.screen_reader.close()
 
 
 class WorkspaceHandler(QuietHandler):
@@ -377,9 +384,22 @@ class WorkspaceHandler(QuietHandler):
         if self.path.partition("?")[0] == WS and self.headers.get("Upgrade"):
             self.upgrade()
             return
-        handler = ServerHandler(self.rfile, self.wfile, self.get_stderr(), self.get_environ(), multithread=False)
-        handler.request_handler = self
-        handler.run(self.server.get_app())
+        path = self.path.partition("?")[0]
+        slots = None
+        if self.command == "GET" and path.startswith("/api/"):
+            slots = self.server.snapshot_slots if path == SNAPSHOT else self.server.read_slots
+        if slots is not None and not slots.acquire(blocking=False):
+            self.server.send_busy(self.connection)
+            return
+        try:
+            env = self.get_environ()
+            env["stock.screen_reader"] = self.server.screen_reader
+            handler = ServerHandler(self.rfile, self.wfile, self.get_stderr(), env, multithread=True)
+            handler.request_handler = self
+            handler.run(self.server.get_app())
+        finally:
+            if slots is not None:
+                slots.release()
 
     def upgrade(self):
         if self.path != WS or self.command != "GET" or self.request_version != "HTTP/1.1":

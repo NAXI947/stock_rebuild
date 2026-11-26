@@ -1,14 +1,14 @@
 """Small authenticated, stateless MCP endpoint for the OCTOP research agent.
 
-Runs on an internal listener in the API process. The single request thread and
-bounded waits leave the public workspace HTTP loop and worker independent.
+Runs on an internal listener in the API process with separate bounded admission
+for maintenance calls, research status polls and research preparation/submission.
 """
 from contextlib import contextmanager
 from http import HTTPStatus
 import json
 import logging
 import re
-from threading import Event, Thread
+from threading import BoundedSemaphore, Event, Thread
 from time import monotonic
 from wsgiref.simple_server import make_server
 
@@ -16,7 +16,8 @@ import psycopg
 
 from .adapter import unique_object
 from .ledger import encode
-from .manual_api import LocalServer, QuietHandler, TOKEN, authorized
+from .http_capacity import BoundedHTTPServer
+from .manual_api import QuietHandler, TOKEN, authorized
 
 MAX_BODY = 256 * 1024
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -25,6 +26,10 @@ TERMINAL = {"READY", "PUBLISHED", "FAILED", "SKIPPED", "PAUSED", "NOT_DUE", "NOT
 TRANSIENT = (OSError, psycopg.OperationalError)
 # A retried query can itself wait out a five-second lock timeout; none is started this close to the limit.
 RETRY_MARGIN = 6
+
+
+class ToolBusy(Exception):
+    """All execution slots for this class of authenticated tools are occupied."""
 
 
 def scope_list(value,field):
@@ -96,6 +101,11 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
     expected = ("Bearer " + token).encode("ascii")
     stop = stop or Event()
     known_tools={tool["name"] for tool in tools_schema(maintenance is not None)}
+    # Five long-lived calls at most; the remaining HTTP threads can still answer
+    # notices, ping, initialization and excess calls without joining their queues.
+    maintenance_slots = BoundedSemaphore(2)
+    status_slots = BoundedSemaphore(1)
+    research_slots = BoundedSemaphore(2)
 
     def wait(call, service=None, terminal=None):
         """Run one queue call and follow its run until a terminal state or the wait limit.
@@ -182,6 +192,17 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
             raise ValueError("INVALID_ARGUMENTS")
         if name not in known_tools:
             raise ValueError("UNKNOWN_TOOL")
+        slots = maintenance_slots if name.startswith("stock_etf_") else research_slots
+        if name == "stock_hermes_status":
+            slots = status_slots
+        if not slots.acquire(blocking=False):
+            raise ToolBusy
+        try:
+            return tool_result(name, args)
+        finally:
+            slots.release()
+
+    def tool_result(name, args):
         try:
             result=invoke_tool(name,args)
         except ValueError as error:
@@ -246,6 +267,8 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
                 status,result=400,{'error':'INVALID_NOTICE'}
             else:
                 result = {"jsonrpc": "2.0", "id": request.get("id") if isinstance(request,dict) else None, "error": {"code": -32602, "message": "INVALID_REQUEST"}}
+        except ToolBusy:
+            status, result = 503, {"error": "NATIVE_TOOL_BUSY"}
         except (OSError, psycopg.Error):
             status, result = 503, {"error": "NATIVE_ROUND_SERVICE_UNAVAILABLE"}
         raw = b"" if result is None else encode(result).encode("utf-8")
@@ -254,6 +277,8 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
             headers.append(("WWW-Authenticate", "Bearer"))
         if status == 405:
             headers.append(("Allow", "POST"))
+        if status == 503:
+            headers.append(("Retry-After", "2"))
         start_response(f"{status} {HTTPStatus(status).phrase}", headers)
         return [raw]
     return handle
@@ -265,7 +290,7 @@ def listener(queue, token, port=8001, *, maintenance=None):
         raise ValueError("invalid native MCP port")
     stop = Event()
     with make_server("0.0.0.0", port, application(queue, token, stop=stop,maintenance=maintenance),
-                     server_class=LocalServer, handler_class=QuietHandler) as server:
+                     server_class=BoundedHTTPServer, handler_class=QuietHandler) as server:
         server.timeout = .5
         def serve():
             while not stop.is_set():

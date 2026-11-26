@@ -93,7 +93,7 @@ def quote_pool(store, config):
 
 def bulk_calendar(store, config, first, last):
     params=dict(exchange="SSE",start_date=first.strftime("%Y%m%d"),end_date=last.strftime("%Y%m%d"))
-    raw=Tushare(config).fetch("trade_cal",params)
+    raw=Tushare(config, store=store).fetch("trade_cal",params)
     rows=calendar_rows(raw,first,last)
     if len(rows)!=(last-first).days+1:
         raise SourceFailure("calendar response does not cover the requested interval")
@@ -102,7 +102,7 @@ def bulk_calendar(store, config, first, last):
 
 def bulk_catalog(store, config):
     params={"list_status":"L"}
-    raw=Tushare(config).fetch("etf_basic",params)
+    raw=Tushare(config, store=store).fetch("etf_basic",params)
     items={}
     rejected=0
     for row in raw:
@@ -122,7 +122,7 @@ def bulk_catalog(store, config):
 
 def bulk_stocks(store, config):
     params={"list_status":"L"}
-    raw=Tushare(config).fetch("stock_basic",params)
+    raw=Tushare(config, store=store).fetch("stock_basic",params)
     allowed={"SSE":"SH","SZSE":"SZ","BSE":"BJ"}
     items={}
     for row in raw:

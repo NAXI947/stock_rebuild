@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from .ledger import encode, fingerprint
 from .simulator import CHINA
-from .stage2.http_json import post_json
+from .stage2.tushare_transport import post_json
 from .stage2.tushare_bootstrap import FIELDS, Tushare, calendar_rows, daily_rows, save as save_reference
 
 PAGE_SIZE, MAX_PAGES, CACHE_SECONDS = 3000, 10, 21600
@@ -58,7 +58,7 @@ class BulkTushare(Tushare):
         endpoint, token, timeout = self.endpoint(api)
         fields = self.fields(api)
         response = post_json(endpoint, dict(api_name=api, token=token, params=scope,
-                                          fields=",".join(fields)), timeout=timeout, protocols="=http,https")
+                                          fields=",".join(fields)), config=self.config, store=self.store, timeout=timeout, protocols="=http,https")
         if type(response.get("code")) is not int or response["code"] != 0:
             raise ValueError("bulk provider status rejected")
         data = response.get("data")
@@ -308,7 +308,7 @@ def collect_all(store, body, config, captures, request, checkpoint, progress=Non
     try:
         if not config:
             return [dict(source="tushare", reason="CONFIG_UNAVAILABLE")]
-        client = BulkTushare(config)
+        client = BulkTushare(config, store=store)
         try:
             calendar = _collect_calendar(store, client, warmup, calendar_end, call, checkpoint)
         except ValueError:

@@ -74,8 +74,12 @@ def _request_json(method, url, payload, *, headers, timeout, protocols):
             # http.client does not redirect or retry; one call is one physical request.
             with connection.getresponse() as response:
                 if response.status != 200:
-                    raise ProviderHTTPError(f"HTTP status {response.status}", kind='HTTP_STATUS',
-                                            details={'http_status': response.status})
+                    details = {'http_status': response.status}
+                    if response.status == 429:
+                        retry = response.getheader('Retry-After', '')
+                        if retry.isascii() and retry.isdigit() and len(retry) <= 5:
+                            details['retry_after_seconds'] = min(int(retry), 86400)
+                    raise ProviderHTTPError(f"HTTP status {response.status}", kind='HTTP_STATUS', details=details)
                 length = response.getheader("Content-Length")
                 if length is not None:
                     if not length.isascii() or not length.isdecimal():

@@ -272,7 +272,7 @@ def refresh(ledger, config, mapping, calendar, now, *, symbols=None, attempt=Non
                 results.append(dict(code=symbol, api=api, **stored[symbol][endpoint]))
                 continue
             def operation(api=api, endpoint=endpoint, normalizer=normalizer, scope=scope, params=params, symbol=symbol):
-                client = Tushare(config)
+                client = Tushare(config, store=ledger)
                 client.config["timeout_seconds"] = min(15,int(client.config.get("timeout_seconds",15)))
                 override = (client.config.get("api_overrides") or {}).get(api)
                 if override:

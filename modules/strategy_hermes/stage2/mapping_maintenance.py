@@ -72,7 +72,7 @@ def _obtain(ledger, api, params, config, now, request, checkpoint, *, period=Non
         return _read_market(ledger, cached[0], with_batch=api == 'etf_basic')
     checkpoint()
     def operation():
-        client = Tushare(config)
+        client = Tushare(config, store=ledger)
         client.config['timeout_seconds'] = min(15, int(client.config.get('timeout_seconds', 15)))
         raw = client.fetch(api, params, allow_empty=True)
         received = datetime.now(CHINA)

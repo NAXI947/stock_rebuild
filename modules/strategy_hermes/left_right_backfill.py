@@ -181,10 +181,15 @@ class BackfillQueue:
         with self.ledger._connect() as conn, conn.transaction():
             conn.execute(LOCK)
             conn.execute("""UPDATE left_right_backfill_jobs SET
-                status=CASE WHEN cancel_requested THEN 'CANCELLED' ELSE 'FAILED' END,
-                error_code='WORKER_LEASE_EXPIRED',claim_token=NULL,lease_until=NULL,finished_at=clock_timestamp()
-                WHERE status='RUNNING' AND lease_until<=clock_timestamp()""")
-            if conn.execute("SELECT 1 FROM left_right_backfill_jobs WHERE status='RUNNING' LIMIT 1").fetchone():
+                status=CASE WHEN cancel_requested THEN 'CANCELLED'
+                    WHEN body->>'task'='etf_maintenance' THEN 'FAILED' ELSE 'QUEUED' END,
+                elapsed_seconds=elapsed_seconds+greatest(0,extract(epoch FROM lease_until-last_active_at)),
+                finished_at=CASE WHEN cancel_requested OR body->>'task'='etf_maintenance'
+                    THEN clock_timestamp() ELSE NULL END,
+                error_code='WORKER_LEASE_EXPIRED',claim_token=NULL,lease_until=NULL,last_active_at=NULL
+                WHERE ns=%s AND status='RUNNING' AND lease_until<=clock_timestamp()""", (self.ns,))
+            if conn.execute("""SELECT 1 FROM left_right_backfill_jobs
+                WHERE status='RUNNING' AND lease_until>clock_timestamp() LIMIT 1""").fetchone():
                 return None
             token = uuid4().hex
             row = conn.execute("""WITH next AS (
@@ -223,6 +228,8 @@ class BackfillQueue:
             previous = conn.execute("""SELECT status,result FROM left_right_backfill_requests
                 WHERE ns=%s AND job_id=%s AND request_key=%s""", (self.ns, claim.job_id, key)).fetchone()
             if previous:
+                # A crashed owner's STARTED row consumes its original budget. The
+                # result may still arrive; a successor never issues this call again.
                 return _json(previous[1]) or dict(source=source, status="FAILED", error_code="PREVIOUS_REQUEST_UNCERTAIN")
             if active[0] >= active[1]:
                 raise Interrupted("REQUEST_BUDGET_EXHAUSTED")
@@ -322,6 +329,9 @@ class BackfillExecutor:
         bulk = body.get("scope") == "ALL"
         result = dict(archives_saved=0, ready_items=0, expected_items=0, missing_count=0,
                       missing=[], requests=requests, request_failures=0, progress={})
+        previous = self.queue.get(claim.job_id)["result"] or {}
+        if "recompute_dates" in previous:
+            result = previous
 
         def checkpoint():
             if not self.queue.pulse(claim):
@@ -356,7 +366,7 @@ class BackfillExecutor:
 
         try:
             checkpoint()
-            if body["mode"] == "collect":
+            if body["mode"] == "collect" and "recompute_dates" not in result:
                 if bulk:
                     from .bulk_eod_collect import collect_all
                     issues = (self.collector or collect_all)(self.queue.ledger, body, self.config,
@@ -367,13 +377,17 @@ class BackfillExecutor:
                                                         self.captures, request, checkpoint)
                 issues = issues or []
                 result.update(collect_issues=issues[:DETAIL_LIMIT], collect_issue_count=len(issues))
-            dates = [day for day in self.queue.calendar() if body["date_from"] <= day <= body["date_to"]]
+            if "recompute_dates" not in result:
+                dates = [day for day in self.queue.calendar() if body["date_from"] <= day <= body["date_to"]]
+                result.update(recompute_dates=dates, input_as_of=datetime.now(CHINA).isoformat(), next_day_index=0)
+                self.queue.progress(claim, result)
+            dates = result["recompute_dates"]
             checkpoint()
             if not dates:
-                result["missing_count"] += 1
-                result["missing"].append(dict(reason="NO_COLLECTED_TRADING_DAYS"))
-            as_of = datetime.now(CHINA)
-            for index, day in enumerate(dates):
+                result.update(missing_count=1, missing=[dict(reason="NO_COLLECTED_TRADING_DAYS")])
+            as_of = datetime.fromisoformat(result["input_as_of"])
+            for index in range(result["next_day_index"], len(dates)):
+                day = dates[index]
                 checkpoint()
                 progress(phase="recompute", dataset=None, trade_date=day, completed_days=index, total_days=len(dates),
                          processed_stocks=0, ready_items=result["ready_items"])
@@ -387,6 +401,11 @@ class BackfillExecutor:
                     kwargs.update(persist=True, progress=day_progress)
                 built = (self.builder or build_manual_archives)(self.queue.ledger, [day], body.get("codes"), as_of,
                                                                **kwargs)
+                for archive in built["archives"]:
+                    checkpoint()
+                    (self.persist or persist_archive)(self.queue.ledger, archive)
+                # Commit a day's totals and cursor together. A partially saved
+                # day replays idempotently with the original evidence cutoff.
                 result["missing_count"] += built.get("missing_count", len(built["missing"]))
                 result["missing"].extend(built["missing"][:max(0, DETAIL_LIMIT-len(result["missing"]))])
                 result["expected_items"] += built.get("expected_items", 0 if bulk else len(body["codes"])*2)
@@ -394,10 +413,9 @@ class BackfillExecutor:
                     result["archives_saved"] += built.get("archives_saved", 0)
                     result["ready_items"] += built.get("ready_items", 0)
                 for archive in built["archives"]:
-                    checkpoint()
-                    (self.persist or persist_archive)(self.queue.ledger, archive)
                     result["archives_saved"] += 1
                     result["ready_items"] += sum(item.get("status") == "READY" for item in archive["items"])
+                result["next_day_index"] = index + 1
                 progress(completed_days=index+1, ready_items=result["ready_items"])
             checkpoint()
             complete = (result["expected_items"] > 0 and result["ready_items"] == result["expected_items"]
@@ -407,6 +425,7 @@ class BackfillExecutor:
             return self.queue.finish(claim, status="SUCCEEDED" if complete else "PARTIAL", result=result)
         except Interrupted as exc:
             code = str(exc)
-            return self.queue.finish(claim, status="QUEUED" if code == "PAUSED" else "FAILED", result=result, error=code)
+            return self.queue.finish(claim, status="QUEUED" if code in ("PAUSED", "WORKER_STOPPED") else "FAILED",
+                                     result=result, error=code)
         except (ValueError, TypeError, KeyError, OSError, RuntimeError, psycopg.Error) as exc:
             return self.queue.finish(claim, result=result, error=type(exc).__name__)

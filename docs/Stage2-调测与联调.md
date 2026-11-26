@@ -49,6 +49,8 @@ STAGE2_TEST_ENV_FILE="$runtime/.env.test" \
 
 采集入口为 `modules.strategy_hermes.stage2.tushare_bootstrap`。使用旧备份的
 `TUSHARE_CONFIG_FILE` JSON 结构，字段为 token、可选 base_url 和 api_overrides。
+可选 `rate_limits` 设置 `requests_per_minute` 与 `max_in_flight`，本项目默认每凭据每分钟 45 次、同时 1 个请求。按实际供应商配额调整，也可在 `api_overrides.<接口>.rate_limits` 配置该接口的附加上限。
+同一环境的采集进程和命令行通过 Redis 共享两级额度。HTTP 429 会对该凭据启动共享退避，收到以秒计的 `Retry-After` 时使用该值。Redis 无法授予额度时，采集器记录 `QUOTA_UNAVAILABLE` 并结束本次请求。
 调测测试库迁移 0002 已应用，建立采集批次、交易日历、ETF 基础资料和指数权重四张表。
 凭据文件就绪后，先单次验证 trade_cal、etf_basic、index_weight，再依据实际返回与权限决定后续数据源。
 指数权重按百分数转比例，完整性需要另行验证。

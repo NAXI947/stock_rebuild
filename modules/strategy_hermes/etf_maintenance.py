@@ -350,7 +350,7 @@ def _reference(executor,claim,request,checkpoint,now,result):
         result['items'].append(dict(dataset='reference',status='CURRENT',message='基础资料未到期，复用已存资料'))
         return
     try:
-        client=UpdateTushare(executor.config)
+        client=UpdateTushare(executor.config, store=executor.queue.ledger)
     except (ValueError,TypeError,KeyError,OSError):
         result['items'].append(dict(dataset='reference',status='CONFIG_UNAVAILABLE',
                                     message='基础资料配置不可用，更新待补'))

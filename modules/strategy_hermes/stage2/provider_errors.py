@@ -8,7 +8,7 @@ KINDS = frozenset({
     'PROVIDER_STATUS', 'INVALID_JSON', 'FIELD_MISMATCH', 'DATE_MISMATCH',
     'DATE_NOT_COMPLETED', 'PAGE_MISMATCH', 'INVALID_IDENTITY', 'INVALID_TIMESTAMP',
     'RESPONSE_TOO_LARGE', 'INCOMPLETE_RESPONSE', 'CONFIG_UNAVAILABLE',
-    'REQUEST_BUDGET_EXHAUSTED',
+    'REQUEST_BUDGET_EXHAUSTED', 'LOCAL_RATE_LIMIT', 'QUOTA_UNAVAILABLE',
 })
 _LEGACY_KINDS = {
     'source data not published yet': 'NOT_PUBLISHED',
@@ -30,6 +30,8 @@ def safe_details(details):
                 value = int(value)
             if type(value) is int and abs(value) < 10**12:
                 result[key] = value
+        elif key == 'retry_after_seconds' and type(value) is int and 0 <= value <= 86400:
+            result[key] = value
         elif key in ('offset', 'row_count', 'page_size', 'reported_total'):
             if type(value) is int and 0 <= value <= 10**9:
                 result[key] = value

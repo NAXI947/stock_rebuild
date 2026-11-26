@@ -14,7 +14,7 @@ FIELDS = {
     'daily': 'sentiment mainline stock stock_state logic levels risk_note',
 }
 LEGACY_RESEARCH_FIELDS = 'title clock market leaders boards etf_candidates etf_watch etf_blocked etf_gaps stocks simulation iopv active_directions details report_id'
-RESEARCH_PRIORITY = ('holdings', 'simulation', 'attention_boards', 'risk_boards')
+RESEARCH_PRIORITY = ('holdings', 'simulation', 'attention_boards', 'risk_boards', 'etf_candidates')
 SLOT = re.compile(r'\{\{([a-z_]+)\}\}')
 LIMITS = {'maintenance': 1400}
 
@@ -119,7 +119,8 @@ def render_message(kind, fields, *, preview=False, template_dir=None):
             if key not in values:continue
             if key not in ('details','items') and len(values[key])==1 and '\n' in values[key][0]:
                 values[key]=values[key][0].splitlines()
-            while len(draw())>maximum and len(values[key])>(0 if key in optional else 1):
+            minimum = 2 if key == 'etf_candidates' else 0 if key in optional else 1
+            while len(draw())>maximum and len(values[key])>minimum:
                 values[key].pop();compacted=True
 
     def summarize(keys):

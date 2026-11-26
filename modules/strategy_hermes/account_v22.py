@@ -22,6 +22,8 @@ from .simulator import (
 # Default gross execution rules when broker fee config is not supplied.
 GROSS = ExecutionRules(version=exits.VERSION)
 CAPS = {"BEAR_DEFENSE": (2, D(".4")), "RANGE_ROTATION": (3, D(".7")), "BULL_OFFENSE": (5, D(".9"))}
+MAX_BOOK_SPREAD = D(".0025")
+MIN_ASK_DEPTH_CNY = 20000
 
 
 def execution_rules(state):
@@ -100,9 +102,25 @@ def active(state, code):
     return next((o for o in reversed(state["orders"]) if o["etf"] == code and o["state"] == "PENDING"), None)
 
 
-def cancel(state, event, item, reason):
+def execution_change(event, kind, item, **details):
+    changes = event.get("_execution_changes")
+    if changes is not None:
+        if kind == "PROMOTED" and changes:
+            previous = changes[-1]
+            released = previous["type"] == "FILL" or (previous["type"] == "CANCELLED" and previous["action"] == "BUY")
+            if previous["trigger_event_id"] == event["id"] and released:
+                details.update(predecessor_etf=previous["etf"], predecessor_order_id=previous["order_id"],
+                               predecessor_type=previous["type"])
+        changes.append(dict(type=kind, etf=item["etf"], order_id=item["id"], action=item["action"],
+                            report_id=(item.get("candidate") or {}).get("report_id") or item.get("report_id"),
+                            budget=item.get("budget"), trigger_event_id=event["id"], **details))
+
+
+def cancel(state, event, item, reason, **evidence):
     item.update(state="CANCELLED", closed_at=event["at"], close_reason=reason)
     record(state, event, reason, item["etf"])
+    execution_change(event, "CANCELLED", item, reason=reason, trigger_reason=item.get("reason"),
+                     remaining=item.get("remaining"), retries=item.get("retries"), **evidence)
 
 
 def allocate(state, event):
@@ -138,6 +156,9 @@ def allocate(state, event):
         item = order(
             state, event, code, "BUY", "REPORT_ENTRY", candidate=candidate, budget=str(booked), retries=0
         )
+        if event["kind"] != "report":
+            execution_change(event, "PROMOTED", item, reason="CAPACITY_AVAILABLE",
+                             buy_priority=candidate.get("entry_rank"))
         pending.append(item)
         count += 1
         reserved += booked
@@ -153,14 +174,14 @@ def request_sale(state, event, code, reason, price):
     if existing:
         if existing["action"] == "EXIT" or action == "REDUCE":
             return
-        cancel(state, event, existing, "SUPERSEDED")
+        cancel(state, event, existing, "SUPERSEDED", replacing_reason=reason)
     quantity = shares(pos["book"])
     if action == "REDUCE":
         quantity = floor_lot(D(quantity) / 2, 100)
     if quantity == 0:
         record(state, event, "BELOW_TRADING_UNIT", code)
         return
-    order(
+    item = order(
         state,
         event,
         code,
@@ -170,6 +191,8 @@ def request_sale(state, event, code, reason, price):
         remaining=quantity,
         trigger_price=str(price) if price is not None else None,
     )
+    if event["kind"] == "report":
+        item["report_id"] = event["id"]
 
 
 def report(state, event):
@@ -204,7 +227,7 @@ def report(state, event):
             and o["action"] == "BUY"
             and signals.get(o["candidate"]["sector"], {}).get("state") in ("WEAK", "EXIT")
         ):
-            cancel(state, event, o, "ENTRY_WITHDRAWN")
+            cancel(state, event, o, "ENTRY_WITHDRAWN", direction=signals[o["candidate"]["sector"]]["state"])
     for old in state["queue"]:
         record(state, event, "SUPERSEDED_REPORT", old["etf"])
     state["queue"] = []
@@ -248,7 +271,9 @@ def report(state, event):
         if key(row)[0]:
             record(state, event, "BUY_PRIORITY_FALLBACK", code)
         seen.add(code)
-        state["queue"].append(dict(row, at=event["at"], report_id=event["id"], data_at=event["data_at"]))
+        candidate = dict(row, at=event["at"], report_id=event["id"], data_at=event["data_at"],
+                         entry_rank=len(state["queue"]) + 1)
+        state["queue"].append(candidate)
     allocate(state, event)
 
 
@@ -258,11 +283,14 @@ def book_covered(event, item):
     return planned is None or item["id"] in planned
 
 
-def retry_book(state, event, item):
+def retry_book(state, event, item, block):
     if item.get("checked") and moment(event["at"]) < moment(item["checked"]) + timedelta(seconds=5):
         return
+    item["last_block"] = block
     if item["retries"] >= 3:
-        cancel(state, event, item, "SKIP_THIN_BOOK")
+        q = event.get("quote") or {}
+        cancel(state, event, item, "SKIP_THIN_BOOK", block=block, bid=q.get("bid1_cny"),
+               ask=q.get("ask1_cny"), ask_depth_cny=q.get("ask1_depth_cny"), data_at=q.get("observed_at"))
         return
     item.update(retries=item["retries"] + 1, checked=event["at"])
 
@@ -287,8 +315,9 @@ def buy_quote(state, event, o, q, calendar):
         decimal(c["atr"]) if c.get("atr") is not None else decimal(state["parameters"][state["regime"]][0][1])
     )
     ref = decimal(c["reference_price"])
-    if not ref * (1 - D(".25") * basis) <= price <= ref * (1 + D(".35") * basis):
-        cancel(state, event, o, "SKIP_PRICE_DEVIATION")
+    low, high = ref * (1 - D(".25") * basis), ref * (1 + D(".35") * basis)
+    if not low <= price <= high:
+        cancel(state, event, o, "SKIP_PRICE_DEVIATION", last_price=str(price), low=str(low), high=str(high))
         return
     if not book_covered(event, o):
         return
@@ -296,14 +325,20 @@ def buy_quote(state, event, o, q, calendar):
     if q["tradeable"] and ask <= 0 < bid:
         cancel(state, event, o, "SKIP_LIMIT_UP")
         return
-    if (
-        not q["tradeable"]
-        or min(ask, bid) <= 0
-        or bid > ask
-        or (ask - bid) / ((ask + bid) / 2) > D(".0025")
-        or decimal(q.get("ask1_depth_cny") or "0") < 20000
-    ):
-        retry_book(state, event, o)
+    if not q["tradeable"]:
+        block = "HALTED"
+    elif min(ask, bid) <= 0:
+        block = "MISSING_BOOK"
+    elif bid > ask:
+        block = "CROSSED_BOOK"
+    elif (ask - bid) / ((ask + bid) / 2) > MAX_BOOK_SPREAD:
+        block = "SPREAD_TOO_WIDE"
+    elif decimal(q.get("ask1_depth_cny") or "0") < MIN_ASK_DEPTH_CNY:
+        block = "ASK_DEPTH_TOO_LOW"
+    else:
+        block = None
+    if block:
+        retry_book(state, event, o, block)
         return
     rules = execution_rules(state)
     quantity = affordable(decimal(o["budget"]), rules, ask, 100)
@@ -344,6 +379,10 @@ def finish(state, event, o, result, q):
     state["positions"][o["etf"]]["book"]["fills"].append(fill)
     if o.get("remaining", 0) == 0:
         o.update(state="FILLED", closed_at=event["at"])
+    execution_change(event, "FILL", o, reason=o["reason"], price=fill["price"], quantity=fill["quantity"],
+                     amount=fill["amount"], fee=fill["fee"], data_at=fill["data_at"],
+                     remaining=o.get("remaining", 0), trigger_price=o.get("trigger_price"),
+                     bid=fill["bid"], ask=fill["ask"], ask_depth_cny=fill["ask_depth_cny"])
 
 
 def sell_quote(state, event, o, q):
@@ -452,7 +491,7 @@ def quote(state, event, calendar):
                 ):
                     buy_quote(state, event, o, q, calendar)
                 elif book_covered(event, o):
-                    retry_book(state, event, o)
+                    retry_book(state, event, o, "STALE_BOOK")
                 allocate(state, event)
             return
     state["quotes"][code] = q

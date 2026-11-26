@@ -103,8 +103,9 @@ class _BaseAccount:
     lock_id = 224102
     allow_calendar_refresh = False
 
-    def __init__(self, ledger):
+    def __init__(self, ledger, *, qq_enabled=False):
         self.ledger = ledger
+        self.qq_enabled = qq_enabled
 
     def initialize(self, capital, calendar, parameters=None, costs=None):
         initial = engine.account(capital, parameters, costs=costs)
@@ -165,7 +166,7 @@ class _BaseAccount:
     def _acquire_locks(self, conn):
         pass
 
-    def process_locked(self, conn, event):
+    def process_locked(self, conn, event, *, deferred_notices=None):
         ns = self.ledger.ns
         digest = fingerprint(event)
         self._acquire_locks(conn)
@@ -182,6 +183,9 @@ class _BaseAccount:
         state = json.loads(raw)
         before = state["quotes"].copy()
         effective = self._annotate_admission(conn, state, event)
+        changes = []
+        if self.qq_enabled:
+            effective = dict(effective, _execution_changes=changes)
         apply(state, effective, Calendar(json.loads(config)["calendar"]))
         for code, row in state["quotes"].items():
             if before.get(code) != row:
@@ -191,6 +195,14 @@ class _BaseAccount:
                 )
         conn.execute(f"UPDATE {self.accounts_table} SET body=%s WHERE ns=%s", (encode(state), ns))
         conn.execute(f"INSERT INTO {self.receipts_table} VALUES (%s,%s,%s)", (ns, event["id"], digest))
+        if changes:
+            from .v22_execution_notices import enqueue_execution_notices, pending_execution_notices
+
+            notices = pending_execution_notices(conn, ns, event, changes)
+            if deferred_notices is None:
+                enqueue_execution_notices(conn, ns, notices)
+            else:
+                deferred_notices.extend(notices)
         return state
 
 
@@ -216,10 +228,10 @@ class LiveAccount(_BaseAccount):
     lock_id = 224103
     allow_calendar_refresh = True
 
-    def __init__(self, ledger):
+    def __init__(self, ledger, *, qq_enabled=False):
         if ledger.origin != "LIVE" or ledger.settings.evaluation_rule != "hermes_signal_cycle_v2_2":
             raise ValueError("live v2.2 account requires LIVE origin and hermes_signal_cycle_v2_2")
-        super().__init__(ledger)
+        super().__init__(ledger, qq_enabled=qq_enabled)
 
     def _acquire_locks(self, conn):
         # Match PostgresLedger.publish lock order (namespace lock before account row) to prevent deadlocks.

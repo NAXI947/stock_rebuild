@@ -321,32 +321,53 @@ def project_totals(state, first=None, last=None):
     return result
 
 
+def qq_buy_plan(state, report_id):
+    """Read the allocator's admitted prefix and queued suffix in their actual order."""
+    ranked = [
+        (o["candidate"], o["state"]) for o in state["orders"]
+        if o["action"] == "BUY" and (o.get("candidate") or {}).get("report_id") == report_id
+    ]
+    ranked.extend((c, "QUEUED") for c in state["queue"] if c["report_id"] == report_id)
+    admitted_codes = {c["etf"] for c, _ in ranked}
+    skipped = {}
+    for row in state["audit"]:
+        code, reason = row.get("etf"), row["reason"]
+        if row["event"] == report_id and code and code not in admitted_codes and reason.startswith("SKIP_"):
+            skipped[code] = "ALREADY_HELD" if reason == "SKIP_ACTIVE" and code in state["positions"] else reason
+    return ranked, skipped
+
+
 def qq_orders_and_holdings(state, report_id, prev_report_at, at, days, names=None):
     """Build (orders, holdings) inputs for notifications.visual_brief_sections."""
     days_iso = [d.isoformat() if hasattr(d, "isoformat") else str(d) for d in days]
     orders = []
+    bought = defaultdict(int)
+    for fill in state.get("fills", []):
+        if fill["action"] == "BUY" and fill.get("order_id"):
+            bought[fill["order_id"]] += fill["quantity"]
     for o in reversed(state.get("orders", [])):
         is_new = o["id"].startswith(report_id + ":")
         is_pending = o["state"] == "PENDING"
         by_quote = o["id"].startswith("quotes:")
-        recent_quote_exit = (
+        recent_quote_order = (
             by_quote
             and o["state"] != "CANCELLED"
             and (prev_report_at is None or moment(o["at"]) > prev_report_at)
         )
-        if not (is_pending or is_new or recent_quote_exit):
+        if not (is_pending or is_new or recent_quote_order):
             continue
         orders.append((
             o["etf"],
             o["action"],
-            o.get("remaining") or 0,
+            o.get("remaining"),
             o["state"],
             o.get("eligible_at"),
             is_new,
             o.get("last_block"),
             o.get("reason"),
             o.get("trigger_price"),
-            o.get("target") or 0,
+            bought.get(o["id"]) if o["action"] == "BUY" else o.get("target"),
+            o.get("budget"),
         ))
     holdings = project_cycles(state, at, days_iso, names, recent_closed=0, recent_cancelled=0)
     return orders, holdings

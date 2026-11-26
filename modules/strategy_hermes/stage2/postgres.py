@@ -375,7 +375,10 @@ class PostgresLedger(Ledger):
             published["round_slot"]=claim.slot
             db.execute("UPDATE events SET payload=? WHERE ns=? AND kind='report' AND id=?",
                        (encode(published),self.ns,published["id"]))
-            v22_state = self.v22_worker.published(conn,published,v22_context) if live_v22 else None
+            execution_notices = []
+            v22_state = self.v22_worker.published(
+                conn, published, v22_context, deferred_notices=execution_notices
+            ) if live_v22 else None
             payload={"input_kind":self.origin,"report_id":published["id"],"published_at":published["at"],
                      "trade_date":claim.day,"round_slot":claim.slot}
             for target in targets:
@@ -385,8 +388,9 @@ class PostgresLedger(Ledger):
                     from .notifications import visual_brief_sections
                     at, trade_days = moment(published["at"]), Calendar(execution_days).days
                     regime = self._stored_regime(conn, at, trade_days, rule) if self.origin == "LIVE" else {}
+                    buy_plan = None
                     if live_v22 and v22_state is not None:
-                        from ..v22_views import qq_orders_and_holdings, read_etf_names
+                        from ..v22_views import qq_buy_plan, qq_orders_and_holdings, read_etf_names
                         prev_row = conn.execute(
                             "SELECT max(at) FROM events WHERE ns=%s AND kind='report' AND id<>%s",
                             (self.ns, published["id"]),
@@ -396,6 +400,7 @@ class PostgresLedger(Ledger):
                         orders, holdings = qq_orders_and_holdings(
                             v22_state, published["id"], prev_at, at, trade_days, names=names
                         )
+                        buy_plan = qq_buy_plan(v22_state, published["id"])
                     else:
                         orders = conn.execute(
                             # Exits raised by a quote since the previous report are listed even when already filled;
@@ -413,13 +418,16 @@ class PostgresLedger(Ledger):
                             (published["id"],self.ns,published["id"],self.ns,published["id"])).fetchall()
                         holdings = self._qq_holdings(conn, at, trade_days)
                     target_payload = {**payload, "format":MESSAGE_FORMAT, "template_kind":"research",
-                                      "sections":visual_brief_sections(claim.slot, published, orders, cycles=holdings,
+                                      "sections":visual_brief_sections(claim.slot, published, orders, cycles=holdings, buy_plan=buy_plan,
                                           regime=regime.get("market_regime") if not regime.get("flags") else None)}
                 conn.execute(
                     """INSERT INTO outbox(ns,report_id,event_key,target,payload)
                        VALUES (%s,%s,%s,%s,%s)""",
                     (self.ns,published["id"],"report:"+published["id"],target,encode(target_payload)),
                 )
+            if execution_notices:
+                from .v22_execution_notices import enqueue_execution_notices
+                enqueue_execution_notices(conn, self.ns, execution_notices)
             changed=conn.execute(
                 """UPDATE round_tasks SET state='PUBLISHED',report_id=%s,lease_token=NULL,lease_until=NULL
                    WHERE ns=%s AND trade_date=%s AND slot=%s AND state='RUNNING' AND lease_token=%s

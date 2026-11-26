@@ -246,7 +246,7 @@ class LiveV22Worker:
         self.threshold = raw_threshold
         days = runtime_calendar(ledger, calendar_path, datetime.now(CHINA))
         self.calendar = Calendar(days)
-        self.store = LiveAccount(ledger)
+        self.store = LiveAccount(ledger, qq_enabled=self.qq_enabled)
         self.store.initialize(self.capital, days, costs=self.costs)
         self._maintenance_day = None
         self._done = set()
@@ -343,7 +343,7 @@ class LiveV22Worker:
         if self.qq_enabled:
             self._enqueue_alerts(self.store.read())
 
-    def published(self, conn, report, context):
+    def published(self, conn, report, context, *, deferred_notices=None):
         at = moment(report["at"])
         days = runtime_calendar(self.source, self.calendar_path, at)
         cal = Calendar(days)
@@ -358,7 +358,7 @@ class LiveV22Worker:
             if inputs.get("atr20") is not None:
                 atr_by_code[code] = inputs["atr20"]
         event = published_event(report, context, regime, atr_by_code)
-        return self.store.process_locked(conn, event)
+        return self.store.process_locked(conn, event, deferred_notices=deferred_notices)
 
 
 @contextmanager

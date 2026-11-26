@@ -25,7 +25,7 @@ def snapshot_event(state, event, calendar):
         if code not in quotes:
             if item and item["action"] == "BUY":
                 if engine.book_covered(event, item):
-                    engine.retry_book(state, event, item)
+                    engine.retry_book(state, event, item, "MISSING_QUOTE")
                 engine.allocate(state, event)
             continue
         raw = quotes[code]

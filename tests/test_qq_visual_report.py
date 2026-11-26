@@ -4,8 +4,12 @@ import json
 from pathlib import Path
 from unittest import TestCase
 
-from modules.strategy_hermes.qq_templates import FIELDS
+from modules.strategy_hermes import account_v22
+from modules.strategy_hermes.qq_templates import FIELDS, render_message
+from modules.strategy_hermes.simulator import Calendar, moment
+from modules.strategy_hermes.v22_views import qq_buy_plan, qq_orders_and_holdings
 from modules.strategy_hermes.stage2.notifications import brief_sections, visual_brief_sections
+from test_engine_v22 import DAYS, candidate, published, quote
 from test_notifications import report, SID, ETF, STOCK
 
 
@@ -33,6 +37,49 @@ def fixture():
 
 
 class QQVisualReport(TestCase):
+    def test_report_lists_the_allocated_buy_then_the_actual_fallback_queue(self):
+        state = account_v22.account("50000")
+        account_v22.report(state, published(1))
+        event = published(4, hour="10:35:00")
+        for sid in ("2", "4"):
+            event["sectors"][sid].pop("buy_priority")
+        event["sectors"]["3"]["buy_priority"] = 1
+        event["sectors"]["1"]["buy_priority"] = 4
+        account_v22.report(state, event)
+        at = moment(event["at"])
+        orders, holdings = qq_orders_and_holdings(state, event["id"], None, at, DAYS)
+        fields = visual_brief_sections("10:35", fixture(), orders, cycles=holdings, buy_plan=qq_buy_plan(state, event["id"]))
+        lines = fields["etf_candidates"].splitlines()
+        self.assertEqual(len(lines), 3)
+        for rank, (line, index) in enumerate(zip(lines, (3, 4, 2)), 1):
+            self.assertIn(f"第{rank}顺位", line)
+            self.assertIn(candidate(index)["etf"], line)
+            self.assertIn("待买" if rank == 1 else "候补", line)
+        self.assertIn(candidate(1)["etf"] + "（已有活动订单，跳过买入）", fields["etf_blocked"])
+        text = render_message("research", fields)["text"]
+        self.assertIn("待买 预占 10,000.00 元 [等待节点后新报价]", text)
+        self.assertIn("待买｜预占 10,000.00 元｜等待节点后新报价", text)
+        self.assertNotIn("买入0份", text)
+
+    def test_pending_buy_uses_last_block_and_filled_buy_uses_the_account_fill(self):
+        state = account_v22.account("50000")
+        event = published(1)
+        account_v22.report(state, event)
+        order = state["orders"][0]
+        order["last_block"] = "SPREAD_TOO_WIDE"
+        at = moment(event["at"])
+        def render():
+            orders, holdings = qq_orders_and_holdings(state, event["id"], None, at, DAYS)
+            return visual_brief_sections("09:35", fixture(), orders, cycles=holdings)
+        fields = render()
+        for section in ("simulation", "holdings"):
+            self.assertIn("买卖价差超过0.25%，等待盘口复核", fields[section])
+        account_v22.quote(state, quote(), Calendar(DAYS))
+        at = moment(state["fills"][0]["at"])
+        self.assertEqual(state["fills"][0]["quantity"], 1000)
+        self.assertNotIn("target", order)
+        self.assertIn("买入1000份 [已成交]", render()["simulation"])
+
     def test_manual_recovery_identifies_original_slot_fact_cutoff_and_real_publication(self):
         entry = fixture()
         entry['input_meta']['manual_recovery'] = dict(retry_of='failed-run',

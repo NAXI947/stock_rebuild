@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 import json
 import re
 
+from ..account_v22 import MAX_BOOK_SPREAD, MIN_ASK_DEPTH_CNY
 from ..rotation_chain import LABELS
 from ..simulator import decimal, moment, session
 from .inputs import CLOSED_STATUS
@@ -21,13 +22,23 @@ QUOTE_REASONS = tuple(EXIT_LABELS)[:6]
 REGIME_LABELS = {"BULL_OFFENSE": "强势进攻", "RANGE_ROTATION": "震荡轮动", "BEAR_DEFENSE": "弱势防御"}
 
 
+def _reserved_amount(budget):
+    amount = number(budget)
+    return f"预占 {amount:,.2f} 元" if amount is not None else ""
+
+
 def _node(order, labels):
     """Shared wording of one simulated node: text, and whether a quote raised it."""
     code, action, quantity, status = order[:4]
     reason, trigger, target = (*order[7:10], None, None, None)[:3]
     by_quote = reason in QUOTE_REASONS
+    if action == "BUY" and status == "PENDING" and len(order) > 10:
+        reserved = _reserved_amount(order[10])
+        return " ".join(filter(None, (code, "待买", reserved))), False
     if status == "FILLED" and target is not None:
         quantity = target
+    if action == "BUY" and not quantity:
+        quantity = None
     text = f"{code} " + EXIT_LABELS.get(reason, labels[action])
     if quantity is not None:
         text += f"{quantity}份"
@@ -355,6 +366,15 @@ def _pending_label(action, eligible, at, last_block=None):
     if action != "BUY" and moment(eligible) > at:
         return "待T+1"
     return {"INSUFFICIENT_CASH_FOR_ONE_LOT": "资金不足一手",
+            "SPREAD_TOO_WIDE": f"买卖价差超过{MAX_BOOK_SPREAD:.2%}，等待盘口复核",
+            "ASK_DEPTH_TOO_LOW": f"卖一挂单金额低于{MIN_ASK_DEPTH_CNY:,}元，等待盘口复核",
+            "MISSING_BOOK": "买卖盘报价不全，等待盘口复核",
+            "CROSSED_BOOK": "买一价高于卖一价，等待盘口复核",
+            "HALTED": "暂停交易，等待恢复",
+            "MISSING_QUOTE": "缺少有效报价，等待行情更新",
+            "STALE_BOOK": "盘口尚未更新，等待新盘口",
+            "PRE_APPROVAL_QUOTE": "当前报价早于产品恢复准入时间，等待恢复后的新报价",
+            "PRODUCT_REVIEW_REQUIRED": "产品资料待复核，暂停买入",
             "INSUFFICIENT_CASH_FOR_SELL_FEE": "卖出费用资金不足"}.get(
                 last_block, ETF_REASONS.get(last_block, "等待节点后新报价"))
 
@@ -477,7 +497,7 @@ def brief_sections(slot, report, orders, *, preview=False):
             text, by_quote = _node(order, ACTIONS)
         else:
             text, by_quote = f"{code} {ACTIONS[action]}", False
-            if quantity is not None:
+            if quantity is not None and (action != "BUY" or quantity):
                 text += f" {quantity} 份"
         if status == "BELOW_TRADING_UNIT":
             text += "，低于交易单位"
@@ -708,6 +728,10 @@ def _holding_line(cycle, at):
     title = " ".join(filter(None, (cycle["etf"], _text(cycle.get("display_name"), 18))))
     if status == "WAIT_BUY":
         pending = _pending_label("BUY", None, at, cycle.get("pending_reason"))
+        order = next((o for o in cycle.get("orders", ()) if o["action"] == "BUY" and o["status"] == "PENDING"), {})
+        reserved = _reserved_amount(order.get("budget"))
+        if reserved:
+            return f"{title}｜{state}｜{reserved}｜{pending}"
         return f"{title}｜{state}｜浮盈 —（峰 —）｜未建仓｜{pending}"
     exit_view = cycle.get("exit_view") or {}
     peak = number(exit_view.get("peak_return_ratio"))
@@ -731,7 +755,26 @@ def _holding_line(cycle, at):
     return f"{title}｜{state}｜浮盈 {value}（峰 {high}）｜{timing}｜{protection}"
 
 
-def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), regime=None):
+def _buy_plan_lines(buy_plan, names, meta):
+    ranked, skipped = buy_plan
+    labels = {"PENDING": "待买", "QUEUED": "候补", "FILLED": "已成交", "CANCELLED": "已撤单"}
+    pairs = (meta.get("representation") or {}).get("pairs", {})
+    candidates = []
+    for rank, (candidate, status) in enumerate(ranked, 1):
+        sid, code = candidate["sector"], candidate["etf"]
+        pair = pairs.get(sid, {}).get(code)
+        exposure = f" · 暴露 {_exposure_label({}, pair)}" if pair else ""
+        candidates.append(f"第{rank}顺位 {names.get(sid, sid)} {code}（{labels[status]}{exposure}）")
+    reasons = {"ALREADY_HELD": "已有持仓", "SKIP_ACTIVE": "已有活动订单", "SKIP_ACCOUNT_LIMIT": "账户额度或名额已满",
+               "SKIP_DIRECTION": "方向未满足开仓条件", "SKIP_UNVERIFIED": "产品资料未通过核验",
+               "SKIP_ENTRY_FACTS": "开仓所需数据或门槛未满足", "SKIP_STALE_REPORT": "报告早于上次平仓",
+               "SKIP_STOPPED_TODAY": "当日止损后暂停买入", "SKIP_FEED_PAUSED": "行情异常，暂停买入",
+               "SKIP_ENTRY_CUTOFF": "已过当日开仓时限"}
+    excluded = [f"{code}（{reasons.get(reason, reason)}，跳过买入）" for code, reason in skipped.items()]
+    return candidates, excluded
+
+
+def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), regime=None, buy_plan=None):
     """QQ-only presentation of committed facts; v1/API sections stay unchanged."""
     raw = json.loads(report["raw"])
     rows, states, meta = raw.get("sectors", []), report["sectors"], report["input_meta"]
@@ -771,6 +814,9 @@ def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), reg
         elif weak or (change is not None and change <= Decimal("-0.015")):
             risks.append(phase)
     candidates, _, blocked = map(_visual_etfs, _etf_sections(report, ranked, names, show_exposure=True))
+    if buy_plan is not None:
+        candidates, skipped = _buy_plan_lines(buy_plan, names, meta)
+        blocked = skipped + blocked
     scope = meta.get("market_scope")
     nodes = []
     for order in orders:
@@ -781,7 +827,7 @@ def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), reg
         elif status == "PENDING":
             pending = _pending_label(action, eligible, at, order[6] if len(order) > 6 else None)
             line += f" [{pending}]"
-        elif status == "FILLED" and by_quote:
+        elif status == "FILLED" and (by_quote or action == "BUY"):
             line += " [已成交]"
         if by_quote:
             line += "（报价触发）"
@@ -804,7 +850,8 @@ def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), reg
     holding_lines = [_holding_line(cycle, at) for cycle in cycles]
     return dict(title=title, clock=clock, regime=REGIME_LABELS.get(regime, "待核实"), market=market, leaders=leaders,
                 attention_boards=_visual_entries(attention, "本轮无新增/加强板块，建议观望", 6, 240),
-                etf_candidates=_visual_entries(candidates, "本轮无", 3, 200, " ｜ "),
+                etf_candidates=(_visual_entries(candidates, "本轮无待买或候补", len(candidates), 8192)
+                                if buy_plan is not None else _visual_entries(candidates, "本轮无", 3, 200, " ｜ ")),
                 holdings=_visual_entries(holding_lines, "当前空仓", len(holding_lines), 8192),
                 etf_blocked=_blocked_text(blocked),
                 simulation=_visual_entries(nodes, "本次试发无节点" if preview else "无待执行", 5, 200, " ｜ "),

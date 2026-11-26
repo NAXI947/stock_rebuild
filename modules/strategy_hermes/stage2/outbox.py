@@ -51,17 +51,23 @@ def claim(ledger, target, *, max_attempts=3, lease_seconds=45):
         )
         row=conn.execute(
             """WITH due AS (
-                   SELECT id FROM outbox WHERE ns=%s AND target=%s AND attempts<%s
+                   SELECT id FROM outbox AS candidate WHERE ns=%s AND target=%s AND attempts<%s
                      AND ((state='PENDING' AND next_attempt<=clock_timestamp()) OR
                           (state='SENDING' AND lease_until<=clock_timestamp()
                            AND (target<>'octop' OR (payload->>'format' IN ('octop-markdown-v1','qq-template-v2') AND NOT (payload ? 'text')))))
+                     AND (target<>'octop' OR NOT (starts_with(event_key,'report:') OR starts_with(event_key,'v22-execution:'))
+                          OR candidate.id = (
+                            SELECT first.id FROM outbox AS first
+                             WHERE first.ns=%s AND first.target='octop' AND first.state IN ('PENDING','SENDING')
+                               AND (starts_with(first.event_key,'report:') OR starts_with(first.event_key,'v22-execution:'))
+                             ORDER BY first.id LIMIT 1))
                    ORDER BY next_attempt,id FOR UPDATE SKIP LOCKED LIMIT 1
                )
                UPDATE outbox SET state='SENDING',attempts=attempts+1,lease_token=%s,
                     lease_until=clock_timestamp()+%s*interval '1 second'
                FROM due WHERE outbox.id=due.id
                RETURNING outbox.id,target,event_key,payload,attempts""",
-            (ledger.ns,target,max_attempts,token,lease_seconds),
+            (ledger.ns,target,max_attempts,ledger.ns,token,lease_seconds),
         ).fetchone()
     if not row:
         return None

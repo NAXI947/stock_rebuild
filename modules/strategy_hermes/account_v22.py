@@ -1,7 +1,7 @@
 """Transaction-local ETF account transitions for the test-side v2.2 simulator."""
 
 from collections import Counter
-from datetime import time, timedelta
+from datetime import date, time, timedelta
 from decimal import Decimal as D
 
 from . import ratchet_v22 as exits
@@ -385,6 +385,15 @@ def finish(state, event, o, result, q):
                      bid=fill["bid"], ask=fill["ask"], ask_depth_cny=fill["ask_depth_cny"])
 
 
+def sale_locked_today(book, day):
+    """Skip a book only if every remaining lot has a confirmed later sell date."""
+    dates = [lot.get("sellable_from") for lot in book["lots"] if lot["remaining"] > 0]
+    try:
+        return bool(dates) and all(date.fromisoformat(value) > day for value in dates)
+    except (TypeError, ValueError):
+        return False
+
+
 def sell_quote(state, event, o, q):
     code = o["etf"]
     pos = state["positions"][code]
@@ -419,13 +428,16 @@ def sell_quote(state, event, o, q):
                 pos["trailing_price"] = None
             return
         o["reviewed_day"] = day.isoformat()
+    book = pos["book"]
+    if sale_locked_today(book, day):
+        o["last_block"] = "WAIT_T1"
+        return
     bid = decimal(q.get("bid1_cny") or "0")
     if not q["tradeable"] or bid <= 0:
         o["last_block"] = "WAIT_BID" if q["tradeable"] else "HALTED"
         return
     if not book_covered(event, o):
         return
-    book = pos["book"]
     n = min(o["remaining"], sum(lot["remaining"] for lot in eligible_lots(book, day)))
     if not n:
         o["last_block"] = "WAIT_T1"
@@ -493,6 +505,10 @@ def quote(state, event, calendar):
                 elif book_covered(event, o):
                     retry_book(state, event, o, "STALE_BOOK")
                 allocate(state, event)
+            elif (event["kind"] == "snapshot" and o and o["action"] != "BUY" and code in state["positions"]
+                  and clock == prior and q["tradeable"] and sale_locked_today(state["positions"][code]["book"], clock.date())):
+                # A skipped book cannot advance the source clock or clear an old WAIT_BID.
+                o["last_block"] = "WAIT_T1"
             return
     state["quotes"][code] = q
     o = active(state, code)

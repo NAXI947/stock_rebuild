@@ -25,6 +25,27 @@ def mapping():
 
 
 class CatalogAndWeights(TestCase):
+    def test_bond_archive_preserves_non_equity_market_and_latest_observation(self):
+        index = '931161.CSI'
+        row = dict(index_code=index, con_code='2371035.IB', trade_date='20260930', weight='100')
+        def obtain(ledger, api, params, config, now, request, checkpoint, **options):
+            self.assertTrue(options['optional_window'])
+            return (dict(rows=[row] if params['start_date'] <= row['trade_date'] <= params['end_date'] else [],
+                         source_batch='raw-bond-batch'), NOW)
+        with patch.object(maintenance,'_obtain',side_effect=obtain) as fetch:
+            result=maintenance._bond_reference(None,index,date(2026,9,24),date(2026,11,25),None,NOW,None,None)
+        self.assertEqual(fetch.call_count,2)
+        self.assertEqual((result['asset_class'],result['as_of_date'],result['source_batch']),
+                         ('LOCAL_GOVERNMENT_BOND','2026-09-30','raw-bond-batch'))
+
+    def test_bond_archive_rejects_duplicate_instruments_and_incomplete_totals(self):
+        index='931161.CSI'
+        row=dict(index_code=index,con_code='2371035.IB',trade_date='20261030',weight='50')
+        for rows in ([row,row],[row],[dict(row,trade_date='20261231')]):
+            with self.subTest(rows=rows), patch.object(maintenance,'_obtain',return_value=(dict(rows=rows),NOW)):
+                with self.assertRaises(SourceFailure):
+                    maintenance._bond_reference(None,index,date(2026,9,24),date(2026,11,25),None,NOW,None,None)
+
     def test_catalog_keeps_verified_rule_but_changes_invalidate_only_the_product(self):
         data = mapping()
         original = deepcopy(data['products'][ETF]['rule'])

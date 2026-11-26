@@ -17,6 +17,103 @@ from tests.test_engine_v22 import DAYS, candidate, event, published, quote
 
 
 class QuoteConcurrencyTests(TestCase):
+    def test_locked_sale_keeps_price_stop_and_only_fetches_depth_on_sellable_day(self):
+        cal = Calendar(DAYS)
+        state = engine.account("50000")
+        apply(state, published(), cal)
+        apply(state, quote(), cal)
+        code = candidate(1)["etf"]
+        engine.request_sale(state, event("signal", 0, "09:40:00"), code, "AI_FIRST_WEAK_REDUCE", "10")
+        first = state["orders"][-1]
+        first["last_block"] = "WAIT_BID"
+        row = quote()["quote"]  # First tick repeats the stored L1 source timestamp.
+        clock = [moment(event("tick", 0, "09:40:05")["at"])]
+        requests, plans = [], []
+
+        def market():
+            return {code: row}
+
+        def depth(codes):
+            requests.append(tuple(codes))
+            return {code: dict(row, book_observed_at=clock[0].isoformat())}
+
+        def commit(frame):
+            plans.append(frame["depth_order_ids"])
+            apply(state, frame, cal)
+
+        monitor = QuoteMonitor(SimpleNamespace(read=lambda: deepcopy(state), process=commit),
+                               DAYS, market, depth, lambda: clock[0], failure_threshold=2)
+        monitor.tick()
+        self.assertEqual(first["last_block"], "WAIT_T1")
+        row = quote(hour="10:00:00", price="9")["quote"]
+        clock[0] = moment(row["observed_at"])
+        monitor.tick()
+        stop = state["orders"][-1]
+        self.assertEqual((first["close_reason"], stop["reason"], stop["last_block"]), ("SUPERSEDED", "STOP_LOSS_HIT", "WAIT_T1"))
+        self.assertEqual((requests, plans), ([], [[], []]))
+        self.assertEqual(state["quotes"][code]["price_cny"], "9")
+        row = quote(day=1, hour="09:51:00", price="9")["quote"]
+        clock[0] = moment(row["observed_at"])
+        monitor.tick()
+        self.assertEqual((requests, plans[-1], stop["state"]), ([(code,)], [stop["id"]], "FILLED"))
+
+    def test_partial_and_unknown_lots_keep_depth_and_do_not_sell_locked_shares(self):
+        cal = Calendar(DAYS)
+        code = candidate(1)["etf"]
+        for unlocked, expected_fill in ((DAYS[0], 400), (None, 0)):
+            with self.subTest(sellable_from=unlocked):
+                state = engine.account("50000")
+                apply(state, published(), cal)
+                apply(state, quote(), cal)
+                lots = state["positions"][code]["book"]["lots"]
+                lots[0].update(remaining=600, basis="6000")
+                lots.append(dict(lots[0], remaining=400, basis="4000", sellable_from=unlocked))
+                engine.request_sale(state, event("signal", 0, "09:45:00"), code, "AI_RETREAT", "10")
+                order = state["orders"][-1]
+                row = quote(hour="10:00:00")["quote"]
+                calls = []
+
+                def depth(codes):
+                    calls.append(tuple(codes))
+                    return {code: dict(row, book_observed_at=row["observed_at"])}
+
+                monitor = QuoteMonitor(SimpleNamespace(read=lambda: deepcopy(state), process=lambda e: apply(state, e, cal)),
+                                       DAYS, lambda: {code: row}, depth, lambda: moment(row["observed_at"]), failure_threshold=2)
+                monitor.tick()
+                self.assertEqual(calls, [(code,)])
+                self.assertEqual(order["remaining"], 1000 - expected_fill)
+                self.assertEqual(lots[0]["remaining"], 600)
+                if expected_fill:
+                    monitor.tick()
+                    self.assertEqual(calls, [(code,)])
+                    self.assertEqual(order["last_block"], "WAIT_T1")
+
+    def test_mixed_pending_buy_and_locked_sale_freeze_only_the_buy_id(self):
+        cal = Calendar(DAYS)
+        state = engine.account("50000")
+        apply(state, published(2), cal)
+        apply(state, quote(1), cal)
+        held, buying = (candidate(i)["etf"] for i in (1, 2))
+        engine.request_sale(state, event("signal", 0, "09:40:00"), held, "AI_FIRST_WEAK_REDUCE", "10")
+        sale, buy = engine.active(state, held), engine.active(state, buying)
+        rows = {candidate(i)["etf"]: quote(i, hour="09:40:05")["quote"] for i in (1, 2)}
+        now = moment(rows[buying]["observed_at"])
+        called, plans = [], []
+
+        def depth(codes):
+            called.append(codes)
+            return {code: dict(rows[code], book_observed_at=now.isoformat()) for code in codes}
+
+        def commit(frame):
+            plans.append(frame["depth_order_ids"])
+            apply(state, frame, cal)
+
+        monitor = QuoteMonitor(SimpleNamespace(read=lambda: deepcopy(state), process=commit), DAYS, lambda: rows,
+                               depth, lambda: now, failure_threshold=2)
+        monitor.tick()
+        self.assertEqual((called, plans), ([[buying]], [[buy["id"]]]))
+        self.assertEqual((sale["state"], sale["last_block"], buy["state"]), ("PENDING", "WAIT_T1", "FILLED"))
+
     def test_only_orders_covered_by_this_depth_plan_can_consume_it(self):
         code = candidate(1)["etf"]
         for mode in ("fresh", "absent", "repeated", "replaced"):

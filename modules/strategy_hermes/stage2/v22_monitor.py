@@ -54,6 +54,14 @@ def scope(state):
     )
 
 
+def pending_depth_orders(state, day):
+    for order in state["orders"]:
+        if order["state"] == "PENDING":
+            pos = state["positions"].get(order["etf"])
+            if order["action"] == "BUY" or pos is None or not engine.sale_locked_today(pos["book"], day):
+                yield order
+
+
 SAMPLE_SECONDS = 5
 DRAIN_SECONDS = 120
 
@@ -221,7 +229,8 @@ class QuoteMonitor:
         state = self.store.read()
         preview = deepcopy(state)
         snapshot_event(preview, event, self.calendar)
-        pending = [o for s in (state, preview) for o in s["orders"] if o["state"] == "PENDING"]
+        day = moment(event["at"]).date()
+        pending = [o for s in (state, preview) for o in pending_depth_orders(s, day)]
         codes = sorted({o["etf"] for o in pending})
         event["depth_order_ids"] = sorted({o["id"] for o in pending})
         if len(codes) > 100:

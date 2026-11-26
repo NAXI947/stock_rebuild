@@ -21,6 +21,7 @@ from ..left_right_backfill import Interrupted
 from ..simulator import CHINA, CODE, decimal, moment
 from .build_sources import stock_identity, csi_evidence, CSI
 from .cni_weights import apply_reference as complete_cni_basis, identity as cni_identity, provider_code as cni_code
+from .cni_weights import historical_url, historical_evidence, matches_historical_weights
 from .discovery import select_directions
 from .market_bootstrap import ProbeError, save as save_market
 from .membership_refresh import _page
@@ -59,9 +60,11 @@ def _cached(ledger, endpoint, scope):
                             (endpoint, encode(scope))).fetchone()
 
 
-def _obtain(ledger, api, params, config, now, request, checkpoint, *, period=None, refresh=False):
+def _obtain(ledger, api, params, config, now, request, checkpoint, *, period=None, refresh=False, optional_window=False):
     """Successful source checks are reusable across bounded maintenance jobs."""
     scope = dict(api=api, params=params, period=period or now.date().isoformat(), version=VERSION)
+    if optional_window:
+        scope['optional_window'] = True
     cached = _cached(ledger, api, scope)
     if not cached and api == 'etf_share_size' and not refresh:
         with ledger._connect() as conn:
@@ -69,7 +72,7 @@ def _obtain(ledger, api, params, config, now, request, checkpoint, *, period=Non
                 "AND endpoint='etf_share_size' AND scope->'params'->>'trade_date'=%s AND collected_at<=%s "
                 "ORDER BY collected_at DESC LIMIT 1", (params['trade_date'], now)).fetchone()
     if cached and not refresh:
-        return _read_market(ledger, cached[0], with_batch=api == 'etf_basic')
+        return _read_market(ledger, cached[0], with_batch=api in ('etf_basic', 'index_weight'))
     checkpoint()
     def operation():
         client = Tushare(config, store=ledger)
@@ -78,7 +81,7 @@ def _obtain(ledger, api, params, config, now, request, checkpoint, *, period=Non
         received = datetime.now(CHINA)
         # Empty live catalog or incomplete size/weight publication must remain
         # eligible for the next bounded maintenance attempt.
-        if not raw and api not in ('etf_basic',):
+        if not raw and api != 'etf_basic' and not optional_window:
             raise SourceFailure('source data not published yet', kind='NOT_PUBLISHED')
         if not raw and params.get('list_status') == 'L':
             raise SourceFailure('live ETF catalog empty', kind='NOT_PUBLISHED')
@@ -93,7 +96,7 @@ def _obtain(ledger, api, params, config, now, request, checkpoint, *, period=Non
         raise SourceFailure.from_receipt(result)
     if result['receipt'].get('status') == 'EMPTY':
         return {'rows':[]}, moment(result['receipt']['available_at'])
-    return _read_market(ledger, result['receipt']['batch'], with_batch=api == 'etf_basic')
+    return _read_market(ledger, result['receipt']['batch'], with_batch=api in ('etf_basic', 'index_weight'))
 
 
 def _supported_catalog_index(index):
@@ -770,6 +773,51 @@ def _rule_hash(url):
     return sha256(_official_bytes(url)).hexdigest()
 
 
+# The issuer identifies this as a bond index. Its archived batches are separate
+# from the stock weights used for ETF exposures.
+BOND_REFERENCES = {
+    '931161.CSI': 'https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/932333_Index_Methodology_cn.pdf',
+}
+
+
+def _bond_reference(ledger, index, first, day, config, now, request, checkpoint):
+    end = day
+    while end >= first:
+        start = max(first, end - timedelta(days=30))
+        while True:
+            try:
+                body, available = _obtain(ledger, 'index_weight',
+                    dict(index_code=index, start_date=start.strftime('%Y%m%d'), end_date=end.strftime('%Y%m%d')),
+                    config, now, request, checkpoint, optional_window=True)
+            except SourceFailure as exc:
+                if exc.kind != 'PAGE_MISMATCH' or start == end:
+                    raise
+            else:
+                if len(body['rows']) < 5000:
+                    break
+                if start == end:
+                    raise SourceFailure('single weight date reaches page bound', kind='PAGE_MISMATCH')
+            start += timedelta(days=((end-start).days+1)//2)
+        if body['rows']:
+            by_day = defaultdict(dict)
+            for row in body['rows']:
+                when, code, weight = date.fromisoformat(row['trade_date']), row['con_code'], decimal(row['weight'])
+                if (row['index_code'] != index or not start <= when <= end or not isinstance(code, str)
+                        or not re.fullmatch(r'(?:[0-9]{6,9}\.IB|[0-9]{6}\.(?:SH|SZ))', code)
+                        or code in by_day[when] or not weight.is_finite() or weight < 0):
+                    raise SourceFailure('invalid bond weight or identity', kind='FIELD_MISMATCH')
+                by_day[when][code] = weight
+            latest = max(by_day)
+            total = sum(by_day[latest].values(), Decimal(0))
+            if abs(total-100) > Decimal('.5'):
+                raise SourceFailure('incomplete bond weight total', kind='FIELD_MISMATCH')
+            return dict(asset_class='LOCAL_GOVERNMENT_BOND', as_of_date=latest.isoformat(),
+                        source_batch=body['source_batch'], available_at=available.isoformat(),
+                        row_count=len(by_day[latest]), weight_total_pct=str(total), methodology=BOND_REFERENCES[index])
+        end = start - timedelta(days=1)
+    raise SourceFailure('source data not published yet', kind='NOT_PUBLISHED')
+
+
 def _exchange_basis(ledger, index, first, day, now, config, request, checkpoint, classes,
                     old, identity_batch, previous_identity_batch, *, refresh):
     reference = cni_identity(index)
@@ -811,23 +859,23 @@ def _absolute_weight_proof(basis, index, receipt, official_codes=None):
 
 
 def _maintain(ledger, mapping, market, calendar, config, captures, now, request, checkpoint, mode,
-              updated, summary):
+              updated, summary, repair_indexes=None):
     """Return a candidate version plus per-item receipts; caller publishes it.
 
     Requests are made only through request(). Partial source failures never
     invalidate the old mapping or wait for global data completeness.
     """
-    if mode not in ('close', 'review', 'preopen', 'market', 'retry'):
+    if mode not in ('close', 'review', 'preopen', 'market', 'retry') and not (mode == 'weight_repair' and repair_indexes):
         raise ValueError('invalid maintenance mode')
     now = now.astimezone(CHINA)
-    policy = ReferencePolicy(updated, now, mode) if mode in ('market', 'retry') else None
+    policy = ReferencePolicy(updated, now, mode) if mode in ('market', 'retry', 'weight_repair') else None
     closed = [date.fromisoformat(d) for d in calendar if date.fromisoformat(d) < now.date()
               or (date.fromisoformat(d) == now.date() and now.hour >= 15)]
     if not closed:
         summary['reason'] = 'COMPLETED_CALENDAR_UNAVAILABLE'
         return _finish(mapping,updated,summary)
     day = max(closed)
-    held, priorities = _priorities(ledger, now)
+    held, priorities = ([], []) if repair_indexes else _priorities(ledger, now)
     identities, classes, identity_batch = defaultdict(list), {}, None
     with ledger._connect() as conn:
         reference = conn.execute("SELECT batch_id FROM supplier_batches WHERE api='stock_basic' "
@@ -837,19 +885,20 @@ def _maintain(ledger, mapping, market, calendar, config, captures, now, request,
                 identities, classes = stock_identity(conn, reference[0]); identity_batch = reference[0]
             except (KeyError, TypeError, ValueError):
                 summary['identity_status'] = 'UNAVAILABLE'
-    if policy:
+    if policy and not repair_indexes:
         for product in updated['products'].values():
             stats = product.get('stats') or {}
             if stats.get('aum_verified') and not all(k in stats for k in ('aum_available_at', 'aum_valid_until')):
                 stats.update(aum_verified=False, aum_status='HISTORICAL_REFERENCE')
         _hydrate_members(ledger, updated, market, identities, identity_batch, day, now, checkpoint, summary, policy=policy)
-    if mode != 'preopen':
+    if mode != 'preopen' and not repair_indexes:
         _catalog_maintenance(ledger, updated, config, now, day, request, checkpoint, summary, policy, market=market)
         if not identities:
             summary['identity_status'] = 'UNAVAILABLE'
         _members(ledger,updated,market,identities,identity_batch,priorities,day,captures,now,request,checkpoint,summary,
                  review=mode == 'review', policy=policy)
-        targets = _weight_targets(updated, held, priorities, now, day, policy)
+    if mode != 'preopen':
+        targets = repair_indexes or _weight_targets(updated, held, priorities, now, day, policy)
         first = day - timedelta(days=62)
         for index in targets:
             key = 'weights:'+index
@@ -857,9 +906,22 @@ def _maintain(ledger, mapping, market, calendar, config, captures, now, request,
             if policy and not policy.begin(key, day.isoformat()):
                 continue
             try:
+                if index in BOND_REFERENCES:
+                    bond = _bond_reference(ledger, index, first, day, config, now, request, checkpoint)
+                    refs = updated.setdefault('bond_weight_references', {})
+                    if refs.get(index, {}).get('as_of_date', '') > bond['as_of_date']:
+                        raise SourceFailure('newer bond reference already exists', kind='DATE_MISMATCH')
+                    same = refs.get(index) == bond
+                    refs[index] = bond
+                    _record(summary, 'weights', index, 'CURRENT' if same else 'UPDATED',
+                            reason='BOND_REFERENCE_ONLY', as_of=bond['as_of_date'], row_count=bond['row_count'],
+                            weight_total_pct=bond['weight_total_pct'], source_batch=bond['source_batch'])
+                    if policy:
+                        policy.succeeded(key, day.isoformat())
+                    continue
                 old = updated['weights'].get(index, {})
                 refresh = (mode == 'review' and (index in updated.get('pending_weights',{})
-                           or old.get('complete') is not True)) or bool(policy and policy.pending[key]['attempts'] > 1)
+                           or old.get('complete') is not True)) or bool(policy and not repair_indexes and policy.pending[key]['attempts'] > 1)
                 basis, available, receipt = _exchange_basis(ledger, index, first, day, now, config, request,
                     checkpoint, classes, old, identity_batch, mapping.get('stock_catalog_batch'), refresh=refresh)
                 if old.get('as_of_date','') > basis['as_of_date']:
@@ -868,17 +930,19 @@ def _maintain(ledger, mapping, market, calendar, config, captures, now, request,
                         policy.failed(key, dict(error_kind='DATE_MISMATCH'))
                     continue
                 official = None
-                if not basis['complete'] and not cni_code(index):
+                history = historical_url(index, basis['as_of_date'])
+                if not basis['complete'] and (history or not cni_code(index)):
                     try:
                         scope = dict(index=index, period=now.date().isoformat())
                         cached = _cached(ledger,'weight_constituents',scope)
-                        if cached:
-                            evidence, _ = _read_market(ledger,cached[0])
-                        else:
+                        evidence, evidence_at = _read_market(ledger, cached[0]) if cached else (None, None)
+                        if not evidence or (history and evidence.get('source') != history):
                             def check_constituents(index=index,scope=scope):
-                                url = CSI + index.split('.')[0] + 'cons.xls'
+                                url = history or CSI + index.split('.')[0] + 'cons.xls'
                                 try:
-                                    evidence = csi_evidence(_official_bytes(url),index.split('.')[0],url)
+                                    raw = _official_bytes(url)
+                                    evidence = (historical_evidence(raw, index, basis['as_of_date']) if history
+                                                else csi_evidence(raw, index.split('.')[0], url))
                                 except (XLRDError,ValueError,TypeError,IndexError):
                                     raise SourceFailure('constituent document unavailable') from None
                                 return save_market(ledger,'maintenance','weight_constituents',scope,evidence,
@@ -887,16 +951,23 @@ def _maintain(ledger, mapping, market, calendar, config, captures, now, request,
                             response = request('maintenance:weight_constituents',scope,check_constituents)
                             if response.get('status') != 'SAVED':
                                 raise SourceFailure.from_receipt(response)
-                            evidence, _ = _read_market(ledger,response['receipt']['batch'])
+                            evidence, evidence_at = _read_market(ledger,response['receipt']['batch'])
                         known = sum((decimal(r['weight']) for r in basis['rows']),Decimal(0))
                         dated = date.fromisoformat(basis['as_of_date']) <= date.fromisoformat(evidence['as_of']) <= day
                         complete = (set(evidence['codes']) == {r['code'] for r in basis['rows']}
                                     and dated and abs(known-1) <= Decimal('.005'))
                         if dated:
                             official = evidence['codes']
-                        if complete:
+                        if history and complete and matches_historical_weights(basis, index, evidence):
+                            basis.update(complete=True, completeness_basis='CNI_HISTORICAL_WEIGHT_MATCH',
+                                         cni_evidence=dict(source=evidence['source'], as_of=evidence['as_of'],
+                                                           sha256=evidence['sha256'], collected_at=evidence_at.isoformat()))
+                        elif complete and not history:
                             basis.update(complete=True,completeness_basis='CSI_SET_MATCH',
-                                         csi_evidence={k:v for k,v in evidence.items() if k!='codes'})
+                                         csi_evidence={**{k:v for k,v in evidence.items() if k!='codes'},
+                                                       'collected_at':evidence_at.isoformat()})
+                        if basis['complete'] or (dated and official and not history):
+                            available = max(available, evidence_at)
                     except (SourceFailure,OSError,ValueError,TypeError,KeyError,psycopg.Error) as exc:
                         _record(summary,'weight_evidence',index,'NOT_CHECKED',error=type(exc).__name__, **error_diagnostic(exc))
                 proof = _absolute_weight_proof(basis, index, receipt, official)
@@ -907,7 +978,9 @@ def _maintain(ledger, mapping, market, calendar, config, captures, now, request,
                           and inherited.get('as_of_date') == basis['as_of_date']):
                     # Unchanged rows keep a proof derived from them; a legacy blanket mark is not one.
                     basis.pop('absolute_weight_proof', None)
-                if old.get('complete') is True and basis.get('complete') is not True:
+                prior_complete = (old.get('complete') is True and
+                                  (not history or old.get('completeness_basis') == 'CNI_HISTORICAL_WEIGHT_MATCH'))
+                if prior_complete and basis.get('complete') is not True:
                     # A new partial source is retained for audit/next review;
                     # it does not erase the last verified calculation basis.
                     previous_pending = updated.get('pending_weights',{}).get(index,{})
@@ -922,6 +995,7 @@ def _maintain(ledger, mapping, market, calendar, config, captures, now, request,
                     continue
                 same = (basis.get('as_of_date') == old.get('as_of_date') and basis.get('rows') == old.get('rows')
                         and basis.get('complete') == old.get('complete')
+                        and (not history or basis.get('cni_evidence') == old.get('cni_evidence'))
                         and basis.get('index_identity') == old.get('index_identity')
                         and bool(basis.get('absolute_weight_proof')) == bool(old.get('absolute_weight_proof'))
                         # Only a partial basis reads its proof, so only there must a derived one be stored.
@@ -947,7 +1021,7 @@ def _maintain(ledger, mapping, market, calendar, config, captures, now, request,
                 _record(summary,'weights',index,'RETAINED',error=type(exc).__name__, **diagnostic)
                 if policy:
                     policy.failed(key, diagnostic)
-    if policy:
+    if policy and not repair_indexes:
         _aum_maintenance(ledger, updated, calendar, config, now, day, request, checkpoint, summary, policy)
     if mode == 'preopen':
         try:
@@ -960,7 +1034,7 @@ def _maintain(ledger, mapping, market, calendar, config, captures, now, request,
             _record(summary,'aum',day.isoformat(),'RETAINED',error=type(exc).__name__)
     # Source hashes are checked weekly. A document change requests review; a
     # hash match never grants approval to an unverified product.
-    if mode == 'close' or policy:
+    if mode == 'close' or (policy and not repair_indexes):
         week = f'{now.isocalendar().year}-W{now.isocalendar().week}'
         count = 0
         for code in list(dict.fromkeys(held + sorted(updated['products']))):
@@ -1059,11 +1133,11 @@ def _finish(mapping, updated, summary):
     return updated, summary
 
 
-def maintain(ledger, mapping, market, calendar, config, captures, now, request, checkpoint, mode='close'):
+def maintain(ledger, mapping, market, calendar, config, captures, now, request, checkpoint, mode='close', *, repair_indexes=None):
     """Keep completed item changes even when the shared budget/window ends."""
     updated, summary = deepcopy(mapping), {'mode':mode,'version':VERSION}
     try:
-        return _maintain(ledger,mapping,market,calendar,config,captures,now,request,checkpoint,mode,updated,summary)
+        return _maintain(ledger,mapping,market,calendar,config,captures,now,request,checkpoint,mode,updated,summary,repair_indexes)
     except Interrupted as exc:
         summary['interrupted'] = str(exc)
         return _finish(mapping,updated,summary)

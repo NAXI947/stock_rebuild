@@ -20,6 +20,30 @@ from test_stage1 import D1,D2,DAYS,stamp
 
 
 class Windows(unittest.TestCase):
+    def test_weight_repair_uses_the_original_failed_keys_and_remaining_budget(self):
+        from unittest.mock import MagicMock
+        from modules.strategy_hermes.ledger import fingerprint
+        from modules.strategy_hermes.stage2.mapping_maintenance import VERSION
+        ledger=MagicMock()
+        queue=MaintenanceQueue(ledger,[])
+        queue.queue=Mock()
+        details=dict(weights={index:{} for index in ['931161.CSI','931238.CSI','399006.SZ']})
+        queue.queue.get.return_value=dict(task='etf_maintenance',mode='retry',status='PARTIAL',
+            business_date='2026-11-25',scheduled_date='2026-11-26',requests_used=117,request_budget=120,
+            result=dict(mapping_details=details))
+        scope=dict(api='index_weight',params=dict(index_code='931161.CSI',start_date='20260924',end_date='20261125'),
+                   period='2026-11-26',version=VERSION)
+        db=ledger._connect.return_value.__enter__.return_value
+        db.execute.return_value=[(fingerprint(['maintenance:index_weight',scope]),),
+            (fingerprint(['maintenance:weight_constituents',dict(index='931238.CSI',period='2026-11-26')]),)]
+        queue.repair_failed_weights('parent')
+        body,budget=queue.queue.enqueue.call_args.args
+        self.assertEqual((body['repair_indexes'],body['business_date'],budget),
+                         (['931161.CSI','931238.CSI'],'2026-11-25',3))
+        db.execute.return_value=[]
+        with self.assertRaisesRegex(ValueError,'no bounded failed index scope'):
+            queue.repair_failed_weights('parent')
+
     def test_maintenance_cannot_run_during_research(self):
         for hour in ('09:00','09:35','13:05','14:30','15:35'):
             for mode in ('market','retry','close','review','preopen'):
@@ -71,6 +95,24 @@ class MaintenanceIntegration(unittest.TestCase):
         body['etf_code']=code
         body['documents']['prospectus']['url']='https://www.sse.com.cn/disclosure/maintenance-'+self.ns.rsplit(':',1)[-1]+'.pdf'
         return submit(self.store,body,{DIGEST:CONTENT},self.map,operator='isolated-test',now=NOW)['request_id']
+
+    def test_manual_weight_repair_counts_each_transient_retry_and_reuses_receipts(self):
+        index='399330.SZ'
+        body=dict(task='etf_maintenance',mode='weight_repair',request_id='weight-retry-test',
+                  repair_indexes=[index],parent_job_id='parent',scheduled_date=D2,business_date=D1)
+        job=self.queue.queue.enqueue(body,2)
+        operation=Mock(side_effect=[TimeoutError(),{'rows':100}])
+        def maintain(ledger,mapping,market,calendar,config,captures,now,request,checkpoint,**options):
+            for _ in range(2):
+                receipt=request('maintenance:weight_constituents',dict(index=index,period=D2),operation)
+                self.assertEqual(receipt['status'],'SAVED')
+            return mapping,dict(weights={index:dict(status='CURRENT',complete=True)})
+        executor=SimpleNamespace(queue=self.queue.queue,stop=Event(),paused=lambda:False,
+            external_enabled=lambda:True,config=None,captures=None)
+        with patch.dict(os.environ,APP_MAPPING_FILE=str(self.mapping),ENABLE_QQ_PUSH='false'), \
+                patch('modules.strategy_hermes.stage2.mapping_maintenance.maintain',side_effect=maintain):
+            self.assertEqual(execute_job(executor,self.queue.queue.claim()),'SUCCEEDED')
+        self.assertEqual((operation.call_count,self.queue.queue.get(job['job_id'])['requests_used']),(2,2))
 
     def test_etf_display_name_backfill_reuses_catalog_and_corrects_only_after_weekly_check(self):
         from modules.strategy_hermes.sector_etf_info import read_info

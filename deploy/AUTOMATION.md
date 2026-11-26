@@ -26,6 +26,12 @@ systemctl enable --now stock-v4-octop.socket
 systemctl is-active stock-v4-octop.socket
 ```
 
+## 原生补丁与资料补采
+
+OCTOP 由独立的 1Panel Compose 管理。升级原生补丁时，用同一提交的 `tools/prepare_octop_native_patch.py` 和固定原厂镜像生成清单。在调测和执行容器内分别核对清单中五个目标文件的 SHA-256，包含 `manager.py` 和 `stock_qq_daily.py`。更新 Compose 的持久只读挂载后，重建 OCTOP 容器并核对健康状态与定时任务。
+
+ETF 权重维护的原始任务出现失败回执时，可在执行机运行 `docker exec stock-v4-worker python -m modules.strategy_hermes.etf_maintenance <原任务ID>`。输出包含补采任务 ID 和从原回执核出的指数。补采复用原资料日期，按实际获取时刻发布。再次提交同一原任务会返回已有补采任务。
+
 ## 自动化设置文件
 
 `release.sh check` 和 `apply` 的 `--automation` 参数接收独立的小型 `KEY=value` 文件。必填项如下，正式运行配置 `MODEL_EVALUATION_RULE` 和 `REGIME_MODE` 放在应用 `.env` 中。

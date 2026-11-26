@@ -3,7 +3,7 @@
 Maintenance results never enter the Hermes direction/transaction decision path.
 Only successfully published reference versions are consumed by later rounds.
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -38,6 +38,40 @@ class MaintenanceQueue:
     def __init__(self,ledger,calendar,*,paused=lambda:False):
         self.ledger,self.calendar,self.paused=ledger,calendar,paused
         self.queue=BackfillQueue(ledger,calendar)
+
+    def repair_failed_weights(self, parent_id):
+        """Operator replay of failed weight receipts from one completed scheduled job."""
+        from .stage2.mapping_maintenance import VERSION, MAX_INDEXES, cni_identity
+        if self.paused():
+            raise ValueError('RELEASE_PAUSED')
+        parent = self.queue.get(parent_id)
+        if (parent.get('task') != 'etf_maintenance' or parent['mode'] not in ACTIVE_MODES
+                or parent['status'] not in ('PARTIAL','FAILED')):
+            raise ValueError('expected a failed or partial scheduled maintenance job')
+        details = (parent.get('result') or {}).get('mapping_details') or {}
+        with self.ledger._connect() as conn:
+            failed = {row[0] for row in conn.execute(
+                "SELECT request_key FROM left_right_backfill_requests WHERE ns=%s AND job_id=%s AND status='FAILED'",
+                (self.ledger.ns, parent_id))}
+        day = date.fromisoformat(parent['business_date'])
+        period = parent['scheduled_date']
+        targets = []
+        for index in details.get('weights', {}):
+            identity = cni_identity(index) or {}
+            scope = dict(api='index_weight', params=dict(index_code=identity.get('data_index_code',index),
+                start_date=(day-timedelta(days=62)).strftime('%Y%m%d'), end_date=day.strftime('%Y%m%d')),
+                period=period, version=VERSION)
+            if (fingerprint(['maintenance:index_weight',scope]) in failed
+                    or fingerprint(['maintenance:weight_constituents', dict(index=index, period=period)]) in failed):
+                targets.append(index)
+        if not 1 <= len(targets) <= MAX_INDEXES:
+            raise ValueError('no bounded failed index scope')
+        remaining=parent['request_budget']-parent['requests_used']
+        if remaining <= 0:
+            raise ValueError('parent maintenance request budget exhausted')
+        return self.queue.enqueue(dict(request_id='etf-weight-repair-'+parent_id, task='etf_maintenance',
+            mode='weight_repair', parent_job_id=parent_id, repair_indexes=sorted(targets),
+            scheduled_date=period, business_date=day.isoformat(), version='etf-weight-repair-v1'), min(remaining,MAX_REQUESTS,8*len(targets)))
 
     def prepare(self,mode,*,now=None,request_ids=None,target_codes=None):
         now=(now or datetime.now(CHINA)).astimezone(CHINA)
@@ -384,7 +418,8 @@ def execute_job(executor,claim):
     from .stage2.etf_statistics import refresh
     queue=executor.queue
     mode=claim.body['mode']
-    static=mode in MANUAL_MODES
+    repair=mode=='weight_repair'
+    static=mode in MANUAL_MODES or repair
     started=monotonic()
     result=dict(items=[],progress={},hermes='CONTINUES')
     prior=queue.get(claim.job_id).get('result') or {}
@@ -405,11 +440,19 @@ def execute_job(executor,claim):
             raise Interrupted('MAINTENANCE_WINDOW_ENDED')
     def request(source,scope,operation):
         permitted={'verify':{'maintenance:rule_verification'},
-                   'materials':{'maintenance:official_discovery','maintenance:official_material'}}
+                   'materials':{'maintenance:official_discovery','maintenance:official_material'},
+                   'weight_repair':{'maintenance:index_weight','maintenance:weight_constituents'}}
         if static and source not in permitted[mode]:
             raise ValueError('STATIC_VERIFICATION_SOURCE_FORBIDDEN')
         checkpoint()
         receipt=queue.request(claim,source,scope,operation)
+        if (repair and receipt.get('status')=='FAILED'
+                and (receipt.get('error_code') in ('TimeoutError','ConnectionResetError','URLError')
+                     or receipt.get('error_kind')=='CONNECTION_FAILED')):
+            # A second physical read consumes its own durable request slot. A
+            # replay can reuse either receipt without issuing the same read twice.
+            checkpoint()
+            receipt=queue.request(claim,source,dict(scope,retry_attempt=2),operation)
         checkpoint()
         return receipt
     def progress(phase):
@@ -429,7 +472,7 @@ def execute_job(executor,claim):
         path=Path(os.environ.get('APP_MAPPING_FILE','/app/data/etf-mapping.json'))
         mapping=live_mapping(queue.ledger,path,now)
         market={}
-        if mode!='verify':
+        if mode!='verify' and not repair:
             with queue.ledger._connect() as conn:
                 row=conn.execute("SELECT body FROM snapshot_state WHERE ns=%s AND dataset='market'",(queue.ns,)).fetchone()
             market=json.loads(row[0]) if row and isinstance(row[0],str) else row[0] if row else {}
@@ -437,7 +480,24 @@ def execute_job(executor,claim):
         # A large catalog/member backlog must not starve first verification.
         from copy import deepcopy
         from .product_verification import apply_queued, prepare_materials
-        if mode=='materials':
+        if repair:
+            progress('WEIGHTS')
+            targets=claim.body['repair_indexes']
+            updated,summary=maintain(queue.ledger,mapping,{},[claim.body['business_date']],executor.config,executor.captures,
+                now,request,checkpoint,mode=mode,repair_indexes=targets)
+            outcomes=summary.get('weights',{})
+            for index in targets:
+                item=outcomes.get(index,{})
+                resolved=(item.get('status') in ('CURRENT','UPDATED')
+                          and (item.get('complete') is True or item.get('reason')=='BOND_REFERENCE_ONLY'))
+                message=(f"地方债权重已归档，共 {item['row_count']} 只" if item.get('reason')=='BOND_REFERENCE_ONLY'
+                         else item.get('error_kind') or item.get('reason') or ('成分权重已核验' if resolved else '权重依据待核验'))
+                result['items'].append(dict(dataset='index_weight',label=index,
+                    status='READY' if resolved else 'PARTIAL',message=message))
+            count=sum(item['status']=='READY' for item in result['items'])
+            summary.update(status='READY' if count==len(targets) else 'PARTIAL',
+                           parent_job_id=claim.body['parent_job_id'],message=f'原任务指定的 {len(targets)} 个指数已处理，{count} 个核验通过。')
+        elif mode=='materials':
             progress('PRODUCT_MATERIALS')
             if claim.body['material_targets']:
                 options={}
@@ -510,9 +570,9 @@ def execute_job(executor,claim):
         state='PARTIAL' if result.get('mapping') else 'FAILED'
     from .product_verification import queue_snapshot
     result['verification']=queue_snapshot(queue.ledger,request_ids=claim.body.get('verification_request_ids'))
-    if static and state in TERMINAL and result['verification'].get('counts',{}).get('WAITING_DOCUMENTS'):
+    if mode in MANUAL_MODES and state in TERMINAL and result['verification'].get('counts',{}).get('WAITING_DOCUMENTS'):
         result['next_action']=VERIFY_RETRY_NOTE
-    if state=='SUCCEEDED' and any(count for name,count in result['verification'].get('counts',{}).items()
+    if not repair and state=='SUCCEEDED' and any(count for name,count in result['verification'].get('counts',{}).items()
                                   if name not in ('PUBLISHED','SUPERSEDED')):
         state='PARTIAL'
     result['feedback']=feedback(claim.body,result,state=state)
@@ -532,3 +592,13 @@ def execute_job(executor,claim):
                           encode(dict(format=MESSAGE_FORMAT,template_kind='maintenance',
                                       sections=maintenance_fields(claim.body,result,saved[0]),kind='etf_maintenance'))))
     return saved[0] if saved else 'LEASE_LOST'
+
+
+if __name__ == '__main__':
+    import argparse
+    from .runtime import _ledger, _paused
+    parser = argparse.ArgumentParser(description='Requeue failed ETF weight sources from an existing scheduled run.')
+    parser.add_argument('parent_job_id')
+    args = parser.parse_args()
+    job = MaintenanceQueue(_ledger(), [], paused=_paused()).repair_failed_weights(args.parent_job_id)
+    print(json.dumps({key:job[key] for key in ('job_id','parent_job_id','status','repair_indexes')}))

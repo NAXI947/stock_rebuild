@@ -21,7 +21,7 @@ from .postgres import PostgresLedger
 from .settings import Settings
 
 CSI = "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile/cons/"
-EXCHANGES = {"上海证券交易所":"SH","深圳证券交易所":"SZ","北京证券交易所":"BJ"}
+EXCHANGES = {"上海证券交易所":"SH","深圳证券交易所":"SZ","北京证券交易所":"BJ","香港证券交易所":"HK"}
 CSI_LIMIT = 4 * 1024 * 1024
 PILOT_ETF = "512480.SH"
 PILOT_INDEX = "H30184.CSI"
@@ -38,9 +38,17 @@ def csi_evidence(raw, index, url):
     for idx in range(1,sheet.nrows):
         row=sheet.row_values(idx)
         code,exchange=str(row[4]),EXCHANGES.get(row[7])
-        if row[1]!=index or not re.fullmatch(r"[0-9]{6}",code) or exchange is None:
+        if row[1]!=index or exchange is None:
             raise ValueError("invalid CSI constituent identity")
-        full=code+"."+exchange
+        if exchange == "HK":
+            hk = re.fullmatch(r"([0-9]{4,5})\.HK", code)
+            if not hk:
+                raise ValueError("invalid CSI Hong Kong constituent identity")
+            full = hk[1].zfill(5) + ".HK"
+        else:
+            if not re.fullmatch(r"[0-9]{6}", code):
+                raise ValueError("invalid CSI constituent identity")
+            full = code + "." + exchange
         if full in symbols:
             raise ValueError("duplicate CSI constituent identity")
         symbols.add(full)

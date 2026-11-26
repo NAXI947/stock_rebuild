@@ -1,5 +1,6 @@
 """Prepare verified brief sections and deliver committed QQ messages via OCTOP."""
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 import json
 import re
@@ -365,7 +366,34 @@ def _pending_label(action, eligible, at, last_block=None):
         return "待交易日历"
     if action != "BUY" and moment(eligible) > at:
         return "待T+1"
+    return _quote_wait_label(last_block)
+
+
+def _qq_pending_label(action, eligible, at, last_block, cycle):
+    if action == "BUY":
+        return _quote_wait_label(last_block)
+    # A partial sale may use any unlocked lot with shares left.
+    lots = cycle["book"]["lots"] if cycle else ()
+    first_day = min((lot["sellable_from"] for lot in lots
+                     if lot.get("remaining") and lot.get("sellable_from")), default=None)
+    if first_day:
+        unlock = date.fromisoformat(first_day)
+        locked = unlock > at.date()
+    elif eligible:
+        eligible_at = moment(eligible)
+        unlock = eligible_at.date()
+        locked = eligible_at > at
+    else:
+        return "待交易日历"
+    if locked:
+        return f"等待 T+1，{unlock.month} 月 {unlock.day} 日起可卖"
+    return _quote_wait_label((cycle or {}).get("pending_reason") or last_block)
+
+
+def _quote_wait_label(last_block):
     return {"INSUFFICIENT_CASH_FOR_ONE_LOT": "资金不足一手",
+            "WAIT_BID": "等待买一报价",
+            "WAIT_REVIEW": "等待隔夜复核",
             "SPREAD_TOO_WIDE": f"买卖价差超过{MAX_BOOK_SPREAD:.2%}，等待盘口复核",
             "ASK_DEPTH_TOO_LOW": f"卖一挂单金额低于{MIN_ASK_DEPTH_CNY:,}元，等待盘口复核",
             "MISSING_BOOK": "买卖盘报价不全，等待盘口复核",
@@ -751,7 +779,8 @@ def _holding_line(cycle, at):
     protection = "保本已启用" if exit_view.get("breakeven_armed") else "未启用保本" if exit_view else "—"
     if pending and pending["action"] in ("REDUCE", "EXIT"):
         reason = EXIT_LABELS.get(pending.get("trigger_reason"), ACTIONS[pending["action"]])
-        protection = reason + "·" + _pending_label(pending["action"], pending["eligible_at"], at, cycle.get("pending_reason"))
+        protection = reason + "·" + _qq_pending_label(
+            pending["action"], pending.get("eligible_at"), at, cycle.get("pending_reason"), cycle)
     return f"{title}｜{state}｜浮盈 {value}（峰 {high}）｜{timing}｜{protection}"
 
 
@@ -818,6 +847,7 @@ def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), reg
         candidates, skipped = _buy_plan_lines(buy_plan, names, meta)
         blocked = skipped + blocked
     scope = meta.get("market_scope")
+    open_positions = {cycle["etf"]: cycle for cycle in cycles if cycle["status"] in ("OPEN", "WAIT_EXIT")}
     nodes = []
     for order in orders:
         code, action, quantity, status, eligible, is_new = order[:6]
@@ -825,7 +855,8 @@ def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), reg
         if status == "BELOW_TRADING_UNIT":
             line += " [低于最小单位]"
         elif status == "PENDING":
-            pending = _pending_label(action, eligible, at, order[6] if len(order) > 6 else None)
+            pending = _qq_pending_label(action, eligible, at, order[6] if len(order) > 6 else None,
+                                        open_positions.get(code))
             line += f" [{pending}]"
         elif status == "FILLED" and (by_quote or action == "BUY"):
             line += " [已成交]"

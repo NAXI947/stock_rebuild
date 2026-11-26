@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 from unittest import TestCase
+from unittest.mock import patch
 
 from modules.strategy_hermes import account_v22
 from modules.strategy_hermes.qq_templates import FIELDS, render_message
@@ -34,6 +35,77 @@ def fixture():
                        invalidation_condition='若上涨不足六成且中位数转负，则不能维持强势判断。',
                        key_unknown='成交增量与权重股承接尚待核实。')}))
     return entry
+
+
+class QQPendingSell(TestCase):
+    days = ["2026-11-25", "2026-11-26", "2026-11-27"]
+
+    def setUp(self):
+        dates = patch("test_engine_v22.DAYS", self.days)
+        dates.start()
+        self.addCleanup(dates.stop)
+        self.state = account_v22.account("50000")
+        self.calendar = Calendar(self.days)
+        account_v22.report(self.state, published(day=1))
+        account_v22.quote(self.state, quote(day=1), self.calendar)
+        self.code = candidate(1)["etf"]
+        self.lots = self.state["positions"][self.code]["book"]["lots"]
+        self.report = published(day=1, hour="13:05:00")
+        self.report.update(slot="13:05", choices=[])
+        self.report["sectors"]["1"]["state"] = "WEAK"
+        account_v22.report(self.state, self.report)
+        self.order = self.state["orders"][-1]
+        self.assertEqual((self.order["action"], self.order["remaining"]), ("REDUCE", 500))
+
+    def sections(self, at=None):
+        stamp = at or self.report["at"]
+        before = deepcopy(self.state)
+        orders, holdings = qq_orders_and_holdings(
+            self.state, self.report["id"], None, moment(stamp), self.days
+        )
+        report = fixture()
+        report["at"] = stamp
+        fields = visual_brief_sections("13:05", report, orders, cycles=holdings)
+        self.assertEqual(self.state, before)
+        return fields["simulation"], fields["holdings"]
+
+    def test_same_day_reduction_shows_first_sellable_date_in_node_and_holding(self):
+        self.assertEqual(self.lots[0]["sellable_from"], "2026-11-27")
+        for line in self.sections():
+            self.assertIn("等待 T+1，11 月 27 日起可卖", line)
+
+    def test_mixed_lots_can_sell_now_then_wait_for_the_partial_order_balance(self):
+        new = self.lots[0]
+        older = dict(new, bought_on="2026-11-25", sellable_from="2026-11-26",
+                     remaining=200, basis="2000.00")
+        new.update(remaining=800, basis="8000.00")
+        self.lots.insert(0, older)
+        for line in self.sections():
+            self.assertIn("等待节点后新报价", line)
+        observed = quote(day=1, hour="13:05:05")
+        account_v22.quote(self.state, observed, self.calendar)
+        self.assertEqual(self.state["fills"][-1]["quantity"], 200)
+        self.assertEqual((self.order["state"], self.order["remaining"]), ("PENDING", 300))
+        nodes, holding = self.sections(observed["at"])
+        self.assertIn("减300份", nodes)
+        self.assertIn("已部分减仓", holding)
+        for line in (nodes, holding):
+            self.assertIn("等待 T+1，11 月 27 日起可卖", line)
+
+    def test_unlocked_overnight_order_shows_review_then_current_quote_block(self):
+        self.order["last_block"] = "WAIT_T1"
+        stamp = "2026-11-27T09:40:05+08:00"
+        for line in self.sections(stamp):
+            self.assertIn("等待隔夜复核", line)
+        self.order.update(reviewed_day="2026-11-27", last_block="HALTED")
+        for line in self.sections(stamp):
+            self.assertIn("暂停交易", line)
+
+    def test_unresolved_settlement_day_retains_calendar_wait(self):
+        self.lots[0]["sellable_from"] = None
+        for line in self.sections():
+            self.assertIn("交易日历", line)
+            self.assertNotIn("日起可卖", line)
 
 
 class QQVisualReport(TestCase):
@@ -188,7 +260,7 @@ class QQVisualReport(TestCase):
                 (ETF,'EXIT',500,'PENDING',None,True),
                 (ETF,'BUY',50,'BELOW_TRADING_UNIT',entry['at'],True)]
         value=visual_brief_sections('14:30',entry,orders)['simulation']
-        for part in ('转弱减500份 [待T+1]（前轮）','退潮清500份 [待交易日历]','买入50份 [低于最小单位]'):
+        for part in ('转弱减500份 [等待 T+1，11 月 16 日起可卖]（前轮）','退潮清500份 [待交易日历]','买入50份 [低于最小单位]'):
             self.assertIn(part,value)
         self.assertNotIn('已成交',value)
 
@@ -199,8 +271,10 @@ class QQVisualReport(TestCase):
                 (ETF,'EXIT',500,'PENDING','2026-11-16T09:30:00+08:00',True,None,'AI_WEAK_CROSS_DAY_2','1.010',500),
                 (ETF,'REDUCE',500,'PENDING','2026-11-16T09:30:00+08:00',False,None,None,None,500)]
         value=visual_brief_sections('14:30',entry,orders)['simulation']
-        for part in ('止损清1000份 触发价0.970 [已成交]（报价触发）','目标止盈减500份 触发价1.045 [待T+1]（报价触发）',
-                     '跨日转弱清500份 [待T+1]','转弱减500份 [待T+1]（前轮）'):
+        for part in ('止损清1000份 触发价0.970 [已成交]（报价触发）',
+                     '目标止盈减500份 触发价1.045 [等待 T+1，11 月 16 日起可卖]（报价触发）',
+                     '跨日转弱清500份 [等待 T+1，11 月 16 日起可卖]',
+                     '转弱减500份 [等待 T+1，11 月 16 日起可卖]（前轮）'):
             self.assertIn(part,value)
         legacy='\n'.join(str(item) for item in brief_sections('14:30',entry,orders).values())
         self.assertIn('止损清1000份 触发价0.970，已成交（报价触发）',legacy)
@@ -269,7 +343,7 @@ class QQVisualReport(TestCase):
                        valuation=dict(unrealized=None), book=dict(lots=[dict(basis='1000')]))
         fields = visual_brief_sections('14:30', entry, [], cycles=[holding])
         self.assertIn('满仓', fields['holdings'])
-        self.assertIn('待T+1', fields['holdings'])
+        self.assertIn('等待 T+1，11 月 16 日起可卖', fields['holdings'])
         self.assertNotIn('已减半', fields['holdings'])
         order['remaining'] = 200
         self.assertIn('已部分减仓', visual_brief_sections('14:30', entry, [], cycles=[holding])['holdings'])
@@ -283,6 +357,7 @@ class QQVisualReport(TestCase):
                        book=dict(lots=[dict(basis='1000')]))
         line = visual_brief_sections('14:30', entry, [], cycles=[holding])['holdings']
         self.assertIn('待平仓｜浮盈 -7.50%（峰 +1.00%）', line)
+        self.assertIn('等待 T+1，11 月 16 日起可卖', line)
         holding['valuation']['unrealized'] = None
         holding['exit_view']['sampled_at'] = '2026-11-13T14:10:00+08:00'
         line = visual_brief_sections('14:30', entry, [], cycles=[holding])['holdings']

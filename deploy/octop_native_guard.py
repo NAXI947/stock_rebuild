@@ -9,7 +9,6 @@ import asyncio
 import json
 import re
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import ToolMessage
 
 SERVER = "stock-v4-rounds"
 TOOLS = frozenset(f"{SERVER}_stock_hermes_{operation}" for operation in ("prepare", "submit", "status"))
@@ -198,6 +197,7 @@ def etf_format_feedback(request):
             else:
                 seen[rank] = sid
     if issues:
+        from langchain_core.messages import ToolMessage
         return ToolMessage(content=json.dumps(dict(error="ETF_FIELDS_INVALID", sectors=issues,
             expected='选中用 "etf_choices":["代码"],"buy_priority":1，顺位为全轮唯一正整数；未选填 "etf_choices":[]。修正并重交完整数组。'),
             ensure_ascii=False), tool_call_id=call["id"], name=call["name"], status="error")

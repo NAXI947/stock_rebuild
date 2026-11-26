@@ -1,5 +1,7 @@
 # Stage 3 手动组合回测调测
 
+> 历史归档 · 本文保留当时的设计、命令和验收记录。当前运行入口见[项目首页](../../README.md)。
+
 ## 当前入口
 
 `modules.strategy_hermes.manual_backtest` 提供 `run`、`show` 和 `copy-auto`。节点支持买入、加仓、减仓和卖出。金额、份额、现金比例和持仓比例按节点类型校验。同一场景各 ETF 共用现金，各 ETF 保留独立 FIFO 批次。买入与卖出沿用自动周期的 Decimal、费用、取价与 T+1 批次算法。

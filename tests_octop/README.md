@@ -1,22 +1,20 @@
-# OCTOP 专属验证
+# OCTOP 专用测试
 
-这些测试依赖 OCTOP 镜像内真实 LangChain、Deepagents 和 OCTOP Python 包，与股票后端 `tests/` 分开运行，不向模型或生产业务接口发请求。
+本目录覆盖专用专家在真实 LangChain、Deepagents 和 OCTOP 运行时中的行为。测试使用受控模型和工具回执，验证工具可见性、调用预算、成功与失败反馈、usage 和任务配置。股票后端测试在仓库根目录的 `tests/` 中。
 
-MCP 地址固定为 `http://stock-v4-backend.internal:8001/mcp`；backend 的共享 Docker network 必须持久配置此 alias。OCTOP 官方 URL 校验认可 `.internal` 内网后缀，普通无后缀容器名会被当作公网域名要求 HTTPS。原生校验回归覆盖这两个场景。
+在 Linux 的仓库根目录使用已审核的 OCTOP 镜像运行，源码只读挂载，容器网络关闭。
 
-`max_iters=768` 是 LangGraph 图节点预算，包含各 middleware hook。真实 HarnessAgent 回归验证研判可用满 20 次模型调用，第 21 次由专用中间件拦截。
-
-ETF 资料维护使用独立 prompt、两个维护工具和 mode 校验，模型调用最多 24 次，图节点预算为 768。回归验证 24 次调用可完整结束、第 25 次被拦截，SUCCEEDED/PARTIAL 必须来自当前任务的真实工具终态回执。研判使用 3 个工具，每轮最多 20 次模型调用。
-
-在 Linux 主机，将本仓库作为只读目录挂入已审核镜像：
-
-```sh
+```bash
 docker run --rm --network none --entrypoint python \
   -v "$PWD:/review:ro" -w /review \
   ghcr.io/tencentcloud/octop:1.0.2 \
   -B -m unittest discover -s tests_octop -v
 ```
 
-覆盖三个工具的模型可见与执行边界、20 次模型调用上限、当轮 slot 与已落库报告回执、失败阶段、真实 LangChain/Deepagents 图、超过默认 20,000 token 阈值的大结果完整性、失败与成功各记一次 usage、失败推送并保持异常、官方本地配置签名与暂停调度生命周期、仅专用专家最终关闭 retry/bootstrap/memory/team。
+| 核对对象 | 验证内容 |
+| --- | --- |
+| 研判 | 三个工具、当轮 slot 和落库报告编号。图节点预算 768，允许 20 次模型调用，第 21 次被拦截。 |
+| ETF 维护 | 四个工具，分别为维护 prepare/status、官方核验 context/submit。第 25 次模型调用被拦截，`SUCCEEDED` 或 `PARTIAL` 须来自当前任务的终态回执。 |
+| 集成边界 | 大结果保留、失败与用量回执、QQ 日常模板、原生 cron 配置及隔离。MCP 使用共享 Docker 网络的内网别名 `stock-v4-backend.internal`。 |
 
-配置部署使用 `tools/configure_octop_native.py --model-ref <已核实模型> --bundle-file <文件>` 生成无凭据 bundle；`tools/prepare_octop_native_patch.py` 根据镜像 ID 和两份原源码 SHA 生成四个只读挂载与原始备份。`tools/octop_native_local.py` 仅在原 OCTOP 容器停止后的一次性容器运行，验证 5 分钟内的停止证明、四文件 manifest、bundle 和 MCP 工具集。默认创建禁用任务；`--enable-cron` 仅用于旧五轮时钟已关闭后的切换。该进程内 cron scheduler 始终暂停，主动关怀定时器不启动。
+[兼容覆盖工具](../tools/prepare_octop_native_patch.py) 根据镜像 ID 和源文件摘要生成补丁、原件备份及 manifest。传入 manager 和 delivery 两份源文件可生成完整挂载，目标路径和摘要见 manifest。[本地配置工具](../tools/octop_native_local.py) 在原 OCTOP 已停止的一次性容器中，核对 5 分钟内的停机证明、挂载文件摘要、配置包和 MCP 工具集。配置过程暂停调度，默认建立禁用任务。模型配置和启用时序见 [OCTOP 原生研判](../docs/octop-native-automation.md)。

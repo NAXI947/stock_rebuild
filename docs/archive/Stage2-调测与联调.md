@@ -1,5 +1,7 @@
 # Stage 2 调测交付
 
+> 历史归档 · 本文保留当时的设计、命令和验收记录。当前运行入口见[项目首页](../../README.md)。
+
 2026-11-24 阶段零更新。自动交易周期仅执行 `hermes_signal_cycle_v2_1`；配置须显式指定
 `MODEL_EVALUATION_RULE=v2.1`、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop`。
 旧版周期快照用于历史查询，五轮研判统一由 OCTOP 触发。下文涉及旧模式或迁移工具的描述为历史记录。
@@ -232,7 +234,7 @@ runtime=/opt/workspace/stock-v4-runtime
 - 09:39:36 独立冻结用例通过项目 QQ Outbox 实发。联调编号 `stage2-qq-outbox-20261113-01`，QQ 返回 HTTP 200，Outbox 为 `SENT`，持久回执记录一次消息提交。重复调度返回 `EMPTY`。回执归档于 `/opt/workspace/stock-v4-runtime/stage2-derived/stage2-qq-outbox-20261113-01.json`。
 - 09:50 核对后续轮次只剩一个 worker。后续调测继续使用 `stock-v4:dev:stage2-live-20261113`，Windows 中继日志在操作机 `work/stock-v4-stage2-trial/stage2-live-2026-11-13-supervised.err.log`。10:35、13:05、14:05、14:30 的结果及收尾仍需按实际记录验收。61 项回归测试通过，覆盖同观测时间的快照修订、回退及中继断开检测。
 - 盘中核对脚本为 `tools.stage2_live_audit`。调测机已设置 10:44 和 14:40（北京时间）两次只读核对，输出到 `/opt/workspace/stock-v4-runtime/stage2-derived/live-trial-audit-2026-11-13-*.json`。09:55 的首份验收记录为 `live-trial-audit-2026-11-13-201c5ac98ed0504c.json`。
-- 完成 ETF 未复权历史开盘价和最高价接入及构造信号验算，记录见 `docs/Stage3-手动回测调测.md`。当天真实候选若出现，按交易日历在 11 月 16、17、18 日观察，待 18 日收盘及日线入库后核对实际触达。
+- 完成 ETF 未复权历史开盘价和最高价接入及构造信号验算，记录见[Stage 3 调测记录](Stage3-手动回测调测.md)。当天真实候选若出现，按交易日历在 11 月 16、17、18 日观察，待 18 日收盘及日线入库后核对实际触达。
 
 
 ### 2026-11-13 上午轮次复核

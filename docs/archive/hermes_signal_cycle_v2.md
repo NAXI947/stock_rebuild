@@ -1,3 +1,5 @@
+> **历史归档，v2 / v2.1。** 以下是当时的参数、运行配置和指定三笔在途周期的一次性迁移记录。旧迁移工具已退役。现行模拟规则与运行入口见 [v2.2 模拟账户](../hermes-simulation-v2_2.md)。文中的条款编号见[当期开发约束](https://github.com/NAXI947/stock_rebuild/blob/eb4c13bf49c62e579319dd7bc18c312e76f14124/CLAUDE.md)。
+
 # hermes_signal_cycle_v2 退出规则
 
 2026-11-24 阶段零更新。自动交易周期仅执行 `hermes_signal_cycle_v2_1`；配置须显式指定
@@ -73,7 +75,7 @@
 
 执行服务器自 2026-11-21 起为 `MODEL_EVALUATION_RULE=hermes_signal_cycle_v2`、`REGIME_MODE=DUAL`（`ETFv2.0`）。
 这两项在生产 `.env` 里；自动化开关和代表性模式由发布时的 `--automation` 设置文件决定，见 `deploy/README.md`。
-从研判到买卖的完整链路见 [Hermes 研判到买卖链路](hermes-研判到买卖链路.md)。
+从研判到买卖的完整链路见 [Hermes 研判到买卖链路](hermes-研判到买卖链路-20261121.md)。
 
 | 配置 | 取值 |
 |---|---|

@@ -1,68 +1,50 @@
-# Hermes ETF v2_2 测试端运行
+# Hermes v2.2 模拟账户
 
-本次实现运行在 `APP_ENV=test`、`FROZEN` 和独立的 `stock-v4:test:v22:` 账户空间。
-历史 v2_1 报告和账本供对照。测试账户的订单、成交、持仓、现金、复核和告警从
-`FrozenAccount.read()` 或下述回放命令的 JSON 输出读取。用户已将实际佣金推迟至 QMT 接入，
-本期为零佣金毛额。默认验收用总资金 50,000 元，建立账户时显式传入。
+`hermes_signal_cycle_v2_2` 把已发布的板块判断、ETF 候选和行情送入一个共享资金账户。正式行情模拟使用 `LiveAccount`，冻结回放使用 `FrozenAccount`，两者共用撮合与风控逻辑，使用各自的账本表。
 
-## 测试端入口
+## 配置与运行入口
 
-- `modules/strategy_hermes/account_v22.py` 处理已发布五轮报告、跨板块优先级、账户额度、买单预占与买卖撮合。
-- `ratchet_v22.py` 计算按档位冻结的止损、保本、减半、移动止盈和隔夜复核。
-  三档 ATR 参数表可由账户配置 `ratchet_parameters` 指定。配置与日历随账户保存，重复打开会核对。
-- `risk_v22.py` 管理盘前调整、冻结在途周期导入、行情故障和 14:30 轮失败告警。
-  公司行动按有来源的权益登记日、除息日、到账日或拆分生效日输入，现金在到账日计入。
-- `stage2/v22_worker.py` 在原测试 worker 内启动一个监控线程。通过 `HERMES_V22_TEST_CONFIG`
-  指定测试配置 JSON，字段包括 `namespace`、`capital`、`calendar`、`sessions`、
-  `failure_threshold`，可选 `corporate_actions` 和 `ratchet_parameters`。
-  `sessions` 按交易日给出 `atr_by_code` 与前收盘档位（`regime`、`regime_as_of`），
-  或给出 `index_bars` 供既有双指数算法按上一交易日计算。启动使用已有 stage2 serve 的日历、映射、快照来源和 OCTOP transport。
-- `stage2/v22_monitor.py` 每 5 秒读取测试行情，按待成交代码批量取得盘口，每批至多 100 只。
+| 项目 | 当前仓库的配置 |
+| --- | --- |
+| 策略 | `MODEL_EVALUATION_RULE=v2.2`（也接受全名）、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop` |
+| 正式行情模拟 | 在生产模式启用调度与官方采集，向 worker 提供交易日历、映射、共享快照键、行情供应商配置和 OCTOP transport。由一个 worker 获取同一命名空间的 ETF 采集锁。 |
+| 本金与成本 | `AUTO_CYCLE_REFERENCE_CAPITAL` 默认 50,000 元。未提供 `MODEL_COSTS_CONFIG` 时按毛额记账。显式配置 `fee_rate`、`minimum_fee`、`slippage_bps` 可模拟费用和滑点，配置随账户保存。券商实收和净额对账留待 QMT 接入。 |
+| 冻结账户 | `APP_ENV=test`、`FROZEN` 输入、`stock-v4:test:v22:` 前缀。回放文件显式给出本金、日历和事件，也可在既有测试 worker 中通过 `HERMES_V22_TEST_CONFIG` 指定场景。 |
 
-  全市场快照保留在内存，账户仅保存相关 ETF 的观测、订单和成交。重试间隔按 5、10、20、30 秒变化。
-  冻结测试使用缓存或文件中的已保存盘口。价格、卖一深度、两侧报价与盘口源时间由输入提供。
-- `stage2/v22_inputs.py` 使用已发布报告、显式 ETF 选择及同轮冻结事实生成账户事件。
-  原生发布事务锁住账户行并写入事件回执；监控与发布共用该账户锁。相同事件可重试，冲突内容会回滚。
-- `stage2/v22_replay.py` 是独立的测试回放入口。传入的 JSON 包含 `input_kind="FROZEN"`、
-  `capital`、`calendar` 和按时间排序的 `events`。事件含唯一 `id`、到达时点 `at`、
-  源时点 `data_at`。单元和数据库测试内有发布、盘口、分红、复核与故障事件示例。
+服务入口为 `python -m modules.strategy_hermes.runtime worker` 和 `python -m modules.strategy_hermes.runtime api`。生产开关与私有配置的装配见[自动化运行手册](../deploy/AUTOMATION.md)。配置校验与正式、冻结账户的接线分别见[设置](../modules/strategy_hermes/stage2/settings.py)和 [v2.2 worker](../modules/strategy_hermes/stage2/v22_worker.py)。
 
-## LIVE 模式的共享 ETF 行情
+## 资金分配与撮合
 
-交易时段由同一命名空间内的一个 v2.2 worker 每 5 秒批量读取 TickFlow `CN_ETF`。Hermes 五轮和待价补价读取该 worker 已提交的当日报价。首批数据到达前按行情缺失处理。盘口和其他数据集沿用各自的采集规则。
+- 按大盘档位设置同时持仓及待买数量、资金使用上限。弱势为 2 只 / 40%，震荡为 3 只 / 70%，强势为 5 只 / 90%。每单预占同时受档位平均额度、本金的 25%、档位剩余额度和扣除已有预占后的现金限制。
+- 买单用参考价和 ATR 检查偏移。可交易、两侧报价有效、价差不高于中间价的 0.25%、卖一深度不少于 2 万元时，按卖一及账户费用规则算出买得起的整手数。薄盘口分 5 秒复查，首次加三次仍不达标，取消并释放预占。14:55 截止买入。
+- 卖单按买一和可卖批次撮合，保留 T+1、停牌或无买盘的等待原因。14:56:30 起停止新建卖单，14:57 起停止当日卖出撮合。硬止损清仓的 ETF 当日暂停重开。[账户与撮合实现](../modules/strategy_hermes/account_v22.py)
 
-行情快照和变更通知在 PostgreSQL 中同事务提交。worker 启动一个独立子进程，领取并重试行情和报告 Redis Outbox，通过 Redis Streams 发布变更。短时超时保留待发事件，Redis 恢复后从已提交快照补发。官方采集模式下，Hermes 直接读取已提交快照。页面收到通知后重新读取本地快照，刷新和 WebSocket 重连均使用本地状态。板块和 ETF 保留各自的观测时间，板块轮次照常更新。
+## 持仓退出
 
-运行入口为 `python -m modules.strategy_hermes.runtime worker` 和 `python -m modules.strategy_hermes.runtime api`。可在 PostgreSQL、Redis 已配置的隔离环境用 `python -m unittest discover -s tests -p test_market_stream.py` 检查实际 HTTP 读取、WebSocket 重连、事务回滚和投递重试。
+| 触发来源 | v2.2 处理 |
+| --- | --- |
+| 大盘档位 | 开仓时按前一交易日已收盘的沪深 300、中证 1000 指数和该 ETF 的 ATR20 生成退出线。指数不足回退震荡，ATR 缺失用各线下限。盘前依新档位重算，止损价和已启用的保护价只向上调整，并保存调整前后值。 |
+| 盘中报价 | 开盘至 09:35 前仅判价格硬止损。09:35 起先更新峰值、保本及移动止盈线，再依次检查保本、硬止损、移动止盈、时间退出、目标止盈减半。14:05 起检查持有上限与滞涨；达到上限时，当日最近有效方向为非重复 `UP` 或浮盈达到 ATR，可豁免本次上限退出。 |
+| 主板块报告 | 明确退潮申请全清。同日多次减弱只计一天，首次且尚未减仓时申请减半，第二个减弱交易日申请全清。独立的新 `UP` 清零计数，`HOLD` 保留。 |
+| 隔夜待卖 | 全清单先查价格是否急跌。硬止损单可依次日走势、VWAP 和早盘方向按条件撤销一次。目标减半单自 09:40 复核，浮盈仍达目标线的 60% 时继续撮合。 |
 
-## 复跑
+各档 ATR 倍数、上下限、滞涨天数、持有上限以及 20% 涨跌幅产品的参数直接维护在[退出规则表和判定函数](../modules/strategy_hermes/ratchet_v22.py)。旧 v2、v2.1 周期及一次性迁移见[历史规则记录](archive/hermes_signal_cycle_v2.md)。
 
-下列命令在测试服务器仓库根目录执行。专项脚本使用临时的 PostgreSQL 和 Redis，退出后释放容器。
+## 行情与持久化
+
+启用官方采集时，worker 在交易时段按 5 秒节拍批量取 TickFlow `CN_ETF` 行情。正式轮次和待价补价复用已提交的当日报价。账户消费与行情接收分别运行，按待成交订单冻结盘口请求范围，单批最多 100 只。行情连续故障达阈值暂停新开仓并撤销待买，恢复后重置。14:30 轮失败时，对有一次减弱且当日报价低于成本的持仓记复核提醒。[行情监控](../modules/strategy_hermes/stage2/v22_monitor.py) · [风险事件](../modules/strategy_hermes/risk_v22.py)
+
+正式账户、事件回执和相关 ETF 报价分别保存在 `v22_accounts`、`v22_receipts`、`v22_quotes`。发布报告时在同一数据库事务写入账户变动、回执和待投递通知。相同事件 ID 和摘要可重试，摘要冲突回滚。市场快照和对应 Outbox 也同时提交，Redis 子进程负责投递。页面刷新、WebSocket 重连和回测均读取已保存结果。[发布事务](../modules/strategy_hermes/stage2/postgres.py) · [账户持久化](../modules/strategy_hermes/stage2/v22_replay.py)
+
+## 冻结回放与验收
+
+从仓库根目录运行。回放需要隔离的 PostgreSQL、私有测试环境文件和已准备的 JSON 输入。输入含 `input_kind="FROZEN"`、`capital`、`calendar`、按时间排列的 `events`。每个事件保存唯一 ID、到达时刻和源时刻。测试场景可提供已核实的权益登记、除息、到账和拆分时点，缺失的历史步骤从生效前的冻结账本恢复后依序回放。
 
 ```sh
-R=/opt/workspace/stock-v4-runtime
-"$R/stage2-venv/bin/python" -B -m tools.replay_exit_v22 "$R/phase0-cycles.json" "$R/phase1-closeout-input.jsonl.gz"
-bash "$R/phase23-test.sh"
-bash "$R/phase0-qa.sh"
+python -B -m modules.strategy_hermes.stage2.v22_replay --env-file "$PRIVATE_TEST_ENV" --namespace stock-v4:test:v22:sample "$BUNDLE"
+python -B -m unittest discover -s tests -p test_engine_v22.py -q
+python -B -m unittest discover -s tests -p test_v22_prod_wiring.py -q
+python -B -m unittest discover -s tests -p test_market_stream.py -q
 ```
 
-自定义冻结场景运行 `python -B -m modules.strategy_hermes.stage2.v22_replay --env-file "$PRIVATE_TEST_ENV" --namespace stock-v4:test:v22:sample "$BUNDLE"`。
-归档价格回放仅计算已保存报价能够触发的信号。挂单深度、可交易状态或对手报价缺失时按规则等待或记录跳过原因。
-执行端行情额度、采集适配、盘口深度单位、真实 QQ 路由、运行日历与上线迁移留到后续实盘验收。
-
-
-## 2026-11-25 测试端收尾与实盘交接
-
-同一笔买单收到源时间不变的薄盘口时，按实际的 5 秒重查节拍计数。首次检查和三次重查均未达标时，
-记录 `SKIP_THIN_BOOK`、释放预占，并递补下一顺位。订单回执保留处理时点，行情保留原始观测时点。
-
-测试 worker 按生效时点和同一时点的业务顺序补记停机期间的权益登记、除息、拆分、派息。
-监控先恢复和报告先发布两种入口共用持久回执；报告内补记与发布在同一事务提交。
-若补录一条历史行动时账本已处理过其生效时点之后的事件，应从缺失步骤前的冻结账本恢复并按序回放，
-核对份额、成本和应收股息后继续。运行入口仍使用上文测试配置和专项命令。
-
-执行端下一步为接入真实行情、OCTOP 模型、正式模拟账本、工作台和 QQ。
-阶段一用同一旧输入两次、仅精简、精简加字段进行历史对照并观察连续 3 个交易日；
-阶段二核对从五轮报告到成交和通知的全链路，迁移当时仍在途的周期；
-阶段三连续运行模拟盘 1–2 周，逐类核对止损、保本、移动止盈、滞涨、退潮、跨日第二次减弱。
-逐类标明真实触发和回放补证。QMT 接入后再开发券商费率、最低收费和净额对账。
+真实运行验收按报告、订单、盘口、成交、工作台和 QQ 回执串联核对。冻结输入检验规则与恢复；供应商覆盖、已部署版本及实收费用以各自环境的实际记录为准。

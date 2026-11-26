@@ -26,6 +26,9 @@ _LOOKUP = "stock_qq_ledger"
 _LEDGER_RULE = """本地 Hermes 模拟账户的轮次、推送、推荐顺位、订单、预占和成交问题，先调用 stock_qq_ledger。
 以上海日期和用户提到的时刻或报告编号查询。时刻用于定位轮次，成交按该报告后续的账本记录回答。
 分别引用推送时点、每笔撤单原因、递补和实际成交时间、价、份额及金额。OPEN_AT_REPORT 是前序在途单。
+遇到“已减半”或“已部分减仓”，在首答直接用 reduced_positions 中按该轮时点回查的 reduction_fills，列出原轮次、成交时间、卖出份额、价格、金额、成交后持仓和报告时持仓。回执有缺项时主动查询更早轮次。
+order.remaining 只表示该笔委托尚待成交的份额；成交后持仓看 position_shares_after_fill，报告时持仓看 position_shares_at_report。委托全部成交可以仍有持仓。
+本轮新增委托与其成交笔数使用 round_execution；历史减仓和前序在途单另列。
 ETF 选择待核实的板块照实说明。缺少回执时指出缺哪项，勿凭妙想账户、主板过滤、旧快照或会话记忆补全。
 用户明确问妙想账户时才使用妙想账户规则。对账提问直接回答结果，无需套用日评模板。"""
 
@@ -76,7 +79,7 @@ def explicit_round(messages, today):
     last = next((m.content for m in reversed(messages) if getattr(m, "type", "") == "human"), "")
     if not isinstance(last,str) or re.search(r"妙想|实盘|券商", last):
         return None
-    if not re.search(r"推送|成交|撤单|递补|预占|顺位|待买|发出指令", last):
+    if not re.search(r"推送|成交|撤单|递补|预占|顺位|待买|发出指令|已减半|减仓|止损单", last):
         return None
     ref = re.findall(r"(?<![A-Za-z0-9])octop-[a-f0-9]{28}(?![a-f0-9])", last)
     if len(ref) == 1:

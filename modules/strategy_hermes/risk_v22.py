@@ -146,7 +146,10 @@ def action(state, event):
         if o and o.get("trigger_price"):
             o["trigger_price"] = exits.stored_decimal(adjust(decimal(o["trigger_price"])))
         state["quotes"].pop(code, None)
-    state["actions"].append(dict(id=key, step=step, at=event["at"], source=row["source"]))
+    receipt = dict(id=key, step=step, at=event["at"], source=row["source"])
+    if step == "SPLIT":
+        receipt.update(etf=code, position_shares_after=shares(pos["book"]) if pos else 0)
+    state["actions"].append(receipt)
 
 
 def alert(state, event, reason, code=None):

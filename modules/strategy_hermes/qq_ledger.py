@@ -6,6 +6,59 @@ import re
 from .simulator import CHINA
 
 
+def _position_history(conn, ns, published_at, text, orders):
+    """Reconstruct only the position cycles needed by this reply, in ledger order."""
+    reduced = set(re.findall(r"^\s*(\d{6}\.(?:SH|SZ))[^\n｜]*｜已(?:减半|部分减仓)｜", text, re.M))
+    fills = [f for row in orders for f in row["fills"]]
+    codes = sorted(reduced | {f["etf"] for f in fills})
+    if not codes:
+        return []
+    cutoff = datetime.fromisoformat(published_at)
+    until = max([cutoff, *(datetime.fromisoformat(f["at"]) for f in fills)])
+    rows = conn.execute("""WITH history AS (
+        SELECT f AS item, seq FROM v22_accounts a,
+          jsonb_array_elements(a.body->'fills') WITH ORDINALITY AS fill(f,seq)
+          WHERE ns=%s AND f->>'etf'=ANY(%s)
+        UNION ALL
+        SELECT s, 0 FROM v22_accounts a, jsonb_array_elements(a.body->'actions') s
+          WHERE ns=%s AND s->>'step'='SPLIT' AND (s->>'etf' IS NULL OR s->>'etf'=ANY(%s))
+        ) SELECT item, t.slot FROM history LEFT JOIN round_tasks t
+          ON t.ns=%s AND t.report_id=split_part(item->>'order_id', ':', 1)
+        WHERE (item->>'at')::timestamptz<=%s ORDER BY (item->>'at')::timestamptz,seq""",
+        (ns, codes, ns, codes, ns, until)).fetchall()
+    balances = {}
+    reductions = {code: [] for code in reduced}
+    at_report = {}
+    returned = {(f["order_id"], f["at"]): f for f in fills}
+    for raw, slot in rows:
+        item = json.loads(raw)
+        code = item.get("etf")
+        in_report = datetime.fromisoformat(item["at"]) <= cutoff
+        if item.get("step") == "SPLIT":
+            # Older split receipts lack instrument and quantity. Preserve unknowns.
+            for affected in ([code] if code else codes):
+                balances[affected] = item.get("position_shares_after")
+                if in_report:
+                    at_report[affected] = balances[affected]
+            continue
+        if item["action"] == "BUY":
+            balances[code] = item["quantity"]  # v2.2 opens a new book on each buy.
+            if in_report and code in reduced:
+                reductions[code].clear()
+        elif balances.get(code) is not None:
+            balances[code] -= item["quantity"]
+        after = balances.get(code)
+        key = (item["order_id"], item["at"])
+        if key in returned:
+            returned[key]["position_shares_after_fill"] = after
+        if in_report:
+            at_report[code] = after
+            if code in reduced and item["action"] == "REDUCE":
+                reductions[code].append(dict(item, source_slot=slot, position_shares_after_fill=after))
+    return [dict(etf=code, position_shares_at_report=at_report.get(code),
+                 reduction_fills=reductions[code]) for code in sorted(reduced)]
+
+
 def query_round(ledger, args):
     if not isinstance(args, dict) or set(args) - {"trade_date", "clock", "report_id"}:
         raise ValueError("invalid ledger query")
@@ -71,4 +124,8 @@ def query_round(ledger, args):
         result["orders"] = [dict(origin="THIS_REPORT" if linked else "OPEN_AT_REPORT",
                                   order=json.loads(order), fills=json.loads(fills))
                             for linked, order, fills in rows[:64]]
+        result["reduced_positions"] = _position_history(conn, ledger.ns, at, text, result["orders"])
+        if not result["truncated"]:
+            linked = [row for row in result["orders"] if row["origin"] == "THIS_REPORT"]
+            result["round_execution"] = dict(new_orders=len(linked), fills_for_new_orders=sum(len(r["fills"]) for r in linked))
         return result

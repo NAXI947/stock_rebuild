@@ -77,13 +77,13 @@ def tools_schema(maintenance=False):
         {"name": "stock_hermes_prepare", "description": "开始本轮或取得同一轮已冻结的研判证据。仅允许当前交易日的指定轮次，自动去重。READY后依据sectors研判并调用submit；PENDING时调用status。SKIPPED/FAILED时反馈原因。",
          "inputSchema": {"type": "object", "additionalProperties": False, "required": ["slot"], "properties": {"slot": {"type": "string", "enum": ["09:35", "10:35", "13:05", "14:05", "14:30"]}}}},
         {"name": "stock_hermes_submit", "description": "提交本轮全部板块决策。程序核验引用、计算ETF穿透并保存报告和节点。仅PUBLISHED表示保存完成；重复提交相同内容幂等。提交后必须读取最终状态再反馈。",
-         "inputSchema": {"type": "object", "additionalProperties": False, "required": ["run_id", "decisions"], "properties": {"run_id": {"type": "string", "maxLength": 80}, "decisions": {"type": "string", "maxLength": 262144, "description": "完整JSON数组字符串，例如[{\"sector_id\":\"kaipanla:801027\",\"phase\":\"UNKNOWN\",\"evidence_refs\":[\"从current复制ref\"]}]。每个输入板块恰好一项；可加core_stock_codes/core_leader_codes/research，严格遵循prepare返回的instructions。"}}}},
+         "inputSchema": {"type": "object", "additionalProperties": False, "required": ["run_id", "decisions"], "properties": {"run_id": {"type": "string", "maxLength": 80}, "decisions": {"type": "string", "maxLength": 262144, "description": "完整JSON数组字符串，每个输入板块恰好一项。explicit-etfs-v1 选中示例为 \"etf_choices\":[\"159253.SZ\"],\"buy_priority\":1，未选写 \"etf_choices\":[]。字段均直接放在板块对象中，其他字段遵循READY.instructions。"}}}},
         {"name": "stock_hermes_status", "description": "查询本轮准备/发布结果；正在处理时等待最多50秒。READY返回冻结证据，PUBLISHED返回已落库报告编号和反馈内容。QQ状态与报告保存状态分别展示。",
          "inputSchema": {"type": "object", "additionalProperties": False, "required": ["run_id"], "properties": {"run_id": {"type": "string", "maxLength": 80}}}},
     ]
     if maintenance:
         research.extend([
-            {"name":"stock_etf_maintenance_prepare", "description":"提交有界ETF资料维护任务。market/retry对应10:00主维护/14:15缺项复核。materials是手动官方静态材料采集，只读已保存关联，不采行情。verify是手动静态官方回核，仅处理已导入申请，可在盘外运行，不采行情。verify必须显式传request_ids，最多8项；重复请求复用原预算。QUEUED/RUNNING后用status等待。verification中AWAITING_REVIEW须context取得原文并审阅；满足逐字段证据才submit，再以返回request_id调用verify；证据不足保留待审阅。",
+            {"name":"stock_etf_maintenance_prepare", "description":"提交有界ETF资料维护任务。market/retry对应10:00主维护/14:15缺项复核。materials是手动官方静态材料采集，只读已保存关联，不采行情。verify是手动静态官方回核，仅处理已导入申请，可在盘外运行，不采行情。verify必须显式传request_ids，最多8项；重复请求复用原预算。QUEUED/RUNNING后用status等待。仅market或materials成功或部分完成时，verification中AWAITING_REVIEW须context取得原文并审阅；满足逐字段证据才submit，再以返回request_id调用verify；证据不足保留待审阅。",
              "inputSchema":{"type":"object","additionalProperties":False,"required":["mode"],"properties":{"mode":{"type":"string","enum":["market","retry","materials","verify"]},"request_ids":{"type":"string","maxLength":2048,"description":"verify必填，1至8个已导入申请ID的JSON数组字符串，ID逐字复制回执；例如[\"pv-0123456789abcdef0123456789abcdef01234567\"]。单个合法ID字符串也兼容，不传逗号分隔文本或ALL。"},"target_codes":{"type":"string","maxLength":2048,"description":"仅materials使用，1至8个唯一ETF代码的JSON数组字符串，例如[\"512480.SH\",\"588100.SH\"]。单个合法代码字符串也兼容；服务端检查已保存的真实关联。"}}}},
             {"name":"stock_etf_maintenance_status", "description":"读取ETF资料维护任务进度、最终回执与QQ状态。处理时最多等待50秒；只转述已保存的结果。",
              "inputSchema":{"type":"object","additionalProperties":False,"required":["run_id"],"properties":{"run_id":{"type":"string","maxLength":80}}}},
@@ -106,6 +106,7 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
     maintenance_slots = BoundedSemaphore(2)
     status_slots = BoundedSemaphore(1)
     research_slots = BoundedSemaphore(2)
+    ledger_slot = BoundedSemaphore(1)
 
     def wait(call, service=None, terminal=None):
         """Run one queue call and follow its run until a terminal state or the wait limit.
@@ -223,7 +224,7 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
         try:
             if not authorized(env, expected):
                 status, result = 401, {"error": "AUTH_REQUIRED"}
-            elif env.get("PATH_INFO") not in ("/mcp","/native-notice"):
+            elif env.get("PATH_INFO") not in ("/mcp","/native-notice","/qq-ledger"):
                 status, result = 404, {"error": "NOT_FOUND"}
             elif env.get("REQUEST_METHOD") != "POST":
                 status, result = 405, {"error": "POST_REQUIRED"}
@@ -239,6 +240,16 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
                 if len(raw) != int(length):
                     raise ValueError("INCOMPLETE_BODY")
                 request = json.loads(raw, object_pairs_hook=unique_object)
+                if env["PATH_INFO"] == "/qq-ledger":
+                    from .qq_ledger import query_round
+                    if not ledger_slot.acquire(blocking=False):
+                        raise ToolBusy
+                    try:
+                        response = encode(query_round(queue.ledger, request)).encode("utf-8")
+                    finally:
+                        ledger_slot.release()
+                    start_response("200 OK", [("Content-Type","application/json"),("Content-Length",str(len(response))),("Cache-Control","no-store")])
+                    return [response]
                 if env.get('PATH_INFO')=='/native-notice':
                     from .qq_task_notices import receive_native_failure
                     result=receive_native_failure(queue,maintenance,request)
@@ -263,7 +274,9 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
             else:
                 result = {"jsonrpc": "2.0", "id": request.get("id") if isinstance(request,dict) else None, "error": {"code": -32601, "message": "METHOD_OR_RUN_NOT_FOUND"}}
         except (ValueError, TypeError, UnicodeError, RecursionError) as exc:
-            if env.get('PATH_INFO')=='/native-notice':
+            if env.get("PATH_INFO") == "/qq-ledger":
+                status, result = 400, {"error": "INVALID_LEDGER_QUERY"}
+            elif env.get('PATH_INFO')=='/native-notice':
                 status,result=400,{'error':'INVALID_NOTICE'}
             else:
                 result = {"jsonrpc": "2.0", "id": request.get("id") if isinstance(request,dict) else None, "error": {"code": -32602, "message": "INVALID_REQUEST"}}

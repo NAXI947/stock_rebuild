@@ -34,7 +34,7 @@ INSERT = '''        # Stock V4: scoped native-round tool and completion boundary
 STREAM_ANCHOR = "    async def stream(self, agent_id: str, request: dict[str, Any]) -> AsyncIterator[Any]:\n"
 STREAM_INSERT = '''    async def stream(self, agent_id: str, request: dict[str, Any]) -> AsyncIterator[Any]:
         from octop.infra.agents.middleware.stock_qq_daily import qq_daily_scope
-        with qq_daily_scope(agent_id, request.get("source")):
+        with qq_daily_scope(agent_id, request.get("source"), request.get("thread_id")):
             async for chunk in self._stream_qq_scoped(agent_id, request):
                 yield chunk
 
@@ -43,7 +43,7 @@ STREAM_INSERT = '''    async def stream(self, agent_id: str, request: dict[str, 
 CALL_ANCHOR = "    async def call(self, agent_id: str, request: dict[str, Any]) -> dict[str, Any]:\n"
 CALL_INSERT = '''    async def call(self, agent_id: str, request: dict[str, Any]) -> dict[str, Any]:
         from octop.infra.agents.middleware.stock_qq_daily import qq_daily_scope
-        with qq_daily_scope(agent_id, request.get("source")):
+        with qq_daily_scope(agent_id, request.get("source"), request.get("thread_id")):
             return await self._call_qq_scoped(agent_id, request)
 
     async def _call_qq_scoped(self, agent_id: str, request: dict[str, Any]) -> dict[str, Any]:

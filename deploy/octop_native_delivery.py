@@ -82,7 +82,7 @@ async def deliver_native_round(service, command, session):
                     interaction_required = True
                 elif kind == "error":
                     error_text = str(chunk.get("message") or chunk.get("content") or "")
-                    stage = re.search(r"STOCK_NATIVE_(PREPARE|ANALYZE|PUBLISH)_FAILED", error_text)
+                    stage = re.search(r"STOCK_NATIVE_(?:(?:PREPARE|ANALYZE|PUBLISH)_FAILED|MAINTENANCE_(?:FAILED|CANCELLED):[A-Za-z][A-Za-z0-9_]{0,63})", error_text)
                     stream_failure = stage.group(0) if stage else "STOCK_NATIVE_STREAM_FAILED"
         if stream_failure:
             raise RuntimeError(stream_failure)
@@ -93,7 +93,7 @@ async def deliver_native_round(service, command, session):
             raise RuntimeError("STOCK_NATIVE_EMPTY_RESPONSE")
     except Exception as exc:
         tag = str(exc)
-        if not re.fullmatch(r"STOCK_NATIVE_[A-Z_]+", tag):
+        if not re.fullmatch(r"STOCK_NATIVE_[A-Z_]+(?::[A-Za-z][A-Za-z0-9_]{0,63})?", tag):
             tag = type(exc).__name__
         feedback = f"【{command.cron_name}｜执行失败】\n原因：{tag}\n已收到的模型用量和执行轨迹保留在本任务记录。"
         try:
@@ -108,7 +108,7 @@ async def deliver_native_round(service, command, session):
             await service._notify_best_effort(session, command.agent_id, feedback)
         except Exception:
             logging.getLogger(__name__).exception("Stock native failure feedback could not be projected")
-        await notify_native_failure(command, session, tag)
+        await notify_native_failure(command, session, tag.split(":",1)[0])
         raise
     finally:
         if tracker is not None:

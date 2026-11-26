@@ -11,6 +11,22 @@ from deploy import octop_qq_daily as daily
 
 
 class DailyFormattingTests(unittest.TestCase):
+    def test_timed_ledger_question_reads_once_per_private_turn(self):
+        question = self.request.override(messages=[HumanMessage(content="10：37 成交了什么？")])
+        with patch.object(daily, "ledger_allowed", return_value=True), daily.qq_daily_scope("my-stock","qq","test"):
+            with patch.object(daily, "stock_qq_ledger") as tool:
+                tool.invoke.return_value = {"state":"PUBLISHED","report_id":"fixture-report"}
+                for _ in range(2):
+                    response = self.middleware._format_request(question)
+                    self.assertIn("fixture-report", response.system_message.content)
+                    self.assertEqual(response.tools, [tool])
+                tool.invoke.assert_called_once()
+                self.assertEqual(tool.invoke.call_args.args[0]["clock"], "10:37")
+
+    def test_ambiguous_dates_and_external_accounts_leave_lookup_to_the_model(self):
+        for question in ("上周10:37成交了什么", "妙想10:37成交了什么", "比较10:35和14:05成交"):
+            self.assertIsNone(daily.explicit_round([HumanMessage(content=question)],"2020-01-02"))
+
     def setUp(self):
         self.middleware = daily.StockQQDailyMiddleware()
         self.request = ModelRequest(model=Mock(), messages=[HumanMessage(content="分析银行")], tools=[Mock()],

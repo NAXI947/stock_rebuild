@@ -9,6 +9,7 @@ import asyncio
 import json
 import re
 from langchain.agents.middleware import AgentMiddleware
+from langchain_core.messages import ToolMessage
 
 SERVER = "stock-v4-rounds"
 TOOLS = frozenset(f"{SERVER}_stock_hermes_{operation}" for operation in ("prepare", "submit", "status"))
@@ -130,9 +131,11 @@ def verification_scope(value):
     return value
 
 
-def check_verification_progress(state,observed):
+def check_verification_progress(state,observed,mode):
     calls=sum(kind_of(message) in ('ai','assistant') for message in current_messages(state))
-    awaiting={row.get('target_id') for receipt in observed
+    primary = next((row for row in reversed(observed) if row.get('mode') == mode), {})
+    awaiting={row.get('target_id') for receipt in [primary]
+              if mode in ('market','materials') and receipt.get('state') in ('SUCCEEDED','PARTIAL')
               for row in (receipt.get('verification') or {}).get('items',[])
               if row.get('state')=='AWAITING_REVIEW' and row.get('target_id')}
     context={row.get('target_id') for row in verification_receipts(state,'context')}
@@ -146,6 +149,59 @@ def check_verification_progress(state,observed):
              for rid in row.get('verification_request_ids',[])}
     if pending-checked and calls<23:
         raise RuntimeError('STOCK_NATIVE_VERIFICATION_NOT_CHECKED')
+
+
+def etf_format_feedback(request):
+    call = request.tool_call
+    if call.get("name") != f"{SERVER}_stock_hermes_submit":
+        return None
+    messages = current_messages(request.state)
+    # Retain per-sector fallback if there is too little budget for a correction.
+    if sum(kind_of(m) in ("ai", "assistant") for m in messages) >= MAX_MODEL_CALLS - 1:
+        return None
+    args = call.get("args", {})
+    try:
+        decisions = json.loads(args["decisions"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    def ready(value):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return False
+        if isinstance(value, list):
+            return any(ready(item) for item in value)
+        if not isinstance(value, dict):
+            return False
+        if value.get("state") == "READY" and value.get("run_id") == args.get("run_id"):
+            return (value.get("analysis") or {}).get("etf_selection_contract") == "explicit-etfs-v1"
+        return any(ready(value[k]) for k in ("content","text","result","structuredContent") if k in value)
+    if not isinstance(decisions, list) or not any(
+            ready(m.get("content") if isinstance(m, dict) else m.content)
+            for m in reversed(messages) if kind_of(m) == "tool" and name_of(m) in
+            (f"{SERVER}_stock_hermes_prepare", f"{SERVER}_stock_hermes_status")):
+        return None
+    issues, seen = [], {}
+    for item in decisions:
+        if not isinstance(item, dict):
+            return None
+        sid, codes, rank = item.get("sector_id"), item.get("etf_choices"), item.get("buy_priority")
+        if (not isinstance(codes, list) or len(codes) > 3
+                or any(not isinstance(code, str) for code in codes) or len(set(codes)) != len(codes)):
+            issues.append(sid)
+        elif codes:
+            if type(rank) is not int or rank < 1:
+                issues.append(sid)
+            elif rank in seen:
+                issues.extend((seen[rank], sid))
+            else:
+                seen[rank] = sid
+    if issues:
+        return ToolMessage(content=json.dumps(dict(error="ETF_FIELDS_INVALID", sectors=issues,
+            expected='选中用 "etf_choices":["代码"],"buy_priority":1，顺位为全轮唯一正整数；未选填 "etf_choices":[]。修正并重交完整数组。'),
+            ensure_ascii=False), tool_call_id=call["id"], name=call["name"], status="error")
+    return None
 
 
 class StockNativeRoundsMiddleware(AgentMiddleware):
@@ -184,11 +240,11 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
 
     def wrap_tool_call(self, request, handler):
         self._check_tool(request)
-        return handler(request)
+        return etf_format_feedback(request) or handler(request)
 
     async def awrap_tool_call(self, request, handler):
         self._check_tool(request)
-        return await handler(request)
+        return etf_format_feedback(request) or await handler(request)
 
     def after_agent(self, state, runtime):
         slot = expected_slot(state)
@@ -204,8 +260,15 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
             raise RuntimeError("STOCK_NATIVE_ROUND_NOT_COMMITTED")
         last = observed[-1]
         if maintenance:
-            check_verification_progress(state,observed)
             expected=slot.split(':',1)[1]
+            if last.get('mode') == expected and last.get('run_id') and last.get('state') in ('FAILED','CANCELLED'):
+                failed = next((item.get('message') for item in (last.get('result') or {}).get('items', [])
+                               if item.get('status') == 'FAILED'), None)
+                reason = failed or last.get('error')
+                if isinstance(reason,str) and re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_]{0,63}',reason):
+                    raise RuntimeError(f"STOCK_NATIVE_MAINTENANCE_{last['state']}:{reason}")
+                raise RuntimeError('STOCK_NATIVE_MAINTENANCE_NOT_COMMITTED')
+            check_verification_progress(state,observed,expected)
             followup=(last.get('mode')=='verify' and any(row.get('mode')==expected
                       and row.get('state') in ('SUCCEEDED','PARTIAL') for row in observed)
                       and bool(submitted_verification_ids(state)))

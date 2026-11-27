@@ -201,7 +201,7 @@ details > summary { cursor: pointer; font-weight: 650; padding: 9px 0; }
 
 /* Panorama follows the archived market page: breadth, turnover, global tiles. */
 .panorama { display: grid; gap: 16px }
-.panorama-section { margin: 0; animation: panorama-enter 180ms ease-out }
+.panorama-section { margin: 0 }
 .panorama-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px }
 .panorama-section-heading h2 { font-size: 18px; letter-spacing: -.015em }
 .panorama-section-heading p { margin-top: 4px; font-size: 12px }
@@ -302,7 +302,6 @@ button.turnover-amount:hover { background: transparent; color: var(--brand-dark)
 .global-detail > strong { margin-right: 10px }
 .global-detail > p { margin-top: 6px }
 .global-empty { padding: 20px 14px; background: var(--background); border-radius: 7px; font-size: 12px; color: var(--muted) }
-@keyframes panorama-enter { from { opacity: 0; transform: translateY(3px) } to { opacity: 1; transform: translateY(0) } }
 @keyframes panorama-pulse { 50% { opacity: .5 } }
 @media (max-width: 1100px) {
   .breadth-body { grid-template-columns: 160px minmax(200px,1fr); gap: 24px }
@@ -326,7 +325,7 @@ button.turnover-amount:hover { background: transparent; color: var(--brand-dark)
   .global-grid { grid-template-columns: repeat(auto-fit,minmax(min(120px,100%),1fr)) }
   .panorama-badge { width: fit-content }
 }
-@media (prefers-reduced-motion: reduce) { .panorama-section, .panorama-loading { animation: none } }
+@media (prefers-reduced-motion: reduce) { .panorama-loading { animation: none } }
 
 .sector-etf-summary > .grid { grid-template-columns: repeat(4,minmax(0,1fr)) }
 .sector-etf-summary .metric { font-size: clamp(22px,2.4vw,30px); overflow-wrap: anywhere }

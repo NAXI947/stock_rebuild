@@ -14,11 +14,23 @@ class Element {
   insertRow(){return this.appendElement("tr");} insertCell(){return this.appendElement("td");}
   get tBodies(){return this.children.filter(node=>node.tagName==="tbody");} get rows(){return this.children.filter(node=>node.tagName==="tr");} get cells(){return this.children.filter(node=>["td","th"].includes(node.tagName));}
   replaceChildren(...nodes){for(const child of this.children)child.parent=null;this.children=[];this._text="";this.append(...nodes);}
+  replaceWith(node){const parent=this.parent;parent.children[parent.children.indexOf(this)]=node;node.parent=parent;this.parent=null;}
   set textContent(value){this.replaceChildren();this._text=String(value);} get textContent(){return this._text+this.children.map(child=>child.textContent).join("");}
   get isConnected(){return this===this.ownerDocument.body||Boolean(this.parent?.isConnected);}
+  contains(node){return Boolean(node)&&(node===this||this.contains(node.parent));}
   setAttribute(name,value){this.attributes[name]=String(value);if(name==="class")this.className=String(value);}
   addEventListener(name,listener){(this.events[name]??=[]).push(listener);}
-  querySelector(selector){return walk(this,node=>selector.startsWith(".")?node.className.split(/\s+/).includes(selector.slice(1)):node.tagName===selector)[0]||null;}
+  querySelectorAll(selector){
+    const attribute=/^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(selector);
+    const matches=node=>{
+      if (!attribute) return selector.startsWith(".")?node.className.split(/\s+/).includes(selector.slice(1)):node.tagName===selector;
+      const [,name,expected]=attribute;
+      const actual=name.startsWith("data-") ? node.dataset[name.slice(5)] : node.attributes[name];
+      return actual!==undefined && (expected===undefined || expected===actual);
+    };
+    return this.children.flatMap(child=>walk(child,matches));
+  }
+  querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
   remove(){if(this.parent)this.parent.children=this.parent.children.filter(node=>node!==this);this.parent=null;}
   reportValidity(){return walk(this,node=>node.tagName==="input"&&node.type==="number").every(node=>node.value!==""&&Number.isFinite(Number(node.value))&&Number(node.value)>=Number(node.min)&&Number(node.value)<=Number(node.max));}
   focus(){this.ownerDocument.activeElement=this;} showModal(){this.open=true;} close(){this.open=false;}
@@ -47,6 +59,121 @@ function harness(respond){
 const row=(code="000001.SZ",score="80")=>({ts_code:code,name:code==="000001.SZ"?"平安银行":"第二股票",family:"RIGHT",trade_date:"2026-11-17",status:"READY",setup_score:score,close:"10.10",return_ratio:"0.01",version_id:"right-v1",quality:{daily_count:80,completed_weeks:28},subscores:{parts:{trend:80},weights:{trend:.2}}});
 const info=(items=[row()])=>({items,available_dates:["2026-11-17"],selected_trade_date:"2026-11-17",family:"RIGHT",page:1,page_size:20,pages:1,total:items.length,summary:{total:items.length,valid_score_count:items.length,max_score:"80",valid_return_count:1,up_count:1,high_return_count:0},batch:{version_id:"right-v1",published_at:"2026-11-17T16:00:00+08:00"}});
 const days=["2026-11-10","2026-11-11","2026-11-12","2026-11-13","2026-11-16","2026-11-17"];
+
+const marketSnapshot = (upCount=4) => ({
+  background:{up_count:upCount,down_count:6,up_ratio:upCount/(upCount+6)},regime:null,turnover:null,
+  global_indices:{items:[{group:"全球股指",code:"SH000001",name:"上证指数",price:"3000",return_ratio:"0.01"}]},
+});
+
+async function openMarket(readSnapshot) {
+  const page=harness(url=>{
+    if (url.endsWith("/overview")) return {market:{observed_at:"2026-11-17T11:00:00+08:00"}};
+    assert.ok(url.endsWith("/market-panorama"),url);
+    return readSnapshot();
+  });
+  // Advance the stream debounce on the next event-loop turn. HTTP responses remain controllable.
+  page.context.setTimeout=callback=>setImmediate(callback);
+  page.context.clearTimeout=clearImmediate;
+  await page.context.navigate("market");
+  page.calls.length=0;
+  return {...page,async notify(){page.context.refreshFromStream();await settle();}};
+}
+
+test("market stream refresh keeps open charts and keyboard focus while an unchanged snapshot is pending and after it arrives",async()=>{
+  let read=()=>marketSnapshot();
+  const {root,document,calls,notify}=await openMarket(()=>read());
+  const panels=css(root,"panorama-section"),tile=css(root,"global-tile")[0],detail=css(root,"global-detail")[0];
+  tile.focus();
+  await tile.dispatch("click");
+  const pending=deferred();
+  read=()=>pending.promise;
+  await notify();
+  const checkInteraction=()=>{
+    assert.ok(tile.isConnected,"the focused index was removed from the page");
+    assert.ok(document.activeElement===tile,"focus moved away from the selected index");
+    assert.equal(detail.hidden,false);
+    assert.equal(button(root,"刷新行情")?.disabled,false);
+  };
+  checkInteraction();
+  pending.resolve(marketSnapshot());
+  await settle();
+  checkInteraction();
+  assert.ok(panels.every(panel=>panel.isConnected));
+  assert.deepEqual(calls.map(call=>call.url),["/api/v2/workspace/market-panorama"]);
+});
+
+test("market refresh retains the saved figures on failure and applies changed figures on recovery",async()=>{
+  let read=()=>marketSnapshot();
+  const {root,notify}=await openMarket(()=>read());
+  const tile=css(root,"global-tile")[0],definition=css(root,"panorama-definition")[0];
+  await tile.dispatch("click");
+  definition.open=true;
+  read=()=>{throw new Error("offline");};
+  await notify();
+  const notice=()=>css(root,"panorama-notice")[0];
+  assert.equal(notice().hidden,false);
+  assert.equal(css(root,"breadth-ring-value")[0].textContent,"10");
+  assert.equal(tile.isConnected,true);
+  read=()=>marketSnapshot(8);
+  await notify();
+  assert.equal(notice().hidden,true);
+  assert.equal(css(root,"breadth-ring-value")[0].textContent,"14");
+  assert.equal(css(root,"panorama-definition")[0].open,true);
+  assert.equal(tile.isConnected,true);
+  assert.equal(css(root,"global-detail")[0].hidden,false);
+});
+
+test("market notifications during a slow read share one follow-up read for the latest snapshot",async()=>{
+  let read=()=>marketSnapshot();
+  const {root,calls,notify}=await openMarket(()=>read());
+  const pending=deferred();
+  read=()=>pending.promise;
+  await notify();
+  await notify();
+  await notify();
+  const reads=()=>calls.filter(call=>call.url.endsWith("/market-panorama")).length;
+  assert.equal(reads(),1);
+  read=()=>marketSnapshot(12);
+  pending.resolve(marketSnapshot(8));
+  await settle();
+  await settle();
+  assert.equal(reads(),2);
+  assert.equal(css(root,"breadth-ring-value")[0].textContent,"18");
+});
+
+test("market refresh restores the focused index and its open details with a new price",async()=>{
+  let snapshot=marketSnapshot();
+  const {root,document,notify}=await openMarket(()=>snapshot);
+  const tile=css(root,"global-tile")[0];
+  tile.focus();
+  await tile.dispatch("click");
+  snapshot=marketSnapshot();
+  snapshot.global_indices.items[0].price="3050";
+  await notify();
+  const currentTile=css(root,"global-tile")[0],detail=css(root,"global-detail")[0];
+  assert.ok(document.activeElement===currentTile,"focus did not follow the selected index");
+  assert.equal(currentTile.attributes["aria-expanded"],"true");
+  assert.equal(detail.hidden,false);
+  assert.match(detail.textContent,/3050/);
+});
+
+test("late market reads after leaving the page cannot overwrite the new visit",async()=>{
+  let read=()=>marketSnapshot();
+  const {root,context,calls,notify}=await openMarket(()=>read());
+  const pending=deferred();
+  read=()=>pending.promise;
+  await notify();
+  await notify();
+  context.window.renderDataUpdates=async({screen})=>screen.replaceChildren();
+  await context.navigate("data-updates");
+  read=()=>marketSnapshot(20);
+  await context.navigate("market");
+  assert.equal(css(root,"breadth-ring-value")[0].textContent,"26");
+  pending.resolve(marketSnapshot(8));
+  await settle();
+  assert.equal(css(root,"breadth-ring-value")[0].textContent,"26");
+  assert.equal(calls.filter(call=>call.url.endsWith("/market-panorama")).length,2);
+});
 
 test("backtest rules draw the screening and exit topology from the served rule snapshot",()=>{
   const {context,calls}=harness(()=>{throw new Error("the rule notice must not request data");});

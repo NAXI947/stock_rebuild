@@ -4,7 +4,7 @@ from .penetration import product_entry_reason
 from ..simulator import moment
 
 
-def published_event(report, context, regime, atr_by_code):
+def published_event(report, context, regime, atr_by_code, *, strategy_revision=None):
     meta = report["input_meta"]
     octop = meta["octop"]
     mapping = context["mapping"]
@@ -22,6 +22,10 @@ def published_event(report, context, regime, atr_by_code):
         sid: dict(state=row["state"], duplicate_evidence=row.get("duplicate_evidence", False))
         for sid, row in report["sectors"].items()
     }
+    if strategy_revision:
+        for sid, row in report["sectors"].items():
+            signals[sid].update(phase=row.get("phase"), evidence_key=row.get("evidence_key"),
+                                data_as_of=row.get("data_as_of"))
     order = octop["buy_priority_order"]
     warnings = octop["buy_priority_warnings"]
     choices = []
@@ -36,6 +40,8 @@ def published_event(report, context, regime, atr_by_code):
             product = mapping["products"][code]
             pair = request["etf_pair_facts"][sid][code]
             observed = pair.get("observed_turnover") or {}
+            facts = atr_by_code.get(code)
+            atr = facts.get("atr20") if isinstance(facts, dict) else facts
             choices.append(
                 dict(
                     sector=sid,
@@ -45,11 +51,15 @@ def published_event(report, context, regime, atr_by_code):
                     and product.get("trade_unit") == 100,
                     limit_ratio=product["rule"].get("price_limit_ratio"),
                     reference_price=options[code]["quote"].get("price_cny"),
-                    atr=atr_by_code.get(code),
+                    atr=atr,
                     exposure=pair.get("known_exposure"),
                     turnover=observed.get("mean_amount_cny") if observed.get("sessions", 0) >= 3 else None,
                 )
             )
+            if strategy_revision:
+                choices[-1]["explicit_selection"] = True
+                choices[-1]["atr_facts"] = (facts if isinstance(facts, dict) else
+                                            {"atr20": atr, "atr_reason": "MEASURED" if atr is not None else "NO_MEASURED_ATR"})
     return dict(
         id=report["id"],
         kind="report",

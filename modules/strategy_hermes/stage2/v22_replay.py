@@ -51,7 +51,7 @@ def apply(state, event, calendar):
             "14:30",
         ):
             raise ValueError("entry requires a published five-round report")
-        engine.report(state, event)
+        engine.report(state, event, calendar)
     elif kind == "snapshot":
         from .v22_monitor import snapshot_event
 

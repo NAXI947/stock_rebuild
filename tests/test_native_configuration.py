@@ -4,7 +4,7 @@ import unittest
 from tools.configure_octop_native import agent_body, system_prompt
 from tools.configure_octop_maintenance import bundle as maintenance_bundle
 from tools.octop_native_local import SKILL_FILE, install_research_skill
-from modules.strategy_hermes.stage2.research_contract import CONTRACT, SKILL_PATH
+from modules.strategy_hermes.stage2.research_contract import BUY_PRIORITY_CONTRACT, CONTRACT, SKILL_PATH
 from modules.strategy_hermes.stage2.native_rounds import _instructions
 from hashlib import sha256
 from pathlib import Path
@@ -37,7 +37,9 @@ class NativeConfiguration(unittest.TestCase):
         prompt = system_prompt()
         self.assertIn("version: " + CONTRACT, prompt)
         self.assertEqual(prompt.encode("utf-8"), expected)
-        self.assertEqual(_instructions(CONTRACT).encode("utf-8"), expected)
+        self.assertEqual(_instructions(BUY_PRIORITY_CONTRACT).encode("utf-8"), expected)
+        self.assertEqual(sha256(_instructions(CONTRACT).encode()).hexdigest(),
+                         "70d30fa87156eaa1fd4917589c75b56b636174d77612260999cf2803cfdb0719")
         with TemporaryDirectory() as workspace:
             install_research_skill(Path(workspace), prompt, sha256(expected).hexdigest())
             self.assertEqual((Path(workspace) / SKILL_FILE).read_bytes(), expected)

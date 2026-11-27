@@ -84,7 +84,8 @@ def query_round(ledger, args):
                         slot=row[1] if row else None)
         day, slot, _, rid = row
         saved = conn.execute("""SELECT at,payload#>'{input_meta,octop,buy_priority_order}',
-            payload#>'{input_meta,octop,etf_choices}',payload#>'{input_meta,octop,etf_selection_review}'
+            COALESCE(payload#>'{input_meta,octop,buy_priority_etfs}',payload#>'{input_meta,octop,etf_choices}'),
+            payload#>'{input_meta,octop,etf_selection_review}'
             FROM events WHERE ns=%s AND kind='report' AND id=%s""", (ledger.ns, rid)).fetchone()
         if not saved:
             return dict(state="REPORT_UNAVAILABLE", report_id=rid)

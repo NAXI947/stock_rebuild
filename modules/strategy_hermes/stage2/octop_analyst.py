@@ -14,6 +14,7 @@ from .stock_research import for_sector, breadth
 from .discovery import select_directions
 from .research_facts import NUMERIC_CONTRACT, ETF_SELECTION_CONTRACT, fact_catalog, market_facts
 from .compact_research import buy_order
+from .research_contract import BUY_PRIORITY_CONTRACT
 from .research_contract import CONTRACT
 
 LOG = logging.getLogger(__name__)
@@ -380,7 +381,12 @@ class OctopAnalyst:
         if mx["status"] not in ("NOT_NEEDED", "READY"):
             warnings.append("MX_"+mx["status"])
         priority = {}
-        if request.get("numeric_contract") == CONTRACT:
+        if request.get("buy_priority_contract") == BUY_PRIORITY_CONTRACT:
+            priority = dict(buy_priority_contract=BUY_PRIORITY_CONTRACT,
+                            buy_priority_sector_order=list(decisions),
+                            buy_priority_submitted={sid: item["buy_priority"] for sid, item in decisions.items()
+                                                    if "buy_priority" in item})
+        elif request.get("numeric_contract") == CONTRACT:
             order, issues = buy_order(decisions, {sid: choices for sid, choices in etf_choices.items()
                                                    if sid not in judgment_reviews and sid not in etf_reviews})
             priority = dict(buy_priority_order=order, buy_priority_warnings=issues)

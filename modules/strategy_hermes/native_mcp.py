@@ -77,7 +77,7 @@ def tools_schema(maintenance=False):
         {"name": "stock_hermes_prepare", "description": "开始本轮或取得同一轮已冻结的研判证据。仅允许当前交易日的指定轮次，自动去重。READY后依据sectors研判并调用submit；PENDING时调用status。SKIPPED/FAILED时反馈原因。",
          "inputSchema": {"type": "object", "additionalProperties": False, "required": ["slot"], "properties": {"slot": {"type": "string", "enum": ["09:35", "10:35", "13:05", "14:05", "14:30"]}}}},
         {"name": "stock_hermes_submit", "description": "提交本轮全部板块决策。程序核验引用、计算ETF穿透并保存报告和节点。仅PUBLISHED表示保存完成；重复提交相同内容幂等。提交后必须读取最终状态再反馈。",
-         "inputSchema": {"type": "object", "additionalProperties": False, "required": ["run_id", "decisions"], "properties": {"run_id": {"type": "string", "maxLength": 80}, "decisions": {"type": "string", "maxLength": 262144, "description": "完整JSON数组字符串，每个输入板块恰好一项。explicit-etfs-v1 选中示例为 \"etf_choices\":[\"159253.SZ\"],\"buy_priority\":1，未选写 \"etf_choices\":[]。字段均直接放在板块对象中，其他字段遵循READY.instructions。"}}}},
+         "inputSchema": {"type": "object", "additionalProperties": False, "required": ["run_id", "decisions"], "properties": {"run_id": {"type": "string", "maxLength": 80}, "decisions": {"type": "string", "maxLength": 262144, "description": "完整JSON数组字符串，每个输入板块恰好一项。eligible-entries-v1 仅为新增或加强且有合格开仓候选的板块填写顺位。合格示例为 \"etf_choices\":[\"159253.SZ\"],\"buy_priority\":1，未选写 \"etf_choices\":[]。字段均直接放在板块对象中，其他字段遵循READY.instructions。"}}}},
         {"name": "stock_hermes_status", "description": "查询本轮准备/发布结果；正在处理时等待最多50秒。READY返回冻结证据，PUBLISHED返回已落库报告编号和反馈内容。QQ状态与报告保存状态分别展示。",
          "inputSchema": {"type": "object", "additionalProperties": False, "required": ["run_id"], "properties": {"run_id": {"type": "string", "maxLength": 80}}}},
     ]

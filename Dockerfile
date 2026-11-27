@@ -15,7 +15,7 @@ RUN pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: -
     && install -d -m 0755 /app/data /app/release-control
 
 COPY modules ./modules
-COPY skills/a-share-hotspot-scout/SKILL.md ./skills/a-share-hotspot-scout/SKILL.md
+COPY skills/a-share-hotspot-scout/SKILL.md skills/a-share-hotspot-scout/scoped-facts-v2.txt ./skills/a-share-hotspot-scout/
 COPY shared_kernel ./shared_kernel
 COPY web/index.html web/app.js web/style.css web/data-updates.js web/data-updates.css web/template-layout.js web/template-layout.css ./web/
 COPY tests/fixtures/stage3_manual_v14.json ./tests/fixtures/

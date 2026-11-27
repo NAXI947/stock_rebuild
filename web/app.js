@@ -447,6 +447,15 @@ function reportDetail(panel,row,refreshReport) {
     if (orders.as_of) panel.append(elt("p","账本更新 "+time(orders.as_of),"muted"));
   }
   const names = Object.fromEntries((data.sectors || []).map(s=>["kaipanla:"+s.kaipanla_plate_id,s.sector_name]));
+  const ranking = row.input_meta?.octop;
+  if (ranking?.buy_priority_contract === "eligible-entries-v1") {
+    const ranked = ranking.buy_priority_order.map((sid, index) =>
+      [index + 1, names[sid] || sid, ranking.buy_priority_etfs[sid].join("、"),
+        ranking.buy_priority_warnings[sid] || "已确认"]);
+    panel.append(elt("h3","开仓顺位"), ranked.length
+      ? table(["顺位","板块","合格 ETF","排位校验"],ranked)
+      : elt("p","本轮无合格开仓候选","muted"));
+  }
   const withoutCarrier=Object.entries(row.input_meta?.representation?.pairs || {})
     .filter(([,group])=>!Object.keys(group || {}).length).map(([sid])=>names[sid] || sid);
   if (withoutCarrier.length) panel.append(elt("p","当前资料范围未找到："+withoutCarrier.join("、"),"muted"));

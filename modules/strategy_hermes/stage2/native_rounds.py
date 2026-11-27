@@ -22,7 +22,7 @@ from .maintenance_store import live_mapping
 from .octop_analyst import OctopAnalyst, research_sector_ids
 from .octop_decision import PHASES
 from .compact_research import compact_sector, freeze_compact_request
-from .research_contract import BOARD_FACTS, CONTRACT, skill_text
+from .research_contract import BOARD_FACTS, BUY_PRIORITY_CONTRACT, CONTRACT, SKILL_PATH, skill_text
 from .postgres import BoundConnection, RoundClaim
 from .worker import RequestBudget, SLOTS, due_round, planned_at, publish_round
 
@@ -55,8 +55,10 @@ _PROMPT_INSTRUCTIONS = {
 
 
 def _instructions(prompt_version):
-    if prompt_version == CONTRACT:
+    if prompt_version == BUY_PRIORITY_CONTRACT:
         return skill_text()
+    if prompt_version == CONTRACT:
+        return SKILL_PATH.with_name("scoped-facts-v2.txt").read_bytes().decode("utf-8")
     return _PROMPT_INSTRUCTIONS.get(prompt_version, _PROMPT_INSTRUCTIONS["scoped-facts-v1"])
 
 
@@ -526,6 +528,7 @@ def _prepare_context(queue, cache, args, client, job, now):
     sectors = list(request['evidence'].values())
     analysis = {key:request[key] for key in ('trade_date','round_slot','planned_at')}
     analysis.update(input_kind=ledger.origin,sectors=sectors,research_explanations=True,
+                    buy_priority_contract=request.get('buy_priority_contract'),
                     numeric_contract=request.get('numeric_contract'),
                     etf_selection_contract=request.get('etf_selection_contract'),
                     research_sector_ids=research_sector_ids(sectors))

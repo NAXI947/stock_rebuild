@@ -4,7 +4,7 @@ from decimal import Decimal, localcontext
 
 from ..simulator import PRECISION, moment
 from .penetration import _dated_weights, _formal_members, number
-from .research_contract import CONTRACT
+from .research_contract import BUY_PRIORITY_CONTRACT, CONTRACT
 from .stock_research import BREADTH_ALIGNMENT_SECONDS, MAX_STOCK_EVIDENCE, _usable_quote
 
 STOCK_META_FIELDS = ("batch", "source", "membership_as_of")
@@ -83,7 +83,8 @@ def freeze_compact_request(ledger, request, mapping, market, cutoff):
     """Augment the durable request before projecting any fields out of it."""
     market = market or {}
     request["numeric_contract"] = CONTRACT
-    request["etf_policy"]["prompt_version"] = CONTRACT
+    request["buy_priority_contract"] = BUY_PRIORITY_CONTRACT
+    request["etf_policy"]["prompt_version"] = BUY_PRIORITY_CONTRACT
     codes = {stock["code"] for sector in request["evidence"].values()
              for stock in sector.get("stock_evidence", ())}
     names = _stock_names(ledger, codes, cutoff)
@@ -177,3 +178,27 @@ def buy_order(decisions, choices):
                              else "BUY_PRIORITY_DUPLICATE" if type(priority) is int and counts[priority] > 1
                              else "BUY_PRIORITY_INVALID")
     return [sid for _, sid in sorted(valid)] + tail, warnings
+
+
+def finalize_buy_priority(meta, sectors, candidates):
+    """Rank explicit choices left in the committed, admission-filtered candidate set."""
+    octop = meta.get("octop", {})
+    if octop.get("buy_priority_contract") != BUY_PRIORITY_CONTRACT:
+        return meta
+    submitted = octop["buy_priority_submitted"]
+    selected = octop.get("etf_choices", {})
+    choices, decisions = {}, {}
+    for sid in octop.get("buy_priority_sector_order", list(selected)):
+        sector = sectors.get(sid, {})
+        if sector.get("state") != "UP" or sector.get("phase") not in ("NEW", "STRENGTHEN"):
+            continue
+        if sid in octop.get("judgment_review", {}) or sid in octop.get("etf_selection_review", {}):
+            continue
+        codes = [code for code in selected.get(sid, ())
+                 if any(row["sector_id"] == sid for row in candidates.get(code, ()))]
+        if codes:
+            choices[sid] = codes
+            decisions[sid] = {"buy_priority": submitted[sid]} if sid in submitted else {}
+    order, warnings = buy_order(decisions, choices)
+    return {**meta, "octop": {**octop, "buy_priority_etfs": choices,
+                              "buy_priority_order": order, "buy_priority_warnings": warnings}}

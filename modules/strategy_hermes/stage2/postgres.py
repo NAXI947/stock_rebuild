@@ -12,6 +12,7 @@ from psycopg.types.json import set_json_loads
 from ..ledger import Ledger, encode, event_pair, fingerprint
 from ..simulator import CODE, Calendar, Rules, integer, moment
 from .execution_calendar import execution_calendar
+from .compact_research import finalize_buy_priority
 from .execution_units import apply_candidate_blocks, eligible_report, execution_units
 from .entry_admission import candidate_codes, filter_report, read_states, refresh_waiting
 
@@ -366,6 +367,7 @@ class PostgresLedger(Ledger):
             if len(committed)!=1:
                 raise ValueError("report ID already belongs to a committed round")
             published=committed[0]
+            input_meta=finalize_buy_priority(input_meta, published["sectors"], published["candidates"])
             published["input_meta"]=input_meta
             published["planned_at"]=task[0].isoformat()
             published["round_slot"]=claim.slot

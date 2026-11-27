@@ -6,6 +6,7 @@
 !skills/
 !skills/a-share-hotspot-scout/
 !skills/a-share-hotspot-scout/SKILL.md
+!skills/a-share-hotspot-scout/scoped-facts-v2.txt
 !shared_kernel/
 !shared_kernel/*.py
 !web/

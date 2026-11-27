@@ -12,7 +12,8 @@ import psycopg
 from redis.exceptions import RedisError
 
 from modules.strategy_hermes.ledger import fingerprint
-from modules.strategy_hermes.simulator import CHINA, moment
+from modules.strategy_hermes.simulator import CHINA, V2_2, moment
+from modules.strategy_hermes.v22_views import report_order_statistics
 from modules.strategy_hermes.stage2.inputs import cache_client
 from modules.strategy_hermes.stage2.postgres import PostgresLedger
 from modules.strategy_hermes.stage2.settings import Settings
@@ -38,12 +39,48 @@ def missing_state(planned, now, open_day):
     return "MISSING" if now >= planned + timedelta(minutes=8) else "AWAITING_CLAIM"
 
 
+def simulation_counts(conn, ledger, start, end, report_ids):
+    report_orders = defaultdict(dict)
+    v22_reports = set()
+    ids = set(report_ids.values())
+    if ledger.origin == "LIVE" and ledger.settings.evaluation_rule == V2_2:
+        raw = conn.execute("""SELECT body->'orders',body->'fills',body->'positions',body->>'last_event_at'
+                              FROM v22_accounts WHERE ns=%s""", (ledger.ns,)).fetchone()
+        if raw is None:
+            raise ValueError("live v2.2 account is not initialized")
+        state = dict(orders=json.loads(raw[0]), positions=json.loads(raw[2]), last_event_at=raw[3])
+        orders = sum(start <= moment(order["at"]) < end for order in state["orders"])
+        fills = sum(start <= moment(fill["at"]) < end for fill in json.loads(raw[1]))
+        source = "v22_accounts"
+        v22_reports = {row[0] for row in conn.execute(
+            "SELECT event_id FROM v22_receipts WHERE ns=%s AND event_id=ANY(%s::text[])", (ledger.ns, list(ids)))}
+        for slot, rid in report_ids.items():
+            if rid in v22_reports:
+                report_orders[slot] = report_order_statistics(state, rid)["by_action"]
+    else:
+        orders, fills = conn.execute(
+            """SELECT (SELECT count(*) FROM simulation_orders WHERE ns=%s AND requested_at >= %s AND requested_at < %s),
+                      (SELECT count(*) FROM simulation_fills WHERE ns=%s AND filled_at >= %s AND filled_at < %s)""",
+            (ledger.ns, start, end) * 2).fetchone()
+        source = "simulation_orders"
+    # Read pre-v2.2 publications by their own report IDs, even in an upgraded namespace.
+    if ids - v22_reports:
+        for slot, action, count in conn.execute(
+            """SELECT t.slot,o.action,count(*) FROM round_tasks t JOIN simulation_orders o
+                    ON o.ns=t.ns AND o.evidence->>'report_id'=t.report_id
+               WHERE t.ns=%s AND t.report_id=ANY(%s::text[]) GROUP BY t.slot,o.action""",
+            (ledger.ns, list(ids - v22_reports))
+        ):
+            report_orders[slot][action] = count
+    return report_orders, orders, fills, source
+
+
 def audit(ledger, day, now, *, open_day=None, qq_enabled=None):
     scope = "prod:" + fingerprint(ledger.ns)[:24] if ledger.settings.env == "production" else ledger.ns
     request_keys = {f"{scope}:feed:{day}:{slot.replace(':', '')}": slot for slot in SLOTS}
     start = datetime.combine(day, time.min, tzinfo=CHINA)
     end = start + timedelta(days=1)
-    acquisitions, deliveries, report_orders = defaultdict(list), defaultdict(dict), defaultdict(dict)
+    acquisitions, deliveries = defaultdict(list), defaultdict(dict)
     with ledger._connect() as conn, conn.transaction():
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         tasks = {row[0]: row[1:] for row in conn.execute(
@@ -73,18 +110,10 @@ def audit(ledger, day, now, *, open_day=None, qq_enabled=None):
                 state=status, attempts=attempts, delivered_at=cst(delivered), error=error,
                 receipt=receipt_fields(receipt, ("status", "http_status", "message_posts")),
             )
-        for slot, action, count in conn.execute(
-            """SELECT t.slot,o.action,count(*) FROM round_tasks t JOIN simulation_orders o
-                    ON o.ns=t.ns AND o.evidence->>'report_id'=t.report_id
-               WHERE t.ns=%s AND t.trade_date=%s GROUP BY t.slot,o.action""", (ledger.ns, day),
-        ):
-            report_orders[slot][action] = count
-        orders, fills, actual = conn.execute(
-            """SELECT (SELECT count(*) FROM simulation_orders WHERE ns=%s AND requested_at >= %s AND requested_at < %s),
-                      (SELECT count(*) FROM simulation_fills WHERE ns=%s AND filled_at >= %s AND filled_at < %s),
-                      (SELECT count(*) FROM actual_trades WHERE ns=%s AND executed_at >= %s AND executed_at < %s)""",
-            (ledger.ns, start, end) * 3,
-        ).fetchone()
+        report_ids = {slot: task[4] for slot, task in tasks.items() if task[4]}
+        report_orders, orders, fills, order_source = simulation_counts(conn, ledger, start, end, report_ids)
+        actual, = conn.execute("SELECT count(*) FROM actual_trades WHERE ns=%s AND executed_at >= %s AND executed_at < %s",
+                               (ledger.ns, start, end)).fetchone()
         latest = conn.execute(
             """SELECT observed_at,revision,body->>'snapshot_id',body->>'source',body->'quality'
                FROM snapshot_state WHERE ns=%s AND dataset='market'""", (ledger.ns,),
@@ -142,7 +171,8 @@ def audit(ledger, day, now, *, open_day=None, qq_enabled=None):
         schema_version="stock-v4-production-live-audit-v1", environment=ledger.settings.env,
         namespace=ledger.ns, trade_date=day.isoformat(), checked_at=cst(now), exchange_open=open_day,
         latest_shared_market=market, redis_views=shared_views, round_states=dict(Counter(row["state"] for row in rounds)),
-        day_totals=dict(simulation_orders=orders, simulation_fills=fills, actual_trades=actual), rounds=rounds,
+        day_totals=dict(simulation_orders=orders, simulation_fills=fills, actual_trades=actual,
+                        simulation_source=order_source), rounds=rounds,
     )
 
 

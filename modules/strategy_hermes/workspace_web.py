@@ -205,7 +205,8 @@ def _overview(ledger, fallback, calendar):
 
 
 def _report_detail(ledger, report_id):
-    with ledger._connect() as conn:
+    with ledger._connect() as conn, conn.transaction():
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         row = conn.execute(
             """SELECT e.payload,o.state,o.attempts,o.delivered_at,o.error_code,o.delivery_receipt,o.payload
                FROM events e LEFT JOIN outbox o ON o.ns=e.ns AND o.report_id=e.id
@@ -213,10 +214,26 @@ def _report_detail(ledger, report_id):
                WHERE e.ns=%s AND e.kind='report' AND e.id=%s""",
             ("report:" + report_id, ledger.ns, report_id),
         ).fetchone()
-    if row is None:
-        raise APIError(404, "REPORT_NOT_FOUND")
-    payload, state, *_ = row
-    return json.loads(payload) | {"qq_brief": qq_brief(row[1:] if state is not None else None)}
+        if row is None:
+            raise APIError(404, "REPORT_NOT_FOUND")
+        payload, state, *_ = row
+        detail = json.loads(payload) | {"qq_brief": qq_brief(row[1:] if state is not None else None)}
+        if ledger.origin == "LIVE" and conn.execute("SELECT to_regclass('v22_receipts')").fetchone()[0]:
+            account = conn.execute(
+                """SELECT jsonb_build_object('orders',a.body->'orders','positions',a.body->'positions',
+                                             'last_event_at',a.body->>'last_event_at')
+                   FROM v22_accounts a JOIN v22_receipts r ON r.ns=a.ns
+                   WHERE a.ns=%s AND r.event_id=%s""",
+                (ledger.ns, report_id),
+            ).fetchone()
+            if account:
+                from .v22_views import report_order_statistics
+                body = json.loads(account[0])
+                detail["account_orders"] = {
+                    **report_order_statistics(body, report_id),
+                    "source": "v22_accounts", "scope": "CURRENT_ACCOUNT", "as_of": body["last_event_at"],
+                }
+        return detail
 
 
 def _drafts(ledger):

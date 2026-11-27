@@ -411,7 +411,7 @@ function recommendationStatus(value, directionFirst=false) {
   if (directionFirst) return ({CONFIRMED:"AI已选·执行就绪",PENDING:"AI已选·执行资料待补",OBSERVE:"关联观察",REJECTED:"执行受限"})[value] || "待核验";
   return ({CONFIRMED:"动向已确认",STATIC_ONLY:"仅静态匹配",PENDING:"待核验",REJECTED:"静态未通过"})[value] || "待核验";
 }
-function etfCoverageRows(statistics) {
+function etfCoverageRows(statistics, accountOrders) {
   const {sectors,pairs,indexes,products,orders}=statistics;
   const tiers=pairs.selectable_by_tier;
   return [
@@ -419,7 +419,8 @@ function etfCoverageRows(statistics) {
     ["可选配对",pairs.selectable+"/"+pairs.total],
     ["有权重指数",indexes.weights_available+"/"+indexes.total],
     ["可选 ETF",products.selectable+"/"+products.total],
-    ["本轮节点",orders.total],["主干配对",tiers.core],["低暴露配对",tiers.below_core],["未知暴露配对",tiers.unknown],
+    ...(orders.source==="v22_accounts" ? [["发布时订单",orders.total]] : accountOrders ? [] : [["本轮节点",orders.total]]),
+    ["主干配对",tiers.core],["低暴露配对",tiers.below_core],["未知暴露配对",tiers.unknown],
   ];
 }
 function reportDetail(panel,row,refreshReport) {
@@ -436,7 +437,13 @@ function reportDetail(panel,row,refreshReport) {
       ["ETF 报价",scope.etf_count],["已映射板块",scope.mapped_count],["策略研判板块",scope.analyzed_count]]));
   }
   const etfStatistics=row.input_meta?.representation?.statistics;
-  if (etfStatistics) panel.append(metrics(etfCoverageRows(etfStatistics)));
+  if (etfStatistics) panel.append(metrics(etfCoverageRows(etfStatistics,row.account_orders)));
+  if (row.account_orders) {
+    const orders=row.account_orders;
+    panel.append(elt("h3","本报告的账户订单"),metrics([["账本累计订单",orders.total],
+      ...Object.entries(orders.by_status).map(([status,count])=>[statusName(status),count])]));
+    if (orders.as_of) panel.append(elt("p","账本更新 "+time(orders.as_of),"muted"));
+  }
   const names = Object.fromEntries((data.sectors || []).map(s=>["kaipanla:"+s.kaipanla_plate_id,s.sector_name]));
   const withoutCarrier=Object.entries(row.input_meta?.representation?.pairs || {})
     .filter(([,group])=>!Object.keys(group || {}).length).map(([sid])=>names[sid] || sid);

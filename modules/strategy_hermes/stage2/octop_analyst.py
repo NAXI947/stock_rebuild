@@ -18,6 +18,15 @@ from .research_contract import CONTRACT
 
 LOG = logging.getLogger(__name__)
 MAX_RESEARCH_SECTORS = 6
+
+
+def research_sector_ids(sectors):
+    ranked = sorted((row for row in sectors if row["current"]),
+                    key=lambda row: (not row["held"], not row.get("pending_orders"), not row["prior_active"],
+                                     -abs(number(row["facts"].get("board_return_ratio")) or 0), row["sector_id"]))
+    return [row["sector_id"] for row in ranked[:MAX_RESEARCH_SECTORS]]
+
+
 COMPACT_REJECTED_PAIR_KEYS = (
     "sector_id", "etf", "index", "entry_allowed", "explicit_relation",
     "matched_count", "known_exposure", "exposure_upper_bound",
@@ -163,10 +172,14 @@ class OctopAnalyst:
             return prior
 
     def prepare(self, request, budget, *, require_candidate_pool=False):
+        account_at = request.get("account_last_event_at")
+        if account_at and moment(account_at) > self.cutoff:
+            raise ValueError("live v2.2 research account is newer than cutoff")
         boards = {row["sector_id"]: row for row in (self.market.body.get("sectors") or [])
                   if isinstance(row, dict) and isinstance(row.get("sector_id"), str)} if self.market else {}
         active = request["active_directions"]
         tracked = set(request["tracked_sectors"])
+        account = request.get("account_by_sector")
         mapped = self.mapping["sectors"]
         ids, discovery = select_directions(boards, active, tracked, self.cutoff)
         current_by_sector = {sid: board_observation(boards.get(sid, {}), self.cutoff) for sid in ids}
@@ -197,10 +210,12 @@ class OctopAnalyst:
                              board_return_change_ratio=str(number(current["board_return_ratio"])
                                                            - number(before["board_return_ratio"])),
                              comparison_observed_at=before["observed_at"], comparison_ref=before["ref"])
+            context = account.get(sid, {}) if account is not None else {}
+            held = bool(context.get("account_positions")) if account is not None else sid in tracked
             evidence[sid] = dict(sector_id=sid, sector_name=name, trade_date=request["trade_date"],
                                  data_as_of=self.market.observed_at if self.market else None,
-                                 prior_active=sid in active, held=sid in tracked,
-                                 previous=previous, current=[current] if current else [], facts=facts)
+                                 prior_active=sid in active, held=held,
+                                 previous=previous, current=[current] if current else [], facts=facts, **context)
             if stocks:
                 evidence[sid]["stock_evidence"] = stocks
 
@@ -212,13 +227,14 @@ class OctopAnalyst:
                 continue
             previous = row["previous"]
             reversed_direction = (
-                sid in tracked and previous
+                row["held"] and previous
                 and (number(previous[0]["board_return_ratio"]) > 0)
                 != (number(row["current"][0]["board_return_ratio"]) > 0)
             )
             if slot == "10:35" or reversed_direction:
                 eligible.append(sid)
-        selected = min(eligible, key=lambda sid: (sid not in tracked, sid not in active, sid), default=None)
+        selected = min(eligible, key=lambda sid: (not evidence[sid]["held"], sid not in tracked,
+                                                  sid not in active, sid), default=None)
         mx = {"status": "NOT_NEEDED", "items": []}
         if selected:
             name = evidence[selected]["sector_name"][:100]
@@ -260,12 +276,7 @@ class OctopAnalyst:
         if not any(row["current"] for row in inputs):
             return dict(status="NOT_NEEDED", requests=0, generated_at=datetime.now(CHINA).isoformat()), {}, set()
 
-        explanatory = sorted(
-            (row for row in inputs if row["current"]),
-            key=lambda row: (not row["held"], not row["prior_active"],
-                             -abs(number(row["facts"].get("board_return_ratio")) or 0), row["sector_id"]),
-        )
-        research_ids = [row["sector_id"] for row in explanatory[:MAX_RESEARCH_SECTORS]]
+        research_ids = research_sector_ids(inputs)
 
         def call(timeout):
             try:
@@ -387,6 +398,8 @@ class OctopAnalyst:
                     octop=dict(receipt=receipt, market_evidence=market_evidence,
                                stock_research=stock_evidence, core_leaders=core_leaders,
                                tracked_sectors=request.get("tracked_sectors", []),
+                               **({"account_last_event_at": request["account_last_event_at"]}
+                                  if "account_last_event_at" in request else {}),
                                discovery=request.get("discovery"), research_explanations=explanations,
                                research_explanation_evidence=research_evidence,
                                research_explanations_unconfirmed=unconfirmed, judgment_review=judgment_reviews,

@@ -11,6 +11,8 @@ KNOWN_ERRORS = {
     'hermes request budget exhausted': 'HERMES_REQUEST_BUDGET_EXHAUSTED',
     'mx request budget exhausted': 'MX_REQUEST_BUDGET_EXHAUSTED',
     'native analysis exceeds transport budget': 'NATIVE_ANALYSIS_TOO_LARGE',
+    'live v2.2 research account is missing': 'V22_RESEARCH_ACCOUNT_MISSING',
+    'live v2.2 research account is newer than cutoff': 'V22_RESEARCH_ACCOUNT_AFTER_CUTOFF',
 }
 
 

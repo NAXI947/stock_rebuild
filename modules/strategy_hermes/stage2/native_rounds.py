@@ -13,17 +13,17 @@ from uuid import UUID, uuid4
 import psycopg
 
 from ..ledger import encode, fingerprint
-from ..simulator import CHINA, moment
+from ..simulator import CHINA, moment, shares
+from ..v22_views import read_live_account
 from .inputs import SharedMarket, committed_market, mapping_file, shared_market, trading_days
 from .market_snapshots import uses_live_etf_feed
 from .reference_runtime import runtime_calendar
 from .maintenance_store import live_mapping
-from .octop_analyst import OctopAnalyst, MAX_RESEARCH_SECTORS
+from .octop_analyst import OctopAnalyst, research_sector_ids
 from .octop_decision import PHASES
 from .compact_research import compact_sector, freeze_compact_request
 from .research_contract import BOARD_FACTS, CONTRACT, skill_text
-from .penetration import number
-from .postgres import RoundClaim
+from .postgres import BoundConnection, RoundClaim
 from .worker import RequestBudget, SLOTS, due_round, planned_at, publish_round
 
 ACTIVE = ('QUEUED', 'PREPARING', 'READY', 'SUBMITTED', 'PUBLISHING')
@@ -441,7 +441,37 @@ class NativeAnalyst(OctopAnalyst):
         return receipt,{item['sector_id']:item for item in self.decisions},set()
 
 
-def _request(ledger, claim, market):
+def _account_research_inputs(ledger):
+    # Position fills and report-driven rotation changes may commit during preparation.
+    # Read them at one MVCC snapshot, before assigning the round's input cutoff.
+    with ledger._connect() as conn, conn.transaction():
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        state = read_live_account(conn, ledger.ns)
+        if state is None:
+            raise ValueError("live v2.2 research account is missing")
+        rotation = ledger.rotation_view(BoundConnection(conn), ledger.ns)
+    by_sector = {}
+    held = []
+    for code, pos in sorted(state["positions"].items()):
+        quantity = shares(pos["book"])
+        if quantity > 0:
+            sector = by_sector.setdefault(pos["sector"], {"account_positions": [], "pending_orders": []})
+            sector["account_positions"].append({"etf": code, "quantity": quantity})
+            held.append(code)
+    for order in state["orders"]:
+        if order["state"] != "PENDING":
+            continue
+        code = order["etf"]
+        sid = order["candidate"]["sector"] if order["action"] == "BUY" else state["positions"][code]["sector"]
+        sector = by_sector.setdefault(sid, {"account_positions": [], "pending_orders": []})
+        sector["pending_orders"].append({k: order[k] for k in ("id", "etf", "action", "budget", "remaining")
+                                         if k in order})
+    return dict(active_directions={sid: row for sid, row in rotation.items() if row["member"]},
+                tracked_sectors=sorted(by_sector), held_etfs=held, account_by_sector=by_sector,
+                account_last_event_at=state.get("last_event_at"))
+
+
+def _legacy_research_inputs(ledger):
     try:
         view = ledger.inspect()
     except ValueError as exc:
@@ -454,9 +484,14 @@ def _request(ledger, claim, market):
             held_etfs.add(row['etf'])
             tracked.add(row['primary_sector'])
             tracked.update(item['sector_id'] for item in row.get('entry_sources',()))
+    return dict(tracked_sectors=sorted(tracked),active_directions=view.get('rotation',{}),
+                held_etfs=sorted(held_etfs))
+
+
+def _request(ledger, claim, market):
+    inputs = _account_research_inputs(ledger) if uses_live_etf_feed(ledger) else _legacy_research_inputs(ledger)
     return dict(trade_date=claim.day,round_slot=claim.slot,planned_at=planned_at(claim.day,claim.slot).isoformat(),
-                tracked_sectors=sorted(tracked),active_directions=view.get('rotation',{}),
-                held_etfs=sorted(held_etfs),
+                **inputs,
                 market_snapshot_id=market.snapshot_id if market else None)
 
 
@@ -481,21 +516,19 @@ def _prepare_context(queue, cache, args, client, job, now):
             return None
         market = committed_market(ledger) if live else shared_market(ledger, cache, key=args.snapshot_key)
     from .etf_statistics import overlay_mapping
+    request = _request(ledger,claim,market)
     cutoff = queue.clock(now)
     mapping = overlay_mapping(ledger,mapping,days,cutoff)
     analyst = OctopAnalyst(ledger,mapping,market,client,cutoff)
-    request = analyst.prepare(_request(ledger,claim,market),RequestBudget(ledger,claim,seconds=25),
+    request = analyst.prepare(request,RequestBudget(ledger,claim,seconds=25),
                               require_candidate_pool=True)
     freeze_compact_request(ledger, request, mapping, market.body if market else None, cutoff)
     sectors = list(request['evidence'].values())
-    ranked = sorted((row for row in sectors if row['current']),
-                    key=lambda row:(not row['held'],not row['prior_active'],
-                                    -abs(number(row['facts'].get('board_return_ratio')) or 0),row['sector_id']))
     analysis = {key:request[key] for key in ('trade_date','round_slot','planned_at')}
     analysis.update(input_kind=ledger.origin,sectors=sectors,research_explanations=True,
                     numeric_contract=request.get('numeric_contract'),
                     etf_selection_contract=request.get('etf_selection_contract'),
-                    research_sector_ids=[row['sector_id'] for row in ranked[:MAX_RESEARCH_SECTORS]])
+                    research_sector_ids=research_sector_ids(sectors))
     analysis = _bounded_native_analysis(analysis)
     return dict(calendar=days,mapping=mapping,market=market.body if market else None,
                 cutoff=cutoff.isoformat(),request=request,analysis=analysis,

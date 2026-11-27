@@ -1,10 +1,10 @@
 """Project LIVE v2.2 account state into QQ brief and workbench read models."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal
 import json
 
-from .account_v22 import CAPS
+from .account_v22 import CAPS, sale_locked_today
 from .simulator import decimal, moment, money, shares
 
 
@@ -86,6 +86,33 @@ def _format_order(item):
         closed_at=item.get("closed_at"),
         last_block=item.get("last_block"),
     )
+
+
+def _belongs_to_report(order, report_id):
+    origin = (order.get("candidate") or {}).get("report_id") or order.get("report_id")
+    if origin:
+        return origin == report_id
+    # Older report-triggered exits recorded the originating event in the order ID.
+    return order["id"] == f"{report_id}:{order['etf']}:{order['action']}"
+
+
+def report_order_statistics(state, report_id):
+    """Count actual orders attributed to a publication, at the supplied account state."""
+    actions, statuses, blocks = Counter(), Counter(), Counter()
+    for order in state["orders"]:
+        if not _belongs_to_report(order, report_id):
+            continue
+        actions[order["action"]] += 1
+        statuses[order["state"]] += 1
+        if order["state"] == "PENDING":
+            block = order.get("last_block")
+            if not block:
+                position = state["positions"].get(order["etf"])
+                day = moment(state.get("last_event_at") or order["at"]).date()
+                locked = order["action"] != "BUY" and position and sale_locked_today(position["book"], day)
+                block = "WAIT_T1" if locked else "WAIT_PRICE"
+            blocks[block] += 1
+    return dict(total=sum(actions.values()), by_action=dict(actions), by_status=dict(statuses), by_block=dict(blocks))
 
 
 def _elapsed_days(entry_day, at_day, days):
@@ -187,6 +214,7 @@ def _position_view(code, pos, state, at, days, names, orders):
             market_value=str(market_value) if market_value is not None else None,
             unrealized=str(unrealized) if unrealized is not None else None,
             realized=str(realized),
+            profit=str(profit) if profit is not None else None,
             return_pct=str((profit / initial * 100).quantize(Decimal(".0001"))) if profit is not None and initial else None,
         ),
         exit_view=dict(
@@ -231,7 +259,7 @@ def _pending_buy_view(order, state, names):
         orders=[_format_order(order)],
         pending_reason=order.get("close_reason") if cancelled else order.get("last_block") or "WAIT_BOOK",
         elapsed_trade_days=0,
-        valuation=dict(basis=_basis(state), shares=0, market_value=None, unrealized=None, realized="0.00"),
+        valuation=dict(basis=_basis(state), shares=0, market_value=None, unrealized=None, realized="0.00", profit=None),
         exit_view={},
     )
 
@@ -288,7 +316,9 @@ def project_totals(state, first=None, last=None):
     """Project win/loss evaluation statistics from v2.2 account state."""
     basis = "NET" if (state.get("execution_rules") or {}).get("fee_rate") is not None else "GROSS"
     result = {b: dict(closed=0, wins=0, win_pct=None) for b in ("GROSS", "NET")}
-    result.update(open_or_pending=0, cancelled_before_entry=0, entered=0, closed=0, profit_statistics={})
+    result.update(open_or_pending=0, cancelled_before_entry=0, entered=0, closed=0,
+                  profit_statistics={b: dict(average_profit=None, average_loss=None, payoff_ratio=None)
+                                     for b in ("GROSS", "NET")})
     in_range = lambda day: first is None or first <= day <= last
     closed_rows = []
     for pos in state.get("closed_cycles", []):
@@ -346,7 +376,7 @@ def qq_orders_and_holdings(state, report_id, prev_report_at, at, days, names=Non
         if fill["action"] == "BUY" and fill.get("order_id"):
             bought[fill["order_id"]] += fill["quantity"]
     for o in reversed(state.get("orders", [])):
-        is_new = o["id"].startswith(report_id + ":")
+        is_new = _belongs_to_report(o, report_id)
         is_pending = o["state"] == "PENDING"
         by_quote = o["id"].startswith("quotes:")
         recent_quote_order = (

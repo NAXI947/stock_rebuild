@@ -366,19 +366,21 @@ class PostgresLedger(Ledger):
             if len(committed)!=1:
                 raise ValueError("report ID already belongs to a committed round")
             published=committed[0]
-            if etf_projection is not None:
-                from .etf_support_facts import finalize_support_facts
-                input_meta = {**input_meta, "representation": finalize_support_facts(
-                    conn, self.ns, etf_projection, published, input_meta["etf_recommendations"])}
             published["input_meta"]=input_meta
             published["planned_at"]=task[0].isoformat()
             published["round_slot"]=claim.slot
-            db.execute("UPDATE events SET payload=? WHERE ns=? AND kind='report' AND id=?",
-                       (encode(published),self.ns,published["id"]))
             execution_notices = []
             v22_state = self.v22_worker.published(
                 conn, published, v22_context, deferred_notices=execution_notices
             ) if live_v22 else None
+            if live_v22 and v22_state is None:
+                raise RuntimeError("live v2.2 publication did not return its account state")
+            if etf_projection is not None:
+                from .etf_support_facts import finalize_support_facts
+                published["input_meta"] = {**input_meta, "representation": finalize_support_facts(
+                    conn, self.ns, etf_projection, published, input_meta["etf_recommendations"], v22_state)}
+            db.execute("UPDATE events SET payload=? WHERE ns=? AND kind='report' AND id=?",
+                       (encode(published),self.ns,published["id"]))
             payload={"input_kind":self.origin,"report_id":published["id"],"published_at":published["at"],
                      "trade_date":claim.day,"round_slot":claim.slot}
             for target in targets:

@@ -226,14 +226,13 @@ class Ledger:
 
         # The initial ledger only counted strengthening. Recover the other
         # streaks from committed report rows when reading an older chain.
-        sector_path = '$.sectors."' + sid + '"'
         rows = db.execute(
-            """SELECT json_extract(payload, ?) FROM events
+            """SELECT payload -> 'sectors' -> ? FROM events
                WHERE ns=? AND kind='report'
                  AND at <= (SELECT at FROM events WHERE ns=? AND kind='report' AND id=?)
-                 AND json_extract(payload, ?) IS NOT NULL
+                 AND (payload -> 'sectors' -> ?) IS NOT NULL
                ORDER BY at DESC,id DESC""",
-            (sector_path, ns, ns, state["report_id"], sector_path),
+            (sid, ns, ns, state["report_id"], sid),
         )
         streak = 0
         for (payload,) in rows:
@@ -286,6 +285,14 @@ class Ledger:
             totals["cancelled_before_entry"]=sum(c["status"]=="CANCELLED" for c in cycles)
             return totals
 
+    def rotation_view(self, db, ns):
+        rotation = {}
+        for sid, body in db.execute("SELECT sector_id,body FROM rotation WHERE ns=? ORDER BY sector_id", (ns,)):
+            state = self._rotation_state(db, ns, sid, body)
+            state.pop("seen")
+            rotation[sid] = dict(state, **describe(state["phase"], state["streak"]))
+        return rotation
+
     def inspect(self,ns):
         with self.connection() as db:
             db.execute("BEGIN")
@@ -295,11 +302,7 @@ class Ledger:
             latest={code:json.loads(q) for code,q in db.execute("SELECT etf,quote FROM latest WHERE ns=?",(ns,))}
             cycles=[dict(id=cid,**view(json.loads(body),latest.get(code),moment(record[0])))
                     for cid,code,body in db.execute("SELECT id,etf,body FROM cycles WHERE ns=? ORDER BY opened_at,id",(ns,))]
-            rotation={}
-            for sid,body in db.execute("SELECT sector_id,body FROM rotation WHERE ns=? ORDER BY sector_id",(ns,)):
-                state=self._rotation_state(db, ns, sid, body)
-                state.pop("seen")
-                rotation[sid]=dict(state, **describe(state["phase"], state["streak"]))
+            rotation = self.rotation_view(db, ns)
             counts=dict(db.execute("SELECT kind,count(*) FROM events WHERE ns=? GROUP BY kind",(ns,)))
         return dict(namespace=ns,watermark=record[0],cycles=cycles,
                     rotation={k:v for k,v in rotation.items() if v["member"]},

@@ -5,6 +5,8 @@ from random import uniform
 from uuid import uuid4
 
 from ..ledger import encode
+from ..simulator import V2_2, moment
+from ..v22_views import project_cycles, project_totals
 from .market_notices import NOTICE_LUA, notice_body, notice_keys
 
 
@@ -132,8 +134,82 @@ return 1
 """
 
 
+ACCOUNT_PUBLISH = """
+local old = redis.call('GET',KEYS[1])
+if old and tonumber(old) > tonumber(ARGV[1]) then return 0 end
+for i=1,3 do redis.call('SET',KEYS[i],ARGV[i],'EX',86400) end
+return 1
+"""
+
+
+def _publish_report(cache, ns, prefix, metadata, views):
+    keys = [prefix + "snap:hermes:watermark", *(prefix + name for name in views), *notice_keys(ns, "report")]
+    values = [metadata["version"], *(encode(dict(metadata=metadata, **body)) for body in views.values()), 86400]
+    rid = metadata["report_id"]
+    notice = notice_body("report", "etf.rotation.results.v1", rid, metadata["publication_at"])
+    cache.eval(REDIS_PUBLISH, len(keys), *keys, *values, rid, notice)
+
+
+def _publish_live_account(ledger, cache, prefix, account_only):
+    from .postgres import BoundConnection
+
+    with ledger._connect() as conn, conn.transaction():
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        row = conn.execute(
+            """SELECT body - ARRAY['audit','actions','fills','queue'], config->'calendar'
+               FROM v22_accounts WHERE ns=%s""", (ledger.ns,)
+        ).fetchone()
+        if not row:
+            raise ValueError("live v2.2 account is not initialized")
+        state, days = json.loads(row[0]), json.loads(row[1])
+        report_meta = state.get("view_report")
+        if not account_only:
+            rid, published, data_as_of, board, window, watermark = conn.execute(
+                """SELECT id,at,payload->>'data_as_of',payload->'input_meta'->'penetration',
+                          payload->'input_meta'->'rotation_window',runs.watermark
+                   FROM events JOIN runs USING(ns) WHERE ns=%s AND kind='report'
+                   ORDER BY at DESC,id DESC LIMIT 1""", (ledger.ns,)
+            ).fetchone()
+            report_meta = dict(report_id=rid, publication_at=published, source_observed_at=data_as_of)
+            rotation = ledger.rotation_view(BoundConnection(conn), ledger.ns)
+            report_views = {
+                "snap:hermes:penetration_board": dict(board=json.loads(board) if board else None),
+                "snap:sector:chain_1_5d": dict(rotation={k:v for k,v in rotation.items() if v["member"]},
+                                               retired={k:v for k,v in rotation.items() if not v["member"]},
+                                               rounds=json.loads(window) if window else []),
+            }
+        elif report_meta is None:
+            # Accounts created before view revisions lack a saved publication reference.
+            latest = conn.execute("""SELECT id,at,payload->>'data_as_of' FROM events
+                                     WHERE ns=%s AND kind='report' ORDER BY at DESC,id DESC LIMIT 1""",
+                                  (ledger.ns,)).fetchone()
+            rid, published, data_as_of = latest or (None, None, None)
+            report_meta = dict(report_id=rid, publication_at=published, source_observed_at=data_as_of)
+
+    as_of = state.get("last_event_at") or report_meta["publication_at"]
+    revision = state.get("view_revision", 0)
+    meta = dict(report_meta, input_kind=ledger.origin, version=as_of, source="v22_accounts",
+                account_version=state["version"], account_as_of=as_of, account_revision=revision)
+    # Match the workbench: all active rows, the last 50 closures and 20 cancelled
+    # buys. Accuracy below always includes the entire account history.
+    cycles = project_cycles(state, moment(as_of), days)
+    with cache.pipeline(transaction=True) as batch:
+        batch.eval(ACCOUNT_PUBLISH, 3, prefix+"snap:hermes:account_revision", prefix+"snap:hermes:cycle_positions",
+                   prefix+"snap:hermes:accuracy_stats", revision, encode(dict(metadata=meta, positions=cycles)),
+                   encode(dict(metadata=meta, evaluation=project_totals(state))))
+        if not account_only:
+            _publish_report(batch, ledger.ns, prefix, dict(report_meta, input_kind=ledger.origin, version=watermark),
+                            report_views)
+        batch.execute()
+
+
 def redis_delivery(ledger, cache, event):
     """Publish the committed view even when an old notification is retried."""
+    prefix=ledger.settings.redis_prefix
+    if ledger.origin=="FROZEN" or ledger.ns != prefix+"baseline":
+        prefix+=ledger.ns.removeprefix(prefix)+":"
+    if ledger.origin == "LIVE" and ledger.settings.evaluation_rule == V2_2:
+        return _publish_live_account(ledger, cache, prefix, getattr(event, "event_key", "").startswith("v22-account:"))
     view=ledger.inspect()
     with ledger._connect() as conn:
         row=conn.execute(
@@ -146,21 +222,12 @@ def redis_delivery(ledger, cache, event):
     # Retrying produces a consistent replacement.
     if report["at"] > version:
         raise RuntimeError("committed view advanced during Redis delivery")
-    prefix=ledger.settings.redis_prefix
-    # Research/test runs have distinct Redis keys. The configured baseline retains the documented names.
-    if ledger.origin=="FROZEN" or ledger.ns != prefix+"baseline":
-        prefix+=ledger.ns.removeprefix(prefix)+":"
-    keys=[prefix+"snap:hermes:watermark",prefix+"snap:hermes:penetration_board",
-          prefix+"snap:hermes:cycle_positions",prefix+"snap:hermes:accuracy_stats",
-          prefix+"snap:sector:chain_1_5d"]
     metadata=dict(input_kind=ledger.origin,version=version,report_id=report["id"],
                   source_observed_at=report["data_as_of"],publication_at=report["at"])
-    values=[version,encode(dict(metadata=metadata,board=report["input_meta"].get("penetration"))),
-            encode(dict(metadata=metadata,positions=view["cycles"])),
-            encode(dict(metadata=metadata,evaluation=view["evaluation"])),
-            encode(dict(metadata=metadata,rotation=view["rotation"],
-                        retired=view["retired_directions"],rounds=report["input_meta"].get("rotation_window",[]))),
-            86400]
-    keys.extend(notice_keys(ledger.ns,"report"))
-    notice=notice_body("report","etf.rotation.results.v1",report["id"],report["at"])
-    cache.eval(REDIS_PUBLISH,len(keys),*keys,*values,report["id"],notice)
+    _publish_report(cache, ledger.ns, prefix, metadata, {
+        "snap:hermes:penetration_board": dict(board=report["input_meta"].get("penetration")),
+        "snap:hermes:cycle_positions": dict(positions=view["cycles"]),
+        "snap:hermes:accuracy_stats": dict(evaluation=view["evaluation"]),
+        "snap:sector:chain_1_5d": dict(rotation=view["rotation"], retired=view["retired_directions"],
+                                      rounds=report["input_meta"].get("rotation_window",[])),
+    })

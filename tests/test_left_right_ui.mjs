@@ -101,6 +101,24 @@ test("ETF report renders the five saved counting dimensions and their selectable
   assert.equal(calls.length,0);
 });
 
+test("report labels publication counts separately from subsequent account orders",()=>{
+  const {context,root}=harness(()=>{throw new Error("report detail already includes the ledger projection");});
+  const statistics={sectors:{total:1,with_selectable:1},indexes:{total:1,weights_available:1},
+    pairs:{total:1,selectable:1,selectable_by_tier:{core:1,below_core:0,unknown:0}},
+    products:{total:1,selectable:1},orders:{total:0}};
+  const report={raw:JSON.stringify({sectors:[]}),round_slot:"10:35",status:"PARTIAL",
+    input_meta:{representation:{statistics}},account_orders:{total:2,by_status:{FILLED:1,CANCELLED:1},
+      as_of:"2026-11-27T10:38:34+08:00"}};
+  context.reportDetail(root,report,()=>{});
+  for (const label of ["账本累计订单2","已成交1","已取消1","账本更新 2026-11-27 10:38:34"]) {
+    assert.ok(root.textContent.includes(label),label);
+  }
+  assert.ok(!root.textContent.includes("本轮节点0") && !root.textContent.includes("发布时订单0"));
+  statistics.orders={total:1,source:"v22_accounts"};
+  context.reportDetail(root,report,()=>{});
+  assert.ok(root.textContent.includes("发布时订单1") && root.textContent.includes("账本累计订单2"));
+});
+
 test("report names a sector whose saved pair group is empty as not found in the current material scope",()=>{
   const {context,calls,root}=harness(()=>{throw new Error("saved report must not recollect data");});
   const statistics={sectors:{total:2,with_selectable:1},indexes:{total:1,weights_available:1},

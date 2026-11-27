@@ -263,6 +263,42 @@ class WorkspaceWebTest(unittest.TestCase):
                 "SELECT count(*) FROM events WHERE ns=%s AND kind='report'", (self.ns,)
             ).fetchone()[0], len(reports))
 
+    def test_archived_report_adds_current_v22_orders_without_rewriting_publication(self):
+        from modules.strategy_hermes.stage2.v22_replay import LiveAccount
+
+        ledger = PostgresLedger(replace(self.ledger.settings, env="development"), "LIVE")
+        LiveAccount(ledger).initialize("50000.00", DAYS)
+        self.app = application(ledger, self.token, calendar=DAYS)
+        def cleanup():
+            with ledger._connect() as conn:
+                conn.execute("DELETE FROM v22_receipts WHERE ns=%s", (self.ns,))
+                conn.execute("DELETE FROM v22_accounts WHERE ns=%s", (self.ns,))
+        self.addCleanup(cleanup)
+
+        frozen = {"representation": {"statistics": {"orders": {"total": 0}}}}
+        at = "2026-11-10T10:35:10+08:00"
+        orders = [
+            dict(action="BUY", etf="515880.SH", candidate={"report_id": "entry"}, state="CANCELLED"),
+            dict(action="BUY", etf="159530.SZ", candidate={"report_id": "entry"}, state="FILLED"),
+            dict(action="EXIT", etf="159253.SZ", report_id="previous", state="FILLED"),
+        ]
+        with ledger._connect() as conn:
+            conn.execute("INSERT INTO runs(ns,config,origin) VALUES (%s,'{}','LIVE')", (self.ns,))
+            for report_id in ("entry", "prior-version"):
+                conn.execute("INSERT INTO events(ns,kind,id,at,fingerprint,payload) VALUES (%s,'report',%s,%s,'hash',%s)",
+                             (self.ns, report_id, at, encode(dict(id=report_id, input_meta=frozen))))
+            conn.execute("INSERT INTO v22_receipts VALUES(%s,'entry','digest')", (self.ns,))
+            conn.execute("UPDATE v22_accounts SET body=body || %s::jsonb WHERE ns=%s",
+                         (encode(dict(orders=orders, last_event_at=at)), self.ns))
+        status, raw = self.request("GET", API+"/report?id=entry")
+        self.assertEqual(status, 200, raw)
+        body = json.loads(raw)
+        self.assertEqual(body["input_meta"], frozen)
+        self.assertEqual(body["account_orders"], dict(total=2, by_action={"BUY": 2},
+                         by_status={"CANCELLED": 1, "FILLED": 1}, by_block={},
+                         source="v22_accounts", scope="CURRENT_ACCOUNT", as_of=at))
+        self.assertNotIn("account_orders", json.loads(self.request("GET", API+"/report?id=prior-version")[1]))
+
     def test_report_detail_reads_only_its_saved_qq_body_and_delivery(self):
         at = "2026-11-10T14:05:31+08:00"
         route = API + "/report?id=report"

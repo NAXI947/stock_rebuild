@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from ..ledger import fingerprint
 from ..simulator import moment
+from ..v22_views import report_order_statistics
 from .penetration import _dated_weights, _formal_members, product_entry_reason, research_products
 
 
@@ -83,7 +84,7 @@ def attach_static_support(options, mapping, pairs, policy):
             context["omitted_support_count"] = max(0, len(visible)-8)
 
 
-def coverage_statistics(mapping, pairs, published, recommendations, orders, at, quote_sectors=()):
+def coverage_statistics(mapping, pairs, published, recommendations, orders, at, quote_sectors=(), *, order_stats=None):
     products = research_products(mapping, at)
     indexes = {p["index_code"] for p in products.values()}
     weights = {idx: (mapping.get("weights", {}).get(idx) or {}) for idx in indexes}
@@ -92,6 +93,10 @@ def coverage_statistics(mapping, pairs, published, recommendations, orders, at, 
     allowed = [f for f in facts if f["entry_allowed"]]
     rows = list(recommendations.get("sectors", {}).values())
     selected = {code for row in rows for code in row["representatives"]}
+    if order_stats is None:
+        order_stats = dict(total=len(orders), by_action=dict(Counter(o[0] for o in orders)),
+                           by_status=dict(Counter(o[1] for o in orders)),
+                           by_block=dict(Counter(o[2] for o in orders if o[2])))
     return dict(
         sectors=dict(total=len(pairs), with_quotes=len(set(quote_sectors).intersection(pairs)),
                      with_members=sum(bool(_formal_members(mapping, sid, at)[0]) for sid in pairs),
@@ -118,23 +123,28 @@ def coverage_statistics(mapping, pairs, published, recommendations, orders, at, 
                       rule_status=dict(Counter(product_entry_reason(p, at) or "VERIFIED" for p in products.values())),
                       execution_ready=len({p["etf"] for row in rows for p in row["products"]
                                            if p["execution_eligibility"] == "READY" and p["ai_selected"]})),
-        orders=dict(total=len(orders), by_action=dict(Counter(o[0] for o in orders)),
-                    by_status=dict(Counter(o[1] for o in orders)),
-                    by_block=dict(Counter(o[2] for o in orders if o[2]))))
+        orders=order_stats)
 
 
-def finalize_support_facts(conn, ns, frozen, published, recommendations):
+def finalize_support_facts(conn, ns, frozen, published, recommendations, v22_state=None):
     mapping, pairs, policy = frozen["mapping"], frozen["pairs"], frozen["policy"]
-    orders = conn.execute(
-        """SELECT action,status,CASE WHEN status <> 'PENDING' THEN NULL
-           WHEN evidence->>'last_block' IS NOT NULL THEN evidence->>'last_block'
-           WHEN action <> 'BUY' AND evidence->>'eligible_at' IS NOT NULL
-             AND (evidence->>'eligible_at')::timestamptz > %s::timestamptz THEN 'WAIT_T1'
-           ELSE 'WAIT_PRICE' END
-           FROM simulation_orders
-           WHERE ns=%s AND evidence->>'report_id'=%s""", (published["at"], ns, published["id"])).fetchall()
+    order_stats, orders = None, ()
+    if v22_state is not None:
+        order_stats = dict(report_order_statistics(v22_state, published["id"]),
+                           source="v22_accounts", scope="AT_PUBLICATION",
+                           as_of=v22_state.get("last_event_at") or published["at"])
+    else:
+        orders = conn.execute(
+            """SELECT action,status,CASE WHEN status <> 'PENDING' THEN NULL
+               WHEN evidence->>'last_block' IS NOT NULL THEN evidence->>'last_block'
+               WHEN action <> 'BUY' AND evidence->>'eligible_at' IS NOT NULL
+                 AND (evidence->>'eligible_at')::timestamptz > %s::timestamptz THEN 'WAIT_T1'
+               ELSE 'WAIT_PRICE' END
+               FROM simulation_orders
+               WHERE ns=%s AND evidence->>'report_id'=%s""", (published["at"], ns, published["id"])).fetchall()
     return dict(policy=policy, pairs=pairs,
                 current_support=support_facts(mapping, pairs, policy, published=published,
                                               recommendations=recommendations),
                 statistics=coverage_statistics(mapping, pairs, published, recommendations, orders,
-                                               moment(policy["data_cutoff"]), frozen.get("quote_sectors", ())))
+                                               moment(policy["data_cutoff"]), frozen.get("quote_sectors", ()),
+                                               order_stats=order_stats))

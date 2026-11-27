@@ -166,6 +166,9 @@ class _BaseAccount:
     def _acquire_locks(self, conn):
         pass
 
+    def _refresh_views(self, conn, state, event):
+        pass
+
     def process_locked(self, conn, event, *, deferred_notices=None):
         ns = self.ledger.ns
         digest = fingerprint(event)
@@ -193,6 +196,7 @@ class _BaseAccount:
                     f"INSERT INTO {self.quotes_table} VALUES (%s,%s,%s,%s,%s)",
                     (ns, code, event["id"], row["observed_at"], encode(dict(row, received_at=event["at"]))),
                 )
+        self._refresh_views(conn, state, event)
         conn.execute(f"UPDATE {self.accounts_table} SET body=%s WHERE ns=%s", (encode(state), ns))
         conn.execute(f"INSERT INTO {self.receipts_table} VALUES (%s,%s,%s)", (ns, event["id"], digest))
         if changes:
@@ -236,6 +240,26 @@ class LiveAccount(_BaseAccount):
     def _acquire_locks(self, conn):
         # Match PostgresLedger.publish lock order (namespace lock before account row) to prevent deadlocks.
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (self.ledger.ns,))
+
+    def _refresh_views(self, conn, state, event):
+        # The account row lock orders even same-clock and late receipts.
+        state["view_revision"] = state.get("view_revision", 0) + 1
+        if event["kind"] == "report":
+            if state["last_report_at"] == event["at"]:
+                state["view_report"] = dict(report_id=event["id"], publication_at=event["at"],
+                                            source_observed_at=event["data_at"])
+            return  # The report outbox item also publishes its account view.
+        # A pending delivery will read the latest committed account. Lock it to
+        # ensure it cannot be claimed before this state commits.
+        pending = conn.execute(
+            """SELECT id FROM outbox WHERE ns=%s AND target='redis' AND state='PENDING'
+               AND attempts=0 AND starts_with(event_key,'v22-account:')
+               ORDER BY id LIMIT 1 FOR UPDATE""", (self.ledger.ns,)
+        ).fetchone()
+        if not pending:
+            conn.execute("""INSERT INTO outbox(ns,report_id,event_key,target,payload)
+                            VALUES (%s,%s,%s,'redis',%s)""",
+                         (self.ledger.ns, event["id"], "v22-account:" + event["id"], encode({"dataset": "v22-account"})))
 
     def _annotate_admission(self, conn, state, event):
         if event.get("kind") not in ("quote", "snapshot"):

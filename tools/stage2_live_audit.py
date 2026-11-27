@@ -10,7 +10,7 @@ from redis.exceptions import RedisError
 
 from shared_kernel.temp_manager import TempManager, store_file
 from modules.strategy_hermes.ledger import encode, fingerprint
-from modules.strategy_hermes.simulator import CHINA
+from modules.strategy_hermes.simulator import CHINA, V2_2
 from modules.strategy_hermes.stage2.inputs import cache_client
 from modules.strategy_hermes.stage2.postgres import PostgresLedger
 from modules.strategy_hermes.stage2.settings import Settings
@@ -45,12 +45,19 @@ def audit(ledger, day, now):
                    LEFT JOIN outbox o ON o.ns=t.ns AND o.report_id=t.report_id AND o.target='redis'
                    WHERE t.ns=%s AND t.trade_date=%s""",(ledger.ns,day))
         }
-        orders,fills,actual = conn.execute(
-            """SELECT (SELECT count(*) FROM simulation_orders WHERE ns=%s),
-                      (SELECT count(*) FROM simulation_fills WHERE ns=%s),
-                      (SELECT count(*) FROM actual_trades WHERE ns=%s)""",
-            (ledger.ns,ledger.ns,ledger.ns),
-        ).fetchone()
+        if ledger.origin == "LIVE" and ledger.settings.evaluation_rule == V2_2:
+            counts = conn.execute("""SELECT jsonb_array_length(body->'orders'),jsonb_array_length(body->'fills')
+                                     FROM v22_accounts WHERE ns=%s""", (ledger.ns,)).fetchone()
+            if counts is None:
+                raise ValueError("live v2.2 account is not initialized")
+            orders, fills = counts
+            simulation_source = "v22_accounts"
+        else:
+            orders, fills = conn.execute("""SELECT (SELECT count(*) FROM simulation_orders WHERE ns=%s),
+                                                   (SELECT count(*) FROM simulation_fills WHERE ns=%s)""",
+                                         (ledger.ns, ledger.ns)).fetchone()
+            simulation_source = "simulation_orders"
+        actual, = conn.execute("SELECT count(*) FROM actual_trades WHERE ns=%s", (ledger.ns,)).fetchone()
     rounds=[]
     for slot in SLOTS:
         planned=planned_at(day,slot)
@@ -74,7 +81,7 @@ def audit(ledger, day, now):
         shared_views=None
     return dict(schema_version="stock-v4-live-trial-audit-v1",namespace=ledger.ns,trade_date=day,
                 checked_at=now.isoformat(),rounds=rounds,redis_views=shared_views,
-                simulation_orders=orders,simulation_fills=fills,actual_trades=actual)
+                simulation_orders=orders,simulation_fills=fills,actual_trades=actual,simulation_source=simulation_source)
 
 
 def main():

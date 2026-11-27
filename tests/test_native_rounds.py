@@ -12,7 +12,7 @@ from unittest.mock import patch
 from modules.strategy_hermes.ledger import encode
 from modules.strategy_hermes.simulator import moment
 from modules.strategy_hermes.stage2.native_rounds import (
-    NativeRounds, _alert_analysis_size, _bounded_native_analysis, _native_model_sector, _validate_decisions,
+    NativeRounds, _alert_analysis_size, _bounded_native_analysis, _native_model_sector, _request, _validate_decisions,
     native_tick,
 )
 import test_stage2_postgres as fixtures
@@ -186,6 +186,109 @@ class NativeRoundIntegration(unittest.TestCase):
         self.assertEqual(report["replayed_rounds"], 1)
         row, = report["rounds"]
         self.assertEqual((row["method"], row["outbox"]), ("etf-direction-first-v3", ["octop", "redis"]))
+
+    def initialize_live_account(self):
+        from modules.strategy_hermes.stage2.v22_replay import LiveAccount
+
+        self.store.origin = "LIVE"
+        account = LiveAccount(self.store)
+        account.initialize("50000.00", DAYS)
+
+        def cleanup_account():
+            with self.store._connect() as conn:
+                conn.execute("DELETE FROM v22_accounts WHERE ns=%s", (self.ns,))
+        self.addCleanup(cleanup_account)
+        return account
+
+    def test_missing_live_account_has_distinct_diagnostic_from_empty_account(self):
+        from modules.strategy_hermes.stage2.native_errors import error_code
+
+        self.store.origin = "LIVE"
+        claim = SimpleNamespace(day=D1, slot="14:05")
+        with self.assertRaises(ValueError) as missing, patch.object(self.store, "inspect"):
+            _request(self.store, claim, None)
+        self.assertEqual(error_code(missing.exception), "V22_RESEARCH_ACCOUNT_MISSING")
+        self.initialize_live_account()
+        empty = _request(self.store, claim, None)
+        self.assertEqual((empty["tracked_sectors"], empty["held_etfs"], empty["account_by_sector"]), ([], [], {}))
+        self.assertIsNone(empty["account_last_event_at"])
+
+    def test_live_research_retains_account_positions_and_pending_sides_separately(self):
+        from modules.strategy_hermes.stage2.compact_research import freeze_compact_request
+        from modules.strategy_hermes.stage2.inputs import SharedMarket
+        from modules.strategy_hermes.stage2.octop_analyst import OctopAnalyst, research_sector_ids
+        claim = SimpleNamespace(day=D1, slot="14:05")
+        bank, metal, buy = "kaipanla:bank", "kaipanla:metal", "kaipanla:buy"
+        bank_etf, metal_etf, buy_etf = "159253.SZ", "159002.SZ", "159003.SZ"
+        account = self.initialize_live_account()
+        state = account.read()
+        state["positions"] = {
+            bank_etf: dict(sector=bank, book=dict(lots=[dict(remaining=0), dict(remaining=4500)])),
+            metal_etf: dict(sector=metal, book=dict(lots=[dict(remaining=100), dict(remaining=200)])),
+        }
+        state["orders"] = [
+            dict(id="buy", etf=buy_etf, action="BUY", state="PENDING", candidate=dict(sector=buy), budget="1234.56"),
+            dict(id="reduce", etf=bank_etf, action="REDUCE", state="PENDING", remaining=2200),
+            dict(id="exit", etf=metal_etf, action="EXIT", state="PENDING", remaining=300),
+            dict(id="old", etf="159004.SZ", action="BUY", state="CANCELLED", candidate=dict(sector="kaipanla:old")),
+            dict(id="filled", etf=bank_etf, action="BUY", state="FILLED", candidate=dict(sector=bank)),
+        ]
+        state["queue"] = [dict(etf="159005.SZ", sector="kaipanla:queued")]
+        state["last_event_at"] = stamp(D1, "14:04")
+        with self.store._connect() as conn:
+            conn.execute("UPDATE v22_accounts SET body=%s WHERE ns=%s", (encode(state), self.ns))
+
+        at = stamp(D1, claim.slot)
+        sectors = [bank, metal, buy, *(f"kaipanla:hot{i}" for i in range(8))]
+        boards = [dict(sector_id=sid, sector_name=sid, observed_at=at, source_batch="board",
+                       return_ratio="0.05" if sid.startswith("kaipanla:hot") else "-0.001") for sid in sectors]
+        market = SharedMarket(dict(sectors=boards, quotes={}, quality={}), at, 1, "snapshot")
+        with patch.object(self.store, "inspect", side_effect=AssertionError("read legacy cycles")):
+            request = _request(self.store, claim, market)
+        self.assertEqual(request["tracked_sectors"], sorted([bank, metal, buy]))
+        self.assertEqual(request["held_etfs"], sorted([bank_etf, metal_etf]))
+        self.assertEqual(request["account_last_event_at"], stamp(D1, "14:04"))
+        cutoff = moment(at)
+        with self.assertRaisesRegex(ValueError, "newer than cutoff"):
+            OctopAnalyst(self.store, self.map, market, None, moment(stamp(D1, "14:03"))).prepare(request, None)
+        request = OctopAnalyst(self.store, self.map, market, None, cutoff).prepare(request, None)
+        freeze_compact_request(self.store, request, self.map, market.body, cutoff)
+        evidence = request["evidence"]
+        self.assertEqual(len(evidence), 11)
+        self.assertEqual(research_sector_ids(evidence.values())[:3], [bank, metal, buy])
+        self.assertEqual((evidence[bank]["held"], evidence[metal]["held"], evidence[buy]["held"]), (True, True, False))
+        for sid, positions, pending in (
+            (bank, [{"etf": bank_etf, "quantity": 4500}], [{"etf": bank_etf, "id": "reduce", "action": "REDUCE", "remaining": 2200}]),
+            (metal, [{"etf": metal_etf, "quantity": 300}], [{"etf": metal_etf, "id": "exit", "action": "EXIT", "remaining": 300}]),
+            (buy, [], [{"etf": buy_etf, "id": "buy", "action": "BUY", "budget": "1234.56"}]),
+        ):
+            model_row = _native_model_sector(evidence[sid], brief=2)
+            self.assertEqual((model_row["account_positions"], model_row["pending_orders"]), (positions, pending))
+
+    def test_account_and_rotation_share_snapshot_including_legacy_streak(self):
+        from modules.strategy_hermes.v22_views import read_live_account
+
+        self.initialize_live_account()
+        active = dict(phase="MAINTAIN", member=True, streak=0, seen=[], report_id="legacy")
+        retired = dict(phase="RETREAT", member=False, streak=0, seen=[], report_id="new")
+        with self.store._connect() as conn, conn.transaction():
+            conn.execute("INSERT INTO runs VALUES (%s,'{}',%s,'LIVE')", (self.ns, stamp(D1, "09:35")))
+            for rid, hour in (("earlier", "09:35"), ("legacy", "10:35")):
+                conn.execute("INSERT INTO events VALUES (%s,'report',%s,%s,'digest',%s)",
+                             (self.ns, rid, stamp(D1, hour), encode({"sectors": {A: {"phase": "MAINTAIN"}}})))
+            conn.execute("INSERT INTO rotation VALUES (%s,%s,%s)", (self.ns, A, encode(active)))
+
+        def interleave_commit(conn, ns):
+            state = read_live_account(conn, ns)
+            with self.store._connect() as writer:
+                writer.execute("UPDATE rotation SET body=%s WHERE ns=%s AND sector_id=%s", (encode(retired), ns, A))
+            return state
+
+        claim = SimpleNamespace(day=D1, slot="14:05")
+        with patch("modules.strategy_hermes.stage2.native_rounds.read_live_account", side_effect=interleave_commit):
+            old = _request(self.store, claim, None)
+        self.assertEqual(old["active_directions"][A]["streak"], 2)
+        self.assertEqual(_request(self.store, claim, None)["active_directions"], {})
 
     def test_native_prepare_submit_publish_is_idempotent_and_no_provider_receipt_is_invented(self):
         ready = self.prepare()

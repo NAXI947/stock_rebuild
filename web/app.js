@@ -3,7 +3,7 @@
 const apiRoot = "/api/v2/workspace";
 const backtests = "/api/v2/backtests";
 const state = {token: "", page: "overview", view: null, draft: null, editor: null, parent: null, mode: "manual", timer: null, compareDraftIds: [], autoPeriod: "recent"};
-const panoramaUI = {request:0, token:"", data:null, slot:null};
+const panoramaUI = {reload:null, token:"", data:null, slot:null};
 const sectorEtfUI = {request:0, timer:null, reload:null, kind:"sectors", q:"", sort:"return_desc", page:1};
 const lrDefaults = () => ({min_left:70,min_right_gain:3,max_ma20_distance:0.10});
 const lrUI = {request:0,timer:null,family:"RIGHT",trade_date:"",q:"",page:1,structure_mode:"ALL",parameters:lrDefaults()};
@@ -154,7 +154,7 @@ function stopPoll() {
 function logout() {
   stopMarketStream();
   stopPoll();
-  Object.assign(panoramaUI,{request:panoramaUI.request+1,token:"",data:null,slot:null});
+  Object.assign(panoramaUI,{reload:null,token:"",data:null,slot:null});
   clearTimeout(sectorEtfUI.timer);
   Object.assign(sectorEtfUI,{request:sectorEtfUI.request+1,timer:null,reload:null,kind:"sectors",q:"",sort:"return_desc",page:1});
   clearTimeout(lrUI.timer);clearTimeout(hotUI.timer);
@@ -165,8 +165,8 @@ function logout() {
   $("login-form").reset(); $("freshness").textContent=""; $("login-status").textContent="";
 }
 async function refresh() {
-  const token = state.token, view = await api(apiRoot+"/overview");
-  if (!token || token !== state.token) return false;
+  const token = state.token, page = state.page, view = await api(apiRoot+"/overview");
+  if (!token || token !== state.token || page !== state.page) return false;
   state.view = view;
   $("environment").textContent=view.environment==="test"?"冻结调测":view.environment==="development"?"开发调测":"当前环境";
   $("freshness").textContent=view.market?.observed_at ? "行情观测 "+time(view.market.observed_at) : "行情待更新";
@@ -175,6 +175,7 @@ async function refresh() {
 async function navigate(page) {
   if (!state.token) return;
   stopPoll(); note();
+  if (page!=="market") panoramaUI.reload=null;
   clearTimeout(sectorEtfUI.timer);sectorEtfUI.request++;sectorEtfUI.reload=null;
   clearTimeout(lrUI.timer);clearTimeout(hotUI.timer);lrUI.request++;hotUI.request++;hotUI.reload=null;
   document.querySelector(".lr-dialog[open]")?.close();
@@ -192,7 +193,8 @@ async function navigate(page) {
   else if (page==="sector-etf") await renderSectorEtf();
   else if (page==="left-right") await renderLeftRight();
   else if (page==="hot-sectors") await renderHotSectors();
-  else if (await refresh() && state.page===page) page==="overview"?renderOverview():await renderMarket();
+  else if (page==="market") await renderMarket();
+  else if (await refresh() && state.page===page) renderOverview();
 }
 const roundMarks = {NEW:["＋","新增"],STRENGTHEN:["▲","加强"],MAINTAIN:["—","维持"],WEAKEN:["▼","减弱"],
   RETREAT:["✕","退潮"],UNKNOWN:["?","待确认"]};
@@ -603,7 +605,7 @@ function panoramaSource(data, daily=false) {
   if (data?.collected_at) footer.append(elt("span","采集时间 "+time(data.collected_at)));
   return footer;
 }
-function renderMarketBackground(data) {
+function renderMarketBackground(data, previous) {
   const {section,heading}=panoramaSection("市场背景","上涨与下跌家数");
   const badge=elt("span",undefined,"panorama-badge");
   badge.append(elt("span","涨股占涨跌股"),elt("b",panoramaRatio(data?.up_ratio),"numeric"));
@@ -639,7 +641,10 @@ function renderMarketBackground(data) {
     elt("span","平盘","muted"),elt("strong",panoramaCount(data?.flat_count)+" 家","numeric"));
   body.append(figure,legend,context); section.append(body);
   const definition=elt("details",undefined,"panorama-definition");
-  definition.append(elt("summary","平盘单列 · 查看占比口径"),elt("p","圆环仅包含上涨和下跌家数，图例以两者之和为分母；涨停、跌停分别属于上涨、下跌子集。"));
+  definition.open=Boolean(previous?.querySelector("details")?.open);
+  const summary=elt("summary","平盘单列 · 查看占比口径");
+  summary.dataset.control="definition";
+  definition.append(summary,elt("p","圆环仅包含上涨和下跌家数，图例以两者之和为分母；涨停、跌停分别属于上涨、下跌子集。"));
   section.append(definition,panoramaSource(data));
   return section;
 }
@@ -695,7 +700,7 @@ function renderMarketRegime(data) {
   section.append(chart,elt("p","每个交易日收盘后判定一次，用于下一交易日买入成交的 v2 周期。量能比为近5日均额除以近20日均额；↗ / ↘ 表示 MA20 较5个交易日前上升 / 未上升。数据不足的交易日不判档。","panorama-note"),panoramaSource(data,true));
   return section;
 }
-function renderMarketTurnover(data) {
+function renderMarketTurnover(data, previous) {
   const {section,heading}=panoramaSection("市场成交",(data?.scope || "沪深A股")+" · 近5个交易日");
   if (data?.trade_date) heading.append(elt("span",data.trade_date+" · 北京时间","panorama-badge numeric"));
   section.append(elt("p","上证A股指数与深证A股指数成交额合计；按同一时点比较累计成交额。","panorama-note"));
@@ -710,7 +715,8 @@ function renderMarketTurnover(data) {
       const replacement=renderMarketTurnover(data); section.replaceWith(replacement);
       replacement.querySelector('[data-slot="'+value+'"]').focus({preventScroll:true});
     });
-    control.dataset.slot=value;control.setAttribute("aria-pressed",String(current===value));controls.append(control);
+    control.dataset.slot=value;control.dataset.control=value;
+    control.setAttribute("aria-pressed",String(current===value));controls.append(control);
   }
   section.append(controls);
   const strip=elt("div",undefined,"turnover-metrics");
@@ -729,6 +735,7 @@ function renderMarketTurnover(data) {
   const points=Array.isArray(selected?.points)?selected.points:[];
   const amounts=points.map(p=>panoramaNumber(p.amount_cny)).filter(n=>n!==null && n>=0);
   const scale=amounts.length?Math.max(...amounts):null;
+  const expanded=new Set(Array.from(previous?.querySelectorAll('[aria-expanded="true"]') || [],node=>node.dataset.control));
   if (!points.length) figure.append(empty("暂无该时段的交易日快照"));
   for (const [index,point] of points.entries()) {
     const row=elt("div",undefined,"turnover-day"+(point.trade_date===data?.trade_date?" turnover-day-current":""));
@@ -744,7 +751,9 @@ function renderMarketTurnover(data) {
     const value=valid?button(panoramaAmount(amount),()=>{detail.hidden=!detail.hidden;value.setAttribute("aria-expanded",String(!detail.hidden));},"turnover-amount numeric"):elt("span","—","turnover-amount numeric muted");
     if (valid) {
       value.setAttribute("aria-label",point.trade_date+"，"+panoramaAmount(amount)+"亿元，查看金额及数据时间");
-      value.setAttribute("aria-expanded","false");value.setAttribute("aria-controls",detail.id);
+      value.dataset.control=current+"/"+point.trade_date;
+      detail.hidden=!expanded.has(value.dataset.control);
+      value.setAttribute("aria-expanded",String(!detail.hidden));value.setAttribute("aria-controls",detail.id);
     }
     row.append(date,valid?chart:elt("span","数据待补","turnover-missing"),value,detail);figure.append(row);
   }
@@ -753,32 +762,36 @@ function renderMarketTurnover(data) {
   section.append(panoramaSource({...data,observed_at:currentPoint?.observed_at || null,collected_at:currentPoint?.collected_at || null},current==="15:00"));
   return section;
 }
-function renderGlobalIndices(data) {
+function renderGlobalIndices(data, previous) {
   const {section,heading}=panoramaSection("全球指数","全球市场行情");
   heading.append(elt("span","红涨 · 绿跌 · 灰平/缺失","panorama-note"));
   const groups=elt("div",undefined,"global-sections");
   const items=Array.isArray(data?.items)?data.items:[];
+  const expanded=new Set(Array.from(previous?.querySelectorAll('[aria-expanded="true"]') || [],node=>node.dataset.control));
   for (const [group,label] of [["全球股指","全球大盘指数"],["股指期货","股指期货"],["全球商品","全球商品"],["汇率","汇率与美元指数"]]) {
     const part=elt("section",undefined,"global-section"),rows=items.filter(item=>item.group===group);
     const groupHeading=elt("div",undefined,"global-heading");groupHeading.append(elt("h3",label),elt("span",rows.length+" 项","muted"));part.append(groupHeading);
     const grid=elt("div",undefined,"global-grid"),detail=elt("div",undefined,"global-detail");detail.hidden=true;
     let selected=null;
+    function selectTile(tile,item) {
+      const open=selected!==tile;
+      if(selected){selected.setAttribute("aria-pressed","false");selected.setAttribute("aria-expanded","false");}
+      selected=open?tile:null;detail.hidden=!open;
+      if(open){
+        tile.setAttribute("aria-pressed","true");tile.setAttribute("aria-expanded","true");
+        detail.replaceChildren(elt("strong",item.name),elt("span",item.code,"numeric muted"),
+          elt("p","指数或价格 "+display(item.price)+" · 涨跌幅 "+panoramaRatio(item.return_ratio,true)),
+          elt("p",item.observed_at?"数据时间 "+time(item.observed_at):"数据时间未提供","muted"));
+      }
+    }
     for (const item of rows) {
-      const tone=panoramaTone(item.return_ratio),tile=button("",()=>{
-        const open=selected!==tile;
-        for(const node of grid.children){node.setAttribute("aria-pressed","false");node.setAttribute("aria-expanded","false");}
-        selected=open?tile:null;detail.hidden=!open;
-        if(open){
-          tile.setAttribute("aria-pressed","true");tile.setAttribute("aria-expanded","true");
-          detail.replaceChildren(elt("strong",item.name),elt("span",item.code,"numeric muted"),
-            elt("p","指数或价格 "+display(item.price)+" · 涨跌幅 "+panoramaRatio(item.return_ratio,true)),
-            elt("p",item.observed_at?"数据时间 "+time(item.observed_at):"数据时间未提供","muted"));
-        }
-      },"global-tile global-"+tone);
+      const tone=panoramaTone(item.return_ratio),tile=button("",()=>selectTile(tile,item),"global-tile global-"+tone);
+      tile.dataset.control=group+"/"+item.code;
       tile.setAttribute("aria-pressed","false");tile.setAttribute("aria-expanded","false");
       tile.setAttribute("aria-label",item.name+"，"+panoramaRatio(item.return_ratio,true)+"，查看详情");
       tile.append(elt("strong",item.name),elt("b",panoramaRatio(item.return_ratio,true),"numeric"),elt("span",item.price==null?"暂无报价":item.price,"numeric"));
       grid.append(tile);
+      if(expanded.has(tile.dataset.control))selectTile(tile,item);
     }
     if(rows.length)part.append(grid,detail);else part.append(elt("p","暂无已保存行情","global-empty"));
     groups.append(part);
@@ -786,29 +799,68 @@ function renderGlobalIndices(data) {
   section.append(groups,panoramaSource(data));return section;
 }
 async function renderMarket() {
-  const request=++panoramaUI.request,token=state.token,screen=$("screen");
-  const reload=button("读取中…",renderMarket,"primary");reload.disabled=true;
-  const head=title("大盘全景","市场广度、成交比较与全球指数",reload),body=elt("div",undefined,"panorama");
+  if (panoramaUI.reload) return panoramaUI.reload();
+  const token=state.token, refreshButton=button("刷新行情",()=>load(true),"primary");
+  const head=title("大盘全景","市场广度、成交比较与全球指数",refreshButton),body=elt("div",undefined,"panorama");
   const notice=elt("p","","panorama-notice");notice.hidden=true;notice.setAttribute("role","status");
-  const draw=data=>body.replaceChildren(renderMarketBackground(data?.background),renderMarketRegime(data?.regime),renderMarketTurnover(data?.turnover),renderGlobalIndices(data?.global_indices));
-  const saved=panoramaUI.token===token?panoramaUI.data:null;
-  if(saved)draw(saved);
-  else for(const name of ["市场背景","大盘三档","市场成交","全球指数"]){
-    const {section}=panoramaSection(name);section.append(elt("div","正在读取已保存行情…","panorama-loading"));body.append(section);
+  const panels=[
+    ["background","市场背景",renderMarketBackground],["regime","大盘三档",renderMarketRegime],
+    ["turnover","市场成交",renderMarketTurnover],["global_indices","全球指数",renderGlobalIndices],
+  ];
+  const signatures=[];
+  function draw(data) {
+    panels.forEach(([key,,render],index)=>{
+      const value=data?.[key] ?? null, signature=JSON.stringify(value);
+      if (signatures[index]===signature) return;
+      const previous=body.children[index], next=render(value,previous);
+      const focused=previous?.contains(document.activeElement) ? document.activeElement.dataset.control : null;
+      if (previous) previous.replaceWith(next);
+      else body.append(next);
+      if (focused) Array.from(next.querySelectorAll("[data-control]")).find(node=>node.dataset.control===focused)?.focus({preventScroll:true});
+      signatures[index]=signature;
+    });
   }
-  body.setAttribute("aria-busy","true");screen.replaceChildren(head,notice,body);
-  try {
-    const data=await api(apiRoot+"/market-panorama");
-    if(request!==panoramaUI.request || token!==state.token || state.page!=="market" || !head.isConnected)return;
-    panoramaUI.data=data;panoramaUI.token=token;draw(data);
-    $("freshness").textContent="数据时间见各区域";
-  } catch(error) {
-    if(request!==panoramaUI.request || token!==state.token || state.page!=="market" || !head.isConnected)return;
-    if(!saved)draw(null);
-    notice.hidden=false;notice.textContent="大盘行情读取失败，请重试。"+(saved?" 当前显示上次读取的快照。":"");
-  } finally {
-    if(head.isConnected){reload.disabled=false;reload.textContent="刷新行情";body.setAttribute("aria-busy","false");}
+  const saved=panoramaUI.token===token && panoramaUI.data;
+  if (saved) draw(saved);
+  else for (const [,name] of panels) {
+    const {section}=panoramaSection(name);
+    section.append(elt("div","正在读取已保存行情…","panorama-loading"));body.append(section);
   }
+  $("screen").replaceChildren(head,notice,body);
+  $("freshness").textContent="数据时间见各区域";
+  let loading=false, queued=false;
+  const current=()=>panoramaUI.reload===load && state.token===token && state.page==="market" && body.isConnected;
+  async function load(showBusy=false) {
+    if (!current()) return;
+    if (showBusy) {
+      refreshButton.disabled=true;refreshButton.textContent="读取中…";
+    }
+    if (loading) { queued=true; return; }
+    loading=true;
+    body.setAttribute("aria-busy","true");
+    try {
+      do {
+        queued=false;
+        try {
+          const data=await api(apiRoot+"/market-panorama");
+          if (!current()) return;
+          draw(data);
+          panoramaUI.token=token;panoramaUI.data=data;notice.hidden=true;
+        } catch(error) {
+          if (!current()) return;
+          const hasSnapshot=panoramaUI.token===token && panoramaUI.data;
+          if (!hasSnapshot) draw(null);
+          notice.textContent="大盘行情读取失败，请重试。"+(hasSnapshot?" 当前显示上次读取的快照。":"");
+          notice.hidden=false;
+        }
+      } while (queued && current());
+    } finally {
+      loading=false;
+      refreshButton.disabled=false;refreshButton.textContent="刷新行情";body.setAttribute("aria-busy","false");
+    }
+  }
+  panoramaUI.reload=load;
+  await load(!saved);
 }
 function sectorEtfSummary(market) {
   const group=elt("div",undefined,"sector-etf-summary");
@@ -2170,11 +2222,14 @@ function refreshFromStream() {
       action(()=>hotUI.reload?.());
       return;
     }
-    if (page==="overview" || page==="market") {
+    if (page==="market") {
+      action(()=>panoramaUI.reload?.());
+      return;
+    }
+    if (page==="overview") {
       action(async()=>{
         if (!await refresh() || state.page!==page) return;
-        if (page==="market") renderMarket();
-        else $("freshness").textContent += " · 可刷新查看";
+        $("freshness").textContent += " · 可刷新查看";
       });
     }
   },750);

@@ -136,12 +136,13 @@ def buy_attempt_id(order):
     return f"v22:pending:{order['id']}"
 
 
-def _rules(state):
-    return state.get("execution_rules") or {"version": state["version"], "fee_rate": None}
+def _rules(state, owner=None):
+    current = state.get("execution_rules") or {"version": state["version"], "fee_rate": None}
+    return (owner or {}).get("fee_rules", state.get("legacy_fee_rules", current)) if owner is not None else current
 
 
-def _basis(state):
-    return "NET" if _rules(state).get("fee_rate") is not None else "GROSS"
+def _basis(state, owner=None):
+    return "NET" if _rules(state, owner).get("fee_rate") is not None else "GROSS"
 
 
 def _position_orders(pos, orders):
@@ -198,7 +199,7 @@ def _position_view(code, pos, state, at, days, names, orders):
         status=status,
         opened_at=opened_at,
         closed_at=closed_at,
-        rule=_rules(state),
+        rule=_rules(state, pos),
         book=dict(book, fills=filled),
         orders=related,
         pending_reason=pending_reason,
@@ -206,7 +207,7 @@ def _position_view(code, pos, state, at, days, names, orders):
         position_duration_seconds=max(0, int((end - moment(opened_at)).total_seconds())) if filled and filled[0]["filled_at"] else None,
         valuation_price_at=sampled_at,
         valuation=dict(
-            basis=_basis(state),
+            basis=_basis(state, pos),
             cost_basis=str(money(basis)),
             entry_cost=str(money(initial)),
             price_cny=str(price) if price is not None else None,
@@ -254,12 +255,12 @@ def _pending_buy_view(order, state, names):
         status="CANCELLED" if cancelled else "WAIT_BUY",
         opened_at=order["at"],
         closed_at=order.get("closed_at"),
-        rule=_rules(state),
+        rule=_rules(state, order),
         book={"lots": [], "fills": [], "realized": "0.00"},
         orders=[_format_order(order)],
         pending_reason=order.get("close_reason") if cancelled else order.get("last_block") or "WAIT_BOOK",
         elapsed_trade_days=0,
-        valuation=dict(basis=_basis(state), shares=0, market_value=None, unrealized=None, realized="0.00", profit=None),
+        valuation=dict(basis=_basis(state, order), shares=0, market_value=None, unrealized=None, realized="0.00", profit=None),
         exit_view={},
     )
 
@@ -314,18 +315,17 @@ def project_cycle(state, identifier, at, days, names=None):
 
 def project_totals(state, first=None, last=None):
     """Project win/loss evaluation statistics from v2.2 account state."""
-    basis = "NET" if (state.get("execution_rules") or {}).get("fee_rate") is not None else "GROSS"
     result = {b: dict(closed=0, wins=0, win_pct=None) for b in ("GROSS", "NET")}
     result.update(open_or_pending=0, cancelled_before_entry=0, entered=0, closed=0,
                   profit_statistics={b: dict(average_profit=None, average_loss=None, payoff_ratio=None)
                                      for b in ("GROSS", "NET")})
     in_range = lambda day: first is None or first <= day <= last
-    closed_rows = []
+    grouped = defaultdict(list)
     for pos in state.get("closed_cycles", []):
         if not in_range(position_opened_at(pos)[:10]):
             continue
-        closed_rows.append(decimal((pos.get("book") or {}).get("realized") or "0"))
-    if closed_rows:
+        grouped[_basis(state, pos)].append(decimal(pos["book"]["realized"]))
+    for basis, closed_rows in grouped.items():
         wins = [r for r in closed_rows if r > 0]
         losses = [r for r in closed_rows if r < 0]
         count = len(closed_rows)
@@ -334,7 +334,7 @@ def project_totals(state, first=None, last=None):
             wins=len(wins),
             win_pct=str((Decimal(len(wins)) * 100 / count).quantize(Decimal(".0001"))),
         )
-        result["closed"] = count
+        result["closed"] += count
         avg_gain = sum(wins) / len(wins) if wins else None
         avg_loss = sum(losses) / len(losses) if losses else None
         result["profit_statistics"][basis] = dict(
@@ -346,7 +346,8 @@ def project_totals(state, first=None, last=None):
     active_pos = sum(in_range(position_opened_at(p)[:10]) for p in state.get("positions", {}).values())
     result["open_or_pending"] = active_pos + sum(o["state"] == "PENDING" for o in buy_orders)
     result["cancelled_before_entry"] = sum(o["state"] == "CANCELLED" for o in buy_orders)
-    result["basis"] = basis
+    bases = set(grouped) | {_basis(state)} | {_basis(state, pos) for pos in state.get("positions", {}).values()}
+    result["basis"] = next(iter(bases)) if len(bases) == 1 else None
     result["entered"] = active_pos + result["closed"]
     return result
 

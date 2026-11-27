@@ -44,7 +44,9 @@ class FrozenWorker:
             PostgresLedger(replace(ledger.settings, namespace=config["namespace"]), "FROZEN")
         )
         self.calendar = Calendar(config["calendar"])
-        self.store.initialize(config["capital"], config["calendar"], config.get("ratchet_parameters"))
+        self.strategy_revision = config.get("strategy_revision")
+        self.store.initialize(config["capital"], config["calendar"], config.get("ratchet_parameters"),
+                              costs=parse_costs_config(config.get("costs")), strategy_revision=self.strategy_revision)
         self.sessions = {}
         for day, session in config["sessions"].items():
             session = dict(session)
@@ -127,7 +129,8 @@ class FrozenWorker:
     def published(self, conn, report, context):
         day = moment(report["at"]).date().isoformat()
         session = self.sessions[day]
-        event = published_event(report, context, session["regime"], session["atr_by_code"])
+        event = published_event(report, context, session["regime"], session["atr_by_code"],
+                                strategy_revision=self.strategy_revision)
         for action in self.due_actions(moment(report["at"])):
             self.store.process_locked(conn, action)
         self.store.process_locked(conn, event)
@@ -234,12 +237,16 @@ class LiveV22Worker:
 
     is_live = True
 
-    def __init__(self, ledger, calendar_path, *, capital=None, costs=None, failure_threshold=None, qq_enabled=False):
+    def __init__(self, ledger, calendar_path, *, capital=None, costs=None, failure_threshold=None, qq_enabled=False,
+                 strategy_revision=None):
         self.source = ledger
         self.calendar_path = calendar_path
         self.qq_enabled = bool(qq_enabled)
         self.capital = capital or os.environ.get("AUTO_CYCLE_REFERENCE_CAPITAL") or "50000.00"
         self.costs = costs if costs is not None else parse_costs_config(os.environ.get("MODEL_COSTS_CONFIG"))
+        self.strategy_revision = strategy_revision
+        if strategy_revision is None and os.environ.get("MODEL_STRATEGY_REVISION_CONFIG"):
+            self.strategy_revision = json.loads(os.environ["MODEL_STRATEGY_REVISION_CONFIG"])
         raw_threshold = failure_threshold or int(os.environ.get("HERMES_V22_FAILURE_THRESHOLD") or "6")
         if not 1 <= raw_threshold <= 100:
             raise ValueError("HERMES_V22_FAILURE_THRESHOLD must be within 1-100")
@@ -247,7 +254,7 @@ class LiveV22Worker:
         days = runtime_calendar(ledger, calendar_path, datetime.now(CHINA))
         self.calendar = Calendar(days)
         self.store = LiveAccount(ledger, qq_enabled=self.qq_enabled)
-        self.store.initialize(self.capital, days, costs=self.costs)
+        self.store.initialize(self.capital, days, costs=self.costs, strategy_revision=self.strategy_revision)
         self._maintenance_day = None
         self._done = set()
 
@@ -357,7 +364,7 @@ class LiveV22Worker:
             inputs = self.source._exit_inputs(db, code, at, cal, rule)
             if inputs.get("atr20") is not None:
                 atr_by_code[code] = inputs["atr20"]
-        event = published_event(report, context, regime, atr_by_code)
+        event = published_event(report, context, regime, atr_by_code, strategy_revision=self.strategy_revision)
         return self.store.process_locked(conn, event, deferred_notices=deferred_notices)
 
 

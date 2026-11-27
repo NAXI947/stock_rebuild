@@ -12,6 +12,7 @@ from ..manual_actions import action_schedule
 from ..simulator import Calendar, moment
 from .postgres import PostgresLedger
 from .settings import Settings
+from .settings import parse_costs_config
 
 
 def apply(state, event, calendar):
@@ -107,12 +108,24 @@ class _BaseAccount:
         self.ledger = ledger
         self.qq_enabled = qq_enabled
 
-    def initialize(self, capital, calendar, parameters=None, costs=None):
-        initial = engine.account(capital, parameters, costs=costs)
+    def initialize(self, capital, calendar, parameters=None, costs=None, *, strategy_revision=None, opening=None):
+        extra = {"strategy_revision": strategy_revision} if strategy_revision is not None else {}
+        initial = engine.account(capital, parameters, costs=costs, **extra)
         Calendar(calendar)
         config_dict = dict(capital=initial["capital"], calendar=list(calendar), parameters=initial["parameters"])
         if "execution_rules" in initial:
             config_dict["execution_rules"] = initial["execution_rules"]
+        if "strategy_revision" in initial:
+            config_dict["strategy_revision"] = initial["strategy_revision"]
+        if opening is not None:
+            if not isinstance(self, FrozenAccount) or opening["config"] != config_dict:
+                raise ValueError("opening account must match the frozen replay configuration")
+            state = opening["body"]
+            if (state["version"] != initial["version"] or state["capital"] != initial["capital"]
+                    or any(state.get(k) != initial.get(k) for k in ("parameters", "execution_rules", "strategy_revision"))):
+                raise ValueError("inconsistent opening account")
+            config_dict["opening_sha256"] = fingerprint(opening)
+            initial = state
         config = encode(config_dict)
         with self.ledger._connect() as conn, conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (self.lock_id,))
@@ -332,12 +345,18 @@ def main():
     if bundle["input_kind"] != "FROZEN":
         raise ValueError("frozen data required")
     ledger.migrate()
-    store.initialize(bundle["capital"], bundle["calendar"], bundle.get("ratchet_parameters"))
+    opening = bundle.get("opening_account")
+    if opening is not None and fingerprint(opening) != bundle.get("opening_sha256"):
+        raise ValueError("opening account digest mismatch")
+    revision = bundle.get("strategy_revision")
+    store.initialize(bundle["capital"], bundle["calendar"], bundle.get("ratchet_parameters"),
+                     costs=parse_costs_config(bundle.get("costs")), strategy_revision=revision, opening=opening)
     for event in bundle["events"]:
         if event["kind"] == "publication":
             from .v22_inputs import published_event
 
-            event = published_event(event["report"], event["context"], event["regime"], event["atr_by_code"])
+            event = published_event(event["report"], event["context"], event["regime"], event["atr_by_code"],
+                                    strategy_revision=revision)
         store.process(event)
     print(encode(store.read()))
 

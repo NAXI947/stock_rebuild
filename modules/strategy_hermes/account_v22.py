@@ -5,6 +5,7 @@ from datetime import date, time, timedelta
 from decimal import Decimal as D
 
 from . import ratchet_v22 as exits
+from .ledger import fingerprint
 from .simulator import (
     ExecutionRules,
     affordable,
@@ -26,11 +27,17 @@ MAX_BOOK_SPREAD = D(".0025")
 MIN_ASK_DEPTH_CNY = 20000
 
 
-def execution_rules(state):
-    saved = state.get("execution_rules")
+def execution_rules(state, owner=None):
+    saved = (owner or {}).get("fee_rules", state.get("execution_rules"))
     if not saved:
         return GROSS
     return ExecutionRules.accounting_from_snapshot(saved)
+
+
+def fee_binding(rules, unit="FILL"):
+    snapshot = rules.snapshot()
+    version = "GROSS" if rules.basis == "GROSS" else "fee-" + fingerprint([snapshot, unit])
+    return dict(fee_basis=rules.basis, fee_version=version, fee_unit=unit, fee_rules=snapshot)
 
 
 def _build_rules(costs):
@@ -94,6 +101,10 @@ def order(state, event, code, action, reason, **facts):
         data_at=event["data_at"],
         **facts,
     )
+    owner = state["positions"].get(code) if action != "BUY" else None
+    if state.get("execution_rules") or state.get("strategy_revision") or (owner or {}).get("fee_version"):
+        unit = owner.get("fee_unit", "FILL") if owner else ("ORDER" if state.get("strategy_revision") else "FILL")
+        item.update(fee_binding(execution_rules(state, owner), unit))
     state["orders"].append(item)
     return item
 
@@ -340,7 +351,7 @@ def buy_quote(state, event, o, q, calendar):
     if block:
         retry_book(state, event, o, block)
         return
-    rules = execution_rules(state)
+    rules = execution_rules(state, o)
     quantity = affordable(decimal(o["budget"]), rules, ask, 100)
     if quantity == 0:
         cancel(state, event, o, "BELOW_TRADING_UNIT")
@@ -358,6 +369,8 @@ def buy_quote(state, event, o, q, calendar):
     result = buy(book, rules, quantity, ask, day, next_day)
     state["cash"] = book.pop("cash")
     p.update(book=book, sector=c["sector"])
+    if "fee_version" in o:
+        p.update(fee_binding(rules, o["fee_unit"]))
     state["positions"][code] = p
     finish(state, event, o, result, q)
 
@@ -375,6 +388,9 @@ def finish(state, event, o, result, q):
         bid_depth_cny=q.get("bid1_depth_cny"),
         ask_depth_cny=q.get("ask1_depth_cny"),
     )
+    source = o if "fee_version" in o else state["positions"][o["etf"]]
+    if "fee_version" in source:
+        fill.update(fee_version=source["fee_version"], fee_basis=source["fee_basis"])
     state["fills"].append(fill)
     state["positions"][o["etf"]]["book"]["fills"].append(fill)
     if o.get("remaining", 0) == 0:
@@ -442,9 +458,11 @@ def sell_quote(state, event, o, q):
     if not n:
         o["last_block"] = "WAIT_T1"
         return
-    rules = execution_rules(state)
+    rules = execution_rules(state, pos)
     book["cash"] = state["cash"]
-    result = sell(book, rules, n, bid, day)
+    earlier = [f for f in book["fills"] if f.get("order_id") == o["id"]] if pos.get("fee_unit") == "ORDER" else []
+    result = sell(book, rules, n, bid, day, previous_amount=sum(decimal(f["amount"]) for f in earlier),
+                  previous_fee=sum(decimal(f["fee"]) for f in earlier))
     state["cash"] = book.pop("cash")
     o["remaining"] -= n
     finish(state, event, o, result, q)

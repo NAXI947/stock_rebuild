@@ -107,7 +107,14 @@ def extract_segments(content):
                     # projection must be safe to store in PostgreSQL JSONB.
                     value=(page.extract_text() or '').replace('\x00', ' ')[:20000]
                     value=value[:MAX_TEXT-used]; used+=len(value)
-                    if value.strip(): rows.append(dict(locator='page:'+str(index+1),text=value))
+                    if value.strip():
+                        # Broken font mappings can yield lone UTF-16 surrogates. Keep the source
+                        # bytes and locator; mark every unavailable glyph in the text projection.
+                        value, replaced = re.subn(r'[\ud800-\udfff]', '\ufffd', value)
+                        segment = dict(locator='page:'+str(index+1), text=value)
+                        if replaced:
+                            segment['unmapped_glyphs'] = replaced
+                        rows.append(segment)
                     if used>=MAX_TEXT: break
                 reader.close()
         except PyPdfError as exc:

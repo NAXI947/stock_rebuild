@@ -362,8 +362,7 @@ class LiveV22Worker:
         atr_by_code = {}
         for code in codes:
             inputs = self.source._exit_inputs(db, code, at, cal, rule)
-            if inputs.get("atr20") is not None:
-                atr_by_code[code] = inputs["atr20"]
+            atr_by_code[code] = {k: v for k, v in inputs.items() if k == "atr20" or k.startswith("atr_")}
         event = published_event(report, context, regime, atr_by_code, strategy_revision=self.strategy_revision)
         return self.store.process_locked(conn, event, deferred_notices=deferred_notices)
 

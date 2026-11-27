@@ -213,15 +213,13 @@ class EtfStatistics(TestCase):
 
     def test_expanded_universe_targets_include_unheld_products_after_first_three(self):
         from contextlib import nullcontext
-        from json import dumps
         codes=[f"51200{i}.SH" for i in range(8)]
         def execute(sql,params=None):
             if "SELECT etf FROM cycles" in sql:
                 self.assertEqual(params[1],["OPEN","WAIT_BUY","WAIT_EXIT"])
                 return SimpleNamespace(fetchall=lambda:[(codes[0],)])
-            if "SELECT payload FROM events" in sql:
-                return SimpleNamespace(fetchall=lambda:[(dumps({"candidates":{codes[1]:[]}}),),
-                                                        (dumps({"candidates":{codes[2]:[]}}),)])
+            if "WITH latest_reports" in sql:
+                return SimpleNamespace(fetchall=lambda:[(codes[1],),(codes[2],)])
             return SimpleNamespace(fetchall=lambda:[])
         conn=SimpleNamespace(transaction=lambda:nullcontext(),execute=execute)
         ledger=SimpleNamespace(ns="test",_connect=lambda:nullcontext(conn))

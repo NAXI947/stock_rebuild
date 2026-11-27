@@ -407,10 +407,20 @@ def _history_targets(ledger,mapping,calendar,now,mode):
     from .stage2.penetration import research_products
     previous=_latest_market_result(ledger,day=now.date().isoformat())
     eligible=research_products(mapping,now)
+    if not previous:
+        return []
+    if 'history_plan' in previous:
+        planned = sorted(previous['history_plan'].items(), key=lambda pair: pair[1]['rank'])
+        return [code for code, receipt in planned
+                if receipt['status'] not in GOOD_STATES and code in eligible][:24]
     failed=[item.get('etf_code') or str(item.get('label',''))[:9]
             for item in previous.get('items',[])
             if item.get('dataset')=='etf_history' and item.get('status') not in GOOD_STATES]
-    return [code for code in dict.fromkeys(failed) if code in eligible][:24]
+    if failed:
+        return [code for code in dict.fromkeys(failed) if code in eligible][:24]
+    if not any(item.get('dataset')=='etf_history' for item in previous.get('items', [])):
+        return select_targets(ledger,mapping,calendar,now,limit=24)
+    return []
 
 
 def execute_job(executor,claim):
@@ -471,6 +481,15 @@ def execute_job(executor,claim):
             result['calendar']=calendar_status(queue.ledger,queue.calendar_source,now)
         path=Path(os.environ.get('APP_MAPPING_FILE','/app/data/etf-mapping.json'))
         mapping=live_mapping(queue.ledger,path,now)
+        if not static:
+            # Freeze and persist the scope before unrelated mapping or document work can fail.
+            if 'history_plan' in prior:
+                result['history_plan'] = prior['history_plan']
+            else:
+                targets = _history_targets(queue.ledger,mapping,calendar,now,mode)
+                result['history_plan'] = {code: dict(status='PENDING',rank=rank)
+                                          for rank,code in enumerate(targets,1)}
+            progress('HISTORY_SCOPE_SAVED')
         market={}
         if mode!='verify' and not repair:
             with queue.ledger._connect() as conn:
@@ -517,7 +536,10 @@ def execute_job(executor,claim):
             updated,summary=verified,verification_summary
         elif not static:
             progress('PRODUCT_MATERIALS')
-            result['verification']=prepare_materials(queue.ledger,verified,market,datetime.now(CHINA),request,checkpoint)
+            try:
+                result['verification']=prepare_materials(queue.ledger,verified,market,datetime.now(CHINA),request,checkpoint)
+            except (ValueError, TypeError, KeyError, OSError, psycopg.Error) as exc:
+                result['items'].append(dict(dataset='product_materials',status='FAILED',message=type(exc).__name__))
             progress('MAPPING')
             updated,summary=maintain(queue.ledger,verified,market,calendar,executor.config,executor.captures,
                                     now,request,checkpoint,mode=claim.body['mode'])
@@ -551,13 +573,20 @@ def execute_job(executor,claim):
         if not static:
             progress('ETF_HISTORY')
             history_config=Path('/app/automation/etf-statistics.json')
-            targets=_history_targets(queue.ledger,mapping,calendar,now,claim.body['mode'])
+            targets=result['history_plan']
             if not targets:
                 result['items'].append(dict(dataset='etf_history',status='CURRENT',message='本轮无历史统计补采目标'))
-            for code in targets:
+            for code in sorted(targets, key=lambda code: targets[code]['rank']):
                 checkpoint()
-                update=refresh(queue.ledger,history_config,mapping,calendar,datetime.now(CHINA),
-                               symbols=[code],attempt=claim.body['mode'],request=request)
+                update=targets[code]
+                if update['status'] not in GOOD_STATES:
+                    try:
+                        update=refresh(queue.ledger,history_config,mapping,calendar,datetime.now(CHINA),
+                                       symbols=[code],attempt=claim.body['mode'],request=request)
+                    except (ValueError, TypeError, KeyError, OSError, psycopg.Error) as exc:
+                        update=dict(status='FAILED',error_code=type(exc).__name__)
+                    targets[code]=dict(update,rank=targets[code]['rank'])
+                    queue.progress(claim,result)
                 result['items'].append(dict(dataset='etf_history',etf_code=code,label=code+'历史统计',status=update['status'],
                                            message=update['status'],details=update))
         result['progress']['phase']='COMPLETE'

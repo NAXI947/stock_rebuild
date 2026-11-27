@@ -79,32 +79,44 @@ def select_targets(ledger, mapping, calendar, now, *, limit=MAX_PRODUCTS):
         return []
     with ledger._connect() as conn, conn.transaction():
         conn.execute("SET TRANSACTION READ ONLY")
-        held = {row[0] for row in conn.execute(
-            "SELECT etf FROM cycles WHERE ns=%s AND status=ANY(%s)",
-            (ledger.ns, ["OPEN", "WAIT_BUY", "WAIT_EXIT"])).fetchall()}
+        pending = set()
+        if getattr(ledger, "origin", None) == "LIVE" and ledger.settings.evaluation_rule == "hermes_signal_cycle_v2_2":
+            held = set()
+            if conn.execute("SELECT to_regclass('v22_accounts')").fetchone()[0]:
+                rows = conn.execute("""SELECT jsonb_object_keys(body->'positions'), true
+                    FROM v22_accounts WHERE ns=%s
+                    UNION ALL SELECT o->>'etf', false FROM v22_accounts,
+                    LATERAL jsonb_array_elements(body->'orders') o
+                    WHERE ns=%s AND o->>'state'='PENDING' AND o->>'action'='BUY'
+                    UNION ALL SELECT c->>'etf', false FROM v22_accounts,
+                    LATERAL jsonb_array_elements(body->'queue') c WHERE ns=%s""", (ledger.ns,)*3).fetchall()
+                for code, is_held in rows:
+                    (held if is_held else pending).add(code)
+        else:
+            held = {row[0] for row in conn.execute(
+                "SELECT etf FROM cycles WHERE ns=%s AND status=ANY(%s)",
+                (ledger.ns, ["OPEN", "WAIT_BUY", "WAIT_EXIT"])).fetchall()}
         # Every report of the latest published session, not only its last round.
-        reports = [document(row[0]) for row in conn.execute("""SELECT payload FROM events
+        recommended = {row[0] for row in conn.execute("""WITH latest_reports AS (SELECT payload FROM events
             WHERE ns=%s AND kind='report' AND at<=%s AND left(at,10)=(SELECT left(max(at),10)
-                FROM events WHERE ns=%s AND kind='report' AND at<=%s)""",
-            (ledger.ns, now.isoformat(), ledger.ns, now.isoformat())).fetchall()]
+                FROM events WHERE ns=%s AND kind='report' AND at<=%s))
+            SELECT jsonb_object_keys(payload->'candidates') FROM latest_reports
+            UNION SELECT jsonb_array_elements_text(s.value->'representatives') FROM latest_reports,
+                LATERAL jsonb_each(payload->'input_meta'->'etf_recommendations'->'sectors') s""",
+            (ledger.ns, now.isoformat(), ledger.ns, now.isoformat())).fetchall()}
         recent = {row[0]: row[1] for row in conn.execute("""SELECT scope->>'ts_code',max(collected_at)
             FROM supplier_market_batches WHERE provider='tushare' AND endpoint=ANY(%s)
             AND scope->>'ts_code'=ANY(%s) AND collected_at<=%s GROUP BY scope->>'ts_code'""",
             ([DAILY, ADJUSTMENT], eligible, now)).fetchall()}
-    recommended = set()
-    for report in reports:
-        recommended.update(report.get("candidates", {}))
-        for sector in report.get("input_meta", {}).get("etf_recommendations", {}).get("sectors", {}).values():
-            recommended.update(sector.get("representatives", []))
     # Oldest-first plus a completed-session rotation prevents permanent code-order starvation.
     offset = days[-1].toordinal() % len(eligible)
     rotated = eligible[offset:] + eligible[:offset]
     order = {code: i for i, code in enumerate(rotated)}
     oldest = datetime.min.replace(tzinfo=CHINA)
     age = lambda code: (recent.get(code, oldest), order[code])
-    priority = sorted((code for code in eligible if code in held | recommended),
-                      key=lambda code: (code not in held, *age(code)))
-    reserved = priority[:max(1, limit - 1)]
+    priority = sorted((code for code in eligible if code in held | pending | recommended),
+                      key=lambda code: (code not in held, code not in pending, *age(code)))
+    reserved = priority[:min(limit, max(1, limit - 1, len(held.intersection(eligible))))]
     remaining = sorted((code for code in eligible if code not in reserved), key=age)
     return (reserved + remaining)[:limit]
 
@@ -204,24 +216,33 @@ def derive(symbol, daily, factors, calendar, at):
     return result
 
 
-def atr20(symbol, daily, calendar, at):
-    """Mean true range ratio of 20 completed sessions before the session of ``at``.
-
-    The window may end up to ATR_LAG_DAYS sessions back; the day used is reported.
-    """
+def atr_evidence(symbol, daily, calendar, at, *, known_at=None):
+    """Select a completed business window independently of when its bars became available."""
     at = at.astimezone(CHINA)
+    known_at = known_at or at
     days = sorted({d if isinstance(d, str) else d.isoformat() for d in calendar})
     days = [day for day in days if day < at.date().isoformat()]
     rows = {}
+    recent = set(days[-(20 + ATR_LAG_DAYS - 1):])
     for row in daily:
         day = row.get("trade_date")
-        if (row.get("code") != symbol or not all(row.get(key) for key in ("high_cny", "low_cny", "pre_close_cny"))
-                or not datetime.combine(date.fromisoformat(day), time(15), CHINA) <= moment(row["available_at"]) <= at):
+        if row.get("code") != symbol or day not in recent:
+            continue
+        try:
+            available = moment(row["available_at"])
+            high, low, base = (decimal(row[k]) for k in ("high_cny", "low_cny", "pre_close_cny"))
+        except (ValueError, TypeError, ArithmeticError, KeyError):
+            continue
+        if (not datetime.combine(date.fromisoformat(day), time(15), CHINA) <= available <= known_at
+                or min(low, base) <= 0 or high < low):
             continue
         if day not in rows or moment(rows[day]["available_at"]) < moment(row["available_at"]):
             rows[day] = row
+    coverage = 0
     for lag in range(ATR_LAG_DAYS):
-        window = days[len(days) - lag - 20:len(days) - lag]
+        end = len(days) - lag
+        window = days[max(0, end - 20):end] if end > 0 else []
+        coverage = max(coverage, sum(day in rows for day in window))
         if len(window) == 20 and all(day in rows for day in window):
             with localcontext(PRECISION):
                 total = 0
@@ -229,8 +250,19 @@ def atr20(symbol, daily, calendar, at):
                     high, low, base = (decimal(rows[day][key]) for key in ("high_cny", "low_cny", "pre_close_cny"))
                     total += max(high - low, abs(high - base), abs(low - base)) / base
                 # Six places keep the frozen value inside the ledger's exact-decimal range.
-                return dict(atr20=str((total / 20).quantize(Decimal("0.000001"))), atr_as_of=window[-1])
-    return dict(atr20=None, atr_as_of=None)
+                return dict(atr20=str((total / 20).quantize(Decimal("0.000001"))), atr_as_of=window[-1],
+                            atr_coverage_days=20, atr_lag_sessions=lag, atr_window=window,
+                            atr_batches=sorted({rows[d]["batch"] for d in window if rows[d].get("batch")}),
+                            atr_available_at=max((rows[d]["available_at"] for d in window), key=moment),
+                            atr_reason="LATEST_COMPLETE_WINDOW" if lag == 0 else "LAGGED_COMPLETE_WINDOW")
+    return dict(atr20=None, atr_as_of=None, atr_coverage_days=coverage, atr_lag_sessions=None,
+                atr_window=[], atr_batches=[], atr_available_at=None,
+                atr_reason="INSUFFICIENT_CALENDAR" if len(days) < 20 else "INCOMPLETE_DAILY_WINDOW")
+
+
+def atr20(symbol, daily, calendar, at):
+    value = atr_evidence(symbol, daily, calendar, at)
+    return {key: value[key] for key in ("atr20", "atr_as_of")}
 
 
 def refresh(ledger, config, mapping, calendar, now, *, symbols=None, attempt=None, request=None):

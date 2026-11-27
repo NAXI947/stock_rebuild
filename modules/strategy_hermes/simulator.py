@@ -239,7 +239,7 @@ def affordable(cash, rules, raw, unit):
         return lo * unit
 
 
-def sell(book, rules, quantity, price, day):
+def sell(book, rules, quantity, price, day, *, previous_amount=0, previous_fee=0):
     with localcontext(PRECISION):
         quantity = integer(quantity)
         lots = eligible_lots(book, day)
@@ -247,7 +247,9 @@ def sell(book, rules, quantity, price, day):
             raise ValueError("INSUFFICIENT_T1_SHARES")
         p = rules.execution_price(price, sell=True)
         amount = money(quantity * p)
-        fee = rules.fee(amount)
+        fee = rules.fee(previous_amount + amount) - previous_fee
+        if fee < 0:
+            raise ValueError("inconsistent cumulative order fee")
         cash = decimal(book["cash"]) + amount - fee
         if cash < 0:
             raise ValueError("INSUFFICIENT_CASH_FOR_SELL_FEE")

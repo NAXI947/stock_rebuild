@@ -142,10 +142,14 @@ class _BaseAccount:
                 f"INSERT INTO {self.accounts_table} VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
                 (self.ledger.ns, config, encode(initial)),
             )
-            (saved,) = conn.execute(
-                f"SELECT config FROM {self.accounts_table} WHERE ns=%s", (self.ledger.ns,)
+            saved, stored_costs, stored_revision = conn.execute(
+                f"SELECT config,body->'execution_rules',body->'strategy_revision' FROM {self.accounts_table} WHERE ns=%s",
+                (self.ledger.ns,)
             ).fetchone()
             saved_dict = json.loads(saved)
+            if (saved_dict.get("execution_rules") != (json.loads(stored_costs) if stored_costs else None)
+                    or saved_dict.get("strategy_revision") != (json.loads(stored_revision) if stored_revision else None)):
+                raise ValueError("account rule snapshots disagree with configuration")
             target_dict = json.loads(config)
             if saved_dict != target_dict:
                 if self.allow_calendar_refresh and (

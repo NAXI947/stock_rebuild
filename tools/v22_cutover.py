@@ -82,19 +82,22 @@ def backfill_change(account, pack):
         lines = position["lines"]
         recalculated = exits.levels(state["regime"], atr, position["limit_ratio"], state["parameters"])
         lines["atr_missing"] = False
-        pending = [o for o in state["orders"] if o["etf"] == code and o["state"] == "PENDING"]
-        triggered = {o["reason"] for o in pending}
+        opened_at = moment(opening_fill.get("at") or opening_fill["filled_at"])
+        triggered = {o["reason"] for o in state["orders"] if o["etf"] == code and o["action"] != "BUY"
+                     and moment(o["at"]) >= opened_at}
+        peak_gain = decimal(position["peak"]) / decimal(position["cost"]) - 1
+        target_touched = peak_gain >= decimal(lines["target"]) or "TARGET_PROFIT_REDUCE" in triggered
         if "STOP_LOSS_HIT" not in triggered:
             new_stop = max(decimal(position["stop_loss_price"]),
                            decimal(position["cost"]) * (1 - decimal(recalculated["stop"])))
             if new_stop > decimal(position["stop_loss_price"]):
                 position["stop_loss_price"] = exits.stored_decimal(new_stop)
             lines["stop"] = recalculated["stop"]
-        if position.get("breakeven_price") is None:
+        if position.get("breakeven_price") is None and peak_gain < decimal(lines["arm"]):
             lines["arm"] = recalculated["arm"]
-        if not position.get("reduced") and "TARGET_PROFIT_REDUCE" not in triggered:
+        if not position.get("reduced") and not target_touched:
             lines["target"] = recalculated["target"]
-        if position.get("trailing_price") is None:
+        if position.get("trailing_price") is None and not target_touched:
             lines["drawdown"] = recalculated["drawdown"]
 
 

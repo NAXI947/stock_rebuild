@@ -5,6 +5,7 @@ from decimal import Decimal as D
 from .simulator import decimal, moment
 
 VERSION = "hermes_signal_cycle_v2_2"
+FREEZE_REVISION = "v22-freeze-20261127"
 # Per regime: stop, arm, target, retracement (ATR multiple, floor, cap),
 # peak gain for tighter trailing, stagnant days/return and maximum days.
 PARAMETERS = {
@@ -48,18 +49,44 @@ def stored_decimal(value):
     return str(decimal(value))
 
 
-def levels(regime, atr, limit_ratio, parameters=PARAMETERS):
+def validate_revision(revision):
+    if not isinstance(revision, dict) or set(revision) != {"id", "fallback_atr"} or revision["id"] != FREEZE_REVISION:
+        raise ValueError("unsupported v2.2 strategy revision")
+    table = revision["fallback_atr"]
+    if not isinstance(table, dict) or set(table) != set(PARAMETERS):
+        raise ValueError("three regimes required for fallback ATR")
+    for cells in table.values():
+        if not isinstance(cells, dict) or set(cells) != {"0.10", "0.20"}:
+            raise ValueError("10% and 20% fallback ATR inputs required")
+        if any(not isinstance(v, str) or not 0 < decimal(v) < 1 for v in cells.values()):
+            raise ValueError("fallback ATR must be an exact positive fractional string below one")
+
+
+def effective_atr(regime, atr, limit_ratio, revision):
+    if atr is not None:
+        return decimal(atr)
+    ratio = decimal(limit_ratio)
+    if ratio not in (D(".10"), D(".20")):
+        raise ValueError("no fallback ATR configured for product limit")
+    return decimal(revision["fallback_atr"][regime][format(ratio, ".2f")])
+
+
+def levels(regime, atr, limit_ratio, parameters=PARAMETERS, *, revision=None):
     wide = decimal(limit_ratio) == D(".20")
     if decimal(limit_ratio) <= 0 or (atr is not None and decimal(atr) < 0):
         raise ValueError("invalid price limit or ATR")
     stop, arm, target, drawdown, high, stagnant, minimum, maximum = parameters[regime]
+    basis = effective_atr(regime, atr, limit_ratio, revision) if revision else atr
     result = {}
     for key, line in zip(("stop", "arm", "target", "drawdown"), (stop, arm, target, drawdown)):
         multiple, low, cap = map(decimal, line)
         cap *= D("1.4") if wide else 1
         if not 0 < low <= cap < 1 or multiple <= 0:
             raise ValueError("invalid ratchet parameters")
-        result[key] = stored_decimal(low if atr is None else min(cap, max(low, multiple * decimal(atr))))
+        result[key] = stored_decimal(low if basis is None else min(cap, max(low, multiple * decimal(basis))))
+    if revision:
+        result.update(effective_atr=str(basis), atr_source="MEASURED" if atr is not None else "REGIME_DEFAULT",
+                      strategy_revision_id=revision["id"])
     return dict(
         result,
         high=high,
@@ -70,12 +97,12 @@ def levels(regime, atr, limit_ratio, parameters=PARAMETERS):
     )
 
 
-def open_position(cost, day, regime, atr, limit_ratio, parameters=PARAMETERS):
+def open_position(cost, day, regime, atr, limit_ratio, parameters=PARAMETERS, *, revision=None):
     cost = decimal(cost)
     if cost <= 0:
         raise ValueError("invalid cost")
-    lines = levels(regime, atr, limit_ratio, parameters)
-    return dict(
+    lines = levels(regime, atr, limit_ratio, parameters, revision=revision)
+    pos = dict(
         cost=str(cost),
         day=day,
         regime=regime,
@@ -93,6 +120,9 @@ def open_position(cost, day, regime, atr, limit_ratio, parameters=PARAMETERS):
         daily=[],
         last_reprice=day,
     )
+    if revision:
+        pos["strategy_revision"] = revision
+    return pos
 
 
 def trailing(pos):
@@ -108,7 +138,7 @@ def reprice(pos, day, regime, parameters=PARAMETERS):
     if day == pos["last_reprice"]:
         return
     old = pos["lines"]
-    new = levels(regime, pos["atr"], pos["limit_ratio"], parameters)
+    new = levels(regime, pos["atr"], pos["limit_ratio"], parameters, revision=pos.get("strategy_revision"))
     for key in ("stop", "arm", "target", "drawdown", "high"):
         new[key] = str(min(decimal(old[key]), decimal(new[key])))
     new["stagnant_days"] = min(old["stagnant_days"], new["stagnant_days"])
@@ -160,7 +190,8 @@ def on_price(pos, quote, held_days, *, fresh_up=False):
     if pos["trailing_price"] and price <= decimal(pos["trailing_price"]):
         return "TRAILING_TAKE_PROFIT"
     if at >= time(14, 5):
-        exempt = fresh_up or (pos["atr"] is not None and gain >= decimal(pos["atr"]))
+        time_atr = pos.get("time_exit_atr", pos["atr"])
+        exempt = fresh_up or (time_atr is not None and gain >= decimal(time_atr))
         if held_days >= pos["lines"]["max_days"]:
             if not exempt:
                 return "TIME_EXIT_MAX_DAYS"
@@ -182,7 +213,7 @@ def vwap(quote):
     return avg if previous * D(".5") <= avg <= previous * D("1.5") and low <= avg <= high else None
 
 
-def overnight(order, pos, quote, morning_state):
+def overnight(order, pos, quote, morning_state, *, received_at=None):
     price, cost = decimal(quote["price_cny"]), decimal(pos["cost"])
     clock = moment(quote["observed_at"]).time()
     reason = order["reason"]
@@ -199,6 +230,16 @@ def overnight(order, pos, quote, morning_state):
         and price < trigger * D(".990")
     ):
         return "FILL"
+    if pos.get("strategy_revision") and reason == "STOP_LOSS_HIT":
+        received_clock = moment(received_at or quote["observed_at"]).time()
+        if pos["cancelled_stop"] or received_clock > time(9, 40):
+            return "FILL"
+        avg = vwap(quote)
+        if (clock >= time(9, 35) and trigger is not None and avg is not None
+                and morning_state in ("UP", "HOLD") and price >= cost
+                and price >= trigger * D("1.02") and price > avg):
+            return "CANCEL"
+        return "WAIT" if received_clock < time(9, 40) else "FILL"
     if clock < time(9, 35):
         return "WAIT"
     if reason != "STOP_LOSS_HIT" or pos["cancelled_stop"]:

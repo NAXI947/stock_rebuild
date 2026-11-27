@@ -41,7 +41,7 @@ def _build_rules(costs):
     return ExecutionRules(version=exits.VERSION, **costs)
 
 
-def account(capital, parameters=None, costs=None):
+def account(capital, parameters=None, costs=None, *, strategy_revision=None):
     capital = money(decimal(capital))
     if capital <= 0:
         raise ValueError("positive account capital required")
@@ -74,6 +74,9 @@ def account(capital, parameters=None, costs=None):
     )
     if rules is not None:
         state["execution_rules"] = rules.snapshot()
+    if strategy_revision is not None:
+        exits.validate_revision(strategy_revision)
+        state["strategy_revision"] = strategy_revision
     return state
 
 
@@ -156,6 +159,8 @@ def allocate(state, event):
         item = order(
             state, event, code, "BUY", "REPORT_ENTRY", candidate=candidate, budget=str(booked), retries=0
         )
+        if state.get("strategy_revision"):
+            item["strategy_revision"] = state["strategy_revision"]
         if event["kind"] != "report":
             execution_change(event, "PROMOTED", item, reason="CAPACITY_AVAILABLE",
                              buy_priority=candidate.get("entry_rank"))
@@ -193,9 +198,32 @@ def request_sale(state, event, code, reason, price):
     )
     if event["kind"] == "report":
         item["report_id"] = event["id"]
+    if reason == "STOP_LOSS_HIT" and pos.get("strategy_revision"):
+        trigger_date = moment(event["at"]).date().isoformat()
+        item["stop_triggered_date"] = trigger_date
+        state["stopped"][code] = trigger_date
+        state.get("stop_settlements", {}).pop(code, None)
 
 
-def report(state, event):
+def allows_reentry(state, event, row, signal, calendar):
+    settlement = state.get("stop_settlements", {}).get(row["etf"])
+    if not state.get("strategy_revision") or not settlement or calendar is None:
+        return False
+    close = moment(settlement["closed_at"])
+    previous = next((d for d in reversed(calendar.days) if d < close.date()), None)
+    key = signal.get("evidence_key")
+    return bool(previous and settlement["stop_triggered_date"] == previous.isoformat()
+                and close.date() == moment(event["at"]).date()
+                and settlement["fee_basis"] == "NET" and settlement["fee_version"]
+                and decimal(settlement["realized_pnl"]) >= 0 and settlement["sector"] == row["sector"]
+                and signal.get("phase") in ("NEW", "STRENGTHEN") and row.get("explicit_selection") is True
+                and not signal.get("duplicate_evidence") and isinstance(key, str) and key
+                and settlement["evidence_keys"] and key not in settlement["evidence_keys"]
+                and signal.get("data_as_of") and close < moment(signal["data_as_of"]) <= moment(event["at"])
+                and close < moment(event["data_at"]))
+
+
+def report(state, event, calendar=None):
     if event["regime"] not in CAPS:
         raise ValueError("unknown market regime")
     state["regime"] = event["regime"]
@@ -204,6 +232,9 @@ def report(state, event):
     for code, pos in state["positions"].items():
         signal = signals.get(pos["sector"], {})
         direction = signal.get("state", "UNKNOWN")
+        evidence = signal.get("evidence_key")
+        if pos.get("strategy_revision") and evidence and evidence not in pos["evidence_keys"]:
+            pos["evidence_keys"].append(evidence)
         state["latest_direction"][code] = [day, direction, signal.get("duplicate_evidence", False)]
         if event["slot"] == "09:35":
             state["morning"][code] = [day, direction, event["at"]]
@@ -247,10 +278,14 @@ def report(state, event):
         if code in seen:
             continue
         reason = None
-        if signals.get(row["sector"], {}).get("state") != "UP":
+        signal = signals.get(row["sector"], {})
+        if signal.get("state") != "UP":
             reason = "SKIP_DIRECTION"
         elif row["verified"] is not True or not row.get("limit_ratio") or decimal(row["limit_ratio"]) <= 0:
             reason = "SKIP_UNVERIFIED"
+        elif (state.get("strategy_revision") and row.get("atr") is None
+              and decimal(row["limit_ratio"]) not in (D(".10"), D(".20"))):
+            reason = "SKIP_UNCONFIGURED_ATR_FALLBACK"
         elif (
             not D(".15") <= D(row.get("exposure") or "0") <= 1
             or decimal(row.get("turnover") or "0") < 5000000
@@ -261,7 +296,7 @@ def report(state, event):
             reason = "SKIP_ACTIVE"
         elif code in state["closed"] and moment(event["data_at"]) < moment(state["closed"][code]):
             reason = "SKIP_STALE_REPORT"
-        elif state["stopped"].get(code) == day:
+        elif state["stopped"].get(code) == day and not allows_reentry(state, event, row, signal, calendar):
             reason = "SKIP_STOPPED_TODAY"
         elif state["paused"]:
             reason = "SKIP_FEED_PAUSED"
@@ -273,6 +308,11 @@ def report(state, event):
         seen.add(code)
         candidate = dict(row, at=event["at"], report_id=event["id"], data_at=event["data_at"],
                          entry_rank=len(state["queue"]) + 1)
+        if state.get("strategy_revision"):
+            candidate["entry_evidence_key"] = signal.get("evidence_key")
+            if state["stopped"].get(code) == day:
+                state["stop_settlements"][code]["evidence_keys"].append(signal["evidence_key"])
+                record(state, event, "STOP_COOLDOWN_EXEMPT", code)
         state["queue"].append(candidate)
     allocate(state, event)
 
@@ -314,6 +354,10 @@ def buy_quote(state, event, o, q, calendar):
     basis = (
         decimal(c["atr"]) if c.get("atr") is not None else decimal(state["parameters"][state["regime"]][0][1])
     )
+    revision = o.get("strategy_revision")
+    if revision:
+        basis = exits.effective_atr(state["regime"], c.get("atr"), c["limit_ratio"], revision)
+        o.update(effective_atr=str(basis), atr_source="MEASURED" if c.get("atr") is not None else "REGIME_DEFAULT")
     ref = decimal(c["reference_price"])
     low, high = ref * (1 - D(".25") * basis), ref * (1 + D(".35") * basis)
     if not low <= price <= high:
@@ -351,8 +395,13 @@ def buy_quote(state, event, o, q, calendar):
         cancel(state, event, o, "NEXT_TRADING_DAY_UNKNOWN")
         return
     p = exits.open_position(
-        str(ask), day.isoformat(), state["regime"], c.get("atr"), c["limit_ratio"], state["parameters"]
+        str(ask), day.isoformat(), state["regime"], c.get("atr"), c["limit_ratio"], state["parameters"],
+        revision=revision,
     )
+    if revision:
+        p["evidence_keys"] = [c["entry_evidence_key"]] if c.get("entry_evidence_key") else []
+        p["atr_facts"] = c.get("atr_facts", {"atr20": c.get("atr"),
+                              "atr_reason": "MEASURED" if c.get("atr") is not None else "NO_MEASURED_ATR"})
     book = new_book(rules)
     book["cash"] = state["cash"]
     result = buy(book, rules, quantity, ask, day, next_day)
@@ -411,7 +460,9 @@ def sell_quote(state, event, o, q):
             q,
             morning[1]
             if morning and morning[0] == day.isoformat() and moment(morning[2]).time() <= time(9, 50)
+            and (not pos.get("strategy_revision") or moment(morning[2]) <= moment(event["at"]))
             else None,
+            received_at=event["at"],
         )
         if decision == "WAIT":
             return
@@ -457,6 +508,13 @@ def sell_quote(state, event, o, q):
         state["closed"][code] = event["at"]
         if o["reason"] == "STOP_LOSS_HIT":
             state["stopped"][code] = day.isoformat()
+            if pos.get("strategy_revision"):
+                settlement = dict(stop_triggered_date=o["stop_triggered_date"], triggered_at=o["at"],
+                                  order_id=o["id"], closed_at=event["at"], sector=pos["sector"],
+                                  realized_pnl=book["realized"], fee_basis=pos.get("fee_basis", "GROSS"),
+                                  fee_version=pos.get("fee_version"), evidence_keys=list(pos["evidence_keys"]))
+                pos["stop_settlement"] = dict(settlement, evidence_keys=list(settlement["evidence_keys"]))
+                state.setdefault("stop_settlements", {})[code] = settlement
         state["closed_cycles"].append(dict(pos, etf=code, closed_at=event["at"]))
         del state["positions"][code]
 

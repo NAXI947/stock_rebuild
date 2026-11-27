@@ -132,15 +132,21 @@ def rehearse(args):
             verify(old[k] == new[k], "changed protected field: "+k)
         verify(new["time_exit_atr"] == old["atr"], "time-exit source changed")
         at = new["day"]+"T14:10:00+08:00"
-        # Isolate the maximum-days condition below target, above protection prices; avoid intraday line interactions.
+        # An unprotected backfilled ATR would exempt this gain; the entry ATR was missing.
         old_probe, new_probe = deepcopy(old), deepcopy(new)
         for position in (old_probe,new_probe):
             position.update(breakeven_price=None,trailing_price=None)
-        price = str(exits.decimal(old["cost"])*exits.decimal("1.01"))
+        price = str(max(exits.decimal(old["peak"]), exits.decimal(old["cost"]) *
+                        (1+exits.decimal(new["atr"])+exits.decimal(".01"))))
         quote = {"price_cny":price,"observed_at":at}
         held = old["lines"]["max_days"]
         verify(exits.on_price(old_probe,quote,held)==exits.on_price(new_probe,quote,held)=="TIME_EXIT_MAX_DAYS",
                "old maximum-day policy changed")
+        without_snapshot = deepcopy(new_probe)
+        del without_snapshot["time_exit_atr"]
+        verify(exits.on_price(without_snapshot,quote,held)!="TIME_EXIT_MAX_DAYS", "time-exit test failed to distinguish versions")
+        if code == "159530.SZ":
+            verify(new["lines"]["target"] == old["lines"]["target"], "superseded target changed")
         check[code] = {"atr":new["atr"],"stop":new["stop_loss_price"],"trailing":new["trailing_price"],
                        "breakeven":new["breakeven_price"],"target_before":old["lines"]["target"],
                        "target_after":new["lines"]["target"],"fee_basis":new["fee_basis"],

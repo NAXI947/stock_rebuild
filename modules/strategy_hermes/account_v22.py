@@ -1,6 +1,7 @@
 """Transaction-local ETF account transitions for the test-side v2.2 simulator."""
 
 from collections import Counter
+from copy import deepcopy
 from datetime import date, time, timedelta
 from decimal import Decimal as D
 
@@ -76,7 +77,7 @@ def account(capital, parameters=None, costs=None, *, strategy_revision=None):
         state["execution_rules"] = rules.snapshot()
     if strategy_revision is not None:
         exits.validate_revision(strategy_revision)
-        state["strategy_revision"] = strategy_revision
+        state["strategy_revision"] = deepcopy(strategy_revision)
     return state
 
 
@@ -160,7 +161,7 @@ def allocate(state, event):
             state, event, code, "BUY", "REPORT_ENTRY", candidate=candidate, budget=str(booked), retries=0
         )
         if state.get("strategy_revision"):
-            item["strategy_revision"] = state["strategy_revision"]
+            item["strategy_revision"] = deepcopy(state["strategy_revision"])
         if event["kind"] != "report":
             execution_change(event, "PROMOTED", item, reason="CAPACITY_AVAILABLE",
                              buy_priority=candidate.get("entry_rank"))
@@ -219,8 +220,8 @@ def allows_reentry(state, event, row, signal, calendar):
                 and signal.get("phase") in ("NEW", "STRENGTHEN") and row.get("explicit_selection") is True
                 and not signal.get("duplicate_evidence") and isinstance(key, str) and key
                 and settlement["evidence_keys"] and key not in settlement["evidence_keys"]
-                and signal.get("data_as_of") and close < moment(signal["data_as_of"]) <= moment(event["at"])
-                and close < moment(event["data_at"]))
+                and signal.get("data_as_of")
+                and close < moment(signal["data_as_of"]) <= moment(event["data_at"]) <= moment(event["at"]))
 
 
 def report(state, event, calendar=None):

@@ -59,6 +59,7 @@ class FreezeRules(TestCase):
 
     def test_entry_and_exit_use_same_basis_and_legacy_orders_keep_rules(self):
         self.run_event(self.report())
+        self.state["strategy_revision"]["fallback_atr"]["BEAR_DEFENSE"]["0.10"] = ".021"
         self.run_event(quote(price="10.09"))
         pos = self.state["positions"][self.code]
         self.assertIsNone(pos["atr"])

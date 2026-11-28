@@ -51,3 +51,7 @@ curl --fail http://127.0.0.1:34234/health
 
 - `bash deploy/release.sh rollback` 选择上一条成功记录的镜像、Compose 和自动化设置，继续使用已迁移的数据库。保留当前及上一版镜像和私有挂载文件。
 - `bash deploy/release.sh recover` 用于中断或自动恢复失败。先检查暂停原因和容器退出状态，再在维护窗口恢复最后成功的应用版本。首次发布失败时，脚本清理该次创建的应用容器。
+
+### QMT 行情＋交易端 dry-run
+
+在独立账本注册 require_qmt_model 后，通过 Windows 接收程序和 QMT 模型 HERMESDRY1128 核验本地交接。部署、绑定配置、失败回执与有序回退见[QMT 主文档 §8–9](../docs/hermes_qmt_sftp.md)。既有生产 worker 使用 sim。

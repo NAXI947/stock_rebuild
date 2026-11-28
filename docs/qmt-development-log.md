@@ -80,3 +80,76 @@ Windows 的 16 项离线用例通过，PostgreSQL 用例在服务器执行。调
 调测机最终版本全量发现 1,122 项，普通套件通过 1,121 项、跳过 1 项迁移测试。该迁移测试已在同一轮开始时对全新一次性数据库单独通过。实际命令为 `STAGE2_MIGRATION_ENV_FILE=/tmp/full.env python -B -m unittest discover -s tests -p test_migration_upgrade.py -q`，随后运行 `python -B -m unittest discover -s tests -q`。全量耗时 408.558 秒，退出码 0。测试进程与专用 PostgreSQL、Redis 共享隔离网络，仅使用测试配置。早期全量检查中，临时盘小于项目阈值引发 5 项失败；换至有足够空间的专用临时目录，重建一次性数据库，随后全量通过。完整日志在调测机 /opt/workspace/qmt-v2-evidence/verified-ci.log，SHA-256 为 1d4d4fe3e61e6de4d8394e1daefedd5a297733e09a9dd072dccf46e85330d42a。
 
 本机、调测机和执行机 12 个桥接 Python 文件的摘要一致；从本机执行机专用 SQLite 只读核得 1 个父单、1 次子单尝试、3 版已确认回执，独立演练柜台 1 笔委托。执行机待处理父单为零。运行期间没有调用券商报单或撤单。两机临时验收容器均已回收，保留发布包、SFTP 目录、原始回执、日志及可恢复备份。执行机备份 frozen-acceptance.pgcustom 的 SHA-256 为 2650c684d80f94cf5c7383fea19bd9161153824ab41c7580ed1c2807f7d32f04。恢复复查时先创建隔离 PostgreSQL 和空库，再按第 9 节操作。
+
+## 11 本机 Python 库及模板复核
+
+2026-11-28。用本项目 CPython 3.12.14 成功从 D:\XTQMT\bin.x64\Lib\site-packages\xtquant 导入 XtQuantTrader，包版本 250807.1.2。D:\XTQMT\python\PY简单示例.py 使用客户端内置的 init(ContextInfo) 与 handlebar(ContextInfo)。另在 D:\XTQMT\mpython\pythonbalance.py 找到外部连接示例，第 74、78 行依次构造 XtQuantTrader 并调用 connect()；该文件含报单逻辑，仅阅读源码。使用第 7 节只读探针复测 userdata_mini 与 userdata，均返回 connect=-1。当时观察到 XtItClient 进程，XtMiniQmt.exe 存在于 bin.x64，未观察到对应运行进程。
+
+## 12 切换至迅投交易 QMT 后复测
+
+2026-11-28 19:42（北京时间）。已核对一创证券迅投 QMT 实盘交易端的当前窗口版本、XtItClient.exe 和 XtMiniQmt.exe 的产品版本，以及 resource/version，均为 2.1.29.0。切换后 XtItClient 的本次启动时间为 19:39:50。运行第 7 节的只读连接探针，D:\XTQMT\userdata_mini 和 D:\XTQMT\userdata 均返回 connect=-1，资产、持仓、委托、成交查询均未进入。进程检查未见 XtMiniQmt。迅投官方连接排查入口：https://dict.thinktrader.net/nativeApi/question_function.html 。
+
+## 13 交易端说明书与 Python 入口
+
+核对 D:\XTQMT\python\doc 中的同名 PDF。PDF 第 6–8 页（正文第 3–5 页）介绍界面登录选项，第 6 页截图中为「独立交易」复选框。PDF 第 336–337 页（正文第 333–334 页）说明独立交易面板的 Python 策略管理，截图列出 pythonbalance。随附 mpython/pythonbalance.py 的正常参数分支从命令行取得 userdata 路径和会话号，再构造 XtQuantTrader 并 connect；此次仅查阅。另查安装目录 config/help/python 下的 Python API 手册，PDF 第 89–90 页给出客户端模型的 get_trade_detail_data，支持 ACCOUNT、POSITION、ORDER、DEAL。现有 Hermes 只读探针为外部 Python 进程，最近一次 connect=-1。两种入口分别记录。
+
+## 14 开启独立交易后的只读复测
+
+2026-11-28 19:53 起（北京时间）。用户开启「独立交易」后，已确认 D:\XTQMT\bin.x64\XtMiniQmt.exe（2.1.29.0）于 19:52:12 启动，并在 userdata_mini 产生当日日志。两次从本项目 Python 运行 qmt_bridge.probe，分别生成独立 session ID，连接 D:\XTQMT\userdata_mini 均返回 -1，未进入资产、持仓、委托和成交查询。目录内未发现 up_queue_xtquant。根据迅投官方 xtquant 常见问题，此时应由券商核查该账户的 xtquant 函数交易接口权限。未执行报单、撤单或变更权限。
+
+## 15 回到行情＋交易模式后的 Python 测试
+
+2026-11-28 20:07（北京时间）。本机运行一创证券 QMT 2.1.29.0 的 XtItClient。外部只读探针连接 D:\XTQMT\userdata 返回 connect=-1，未进入账户查询。运行本地桥接套件：python -B -m unittest discover -s tests -p test_qmt_bridge.py -v。16 个 dry-run 用例通过，涉及部分成交后撤余量、重放、T+1 和风控；1 个用例依赖隔离 PostgreSQL，本轮跳过。客户端内置 Python 回测和「模型交易 → 模拟」为迅投文档列出的另外两个入口，本次未在界面运行模型，未发送柜台委托。
+
+## 16 QMT 客户端内置 Python 回测成交验收
+
+2026-11-28 20:26（北京时间），一创证券迅投 QMT 2.1.29.0，行情＋交易模式。先从客户端「我的」对自带指数增强示例点击「回测」，能够启动，日志显示部分成分股历史行情缺失。随后新建独立 Python 模型 HERMESBT1128，在 2026-11-23 至 11-27 的日线窗口，对 510300.SH 安排两次模拟操作。首轮因该 ETF 日线缺失，客户端跳过撮合；加入内置 download_history_data 对该标的补数，按相同参数复跑。
+
+实际入口：本工作目录 qmt_backtest_smoke.py；QMT 模型 HERMESBT1128。复跑路径为「我的 → 策略列表 → HERMESBT1128 → 回测」。模拟账户 test，初始资金 50,000 元。init 在非回测模式终止，handlebar 在非回测模式直接返回。已用非回测上下文单独核验两个入口。
+
+| 回测日期 | 客户端 Python 调用 | 模拟成交 | 当日模拟持仓 |
+|---|---|---|---|
+| 2026-11-24 | order_shares，买入 100 份 | 4.033 元 × 100 份 | 100 份 |
+| 2026-11-26 | order_shares，卖出 100 份 | 3.959 元 × 100 份 | 0 份 |
+
+已比对客户端「操作明细」（2 条）、模型查询成交结果及 userdata/log/XtClient_FormulaOutput_20261128.log 中 20:26 这轮 HERMES_BT 的记录。11-27 期末模拟持仓为零。本次仅验证客户端内置 Python 和历史撮合，券商真实委托、撤单及外部 xtquant 桥接权限均未在本轮验证。未向实盘账户发单。
+
+## 17 执行机 SFTP 只读耗时与交易时限核对
+
+2026-11-28 20:32（北京时间，周六）。本机通过 `qmt_bridge.transport.SftpFiles` 使用执行机隔离验收配置。建连一次耗时 2.620 秒。复用同一连接，连续做 20 轮只读测试。每轮依次列出控制队列、待执行队列，再读取同一份已有归档回执（1,015 字节）。用本机单调时钟计时，P95 取从小到大第 19 个样本。
+
+| 每轮计时范围 | 中位数 | P95 | 最大值 |
+|---|---:|---:|---:|
+| 列出两个队列 | 0.411 秒 | 0.437 秒 | 0.443 秒 |
+| 列出两个队列并读完归档文件 | 0.620 秒 | 0.747 秒 | 0.842 秒 |
+
+复测命令（在本目录的 PowerShell 中运行，仅访问隔离队列）：
+
+```powershell
+@'
+import json, os, statistics, time
+from pathlib import Path
+from qmt_bridge.transport import SftpFiles
+cfg = json.loads((Path(os.environ["LOCALAPPDATA"]) / "HermesQmtBridge" / "acceptance-20261128" / "exec" / "config.json").read_text(encoding="utf-8-sig"))
+assert (cfg["environment"], cfg["bridge_mode"]) == ("test", "dry_run")
+t = time.perf_counter()
+s = SftpFiles(**cfg["sftp"])
+try:
+    print("connect_seconds", time.perf_counter() - t)
+    sample = s.list("receipts_archive")[-1]
+    scans, reads = [], []
+    for _ in range(20):
+        t = time.perf_counter()
+        s.list("control")
+        s.list("pending")
+        scans.append(time.perf_counter() - t)
+        s.read("receipts_archive", sample)
+        reads.append(time.perf_counter() - t)
+    for label, values in (("scan_seconds", scans), ("scan_read_seconds", reads)):
+        print(label, statistics.median(values), sorted(values)[18], max(values))
+finally:
+    s.close()
+'@ | .\.venv\Scripts\python.exe -B -
+```
+
+文档第 4 节要求每 1–2 秒轮询。当前 Windows runner 在每轮操作完成后固定休眠 2 秒，下一轮开始还要计入本轮 I/O；上述条件下，仅两次列目录加休眠的中位耗时已约 2.41 秒。当前 dry-run 每轮只在读取队列前取一次业务时间，处理积压时可能跨过指令有效期。盘中模型接入需在提交点重新取时、复核行情及买卖边界。内置回测模型只处理历史行情，尚无 SFTP 到客户端盘中策略的交接。待用只读与 dry-run 记录服务器创建指令、Windows 收取、QMT 模型接收和模拟提交各时间点，并验证临近截止与超时的指令被拦截。柜台受理耗时待具备相应验收条件后单独测量。

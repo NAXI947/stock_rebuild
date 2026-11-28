@@ -54,6 +54,97 @@ class LocalBridgeTests(unittest.TestCase):
         return load(self.ledger.db.execute("select raw from events where parent=? order by rev desc limit 1",
                            (parent or self.m["client_order_id"],)).fetchone()[0])
 
+    def test_clock_at_submit_blocks_expired_intent(self):
+        from unittest.mock import Mock
+        self.send()
+        self.ledger.business_clock = Mock(side_effect=[self.now, self.now, clock(self.m["expire_at"])])
+        self.run_tick()
+        self.assertEqual(self.latest()["status"], "EXPIRED")
+        for table in ("children", "attempts"):
+            self.assertEqual(self.ledger.db.execute("select count(*) from " + table).fetchone()[0], 0)
+        self.assertEqual(self.ledger.venue.db.execute("select count(*) from orders").fetchone()[0], 0)
+
+    def test_quote_expires_at_submit(self):
+        from unittest.mock import Mock
+        self.send()
+        self.ledger.business_clock = Mock(side_effect=[self.now,self.now,self.now + timedelta(seconds=11)])
+        self.run_tick()
+        self.assertEqual(self.latest()["reason_code"], "STALE_QUOTE")
+        self.assertEqual(self.ledger.venue.db.execute("select count(*) from orders").fetchone()[0], 0)
+
+    def test_model_receipt_replay_and_scope(self):
+        from qmt_bridge.embedded_model import observe
+        self.ledger.db.execute("insert into model_binding values(1)")
+        self.ledger.db.commit()
+        cfg = dict(environment=self.key[0], bridge_mode=self.key[1], account_alias=self.key[2],
+                   ledger=str(self.dbpath), require_qmt_model=True)
+        self.send()
+        self.run_tick()
+        self.assertEqual(self.latest()["status"], "ACKED")
+        self.assertFalse(self.ledger.model_ready())
+        with self.assertRaisesRegex(ValueError, "scope mismatch"):
+            observe(dict(cfg,account_alias="other"))
+        self.assertEqual(observe(cfg),1)
+        self.assertEqual(observe(cfg),0)
+        self.assertTrue(self.ledger.model_ready())
+        self.run_tick()
+        self.assertEqual(self.latest()["status"],"FILLED")
+        self.assertTrue(all(self.ledger.db.execute(
+            "select received_utc,model_seen_utc,paper_called_utc from model_inbox").fetchone()))
+        self.ledger.db.execute("update model_health set seen_utc='2000-01-01T00:00:00Z'")
+        self.assertFalse(self.ledger.model_ready())
+
+    def test_no_model_expires_and_never_submits(self):
+        self.ledger.db.execute("insert into model_binding values(1)")
+        self.ledger.db.commit()
+        self.send()
+        self.run_tick()
+        self.now = clock(self.m["expire_at"])
+        self.run_tick()
+        self.assertEqual(self.latest()["status"],"EXPIRED")
+        self.assertEqual(self.ledger.venue.db.execute("select count(*) from orders").fetchone()[0],0)
+
+    def test_poll_start_to_start(self):
+        from qmt_bridge.runner import poll_delay
+        self.assertAlmostEqual(poll_delay(100,100.6),0.65)
+        self.assertEqual(poll_delay(100,102.2),0)
+
+    def test_no_submit_while_control_queue_has_unread_pages(self):
+        control = dict(EXAMPLES[2], bridge_mode="dry_run")
+        for n in range(9):
+            m = dict(control,control_id="ctrl-%02d" % n,
+                     client_order_id="another" if n < 8 else self.m["client_order_id"])
+            self.files.publish("control",validate("control",m,self.key),dump(m))
+        self.send()
+        self.ledger.run_once(self.files,self.now,self.cfg,self.quote,bounded=True)
+        self.assertEqual(self.ledger.venue.db.execute("select count(*) from orders").fetchone()[0],0)
+        self.ledger.run_once(self.files,self.now,self.cfg,self.quote,bounded=True)
+        self.assertEqual(self.latest()["status"],"CANCELLED")
+
+    def test_lunch_boundary_between_commit_and_submit(self):
+        from unittest.mock import Mock
+        before = self.now.replace(hour=11,minute=29,second=59,microsecond=0)
+        self.send(dict(self.m,created_at=before.isoformat(),expire_at=(before+timedelta(seconds=30)).isoformat()))
+        self.quote[self.m["symbol"]]["at"] = before.isoformat()
+        self.ledger.business_clock = Mock(side_effect=[before,before,before+timedelta(seconds=1)])
+        self.run_tick()
+        self.assertEqual(self.latest()["reason_code"],"CLOSED")
+        self.assertEqual(self.ledger.venue.db.execute("select count(*) from orders").fetchone()[0],0)
+
+    def test_sell_submit_cutoff_after_intent(self):
+        from unittest.mock import Mock
+        m = dict(EXAMPLES[1],bridge_mode="dry_run",target_shares=600)
+        before = clock(m["expire_at"]).replace(hour=14,minute=56,second=29,microsecond=0)
+        self.ledger.db.execute("insert into holdings values(?,?,?,?,?)",
+                               (m["symbol"],m["position_version"],1200,1200,m["cycle_id"]))
+        self.ledger.db.commit()
+        self.quote[m["symbol"]].update(at=before.isoformat(),bid="0.730",ask="0.731")
+        self.send(m)
+        self.ledger.business_clock = Mock(side_effect=[before,before,before+timedelta(seconds=1)])
+        self.run_tick()
+        self.assertEqual(self.latest(m["client_order_id"])["reason_code"],"CLOSED")
+        self.assertEqual(self.ledger.venue.db.execute("select count(*) from orders").fetchone()[0],0)
+
     def test_protocol_examples(self):
         for kind,m in zip(("pending","pending","control","receipts","receipts","heartbeat"),EXAMPLES,strict=True):
             self.assertTrue(validate(kind,m,scope(m)).endswith(".json"))

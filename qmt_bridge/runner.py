@@ -36,7 +36,7 @@ def heartbeat(ledger, now, config, quotes, *, window=None):
         env,mode,alias=ledger.scope
         result=dict(schema_version=VERSION,environment=env,bridge_mode=mode,account_alias=alias,
                     sequence=seq,reported_at=now.isoformat(),executor_progress_at=now.isoformat(),
-                    snapshot_at=now.isoformat(),qmt_connected=True,account_query_ok=True,
+                    snapshot_at=now.isoformat(),qmt_connected=ledger.model_ready(),account_query_ok=True,
                     kill_switch_active=Path(config["stop_file"]).exists(),cash_available=str(cash),
                     cash_frozen="0.00",total_asset=str(cash+sum(D(p["market_value"]) for p in positions)),
                     positions=positions,position_versions=versions)
@@ -82,7 +82,17 @@ def initialize(config):
         with open(config["ledger"]+".enrolled","x",encoding="utf8") as fp:
             json.dump(key,fp)
         ledger=DryLedger(config["ledger"],key,config["opening_cash"])
+        if config.get("require_qmt_model") is True:
+            with ledger.db:
+                ledger.db.execute("insert into model_binding values(1)")
         ledger.close()
+
+
+POLL_SECONDS = 1.25
+
+
+def poll_delay(started, finished):
+    return max(0.0, POLL_SECONDS - (finished - started))
 
 
 def scheduled_window(db,now,trading_days):
@@ -98,21 +108,27 @@ def run_owned(config, once, as_of):
     key=scope(config)
     require(key[:2]==("test","dry_run"),"this entry is for test/dry_run execution")
     quote_file=Path(config["quote_file"])
-    ledger=DryLedger(config["ledger"],key,config["opening_cash"])
+    business_clock = (lambda: as_of) if as_of is not None else (lambda: datetime.now(SHANGHAI))
+    ledger=DryLedger(config["ledger"],key,config["opening_cash"],business_clock=business_clock)
     files=None
     try:
+        require(type(config.get("require_qmt_model",False)) is bool and
+                ledger.uses_model() == config.get("require_qmt_model",False),
+                "model binding differs from enrolled ledger")
         ledger.db.execute("create table if not exists windows_sent(day text,window text,primary key(day,window))")
         next_heartbeat=0
         retry=1
         recovering=True
         while True:
+            started = time.monotonic()
             try:
                 if files is None:
                     files=SftpFiles(**config["sftp"]) if "sftp" in config else LocalFiles(config["queue_root"])
-                now=as_of or datetime.now(SHANGHAI)
+                now=business_clock()
                 quotes=json.loads(quote_file.read_text("utf8"))
-                ledger.run_once(files,now,config,quotes)
+                ledger.run_once(files,now,config,quotes,bounded=not once)
                 if time.monotonic()>=next_heartbeat:
+                    now=business_clock()
                     window=config.get("reconciliation_window") or scheduled_window(ledger.db,now,config["trading_days"])
                     hb=heartbeat(ledger,now,config,quotes,window=window or ("RECOVERY" if recovering else None))
                     files.publish("heartbeat",validate("heartbeat",hb,key),dump(hb))
@@ -136,7 +152,10 @@ def run_owned(config, once, as_of):
                 continue
             if once:
                 break
-            time.sleep(2)
+            elapsed = time.monotonic() - started
+            if elapsed > 2.0:
+                print("bridge poll over 2s: %.3fs" % elapsed,file=sys.stderr,flush=True)
+            time.sleep(poll_delay(started, started + elapsed))
     finally:
         ledger.close()
         if isinstance(files,SftpFiles):

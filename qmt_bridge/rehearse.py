@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import sqlite3
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -70,6 +71,8 @@ def linux(phase,alias,root):
     files=LocalFiles(root)
     sample=fixture()
     timestamp=clock(AT)
+    if phase == "verify-expired":
+        timestamp += timedelta(seconds=30)
     dsn=os.environ["QMT_TEST_DSN"]
     with psycopg.connect(dsn,autocommit=True) as conn, TemporaryDirectory() as settings_dir:
         require(conn.execute("select current_database()").fetchone()[0].startswith("qmt_bridge_"),
@@ -106,6 +109,25 @@ def linux(phase,alias,root):
                 require(not state["fills"] and not state["positions"],"dispatch boundary failed")
             account.publish(files)
             print(json.dumps(dict(phase=phase,report=sample["report"]["id"],parents=parents)))
+        elif phase == "verify-expired":
+            state = store.read()
+            rows = conn.execute("""select e.raw,p.amount_reserved,p.shares_reserved from qmt_parent p
+                join qmt_event e on (e.scope,e.parent,e.rev)=(p.scope,p.id,p.terminal)
+                where p.scope=%s and e.applied""",(account.key,)).fetchall()
+            require(len(rows)==1,"expected one final parent")
+            event = load(bytes(rows[0][0]))
+            cash, opening, snapshot = conn.execute(
+                "select cash,opening_cash,snapshot from qmt_account where scope=%s",(account.key,)).fetchone()
+            require(event["status"]=="EXPIRED" and event["filled_shares"]==0 and not event["children"],
+                    "expected expired parent with no submission")
+            require(rows[0][1:]==(0,0) and cash==opening and not state["fills"] and not state["positions"],
+                    "expiry changed strategy cash, position or reservation")
+            require(not load(bytes(snapshot))["qmt_connected"],"model is unexpectedly ready")
+            archives=files.list("receipts_archive")
+            require(len(archives)==2 and not files.list("pending") and not files.list("receipts"),"incomplete archive")
+            print(json.dumps(dict(phase=phase,parent=event["client_order_id"],status=event["status"],cash=str(cash),
+                strategy_fills=len(state["fills"]),children=len(event["children"]),reserved=str(rows[0][1]),
+                account_alias=alias,model_ready=False,receipt_archives=archives)))
         else:
             state=store.read()
             pos=state["positions"][sample["quote"]["code"]]
@@ -123,7 +145,7 @@ def linux(phase,alias,root):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("phase",choices=["desktop","dispatch","verify","replay","redeliver"])
+    p.add_argument("phase",choices=["desktop","dispatch","verify","verify-expired","replay","redeliver"])
     p.add_argument("--config",type=Path)
     p.add_argument("--alias")
     p.add_argument("--root",type=Path)

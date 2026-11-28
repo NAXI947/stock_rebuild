@@ -1,5 +1,7 @@
 """Durable dry-run execution and receipt outbox. This runner cannot call a broker."""
 import sqlite3
+from bisect import bisect_right
+from time import monotonic
 from datetime import time
 from decimal import Decimal as D, ROUND_HALF_UP
 from pathlib import Path
@@ -9,6 +11,10 @@ from .paper import PaperVenue
 
 DDL = """
 create table if not exists identity(scope blob not null);
+create table if not exists model_binding(singleton integer primary key check(singleton=1));
+create table if not exists model_health(singleton integer primary key check(singleton=1),seen_utc text not null);
+create table if not exists model_inbox(parent text primary key, content_hash text not null, received_utc text not null,
+    model_seen_utc text, model_seen_hash text, paper_called_utc text);
 create table if not exists parents(id text primary key,raw blob not null);
 create table if not exists controls(id text primary key,parent text not null,raw blob not null);
 create table if not exists events(parent text,rev integer,raw blob not null,primary key(parent,rev));
@@ -30,7 +36,10 @@ def money(value):
 
 
 class DryLedger:
-    def __init__(self, path, scope, opening_cash):
+    def __init__(self, path, scope, opening_cash, *, business_clock=None):
+        self.business_clock = business_clock
+        self.scan_after = {}
+        self.receipt_after = 0
         require(scope[1]=="dry_run","dry-run executor requires dry_run scope")
         self.scope = tuple(scope)
         self.db = sqlite3.connect(path, timeout=5, isolation_level="IMMEDIATE")
@@ -45,6 +54,18 @@ class DryLedger:
                 self.db.execute("insert into identity values(?)",(dump(scope),))
                 self.db.execute("insert into balance values(1,?)",(str(decimal(opening_cash)),))
         self.venue=PaperVenue(str(path)+".paper.sqlite")
+
+    def decision_time(self, fallback):
+        return self.business_clock() if self.business_clock else fallback
+
+    def uses_model(self):
+        return bool(self.db.execute("select 1 from model_binding where singleton=1").fetchone())
+
+    def model_ready(self):
+        if not self.uses_model():
+            return True
+        return bool(self.db.execute("""select 1 from model_health where singleton=1 and
+            (julianday('now')-julianday(seen_utc))*86400 between 0 and 30""").fetchone())
 
     def close(self):
         self.venue.db.close()
@@ -66,6 +87,9 @@ class DryLedger:
             saved = self.db.execute("select raw from parents where id=?",(parent,)).fetchone()
             require(saved[0]==raw,"order conflict")
             if inserted:
+                if self.uses_model():
+                    self.db.execute("""insert into model_inbox(parent,content_hash,received_utc)
+                        values(?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))""",(parent,digest(raw)))
                 self.emit(m,now,"ACKED")
 
     def emit(self, m, now, status, reason=None, *, qty=0, fills=(), children=(), fee=D(0)):
@@ -91,6 +115,7 @@ class DryLedger:
                                           (parent,)).fetchone()[0])
             if latest["is_final"]:
                 return
+            now = self.decision_time(now)
             sell = m["side"] == "SELL"
             prior=self.db.execute("select raw,confirmed from children where parent=? order by n",(parent,)).fetchall()
             if prior and not prior[-1][1]:
@@ -114,6 +139,11 @@ class DryLedger:
                 return stop("STOP_TRADING")
             if m["urgency"]=="FORCE_EXIT" and m["reason_code"] not in config["force_exit_reasons"]:
                 return stop("UNAUTHORIZED_EXIT")
+            if self.uses_model():
+                seen = self.db.execute("""select 1 from model_inbox where parent=?
+                    and model_seen_hash=content_hash and model_seen_utc is not null""",(parent,)).fetchone()
+                if not seen or not self.model_ready():
+                    return
             code = m["symbol"]
             other=self.db.execute("""select 1 from children where symbol=? and parent<>?
               and not exists(select 1 from events e where e.parent=children.parent
@@ -196,8 +226,35 @@ class DryLedger:
             self.db.execute("insert into children(parent,n,symbol,remark,raw) values(?,?,?,?,?)",
                             (parent,n,code,remark,dump(child)))
         # The local intent is durable at the broker boundary. A restart always looks it up.
-        self.venue.submit(child,now,q)
-        self.execute(parent,now,config,quotes)
+        send_time = self.decision_time(now)
+        deadline_reason = None
+        if send_time >= clock(m["expire_at"]) or send_time.date() != now.date():
+            deadline_reason = ("STALE_AUTHORIZATION", "EXPIRED")
+        elif send_time < clock(m["created_at"]) or not (
+                time(9,30) <= send_time.time() < time(11,30) or time(13) <= send_time.time() < cutoff):
+            deadline_reason = ("CLOSED", "REJECTED")
+        elif not 0 <= (send_time-clock(q["at"])).total_seconds() <= config["max_quote_age_s"]:
+            deadline_reason = ("STALE_QUOTE", "REJECTED")
+        elif Path(config["stop_file"]).exists() and not (
+                sell and m["urgency"] == "FORCE_EXIT" and config.get("allow_protective_exit") is True):
+            deadline_reason = ("STOP_TRADING", "REJECTED")
+        elif not self.model_ready():
+            deadline_reason = ("MODEL_UNAVAILABLE", "REJECTED")
+        if deadline_reason:
+            # The venue has not been called. Only this unsubmitted intent can be released.
+            now = send_time
+            with self.db:
+                self.db.execute("delete from children where parent=? and n=?",(parent,n))
+                if not sell:
+                    self.db.execute("delete from attempts where parent=?",(parent,))
+                stop(*deadline_reason)
+            return
+        self.venue.submit(child,send_time,q)
+        if self.uses_model():
+            with self.db:
+                self.db.execute("""update model_inbox set paper_called_utc=coalesce(paper_called_utc,
+                    strftime('%Y-%m-%dT%H:%M:%fZ','now')) where parent=?""",(parent,))
+        self.execute(parent,send_time,config,quotes)
 
     def poll(self,m,now,config,latest,prior):
         parent=m["client_order_id"]
@@ -268,27 +325,48 @@ class DryLedger:
                 self.db.execute("update holdings set sellable=sellable+? where symbol=?",(qty,code))
                 self.db.execute("delete from unsettled where parent=?",(parent,))
 
-    def run_once(self, files, now, config, quotes):
+    def run_once(self, files, now, config, quotes, *, bounded=False):
         with self.db:
             self.db.execute("begin immediate")
             self.unlock(now,config)
+        controls_pending = False
         for queue in ("control","pending"):
-            for name in files.list(queue):
+            names = files.list(queue)
+            start = bisect_right(names,self.scan_after.get(queue,"")) if bounded else 0
+            if start == len(names):
+                start = 0
+            limit = min(start + 8,len(names)) if bounded else len(names)
+            deadline = monotonic() + 0.45
+            for i in range(start,limit):
+                name = names[i]
                 raw=files.read(queue,name)
                 try:
-                    self.ingest(queue,name,raw,now)
+                    self.ingest(queue,name,raw,self.decision_time(now))
                 except (ValueError,KeyError,TypeError) as exc:
                     with self.db:
                         self.db.execute("insert or ignore into quarantine values(?,?,?,?)",
                                        (queue,name,digest(raw),type(exc).__name__))
+                self.scan_after[queue] = name if i + 1 < len(names) else ""
+                if bounded and (i + 1 == limit or monotonic() >= deadline):
+                    controls_pending = controls_pending or (queue == "control" and i + 1 < len(names))
+                    break
+            if controls_pending:
+                break
         for (parent,) in self.db.execute("""select id from parents where not exists(
                 select 1 from events where parent=parents.id and json_extract(cast(raw as text),'$.is_final')=1)
                 and not exists(select 1 from quarantine where queue='pending' and name=parents.id||'.json')
                 order by rowid""").fetchall():
+            if controls_pending and not self.db.execute(
+                    "select 1 from children where parent=? and confirmed=0",(parent,)).fetchone():
+                continue
             self.execute(parent,now,config,quotes)
-        rows=self.db.execute("""select e.parent,e.rev,e.raw from events e left join delivered d
-            on e.parent=d.parent and e.rev=d.rev where d.rev is null order by e.rowid""").fetchall()
-        for parent,rev,raw in rows:
+        rows=self.db.execute("""select e.rowid,e.parent,e.rev,e.raw from events e left join delivered d
+            on e.parent=d.parent and e.rev=d.rev where d.rev is null and e.rowid>?
+            order by e.rowid limit ?""",(self.receipt_after if bounded else 0,4 if bounded else -1)).fetchall()
+        if not rows:
+            self.receipt_after = 0
+        deadline = monotonic() + 0.45
+        for rowid,parent,rev,raw in rows:
             name = f"{parent}__r{rev}.json"
             try:
                 require(files.read("receipts_archive",name)==raw,"archived receipt conflict")
@@ -302,3 +380,6 @@ class DryLedger:
                     self.db.execute("insert or ignore into delivered values(?,?)",(parent,rev))
             except FileNotFoundError:
                 files.publish("receipts",name,raw)
+            self.receipt_after = rowid
+            if bounded and monotonic() >= deadline:
+                break

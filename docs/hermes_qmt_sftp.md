@@ -388,3 +388,5 @@ Windows 心跳增加 `request_link_state`，取 ACTIVE、PAUSED、STOPPED。受�
 - Windows 命令为 `.\.venv\Scripts\pythonw.exe -B -m qmt_bridge.panel --config <本机配置>`。双击启动器使用 `%LOCALAPPDATA%\HermesQmtBridge\panel-profile.txt` 中的配置文件路径；路径缺失时弹出本机文件选择器。首次注册新演练账本可配置 `require_operator_panel=true`。
 - 新旧账本由 `qmt_bridge/operator_link.py` 按 environment、bridge_mode、account_alias 绑定。绑定到已有账本时须取得该接收程序的单实例锁，防止旧进程继续发单。窗口关闭后，后台接收程序继续持锁收尾。接收进程启动日志在账本目录的 `panel-runner.log`。
 - Windows 窗体验收命令为 `python -B -m unittest discover -s tests -p test_qmt_panel_ui.py -v`。桥接回归为 `python -B -m unittest discover -s tests -p test_qmt_bridge.py -v`。真实 SFTP 停止演练沿用 §9.2 的隔离恢复与 dispatch，Windows 在 STOPPED 状态运行 desktop，服务端以 `python -B -m qmt_bridge.rehearse verify-stopped --alias <别名> --root /queue` 核验拒绝回执、零子单、零成交及预占释放。
+
+**验收结果。** 2026-11-28，已验代码 `04aa378a`，执行机隔离目录 `/opt/stock-v4-qmt-accept-20261128-r4`。在两台服务器的受限 SFTP 演练账户上，从 Windows 窗口依次开启、暂停、恢复、停止，服务端均收到对应的五次状态变化（含起始 STOPPED）。重放真实历史报告时，停止的面板令已发布父单以 LINK_STOPPED 终结。两端均为零子委托、零成交、零剩余预占，余额 50,000.00 元。专项回归两端各 83 项通过。Windows 实际窗口及后台进程另验，默认绑定 exec-paper 独立演练账户。实盘账户与柜台查撤等待 §8 的单独放行。

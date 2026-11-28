@@ -146,5 +146,81 @@
     "stage_targeted_tests": 77,
     "execution_targeted_tests": 77,
     "backup_sha256": "4710fe9cc35123b74083df6829d1233c2eacce13bbcc95018b21256d75ded429"
+  },
+  "operator_panel_20261128": {
+    "release": "04aa378a4996990742134479784622bd0422c403",
+    "release_sha256": "0699e830f2b1225639f44d40f634770a89464737ba14a7f3b1ac96e86ed274ad",
+    "execution": "test/dry_run",
+    "model_required": false,
+    "paper_only": true,
+    "server": {
+      "phase": "verify-stopped",
+      "parent": "de5194a8faee615228687d66734756a4",
+      "status": "REJECTED",
+      "cash": "50000.00",
+      "strategy_fills": 0,
+      "children": 0,
+      "reserved": "0.00",
+      "account_alias": "exec-paper",
+      "model_ready": true,
+      "reason": "LINK_STOPPED",
+      "link_state": "STOPPED",
+      "receipt_archives": [
+        "de5194a8faee615228687d66734756a4__r1.json",
+        "de5194a8faee615228687d66734756a4__r2.json"
+      ]
+    },
+    "uploaded_state_transitions": [
+      [
+        2,
+        "STOPPED"
+      ],
+      [
+        4,
+        "ACTIVE"
+      ],
+      [
+        5,
+        "PAUSED"
+      ],
+      [
+        6,
+        "ACTIVE"
+      ],
+      [
+        7,
+        "STOPPED"
+      ]
+    ],
+    "windows_gui": [
+      {
+        "action": "ACTIVE",
+        "online": true,
+        "mode": "ACTIVE",
+        "outstanding": 0
+      },
+      {
+        "action": "PAUSED",
+        "online": true,
+        "mode": "PAUSED",
+        "outstanding": 0
+      },
+      {
+        "action": "ACTIVE",
+        "online": true,
+        "mode": "ACTIVE",
+        "outstanding": 0
+      },
+      {
+        "action": "STOPPED",
+        "online": true,
+        "mode": "STOPPED",
+        "outstanding": 0
+      }
+    ],
+    "confirmed_receipts": 2,
+    "stage_targeted_tests": 83,
+    "execution_targeted_tests": 83,
+    "backup_sha256": "39ca31df7a05cc0be813fb572a5fc06a390e6a55cdd6efce95ba39eef217c895"
   }
 }

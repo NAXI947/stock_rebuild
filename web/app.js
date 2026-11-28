@@ -2,7 +2,7 @@
 
 const apiRoot = "/api/v2/workspace";
 const backtests = "/api/v2/backtests";
-const state = {token: "", page: "overview", view: null, draft: null, editor: null, parent: null, mode: "manual", timer: null, compareDraftIds: [], autoPeriod: "recent"};
+const state = {token: "", page: "overview", view: null, draft: null, editor: null, parent: null, mode: "auto", timer: null, compareDraftIds: [], autoPeriod: "recent"};
 const panoramaUI = {reload:null, token:"", data:null, slot:null};
 const sectorEtfUI = {request:0, timer:null, reload:null, kind:"sectors", q:"", sort:"return_desc", page:1};
 const lrDefaults = () => ({min_left:70,min_right_gain:3,max_ma20_distance:0.10});
@@ -44,6 +44,7 @@ const display = x => x ?? "—";
 const statusName = s => statuses[s] || display(s);
 const time = x => x ? String(x).replace("T"," ").replace("+08:00","") : "—";
 const pct = (x, scale = 1) => x === null || x === undefined || !Number.isFinite(Number(x)) ? "—" : (Number(x)*scale).toFixed(2)+"%";
+const decimalText = (x, digits = 2) => x === null || x === undefined || !Number.isFinite(Number(x)) ? "—" : Number(x).toFixed(digits);
 
 function elt(tag,text,cls) {
   const node = document.createElement(tag);
@@ -160,7 +161,7 @@ function logout() {
   clearTimeout(lrUI.timer);clearTimeout(hotUI.timer);
   Object.assign(lrUI,{request:lrUI.request+1,timer:null,family:"RIGHT",trade_date:"",q:"",page:1,structure_mode:"ALL",parameters:lrDefaults()});
   Object.assign(hotUI,{request:hotUI.request+1,timer:null,days:"5",limit:"10",q:"",selected:"",selectedDay:"",metric:"strength_raw",data:null,reload:null});
-  Object.assign(state,{token:"",page:"overview",view:null,draft:null,editor:null,parent:null,mode:"manual",compareDraftIds:[]});
+  Object.assign(state,{token:"",page:"overview",view:null,draft:null,editor:null,parent:null,mode:"auto",compareDraftIds:[]});
   $("workspace").hidden=true; $("screen").replaceChildren(); $("login").hidden=false; $("logout").hidden=true;
   $("login-form").reset(); $("freshness").textContent=""; $("login-status").textContent="";
 }
@@ -340,6 +341,71 @@ function roundMatrix(view, day, repaint) {
   if (!body.rows.length) wrap.append(empty(sectors.length ? "今日暂无活动方向" : "暂无已落库的板块判断"));
   return wrap;
 }
+function chainNode(label, value, note, kind="") {
+  const node=elt("div",undefined,"chain-node"+(kind?" chain-"+kind:""));
+  node.append(elt("span",label,"chain-label"),elt("strong",value || "—"));
+  if (note) node.append(elt("small",note));
+  return node;
+}
+function cycleStart(cycle) {
+  return cycle.orders?.[0]?.requested_at || cycle.opened_at || "";
+}
+function tradingChainCard(view, {activeOnly=false, limit=5}={}) {
+  const panel=card("交易链 · 研判到成交");
+  const cycles=view.cycles || [];
+  const active=cycles.filter(c=>["WAIT_BUY","OPEN","WAIT_EXIT"].includes(c.status));
+  const source=activeOnly && active.length ? active : cycles;
+  const rows=[...source].sort((a,b)=>{
+    const activeWeight=c=>["WAIT_BUY","OPEN","WAIT_EXIT"].includes(c.status)?0:1;
+    return activeWeight(a)-activeWeight(b) || cycleStart(b).localeCompare(cycleStart(a));
+  }).slice(0,limit);
+  if (!rows.length) {
+    panel.append(empty("暂无自动周期，交易链会在首个研判入场后显示"));
+    return panel;
+  }
+  const sectorNames=new Map((view.round_sectors || []).map(row=>[row.id,row.name]));
+  const list=elt("div",undefined,"trade-chain");
+  for (const cycle of rows) {
+    const direction=view.rotation?.[cycle.primary_sector];
+    const sectorName=direction?.name || sectorNames.get(cycle.primary_sector) || cycle.primary_sector;
+    const currentOrder=[...(cycle.orders || [])].reverse().find(o=>o.status==="PENDING") || cycle.orders?.at(-1);
+    const fills=cycle.book?.fills || [], lastFill=fills.at(-1);
+    const entryOrder=(cycle.orders || []).find(o=>o.action==="BUY");
+    const directionLabel=direction?.label || entryOrder?.evidence?.label || ({UP:"方向向上",HOLD:"维持",WEAK:"转弱",EXIT:"退潮"})[cycle.last_decision] || statusName(cycle.last_decision);
+    const orderNote=currentOrder ? [
+      exitReasons[currentOrder.trigger_reason],
+      currentOrder.status==="PENDING" ? executionLabel(currentOrder.close_reason ?? currentOrder.last_block ?? cycle.pending_reason) : null,
+    ].filter(x=>x && x!=="—").join(" · ") : null;
+    const holdingShares=cycle.valuation?.shares;
+    const fillValue=holdingShares ? "持仓 "+holdingShares+"份"
+      : lastFill ? actions[lastFill.action]+" "+lastFill.quantity+"份 @ "+lastFill.price : "等待成交";
+    const fillNote=[
+      holdingShares && lastFill ? "最近"+actions[lastFill.action]+" @ "+lastFill.price : null,
+      pct(cycle.valuation?.return_pct),
+      cycle.pending_reason ? executionLabel(cycle.pending_reason) : null,
+    ].filter(x=>x && x!=="—").join(" · ");
+    const row=elt("div",undefined,"chain-row chain-status-"+String(cycle.status).toLowerCase());
+    row.append(
+      chainNode("研判",directionLabel,backtestTime(cycleStart(cycle)),"signal"),
+      chainNode("板块",sectorName,cycle.primary_sector,"sector"),
+      chainNode("ETF",cycleLabel(cycle),cycle.display_name ? cycle.etf : null,"etf"),
+      chainNode("订单",currentOrder ? actions[currentOrder.action]+" · "+statusName(currentOrder.status) : statusName(cycle.status),orderNote,"order"),
+      chainNode("成交 / 持仓",fillValue,fillNote,"fill"),
+    );
+    row.title=[cycleLabel(cycle),sectorName,statusName(cycle.status),orderNote,fillNote].filter(Boolean).join("\n");
+    list.append(row);
+  }
+  panel.append(list);
+  if (activeOnly && !active.length && cycles.length) panel.append(elt("p","当前无活动持仓，显示最近闭合的交易链。","muted chain-note"));
+  return panel;
+}
+function overviewColumns(rounds,timeline,holding,review,chain) {
+  const grid=elt("div",undefined,"overview-columns"), primary=elt("div",undefined,"overview-primary"), side=elt("div",undefined,"overview-side");
+  primary.append(rounds,timeline);
+  side.append(holding,chain,review);
+  grid.append(primary,side);
+  return grid;
+}
 function renderOverview() {
   const view=state.view, market=view.market, screen=$("screen");
   const header=title("轮动与机会","查看五轮研判、板块状态与已有模拟持仓",button("刷新",async()=>{if(await refresh())renderOverview();}));
@@ -364,17 +430,20 @@ function renderOverview() {
   } else {
     review.append(empty("当前环境未配置报告留存"));
   }
-  const chain=card("活动轮动方向");
-  chain.append(rotationGroups(view.rotation));
+  const directions=card("活动轮动方向");
+  directions.append(rotationGroups(view.rotation));
   const timeline=card("1.5 日轮动轨迹");
   timeline.append(table(["交易日","轮次","状态","报告"],view.rotation_window.map(r=>[
     r.trade_date,r.slot,roundStates[r.status] || statusName(r.status),r.report_id
   ]),"暂无已保存的轮动轨迹"));
+  const sectorNames=new Map((view.round_sectors || []).map(row=>[row.id,row.name]));
   const holding=card("自动持仓与待执行");
   holding.append(table(["ETF","关联板块","状态","执行进度"],view.cycles
     .filter(c=>["WAIT_BUY","OPEN","WAIT_EXIT"].includes(c.status))
-    .map(c=>[c.etf,c.primary_sector,statusName(c.status),executionLabel(c.pending_reason)]),"暂无活动周期"));
-  screen.replaceChildren(header,strip,rounds,review,chain,timeline,holding,archiveSearch("reports"));
+    .map(c=>[c.etf,view.rotation[c.primary_sector]?.name || sectorNames.get(c.primary_sector) || c.primary_sector,
+      statusName(c.status),executionLabel(c.pending_reason)]),"暂无活动周期"));
+  const tradeChain=tradingChainCard(view,{activeOnly:true,limit:4});
+  screen.replaceChildren(header,strip,tradeChain,overviewColumns(rounds,timeline,holding,review,directions),archiveSearch("reports"));
 }
 function qqDeliveryLabel(brief) {
   if (brief.format_state==="FAILED") return "尚未发送";
@@ -1414,8 +1483,18 @@ function backtestV22Rules(rule) {
   return notice;
 }
 
+let backtestRulesOpen=false;
+function wrapBacktestRules(notice, rule) {
+  const shell=elt("details",undefined,"backtest-rules-shell"), summary=elt("summary"), copy=elt("span",undefined,"backtest-rules-summary");
+  copy.append(elt("strong","自动模拟规则"),elt("span","五轮研判 → ETF 准入 → 买入/等待 → 退出监控 → 成交","backtest-rules-path"));
+  summary.append(copy,elt("span",rule?.version ? rule.version.replace("hermes_signal_cycle_","") : "说明","tag"));
+  shell.open=backtestRulesOpen;
+  shell.addEventListener("toggle",()=>{backtestRulesOpen=shell.open;});
+  shell.append(summary,notice);
+  return shell;
+}
 function backtestRulesNotice(rule) {
-  if (rule?.version === v22Version) return backtestV22Rules(rule);
+  if (rule?.version === v22Version) return wrapBacktestRules(backtestV22Rules(rule),rule);
   const exits=rule?.exit_table ? rule : null,half=rulePercent(rule?.reduce_ratio ?? "0.50").replace(".0%","%");
   const notice=elt("aside",undefined,"backtest-rules");
   notice.setAttribute("aria-labelledby","backtest-rules-title");
@@ -1490,7 +1569,7 @@ function backtestRulesNotice(rule) {
   }
   notes.append(foot);
   notice.append(screen,trade,notes);
-  return notice;
+  return wrapBacktestRules(notice,rule);
 }
 
 async function renderBacktests() {
@@ -1504,7 +1583,7 @@ async function renderBacktests() {
   const reload=state.mode==="auto"?button("刷新账本",renderBacktests):null;
   const account=state.view.v22_account;
   const rule={...state.view.new_cycle_rule,...(account?{exit_table:account.exit_table,allocation:account.allocation}:null)};
-  screen.replaceChildren(title("回测工作台","查阅自动周期，或独立重放手动组合",reload),backtestRulesNotice(rule),tabs);
+  screen.replaceChildren(title("回测工作台","先看自动周期交易链；手动组合用于独立重放",reload),tabs,backtestRulesNotice(rule));
   if (state.mode==="auto") {
     stopPoll();
     renderAutomaticBacktests(screen,state.view);
@@ -1558,14 +1637,16 @@ async function renderBacktests() {
   pane.append(editor,drafts.panel); screen.append(pane);
   if (nodePreview) screen.append(nodePreview);
   if (drafts.comparisonCard) screen.append(drafts.comparisonCard);
-  const result=card("回测结果"); result.id="job-result"; screen.append(result);
-  renderResult(state.draft?.job);
+  if (state.editor || state.draft) {
+    const result=card("回测结果"); result.id="job-result"; screen.append(result);
+    renderResult(state.draft?.job);
+  }
   if (state.draft) await poll();
   const touch=await api(apiRoot+"/touch");
-  if (state.page!=="backtest" || state.mode!=="manual") return;
+  if (state.page!=="backtest" || state.mode!=="manual" || !touch.result) return;
   const section=card("三日历史触达");
   const groups=Object.entries(touch.result?.by_original_signal||{});
-  if (touch.result) section.append(elt("p",(touch.frozen?"冻结样本 · ":"")+"截止 "+time(touch.result.as_of),"muted"));
+  section.append(elt("p",(touch.frozen?"冻结样本 · ":"")+"截止 "+time(touch.result.as_of),"muted"));
   section.append(table(["原提示","有效样本","触达","触达率","待满窗","缺价格"],groups.map(([key,r])=>[
     key,r.valid,r.touched,pct(r.touch_pct),r.wait_window,r.missing_price
   ]),"暂无已接入的三日触达结果"));
@@ -1672,6 +1753,27 @@ function automaticLotsTable(cycles) {
   ])),"暂无持仓批次");
 }
 
+function detailCard(name,...contents) {
+  const panel=elt("details",undefined,"card detail-card"),summary=elt("summary");
+  summary.append(elt("h2",name));
+  panel.append(summary,...contents);
+  return panel;
+}
+function compactCycleCell(cycle) {
+  const cell=elt("div",undefined,"cycle-main-cell");
+  cell.append(elt("strong",cycleLabel(cycle)),elt("small",cycleHoldingTime(cycle)+" · "+resultBasisName(cycle.valuation?.basis)));
+  return cell;
+}
+function compactProfitCell(cycle) {
+  const v=cycle.valuation || {}, cell=elt("div",undefined,"cycle-profit-cell");
+  cell.append(elt("strong",pct(v.return_pct),"numeric"),elt("small",[v.price_cny?"估值 "+v.price_cny:null,backtestTime(cycle.valuation_price_at)].filter(x=>x && x!=="—").join(" · ")));
+  return cell;
+}
+function compactAmountCell(cycle) {
+  const v=cycle.valuation || {}, cell=elt("div",undefined,"cycle-amount-cell");
+  cell.append(elt("strong",display(v.unrealized),"numeric"),elt("small","已实现 "+display(v.realized)));
+  return cell;
+}
 function renderAutomaticBacktests(screen,view) {
   const cycles=view.cycles;
   const entered=cycles.filter(cycle=>cycle.book.fills.length>0);
@@ -1687,7 +1789,7 @@ function renderAutomaticBacktests(screen,view) {
     const evaluation=period.value==="recent"?recent:archived;
     const bases=(evaluation.basis?[evaluation.basis]:["GROSS","NET"]).map(key=>{
       const v={...evaluation[key],...evaluation.profit_statistics?.[key]};
-      return [resultBasisName(key),v.closed??0,v.wins??0,pct(v.win_pct),v.average_profit,v.average_loss,v.payoff_ratio];
+      return [resultBasisName(key),v.closed??0,v.wins??0,pct(v.win_pct),decimalText(v.average_profit),decimalText(v.average_loss),decimalText(v.payoff_ratio,4)];
     });
     const open=evaluation.entered-evaluation.closed;
     statistics.replaceChildren(
@@ -1719,22 +1821,19 @@ function renderAutomaticBacktests(screen,view) {
 
   const auto=card("自动模拟周期");
   auto.append(table([
-    "ETF","状态","持仓份额","持有时长","估值时间（北京）","估值价","收益口径","收益率",
-    "已实现（元）","未退出浮盈亏（元）","执行进度","操作",
+    "ETF / 周期","状态","持仓份额","收益率","浮动 / 已实现（元）","执行进度","操作",
   ],cycles.map(cycle=>{
     const v=cycle.valuation;
-    return [cycleLabel(cycle),statusName(cycle.status),v.shares,cycleHoldingTime(cycle),backtestTime(cycle.valuation_price_at),
-      v.price_cny,resultBasisName(v.basis),pct(v.return_pct),v.realized,v.unrealized,executionLabel(cycle.pending_reason),automaticCycleButton(cycle)];
+    return [compactCycleCell(cycle),statusName(cycle.status),v.shares,compactProfitCell(cycle),compactAmountCell(cycle),
+      executionLabel(cycle.pending_reason),automaticCycleButton(cycle)];
   }),"暂无自动周期"));
-  const exits=card("退出计划");
-  exits.append(automaticExitTable(cycles));
-  const orders=card("自动节点");
-  orders.append(automaticOrdersTable(cycles));
-  const execution=card("自动成交与 T+1 批次");
-  execution.append(automaticFillsTable(cycles),automaticLotsTable(cycles));
+  const chain=tradingChainCard(view,{limit:6});
+  const exits=detailCard("退出计划",automaticExitTable(cycles));
+  const orders=detailCard("自动节点",automaticOrdersTable(cycles));
+  const execution=detailCard("自动成交与 T+1 批次",automaticFillsTable(cycles),automaticLotsTable(cycles));
   const historyDetail=card("历史周期详情");
   historyDetail.hidden=true;
-  screen.append(summary,auto,exits,orders,execution,archiveSearch("cycles",async id=>{
+  screen.append(chain,summary,auto,exits,orders,execution,archiveSearch("cycles",async id=>{
     const c=await api(apiRoot+"/cycle?id="+encodeURIComponent(id));
     const copy=automaticCycleButton(c);
     historyDetail.hidden=false;

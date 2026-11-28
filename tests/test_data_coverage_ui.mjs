@@ -205,3 +205,31 @@ test("v2.2 workbench renders stored exit, valuation and fill facts",()=>{
   assert.ok(ruleText.includes("盘前重算"));
   assert.ok(ruleText.includes("资金池与盘口"));
 });
+
+test("trading chain keeps the entry signal and marks cancelled buys as not filled",()=>{
+  const nodes=new Map();
+  const document={createElement(tag){return new Element(tag,this);},
+    createTextNode(text){const node=this.createElement("#text");node.textContent=text;return node;},
+    getElementById(id){if(!nodes.has(id))nodes.set(id,this.createElement("div"));return nodes.get(id);},
+    querySelectorAll(){return [];}};
+  const context=vm.createContext({window:{},document,Node:Element,Intl,Date,URLSearchParams});
+  vm.runInContext(readFileSync(new URL("../web/app.js",import.meta.url),"utf8"),context);
+  const open={id:"open",etf:"510001.SH",primary_sector:"kaipanla:1",status:"OPEN",last_decision:"WEAK",
+    opened_at:"2026-11-25T09:35:00+08:00",valuation:{shares:500,return_pct:"0.01"},
+    orders:[
+      {id:"entry",action:"BUY",status:"FILLED",requested_at:"2026-11-25T09:35:00+08:00",evidence:{label:"新增"}},
+      {id:"reduce",action:"REDUCE",status:"PENDING",trigger_reason:"TARGET_REDUCE",requested_at:"2026-11-25T14:06:00+08:00"},
+    ],
+    book:{fills:[{action:"BUY",quantity:1000,price:"10.00"}]},pending_reason:"WAIT_T1"};
+  const cancelled={id:"cancelled",etf:"159001.SZ",primary_sector:"kaipanla:1",status:"CANCELLED",last_decision:"UP",
+    opened_at:"2026-11-24T09:35:00+08:00",valuation:{shares:0},orders:[{id:"cancelled-order",action:"BUY",status:"CANCELLED",
+      requested_at:"2026-11-24T09:35:00+08:00",close_reason:"BOOK_EMPTY"}],book:{fills:[]},pending_reason:"BOOK_EMPTY"};
+  const panel=context.tradingChainCard({cycles:[cancelled,open],round_sectors:[{id:"kaipanla:1",name:"半导体"}],
+    rotation:{"kaipanla:1":{name:"半导体",label:"减弱"}}});
+  const rows=css(panel,"chain-row");
+  assert.equal(rows.length,2);
+  assert.ok(rows[0].children[0].textContent.includes("新增"));
+  assert.ok(!rows[0].children[0].textContent.includes("减弱"));
+  assert.ok(rows[1].textContent.includes("未成交 · 已取消"));
+  assert.ok(!rows[1].textContent.includes("等待成交"));
+});

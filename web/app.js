@@ -377,8 +377,10 @@ function tradingChainCard(view, {activeOnly=false, limit=5}={}) {
       currentOrder.status==="PENDING" ? executionLabel(currentOrder.close_reason ?? currentOrder.last_block ?? cycle.pending_reason) : null,
     ].filter(x=>x && x!=="—").join(" · ") : null;
     const holdingShares=cycle.valuation?.shares;
+    const cancelled=cycle.status==="CANCELLED" || currentOrder?.status==="CANCELLED";
     const fillValue=holdingShares ? "持仓 "+holdingShares+"份"
-      : lastFill ? actions[lastFill.action]+" "+lastFill.quantity+"份 @ "+lastFill.price : "等待成交";
+      : lastFill ? actions[lastFill.action]+" "+lastFill.quantity+"份 @ "+lastFill.price
+      : cancelled ? "未成交 · 已取消" : "等待成交";
     const fillNote=[
       holdingShares && lastFill ? "最近"+actions[lastFill.action]+" @ "+lastFill.price : null,
       pct(cycle.valuation?.return_pct),

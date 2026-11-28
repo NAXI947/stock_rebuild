@@ -390,3 +390,21 @@ Windows 心跳增加 `request_link_state`，取 ACTIVE、PAUSED、STOPPED。受�
 - Windows 窗体验收命令为 `python -B -m unittest discover -s tests -p test_qmt_panel_ui.py -v`。桥接回归为 `python -B -m unittest discover -s tests -p test_qmt_bridge.py -v`。真实 SFTP 停止演练沿用 §9.2 的隔离恢复与 dispatch，Windows 在 STOPPED 状态运行 desktop，服务端以 `python -B -m qmt_bridge.rehearse verify-stopped --alias <别名> --root /queue` 核验拒绝回执、零子单、零成交及预占释放。
 
 **验收结果。** 2026-11-28，已验代码 `04aa378a`，执行机隔离目录 `/opt/stock-v4-qmt-accept-20261128-r4`。在两台服务器的受限 SFTP 演练账户上，从 Windows 窗口依次开启、暂停、恢复、停止，服务端均收到对应的五次状态变化（含起始 STOPPED）。重放真实历史报告时，停止的面板令已发布父单以 LINK_STOPPED 终结。两端均为零子委托、零成交、零剩余预占，余额 50,000.00 元。专项回归两端各 83 项通过。Windows 实际窗口及后台进程另验，默认绑定 exec-paper 独立演练账户。实盘账户与柜台查撤等待 §8 的单独放行。
+
+### 10.1 快捷方式与换机部署
+
+**同一台电脑。** 在 Windows 开始菜单搜索「Hermes 交易链路控制台」，右键选择「打开文件位置」，把其中的快捷方式（.lnk）复制到桌面或其他文件夹即可。快捷方式保存了解释器与工作目录的绝对路径，从新位置打开时仍使用原来的账户配置和账本。
+
+项目内的 `启动交易链路控制台.cmd` 按自身所在目录查找 `.venv\Scripts\pythonw.exe` 和 `qmt_bridge`，应与它们放在一起。当前项目目录为 `D:\XTQMT\python\etf_trader`。如果迁移整个项目，在新目录重建 Python 环境，并更新快捷方式的目标和起始位置。
+
+**更换 Windows 主机。** 在新机部署桥接程序和 Python 环境，为运行用户配置 SFTP 身份、服务器主机密钥校验及本地账本，并在 `%LOCALAPPDATA%\HermesQmtBridge\panel-profile.txt` 指定新机上的配置文件。接替同一账户时，先停止旧机链路、核清在途委托与回执，再交接账本和接收程序。新机先在已停止状态核对账户与连接，再按本节流程完成 dry-run。跨主机迁移待实机验收。
+
+### 10.2 后续迭代：从另一台电脑暂停链路
+
+当前控制台通过本机 SQLite 账本控制同机接收程序。后续需求是让操作员在另一台电脑上暂停指定 QMT 主机的交易请求，并查看该主机确认的状态。此项待开发。
+
+验收时，在两台电脑上验证以下行为：
+
+- 操作员能识别目标主机和账户。目标机应用暂停后返回确认，两端显示相同状态，并可追溯操作时间和结果。
+- 目标机确认暂停后拦住新委托和重报，继续跟踪在途委托。恢复时沿用第 10 节规则，只放行恢复后创建的有效请求。
+- 目标机离线或未回执时，操作端显示「未确认」。重复提交同一暂停请求时，目标状态保持一致。

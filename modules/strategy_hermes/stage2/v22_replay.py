@@ -15,7 +15,7 @@ from .settings import Settings
 from .settings import parse_costs_config
 
 
-def apply(state, event, calendar):
+def apply(state, event, calendar, dispatch=None):
     at = moment(event["at"])
     data_at = moment(event["data_at"])
     if data_at > at or not event["id"]:
@@ -56,9 +56,9 @@ def apply(state, event, calendar):
     elif kind == "snapshot":
         from .v22_monitor import snapshot_event
 
-        snapshot_event(state, event, calendar)
+        snapshot_event(state, event, calendar, dispatch)
     elif kind == "quote":
-        engine.quote(state, event, calendar)
+        engine.quote(state, event, calendar, dispatch)
     elif kind == "premarket":
         risk.premarket(state, event)
     elif kind == "migrate":
@@ -186,6 +186,9 @@ class _BaseAccount:
     def _refresh_views(self, conn, state, event):
         pass
 
+    def _apply_event(self, conn, state, event, calendar):
+        apply(state, event, calendar)
+
     def process_locked(self, conn, event, *, deferred_notices=None):
         ns = self.ledger.ns
         digest = fingerprint(event)
@@ -206,7 +209,7 @@ class _BaseAccount:
         changes = []
         if self.qq_enabled:
             effective = dict(effective, _execution_changes=changes)
-        apply(state, effective, Calendar(json.loads(config)["calendar"]))
+        self._apply_event(conn, state, effective, Calendar(json.loads(config)["calendar"]))
         for code, row in state["quotes"].items():
             if before.get(code) != row:
                 conn.execute(

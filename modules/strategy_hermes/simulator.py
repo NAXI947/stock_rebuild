@@ -206,13 +206,17 @@ def new_book(rules):
     return dict(cash=str(money(decimal(rules.initial_cash))), realized="0.00", lots=[], fills=[])
 
 
-def buy(book, rules, quantity, price, day, next_day):
+def buy(book, rules, quantity, price, day, next_day, *, actual=None):
     """Apply only executable shares; all stored amounts are exact decimal strings."""
     with localcontext(PRECISION):
         quantity = integer(quantity)
-        p = rules.execution_price(price, sell=False)
-        amount = money(quantity * p)
-        fee = rules.fee(amount)
+        if actual is None:
+            p = rules.execution_price(price, sell=False)
+            amount = money(quantity * p)
+            fee = rules.fee(amount)
+        else:
+            p = decimal(price)
+            amount, fee = actual
         cash = decimal(book["cash"]) - amount - fee
         if cash < 0:
             raise ValueError("INSUFFICIENT_CASH")
@@ -239,15 +243,19 @@ def affordable(cash, rules, raw, unit):
         return lo * unit
 
 
-def sell(book, rules, quantity, price, day, *, previous_amount=0, previous_fee=0):
+def sell(book, rules, quantity, price, day, *, previous_amount=0, previous_fee=0, actual=None):
     with localcontext(PRECISION):
         quantity = integer(quantity)
         lots = eligible_lots(book, day)
         if quantity > sum(lot["remaining"] for lot in lots):
             raise ValueError("INSUFFICIENT_T1_SHARES")
-        p = rules.execution_price(price, sell=True)
-        amount = money(quantity * p)
-        fee = rules.fee(previous_amount + amount) - previous_fee
+        if actual is None:
+            p = rules.execution_price(price, sell=True)
+            amount = money(quantity * p)
+            fee = rules.fee(previous_amount + amount) - previous_fee
+        else:
+            p = decimal(price)
+            amount, fee = actual
         if fee < 0:
             raise ValueError("inconsistent cumulative order fee")
         cash = decimal(book["cash"]) + amount - fee

@@ -1,5 +1,7 @@
 # Hermes v2.2 模拟账户
 
+默认执行后端为 `sim`。调测时显式选择 `qmt_sftp` 和独立测试 namespace 后，策略在原准入处登记父单，收到终态回执后按实成份额、金额及费用入演练账。实现位于 `qmt_bridge/integration.py`，部署与验收见[开发主文档](hermes_qmt_sftp.md)。
+
 `hermes_signal_cycle_v2_2` 把已发布的板块判断、ETF 候选和行情送入一个共享资金账户。正式行情模拟使用 `LiveAccount`，冻结回放使用 `FrozenAccount`，两者共用撮合与风控逻辑，使用各自的账本表。
 
 当前正式配置、详细公式、参数表和调参入口见[现行策略与系统架构](strategy-and-architecture.md)。

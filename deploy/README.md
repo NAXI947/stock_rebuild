@@ -1,5 +1,9 @@
 # Stock V4 手动发布
 
+## 隔离 QMT 演练
+
+使用两台机器各自的 `test/dry_run/<account_alias>`、受限 SFTP 账号及独立数据库，凭据由宿主机提供。代码包从调测分支导出并核对 SHA-256。命令见[运行记录](../docs/qmt-development-log.md)。停止演练时先禁止新授权，维持 Windows 和文件消费，待活动父单与预占清零、核对回执并导出账本后停止演练进程。生产 worker 继续使用现有配置。
+
 推送 `main` 后，GitHub Actions 先运行验收，再构建、冒烟测试并发布 backend 和 Web 镜像。收到执行服务器的发布通知后，在 `main` 手动运行清单审批工作流，选择成功构建的 `build_run_id` 并确认 `approval_confirmed`。下载 `stock-v4-approved-<审批 run ID>-<attempt>` 中的 `release.env`。切换容器须由操作者在约定窗口单独执行。[验收与构建](../.github/workflows/verify-build.yml) · [清单审批](../.github/workflows/deploy.yml)
 
 ## 准备执行环境

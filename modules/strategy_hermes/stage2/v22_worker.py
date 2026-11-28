@@ -253,7 +253,11 @@ class LiveV22Worker:
         self.threshold = raw_threshold
         days = runtime_calendar(ledger, calendar_path, datetime.now(CHINA))
         self.calendar = Calendar(days)
-        self.store = LiveAccount(ledger, qq_enabled=self.qq_enabled)
+        if os.environ.get("HERMES_EXECUTION_BACKEND","sim") == "sim":
+            self.store = LiveAccount(ledger, qq_enabled=self.qq_enabled)
+        else:
+            from qmt_bridge.integration import select_store
+            self.store = select_store(ledger,self.qq_enabled)
         self.store.initialize(self.capital, days, costs=self.costs, strategy_revision=self.strategy_revision)
         self._maintenance_day = None
         self._done = set()

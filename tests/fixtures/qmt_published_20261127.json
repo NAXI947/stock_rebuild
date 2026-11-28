@@ -1,0 +1,141 @@
+{
+  "id": "octop-7630b149b3bbad7b007f1c57b768",
+  "kind": "report",
+  "published": true,
+  "at": "2026-11-27T14:07:37.920996+08:00",
+  "data_at": "2026-11-27T14:05:09+08:00",
+  "slot": "14:05",
+  "regime": "BEAR_DEFENSE",
+  "sectors": {
+    "kaipanla:801001": {
+      "state": "UP",
+      "duplicate_evidence": false,
+      "buy_priority": 2
+    },
+    "kaipanla:801027": {
+      "state": "WEAK",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801040": {
+      "state": "HOLD",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801075": {
+      "state": "UP",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801080": {
+      "state": "HOLD",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801159": {
+      "state": "UP",
+      "duplicate_evidence": false,
+      "buy_priority": 3
+    },
+    "kaipanla:801216": {
+      "state": "UP",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801218": {
+      "state": "UP",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801351": {
+      "state": "UP",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801359": {
+      "state": "UP",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801462": {
+      "state": "HOLD",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801464": {
+      "state": "HOLD",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801529": {
+      "state": "UP",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801578": {
+      "state": "HOLD",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801777": {
+      "state": "UP",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801807": {
+      "state": "UP",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801843": {
+      "state": "UP",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801848": {
+      "state": "UP",
+      "duplicate_evidence": false
+    },
+    "kaipanla:801978": {
+      "state": "HOLD",
+      "duplicate_evidence": false
+    },
+    "kaipanla:803023": {
+      "state": "UP",
+      "duplicate_evidence": false,
+      "buy_priority": 4
+    },
+    "kaipanla:803041": {
+      "state": "UP",
+      "duplicate_evidence": false,
+      "buy_priority": 1
+    }
+  },
+  "choices": [
+    {
+      "sector": "kaipanla:803041",
+      "etf": "515880.SH",
+      "verified": true,
+      "limit_ratio": "0.1",
+      "reference_price": "0.421",
+      "atr": null,
+      "exposure": "0.8219382193821938219382193824",
+      "turnover": "2635511840.0"
+    },
+    {
+      "sector": "kaipanla:801001",
+      "etf": "512480.SH",
+      "verified": true,
+      "limit_ratio": "0.1",
+      "reference_price": "0.766",
+      "atr": null,
+      "exposure": "1.000000000000000000000000000",
+      "turnover": "930957920.0"
+    },
+    {
+      "sector": "kaipanla:801159",
+      "etf": "159530.SZ",
+      "verified": true,
+      "limit_ratio": "0.1",
+      "reference_price": "1.225",
+      "atr": null,
+      "exposure": "1.000000",
+      "turnover": "1434287280.0"
+    },
+    {
+      "sector": "kaipanla:803023",
+      "etf": "159805.SZ",
+      "verified": true,
+      "limit_ratio": "0.1",
+      "reference_price": "1.044",
+      "atr": null,
+      "exposure": "0.93460",
+      "turnover": "43616200.0"
+    }
+  ]
+}

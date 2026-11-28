@@ -132,6 +132,9 @@ def execution_change(event, kind, item, **details):
 
 
 def cancel(state, event, item, reason, **evidence):
+    if item.get("bridge_parent"):
+        item.setdefault("bridge_cancel", reason)
+        return
     item.update(state="CANCELLED", closed_at=event["at"], close_reason=reason)
     record(state, event, reason, item["etf"])
     execution_change(event, "CANCELLED", item, reason=reason, trigger_reason=item.get("reason"),
@@ -192,6 +195,9 @@ def request_sale(state, event, code, reason, price):
         if existing["action"] == "EXIT" or action == "REDUCE":
             return
         cancel(state, event, existing, "SUPERSEDED", replacing_reason=reason)
+        if existing.get("bridge_parent"):
+            existing["replacement_reason"] = reason
+            return
     quantity = shares(pos["book"])
     if action == "REDUCE":
         quantity = floor_lot(D(quantity) / 2, 100)
@@ -347,7 +353,7 @@ def retry_book(state, event, item, block):
     item.update(retries=item["retries"] + 1, checked=event["at"])
 
 
-def buy_quote(state, event, o, q, calendar):
+def buy_quote(state, event, o, q, calendar, dispatch=None):
     clock = moment(q["observed_at"])
     c = o["candidate"]
     code = o["etf"]
@@ -406,6 +412,16 @@ def buy_quote(state, event, o, q, calendar):
     if next_day is None:
         cancel(state, event, o, "NEXT_TRADING_DAY_UNKNOWN")
         return
+    if dispatch is not None:
+        dispatch(state, event, o, q, quantity, next_day)
+        return
+    book_buy_fill(state, event, o, q, quantity, ask, day, next_day)
+
+
+def book_buy_fill(state, event, o, q, quantity, ask, day, next_day, *, actual=None):
+    c, code = o["candidate"], o["etf"]
+    revision = o.get("strategy_revision")
+    rules = execution_rules(state, o)
     p = exits.open_position(
         str(ask), day.isoformat(), state["regime"], c.get("atr"), c["limit_ratio"], state["parameters"],
         revision=revision,
@@ -416,7 +432,7 @@ def buy_quote(state, event, o, q, calendar):
                               "atr_reason": "MEASURED" if c.get("atr") is not None else "NO_MEASURED_ATR"})
     book = new_book(rules)
     book["cash"] = state["cash"]
-    result = buy(book, rules, quantity, ask, day, next_day)
+    result = buy(book, rules, quantity, ask, day, next_day, actual=actual)
     state["cash"] = book.pop("cash")
     p.update(book=book, sector=c["sector"])
     if "fee_version" in o:
@@ -460,7 +476,7 @@ def sale_locked_today(book, day):
         return False
 
 
-def sell_quote(state, event, o, q):
+def sell_quote(state, event, o, q, dispatch=None):
     code = o["etf"]
     pos = state["positions"][code]
     clock = moment(q["observed_at"])
@@ -510,11 +526,21 @@ def sell_quote(state, event, o, q):
     if not n:
         o["last_block"] = "WAIT_T1"
         return
+    if dispatch is not None:
+        dispatch(state, event, o, q, n, None)
+        return
+    book_sell_fill(state, event, o, q, n, bid, day)
+
+
+def book_sell_fill(state, event, o, q, n, bid, day, *, actual=None):
+    code = o["etf"]
+    pos = state["positions"][code]
+    book = pos["book"]
     rules = execution_rules(state, pos)
     book["cash"] = state["cash"]
     earlier = [f for f in book["fills"] if f.get("order_id") == o["id"]] if pos.get("fee_unit") == "ORDER" else []
     result = sell(book, rules, n, bid, day, previous_amount=sum(decimal(f["amount"]) for f in earlier),
-                  previous_fee=sum(decimal(f["fee"]) for f in earlier))
+                  previous_fee=sum(decimal(f["fee"]) for f in earlier), actual=actual)
     state["cash"] = book.pop("cash")
     o["remaining"] -= n
     finish(state, event, o, result, q)
@@ -538,7 +564,7 @@ def sell_quote(state, event, o, q):
         del state["positions"][code]
 
 
-def quote(state, event, calendar):
+def quote(state, event, calendar, dispatch=None):
     code = event["etf"]
     if code not in state["positions"] and active(state, code) is None:
         return
@@ -578,7 +604,7 @@ def quote(state, event, calendar):
                     and q.get("book_observed_at")
                     and all(q.get(k) == previous.get(k) for k in fields)
                 ):
-                    buy_quote(state, event, o, q, calendar)
+                    buy_quote(state, event, o, q, calendar, dispatch)
                 elif book_covered(event, o):
                     retry_book(state, event, o, "STALE_BOOK")
                 allocate(state, event)
@@ -590,7 +616,7 @@ def quote(state, event, calendar):
     state["quotes"][code] = q
     o = active(state, code)
     if o and o["action"] == "BUY":
-        buy_quote(state, event, o, q, calendar)
+        buy_quote(state, event, o, q, calendar, dispatch)
         allocate(state, event)
         return
     if code not in state["positions"]:
@@ -600,7 +626,7 @@ def quote(state, event, calendar):
             o["last_block"] = "HALTED"
         return
     if o and o["action"] == "EXIT":
-        sell_quote(state, event, o, q)
+        sell_quote(state, event, o, q, dispatch)
         allocate(state, event)
         return
     pos = state["positions"][code]
@@ -621,5 +647,5 @@ def quote(state, event, calendar):
         request_sale(state, event, code, reason, q["price_cny"])
     o = active(state, code)
     if o:
-        sell_quote(state, event, o, q)
+        sell_quote(state, event, o, q, dispatch)
     allocate(state, event)

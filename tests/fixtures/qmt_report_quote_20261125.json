@@ -1,0 +1,77 @@
+{
+  "report": {
+    "id": "octop-ffe1b1cc98f430d87ad2e7edc5eb",
+    "kind": "report",
+    "published": true,
+    "at": "2026-11-25T14:06:01.921775+08:00",
+    "data_at": "2026-11-25T14:05:13+08:00",
+    "slot": "14:05",
+    "regime": "BEAR_DEFENSE",
+    "sectors": {
+      "kaipanla:801027": {
+        "state": "UP",
+        "duplicate_evidence": false,
+        "buy_priority": 1
+      },
+      "kaipanla:801045": {
+        "state": "UNKNOWN",
+        "duplicate_evidence": false
+      },
+      "kaipanla:801053": {
+        "state": "UNKNOWN",
+        "duplicate_evidence": false
+      },
+      "kaipanla:801314": {
+        "state": "UNKNOWN",
+        "duplicate_evidence": false
+      },
+      "kaipanla:801418": {
+        "state": "UNKNOWN",
+        "duplicate_evidence": false
+      },
+      "kaipanla:801471": {
+        "state": "UNKNOWN",
+        "duplicate_evidence": false
+      },
+      "kaipanla:801654": {
+        "state": "UNKNOWN",
+        "duplicate_evidence": false
+      },
+      "kaipanla:801973": {
+        "state": "UNKNOWN",
+        "duplicate_evidence": false
+      }
+    },
+    "choices": [
+      {
+        "sector": "kaipanla:801027",
+        "etf": "159253.SZ",
+        "verified": true,
+        "limit_ratio": "0.1",
+        "reference_price": "1.099",
+        "atr": null,
+        "exposure": "0.9999999999999999999999999997",
+        "turnover": "7865060.0"
+      }
+    ]
+  },
+  "quote": {
+    "code": "159253.SZ",
+    "low_cny": "1.082",
+    "ask1_cny": "1.099",
+    "bid1_cny": "1.098",
+    "high_cny": "1.102",
+    "price_cny": "1.099",
+    "tradeable": true,
+    "amount_cny": "6690800.0",
+    "prev_close": "1.102",
+    "observed_at": "2026-11-25T14:06:30+08:00",
+    "pre_close_cny": "1.102",
+    "volume_shares": "6124500",
+    "ask1_depth_cny": "130781.00",
+    "bid1_depth_cny": "174801.60",
+    "book_observed_at": "2026-11-25T14:06:39+08:00",
+    "amount_unit_verified": true,
+    "volume_unit_verified": true
+  }
+}

@@ -1,5 +1,7 @@
 # Stock V4 现行策略与系统架构
 
+隔离 QMT 演练沿用 v2.2 准入，独立持久化意图、预占和最终回执。执行方式开关、作用域和历史数据验收见[QMT 开发主文档](hermes_qmt_sftp.md)及[运行记录](qmt-development-log.md)。
+
 基准日期 **2026-11-28（北京时间）**。执行服务器的 Stock API、worker 与 Web 镜像源码均为 `6abdfc62e352c03d5407f012ac16f3e0ec1ea230`。模拟盘阶段 3 已发布，当前账户启用 `hermes_signal_cycle_v2_2`、`v22-freeze-20261127`。现行参数取自执行容器及 PostgreSQL 账户快照，公式取自该提交。文档变更见[策略与架构变更记录](strategy-architecture-changelog.md)。
 
 ## 1. 策略版本与时间口径

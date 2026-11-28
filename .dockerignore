@@ -23,3 +23,6 @@
 !tests/fixtures/
 !tests/fixtures/stage3_manual_v14.json
 **/__pycache__
+
+!qmt_bridge/
+!qmt_bridge/*.py

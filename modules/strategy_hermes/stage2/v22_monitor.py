@@ -16,7 +16,7 @@ from .provider_errors import ProviderFailure
 from .inputs import CLOSED_STATUS
 
 
-def snapshot_event(state, event, calendar):
+def snapshot_event(state, event, calendar, dispatch=None):
     """Persist just held/pending quotes. Execute exits before allocating incoming cash."""
     quotes = event["quotes"]
     books = event.get("books", {})
@@ -43,7 +43,7 @@ def snapshot_event(state, event, calendar):
                 if key in book:
                     q[key] = book[key]
         child = dict(event, id=event["id"] + ":" + code, etf=code, quote=q, data_at=raw["observed_at"])
-        engine.quote(state, child, calendar)
+        engine.quote(state, child, calendar, dispatch)
 
 
 def scope(state):

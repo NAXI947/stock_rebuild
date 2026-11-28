@@ -1,0 +1,163 @@
+"""Windows dry-run entry. Configure approved symbols, scope, calendar and transport locally."""
+import argparse
+from contextlib import contextmanager
+import json
+import os
+import sys
+import time
+from datetime import datetime, timezone, timedelta, time as wall_time
+from decimal import Decimal as D
+from pathlib import Path
+
+from .local import DryLedger, money
+from .protocol import VERSION, clock, dump, require, scope, validate
+from .transport import LocalFiles, SftpFiles
+
+SHANGHAI = timezone(timedelta(hours=8))
+
+
+def heartbeat(ledger, now, config, quotes, *, window=None):
+    db = ledger.db
+    with db:
+        db.execute("begin immediate")
+        db.execute("create table if not exists heartbeat_seq(seq integer primary key check(seq=1), value integer)")
+        db.execute("insert or ignore into heartbeat_seq values(1,0)")
+        db.execute("update heartbeat_seq set value=value+1")
+        seq = db.execute("select value from heartbeat_seq").fetchone()[0]
+        cash = D(db.execute("select cash from balance").fetchone()[0])
+        rows = db.execute("select symbol,total,sellable,version from holdings").fetchall()
+        positions = []
+        versions = dict(db.execute("select symbol,version from confirmed_versions"))
+        for code,total,sellable,version in rows:
+            if total:
+                require(code in quotes,"position valuation unavailable")
+                positions.append(dict(symbol=code,total_shares=total,sellable_shares=sellable,
+                                      market_value=str(money(total*D(quotes[code]["bid"])))))
+        env,mode,alias=ledger.scope
+        result=dict(schema_version=VERSION,environment=env,bridge_mode=mode,account_alias=alias,
+                    sequence=seq,reported_at=now.isoformat(),executor_progress_at=now.isoformat(),
+                    snapshot_at=now.isoformat(),qmt_connected=True,account_query_ok=True,
+                    kill_switch_active=Path(config["stop_file"]).exists(),cash_available=str(cash),
+                    cash_frozen="0.00",total_asset=str(cash+sum(D(p["market_value"]) for p in positions)),
+                    positions=positions,position_versions=versions)
+        if window:
+            from .protocol import load
+            events=[load(bytes(r[0])) for r in db.execute("select raw from events order by parent,rev")]
+            latest={e["client_order_id"]:e for e in events if e["trade_date"]==now.date().isoformat()}
+            result["reconciliation"]=dict(trade_date=now.date().isoformat(),window=window,as_of=now.isoformat(),
+                    orders_query_ok=True,trades_query_ok=True,orders=[c for e in latest.values() for c in e["children"]],
+                    trades=[f for e in latest.values() for f in e["fills"]],
+                    receipt_watermarks={p:e["revision"] for p,e in latest.items()})
+        validate("heartbeat",result,ledger.scope)
+        return result
+
+
+@contextmanager
+def owner(path):
+    with open(str(path)+".lock","a+b") as fp:
+        fp.seek(0)
+        if os.name=="nt":
+            import msvcrt
+            msvcrt.locking(fp.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(fp.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
+
+
+def run(config, once=False, as_of=None):
+    with owner(config["ledger"]):
+        for path in (config["ledger"],config["ledger"]+".paper.sqlite"):
+            require(Path(path).is_file() and Path(path).stat().st_size>0,
+                    "existing dry-run ledgers required; reconcile missing state before recovery")
+        run_owned(config,once,as_of)
+
+
+def initialize(config):
+    key=scope(config)
+    require(key[:2]==("test","dry_run"),"dry-run enrollment only")
+    with owner(config["ledger"]):
+        require(not any(Path(config["ledger"]+ext).exists() for ext in ("",".paper.sqlite",".enrolled")),
+                "existing enrollment; recover original ledgers")
+        with open(config["ledger"]+".enrolled","x",encoding="utf8") as fp:
+            json.dump(key,fp)
+        ledger=DryLedger(config["ledger"],key,config["opening_cash"])
+        ledger.close()
+
+
+def scheduled_window(db,now,trading_days):
+    day=now.date().isoformat()
+    if day not in trading_days:
+        return None
+    for cutoff,name in ((wall_time(9,15),"PRE_OPEN"),(wall_time(15,5),"POST_CLOSE")):
+        if now.time()>=cutoff and not db.execute("select 1 from windows_sent where day=? and window=?",(day,name)).fetchone():
+            return name
+
+
+def run_owned(config, once, as_of):
+    key=scope(config)
+    require(key[:2]==("test","dry_run"),"this entry is for test/dry_run execution")
+    quote_file=Path(config["quote_file"])
+    ledger=DryLedger(config["ledger"],key,config["opening_cash"])
+    files=None
+    try:
+        ledger.db.execute("create table if not exists windows_sent(day text,window text,primary key(day,window))")
+        next_heartbeat=0
+        retry=1
+        recovering=True
+        while True:
+            try:
+                if files is None:
+                    files=SftpFiles(**config["sftp"]) if "sftp" in config else LocalFiles(config["queue_root"])
+                now=as_of or datetime.now(SHANGHAI)
+                quotes=json.loads(quote_file.read_text("utf8"))
+                ledger.run_once(files,now,config,quotes)
+                if time.monotonic()>=next_heartbeat:
+                    window=config.get("reconciliation_window") or scheduled_window(ledger.db,now,config["trading_days"])
+                    hb=heartbeat(ledger,now,config,quotes,window=window or ("RECOVERY" if recovering else None))
+                    files.publish("heartbeat",validate("heartbeat",hb,key),dump(hb))
+                    if window:
+                        with ledger.db:
+                            ledger.db.execute("insert or ignore into windows_sent values(?,?)",(now.date().isoformat(),window))
+                    recovering=False
+                    next_heartbeat=time.monotonic()+10
+                retry=1
+            except (EOFError,OSError) as exc:
+                if once:
+                    raise
+                print("bridge transport unavailable:",type(exc).__name__,file=sys.stderr,flush=True)
+                if isinstance(files,SftpFiles):
+                    files.close()
+                files=None
+                recovering=True
+                next_heartbeat=0
+                time.sleep(retry)
+                retry=min(30,2*retry)
+                continue
+            if once:
+                break
+            time.sleep(2)
+    finally:
+        ledger.close()
+        if isinstance(files,SftpFiles):
+            files.close()
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config",required=True,type=Path)
+    parser.add_argument("--once",action="store_true")
+    parser.add_argument("--initialize",action="store_true",help="enroll a new, empty isolated paper account")
+    parser.add_argument("--replay-at",help="frozen dry-run clock for a one-shot test")
+    args=parser.parse_args()
+    cfg=json.loads(args.config.read_text("utf8"))
+    cfg.setdefault("bridge_mode","dry_run")
+    require(not args.replay_at or args.once,"replay requires --once")
+    if args.initialize:
+        initialize(cfg)
+    else:
+        run(cfg,args.once,clock(args.replay_at) if args.replay_at else None)
+
+
+if __name__=="__main__":
+    main()

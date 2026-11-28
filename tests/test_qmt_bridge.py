@@ -54,6 +54,129 @@ class LocalBridgeTests(unittest.TestCase):
         return load(self.ledger.db.execute("select raw from events where parent=? order by rev desc limit 1",
                            (parent or self.m["client_order_id"],)).fetchone()[0])
 
+    def attach_panel(self):
+        from qmt_bridge.operator_link import Operator, worker_event
+        path=str(self.dbpath)
+        Path(path+".enrolled").write_text(json.dumps(self.key),"utf8")
+        from unittest.mock import patch
+        from qmt_bridge import operator_link
+        wall=patch.object(operator_link.time,"time",return_value=self.now.timestamp()-1)
+        wall.start()
+        self.addCleanup(wall.stop)
+        self.cfg.update(ledger=path,environment=self.key[0],bridge_mode=self.key[1],account_alias=self.key[2])
+        panel=Operator(self.cfg)
+        worker_event(self.ledger.db,"ONLINE")
+        return panel
+
+    def test_panel_stop_blocks_first_submit_and_survives_restart(self):
+        from qmt_bridge.operator_link import Operator
+        panel=self.attach_panel()
+        self.send()
+        self.run_tick()
+        self.assertEqual(self.latest()["reason_code"],"LINK_STOPPED")
+        self.assertEqual(Operator(self.cfg).snapshot()["mode"],"STOPPED")
+        self.assertEqual(self.ledger.venue.db.execute("select count(*) from orders").fetchone()[0],0)
+        self.assertEqual(heartbeat(self.ledger,self.now,self.cfg,self.quote)["request_link_state"],"STOPPED")
+
+    def test_panel_pause_tracks_partial_fill_stop_cancels_even_after_quick_restart(self):
+        panel=self.attach_panel()
+        panel.set("ACTIVE")
+        self.quote[self.m["symbol"]]["paper_fill_cap"]=100
+        self.send()
+        self.run_tick()
+        self.assertEqual(self.latest()["status"],"PARTIAL_FILLED")
+        panel.set("PAUSED")
+        self.run_tick()
+        self.assertEqual(self.latest()["status"],"PARTIAL_FILLED")
+        panel.set("STOPPED")
+        panel.set("ACTIVE")
+        self.run_tick()
+        self.assertEqual((self.latest()["status"],self.latest()["filled_shares"]),("PARTIAL_CANCELLED",100))
+        self.assertEqual(panel.snapshot()["outstanding"],0)
+
+    def test_panel_late_backlog_before_open_is_rejected(self):
+        from unittest.mock import patch
+        from qmt_bridge import operator_link
+        panel=self.attach_panel()
+        with patch.object(operator_link.time,"time",return_value=self.now.timestamp()+1):
+            operator_link.worker_event(self.ledger.db,"ONLINE")
+            panel.set("ACTIVE")
+            self.run_tick()
+            self.send()
+            self.run_tick()
+        self.assertEqual(self.latest()["reason_code"],"BEFORE_LINK_OPEN")
+        self.assertEqual(self.ledger.venue.db.execute("select count(*) from orders").fetchone()[0],0)
+
+    def test_panel_disconnect_lease_and_interlocks(self):
+        from qmt_bridge import operator_link
+        panel=self.attach_panel()
+        panel.set("ACTIVE")
+        with self.ledger.db:
+            self.ledger.db.execute("update operator_link set lease_until=0")
+        self.assertEqual(panel.snapshot()["mode"],"PAUSED")
+        panel.pulse()
+        self.assertEqual(panel.snapshot()["mode"],"PAUSED")
+        panel.set("ACTIVE")
+        operator_link.worker_event(self.ledger.db,"RECONNECTING")
+        with self.assertRaisesRegex(ValueError,"等待接收"):
+            panel.set("ACTIVE")
+        operator_link.worker_event(self.ledger.db,"ONLINE")
+        self.assertEqual(panel.snapshot()["mode"],"PAUSED")
+        Path(self.cfg["stop_file"]).touch()
+        with self.assertRaisesRegex(ValueError,"停止开关"):
+            panel.set("ACTIVE")
+        Path(self.cfg["stop_file"]).unlink()
+        with self.ledger.db:
+            self.ledger.db.execute("insert into model_binding values(1)")
+        with self.assertRaisesRegex(ValueError,"模型"):
+            panel.set("ACTIVE")
+
+    def test_panel_stop_serializes_with_concurrent_submit(self):
+        panel=self.attach_panel()
+        panel.set("ACTIVE")
+        self.send()
+        from unittest.mock import patch
+        original_submit=self.ledger.venue.submit
+        import threading
+        entered=threading.Event()
+        result=[]
+        def switch():
+            entered.wait(2)
+            panel.set("STOPPED")
+            result.append(self.ledger_db_count_from_peer())
+        def submit(child,now,quote):
+            entered.set()
+            original_submit(child,now,quote)
+        thread=threading.Thread(target=switch)
+        thread.start()
+        with patch.object(self.ledger.venue,"submit",side_effect=submit):
+            self.run_tick()
+        thread.join(3)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(result,[1])
+        self.assertEqual(panel.snapshot()["mode"],"STOPPED")
+
+    def ledger_db_count_from_peer(self):
+        from contextlib import closing
+        import sqlite3
+        with closing(sqlite3.connect(str(self.dbpath)+".paper.sqlite")) as db:
+            return db.execute("select count(*) from orders").fetchone()[0]
+
+    def test_panel_follows_orders_while_transport_is_idle(self):
+        import time
+        from qmt_bridge.runner import follow_orders
+        panel=self.attach_panel()
+        panel.set("ACTIVE")
+        self.quote[self.m["symbol"]]["paper_fill_cap"]=0
+        self.send()
+        self.run_tick()
+        with follow_orders(self.ledger,self.cfg,lambda:self.now) as errors:
+            panel.set("STOPPED")
+            end=time.monotonic()+2
+            while panel.snapshot()["outstanding"] and time.monotonic()<end:
+                time.sleep(0.03)
+            self.assertFalse(errors)
+            self.assertEqual(self.latest()["status"],"CANCELLED")
     def test_clock_at_submit_blocks_expired_intent(self):
         from unittest.mock import Mock
         self.send()
@@ -350,6 +473,11 @@ class HistoricalIntegration(unittest.TestCase):
         original=load(bytes(conn.execute("select raw from qmt_parent where scope=%s and id=%s",
                                          (account.key,parent)).fetchone()[0]))
         extra=dict(original,symbol="512480.SH",source_order_id="rollback-source",client_order_id="rollback-order")
+        with conn.transaction(force_rollback=True):
+            account.heartbeat(dict(hb,sequence=hb["sequence"]+1,request_link_state="PAUSED"),now)
+            account.authorize(original,now)
+            with self.assertRaisesRegex(ValueError,"local request link disabled"):
+                account.authorize(extra,now)
         with self.assertRaisesRegex(RuntimeError,"injected rollback"),conn.transaction():
             account.authorize(extra,now)
             raise RuntimeError("injected rollback")

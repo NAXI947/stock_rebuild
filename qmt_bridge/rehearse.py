@@ -109,7 +109,7 @@ def linux(phase,alias,root):
                 require(not state["fills"] and not state["positions"],"dispatch boundary failed")
             account.publish(files)
             print(json.dumps(dict(phase=phase,report=sample["report"]["id"],parents=parents)))
-        elif phase == "verify-expired":
+        elif phase in {"verify-expired","verify-stopped"}:
             state = store.read()
             rows = conn.execute("""select e.raw,p.amount_reserved,p.shares_reserved from qmt_parent p
                 join qmt_event e on (e.scope,e.parent,e.rev)=(p.scope,p.id,p.terminal)
@@ -118,16 +118,22 @@ def linux(phase,alias,root):
             event = load(bytes(rows[0][0]))
             cash, opening, snapshot = conn.execute(
                 "select cash,opening_cash,snapshot from qmt_account where scope=%s",(account.key,)).fetchone()
-            require(event["status"]=="EXPIRED" and event["filled_shares"]==0 and not event["children"],
-                    "expected expired parent with no submission")
+            expected = ("REJECTED","LINK_STOPPED") if phase=="verify-stopped" else ("EXPIRED","STALE_AUTHORIZATION")
+            require((event["status"],event["reason_code"])==expected and event["filled_shares"]==0 and not event["children"],
+                    "unexpected terminal parent or submission")
             require(rows[0][1:]==(0,0) and cash==opening and not state["fills"] and not state["positions"],
                     "expiry changed strategy cash, position or reservation")
-            require(not load(bytes(snapshot))["qmt_connected"],"model is unexpectedly ready")
+            health = load(bytes(snapshot))
+            if phase=="verify-stopped":
+                require(health.get("request_link_state")=="STOPPED","operator stop heartbeat missing")
+            else:
+                require(not health["qmt_connected"],"model is unexpectedly ready")
             archives=files.list("receipts_archive")
             require(len(archives)==2 and not files.list("pending") and not files.list("receipts"),"incomplete archive")
             print(json.dumps(dict(phase=phase,parent=event["client_order_id"],status=event["status"],cash=str(cash),
                 strategy_fills=len(state["fills"]),children=len(event["children"]),reserved=str(rows[0][1]),
-                account_alias=alias,model_ready=False,receipt_archives=archives)))
+                account_alias=alias,model_ready=health["qmt_connected"],reason=event["reason_code"],
+                link_state=health.get("request_link_state"),receipt_archives=archives)))
         else:
             state=store.read()
             pos=state["positions"][sample["quote"]["code"]]
@@ -145,7 +151,7 @@ def linux(phase,alias,root):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("phase",choices=["desktop","dispatch","verify","verify-expired","replay","redeliver"])
+    p.add_argument("phase",choices=["desktop","dispatch","verify","verify-expired","verify-stopped","replay","redeliver"])
     p.add_argument("--config",type=Path)
     p.add_argument("--alias")
     p.add_argument("--root",type=Path)

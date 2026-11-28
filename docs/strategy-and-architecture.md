@@ -264,3 +264,5 @@ python -B -m modules.strategy_hermes.stage2.v22_replay --env-file "$PRIVATE_TEST
 ### QMT 客户端演练接入
 
 冻结 worker 将授权交给受限 SFTP。Windows 使用 SQLite 接管，独立测试账本可在注册时要求 QMT 内置模型先确认同一指令摘要，再由 Windows 按当前时钟执行纸面撮合。内置模型缺席时限制新增风险并按期收尾。2026-11-28 在客户端实测本地绑定文件读权限受限。[接口与验收入口](hermes_qmt_sftp.md)
+
+Windows 操作员通过本机控制台开启、暂停或停止请求，当前 dry-run 在唯一纸面发送入口再次核验；后台独立跟踪在途子单。受管账户的服务端新授权按心跳中的 request_link_state 判断。[状态与并发边界](hermes_qmt_sftp.md#10-本地-pc-交易链路控制台)

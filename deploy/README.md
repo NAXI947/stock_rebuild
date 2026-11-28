@@ -55,3 +55,5 @@ curl --fail http://127.0.0.1:34234/health
 ### QMT 行情＋交易端 dry-run
 
 在独立账本注册 require_qmt_model 后，通过 Windows 接收程序和 QMT 模型 HERMESDRY1128 核验本地交接。部署、绑定配置、失败回执与有序回退见[QMT 主文档 §8–9](../docs/hermes_qmt_sftp.md)。既有生产 worker 使用 sim。
+
+Windows 桌面启动器「启动交易链路控制台.cmd」从本机已绑定配置启动面板与接收程序。新注册账户可用 require_operator_panel=true 强制人工开启；原生模型绑定独立设置。首次接入、启动状态及停止后收尾见[主文档第 10 节](../docs/hermes_qmt_sftp.md)。

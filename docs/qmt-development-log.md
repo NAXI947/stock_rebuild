@@ -219,3 +219,9 @@ print(json.dumps(result))
 ## 22 备份恢复与交付
 
 两端使用 pg_dump 导出本轮专库，再由 pg_restore --exit-on-error 恢复到独立的 qmt_bridge_model_restore，逐端核对余额 50,000.00 元、预占 0.00 元及 0 份、最新回执和终态均为版本 2。执行机备份 model-acceptance.pgcustom 的 SHA-256 为 4710fe9cc35123b74083df6829d1233c2eacce13bbcc95018b21256d75ded429。真实 SFTP 时序与本轮验收摘要已追加至 QMT执行机验收.json。生产 worker 的后端变量取默认 sim，健康状态为 healthy。
+
+## 23 本地控制台与调测验收
+
+Windows 原生面板已接入 SQLite 持久开关、纸面撮合的最终提交点、在途监管和 SFTP 心跳。操作语义、运行命令及状态字段见开发文档 2.2 第 10 节。调测机 83 项桥接与 v2.2 专项全部通过。Windows 窗口按钮依次完成开启、暂停、恢复、停止、重新开启及关窗自动暂停；已验证关窗后后台接收进程仍运行。Windows 桥接测试 30 项通过，PostgreSQL 用例由服务器执行。
+
+调测机隔离目录 panel-validation-1128 使用原受限 SFTP 账号及冻结 worker。从 11 月 25 日已发布报告重放的父单 9b35f62f04fe70c4a9321a81bc2bf4dc 在本地处于 STOPPED 时接管，终态 REJECTED，原因 LINK_STOPPED。服务端核对 2 条已归档回执、0 子单、0 成交、余额 50,000.00 元、剩余资金预占 0。

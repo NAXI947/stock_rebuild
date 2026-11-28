@@ -134,6 +134,7 @@ class Account:
             require(clock(m["created_at"])<=now<clock(m["expire_at"]),"out-of-window authorization")
             hb = load(bytes(snapshot)) if snapshot else None
             admit(hb and self.healthy(hb,now),"stale bridge")
+            admit(hb.get("request_link_state",None if self.scope[1]=="live" else "ACTIVE")=="ACTIVE","local request link disabled")
             admit(not self.conn.execute("select 1 from qmt_parent where scope=%s and symbol=%s and terminal is null",
                   (self.key,code)).fetchone(),"symbol has outstanding authorization")
             self.conn.execute("insert into qmt_position(scope,symbol,cycle) values(%s,%s,%s) on conflict do nothing",

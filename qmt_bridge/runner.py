@@ -1,6 +1,8 @@
 """Windows dry-run entry. Configure approved symbols, scope, calendar and transport locally."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from threading import Event, Thread
+from . import operator_link
 import json
 import os
 import sys
@@ -40,6 +42,9 @@ def heartbeat(ledger, now, config, quotes, *, window=None):
                     kill_switch_active=Path(config["stop_file"]).exists(),cash_available=str(cash),
                     cash_frozen="0.00",total_asset=str(cash+sum(D(p["market_value"]) for p in positions)),
                     positions=positions,position_versions=versions)
+        link = operator_link.read(db)
+        if link:
+            result["request_link_state"] = link[0]
         if window:
             from .protocol import load
             events=[load(bytes(r[0])) for r in db.execute("select raw from events order by parent,rev")]
@@ -85,6 +90,9 @@ def initialize(config):
         if config.get("require_qmt_model") is True:
             with ledger.db:
                 ledger.db.execute("insert into model_binding values(1)")
+        if config.get("require_operator_panel") is True:
+            with ledger.db:
+                operator_link.enroll(ledger.db)
         ledger.close()
 
 
@@ -104,6 +112,39 @@ def scheduled_window(db,now,trading_days):
             return name
 
 
+@contextmanager
+def follow_orders(ledger, config, business_clock):
+    """Continue local order supervision even if SFTP is blocked or reconnecting."""
+    stopped = Event()
+    errors = []
+
+    def supervise():
+        peer = None
+        try:
+            peer = DryLedger(config["ledger"],ledger.scope,config["opening_cash"],business_clock=business_clock)
+            peer.execution_lock = ledger.execution_lock
+            while not stopped.is_set():
+                parents = peer.db.execute("select distinct parent from children where confirmed=0").fetchall()
+                for (parent,) in parents:
+                    peer.execute(parent,business_clock(),config,{},follow_only=True)
+                stopped.wait(0.25)
+        except Exception as exc:
+            errors.append(exc)
+            if peer is not None:
+                operator_link.worker_event(peer.db,"FAULT")
+        finally:
+            if peer is not None:
+                peer.close()
+
+    thread = Thread(target=supervise,name="qmt-order-supervision")
+    thread.start()
+    try:
+        yield errors
+    finally:
+        stopped.set()
+        thread.join()
+
+
 def run_owned(config, once, as_of):
     key=scope(config)
     require(key[:2]==("test","dry_run"),"this entry is for test/dry_run execution")
@@ -119,44 +160,64 @@ def run_owned(config, once, as_of):
         next_heartbeat=0
         retry=1
         recovering=True
-        while True:
-            started = time.monotonic()
-            try:
-                if files is None:
-                    files=SftpFiles(**config["sftp"]) if "sftp" in config else LocalFiles(config["queue_root"])
-                now=business_clock()
-                quotes=json.loads(quote_file.read_text("utf8"))
-                ledger.run_once(files,now,config,quotes,bounded=not once)
-                if time.monotonic()>=next_heartbeat:
+        require(not config.get("require_operator_panel") or operator_link.managed(ledger.db),
+                "local operator panel enrollment required")
+        supervised = operator_link.managed(ledger.db) and not once
+        if supervised:
+            operator_link.worker_event(ledger.db,"STARTING")
+        last_link_mode = None
+        with (follow_orders(ledger,config,business_clock) if supervised else nullcontext([])) as errors:
+            while True:
+                if errors:
+                    raise RuntimeError("local order supervision failed") from errors[0]
+                started = time.monotonic()
+                try:
+                    if files is None:
+                        files=SftpFiles(**config["sftp"]) if "sftp" in config else LocalFiles(config["queue_root"])
                     now=business_clock()
-                    window=config.get("reconciliation_window") or scheduled_window(ledger.db,now,config["trading_days"])
-                    hb=heartbeat(ledger,now,config,quotes,window=window or ("RECOVERY" if recovering else None))
-                    files.publish("heartbeat",validate("heartbeat",hb,key),dump(hb))
-                    if window:
-                        with ledger.db:
-                            ledger.db.execute("insert or ignore into windows_sent values(?,?)",(now.date().isoformat(),window))
-                    recovering=False
-                    next_heartbeat=time.monotonic()+10
-                retry=1
-            except (EOFError,OSError) as exc:
+                    quotes=json.loads(quote_file.read_text("utf8"))
+                    ledger.run_once(files,now,config,quotes,bounded=not once)
+                    if supervised:
+                        if errors:
+                            raise RuntimeError("local order supervision failed") from errors[0]
+                        operator_link.worker_event(ledger.db,"ONLINE")
+                    current_link = operator_link.read(ledger.db)
+                    link_mode = current_link[0] if current_link else None
+                    if time.monotonic()>=next_heartbeat or last_link_mode != link_mode:
+                        now=business_clock()
+                        window=config.get("reconciliation_window") or scheduled_window(ledger.db,now,config["trading_days"])
+                        hb=heartbeat(ledger,now,config,quotes,window=window or ("RECOVERY" if recovering else None))
+                        files.publish("heartbeat",validate("heartbeat",hb,key),dump(hb))
+                        if window:
+                            with ledger.db:
+                                ledger.db.execute("insert or ignore into windows_sent values(?,?)",(now.date().isoformat(),window))
+                        recovering=False
+                        next_heartbeat=time.monotonic()+10
+                        last_link_mode=link_mode
+                    retry=1
+                except (EOFError,OSError) as exc:
+                    if supervised:
+                        operator_link.worker_event(ledger.db,"RECONNECTING")
+                    if once:
+                        raise
+                    print("bridge transport unavailable:",type(exc).__name__,file=sys.stderr,flush=True)
+                    if isinstance(files,SftpFiles):
+                        files.close()
+                    files=None
+                    recovering=True
+                    next_heartbeat=0
+                    time.sleep(retry)
+                    retry=min(30,2*retry)
+                    continue
                 if once:
-                    raise
-                print("bridge transport unavailable:",type(exc).__name__,file=sys.stderr,flush=True)
-                if isinstance(files,SftpFiles):
-                    files.close()
-                files=None
-                recovering=True
-                next_heartbeat=0
-                time.sleep(retry)
-                retry=min(30,2*retry)
-                continue
-            if once:
-                break
-            elapsed = time.monotonic() - started
-            if elapsed > 2.0:
-                print("bridge poll over 2s: %.3fs" % elapsed,file=sys.stderr,flush=True)
-            time.sleep(poll_delay(started, started + elapsed))
+                    break
+                elapsed = time.monotonic() - started
+                if elapsed > 2.0:
+                    print("bridge poll over 2s: %.3fs" % elapsed,file=sys.stderr,flush=True)
+                time.sleep(poll_delay(started, started + elapsed))
     finally:
+        if operator_link.managed(ledger.db) and not once:
+            operator_link.worker_event(ledger.db,"OFFLINE")
         ledger.close()
         if isinstance(files,SftpFiles):
             files.close()

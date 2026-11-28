@@ -155,6 +155,7 @@ def receipt(m):
 def validate(kind, m, expected_scope):
     require(m.get("schema_version") == VERSION and scope(m) == tuple(expected_scope), "schema/scope mismatch")
     if kind == "heartbeat":
+        require(m.get("request_link_state",None if m["bridge_mode"]=="live" else "ACTIVE") in ("ACTIVE","PAUSED","STOPPED"),"invalid request link state")
         seq = integer(m["sequence"],1)
         clock(m["reported_at"])
         clock(m["executor_progress_at"])

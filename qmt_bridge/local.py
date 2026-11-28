@@ -1,5 +1,7 @@
 """Durable dry-run execution and receipt outbox. This runner cannot call a broker."""
 import sqlite3
+from threading import RLock
+from . import operator_link
 from bisect import bisect_right
 from time import monotonic
 from datetime import time
@@ -38,12 +40,13 @@ def money(value):
 class DryLedger:
     def __init__(self, path, scope, opening_cash, *, business_clock=None):
         self.business_clock = business_clock
+        self.execution_lock = RLock()
         self.scan_after = {}
         self.receipt_after = 0
         require(scope[1]=="dry_run","dry-run executor requires dry_run scope")
         self.scope = tuple(scope)
         self.db = sqlite3.connect(path, timeout=5, isolation_level="IMMEDIATE")
-        self.db.executescript(DDL)
+        self.db.executescript(DDL + operator_link.SCHEMA)
         self.db.execute("pragma synchronous=FULL")
         with self.db:
             self.db.execute("begin immediate")
@@ -62,10 +65,7 @@ class DryLedger:
         return bool(self.db.execute("select 1 from model_binding where singleton=1").fetchone())
 
     def model_ready(self):
-        if not self.uses_model():
-            return True
-        return bool(self.db.execute("""select 1 from model_health where singleton=1 and
-            (julianday('now')-julianday(seen_utc))*86400 between 0 and 30""").fetchone())
+        return operator_link.model_available(self.db)
 
     def close(self):
         self.venue.db.close()
@@ -107,7 +107,11 @@ class DryLedger:
         validate("receipts",report,self.scope)
         self.db.execute("insert into events values(?,?,?)",(key,rev,dump(report)))
 
-    def execute(self, parent, now, config, quotes):
+    def execute(self, parent, now, config, quotes, *, follow_only=False):
+        with self.execution_lock:
+            self._execute(parent,now,config,quotes,follow_only)
+
+    def _execute(self, parent, now, config, quotes, follow_only):
         with self.db:
             self.db.execute("begin immediate")
             m = load(self.db.execute("select raw from parents where id=?",(parent,)).fetchone()[0])
@@ -120,6 +124,8 @@ class DryLedger:
             prior=self.db.execute("select raw,confirmed from children where parent=? order by n",(parent,)).fetchall()
             if prior and not prior[-1][1]:
                 return self.poll(m,now,config,latest,prior)
+            if follow_only:
+                return
             target = latest["requested_shares"] if prior else m["target_shares"] if sell else 0
             def stop(reason, status="REJECTED"):
                 if prior:
@@ -129,6 +135,9 @@ class DryLedger:
                 return stop("SUPERSEDED","CANCELLED")
             if now >= clock(m["expire_at"]) or now.date().isoformat()!=m["trade_date"]:
                 return stop("STALE_AUTHORIZATION","EXPIRED")
+            blocked = operator_link.reason(self.db,m)
+            if blocked:
+                return stop(blocked)
             if now < clock(m["created_at"]) or m["trade_date"] not in config["trading_days"]:
                 return stop("CALENDAR")
             cutoff = time(14,56,30) if sell else time(14,55)
@@ -226,30 +235,38 @@ class DryLedger:
             self.db.execute("insert into children(parent,n,symbol,remark,raw) values(?,?,?,?,?)",
                             (parent,n,code,remark,dump(child)))
         # The local intent is durable at the broker boundary. A restart always looks it up.
-        send_time = self.decision_time(now)
-        deadline_reason = None
-        if send_time >= clock(m["expire_at"]) or send_time.date() != now.date():
-            deadline_reason = ("STALE_AUTHORIZATION", "EXPIRED")
-        elif send_time < clock(m["created_at"]) or not (
-                time(9,30) <= send_time.time() < time(11,30) or time(13) <= send_time.time() < cutoff):
-            deadline_reason = ("CLOSED", "REJECTED")
-        elif not 0 <= (send_time-clock(q["at"])).total_seconds() <= config["max_quote_age_s"]:
-            deadline_reason = ("STALE_QUOTE", "REJECTED")
-        elif Path(config["stop_file"]).exists() and not (
-                sell and m["urgency"] == "FORCE_EXIT" and config.get("allow_protective_exit") is True):
-            deadline_reason = ("STOP_TRADING", "REJECTED")
-        elif not self.model_ready():
-            deadline_reason = ("MODEL_UNAVAILABLE", "REJECTED")
-        if deadline_reason:
-            # The venue has not been called. Only this unsubmitted intent can be released.
-            now = send_time
-            with self.db:
-                self.db.execute("delete from children where parent=? and n=?",(parent,n))
-                if not sell:
-                    self.db.execute("delete from attempts where parent=?",(parent,))
-                stop(*deadline_reason)
-            return
-        self.venue.submit(child,send_time,q)
+        # Order the final check and venue call against the panel's write transaction.
+        # The intent above is already committed for recovery if the call loses its result.
+        with self.db:
+            self.db.execute("begin immediate")
+            send_time = self.decision_time(now)
+            deadline_reason = None
+            if send_time >= clock(m["expire_at"]) or send_time.date() != now.date():
+                deadline_reason = ("STALE_AUTHORIZATION", "EXPIRED")
+            elif send_time < clock(m["created_at"]) or not (
+                    time(9,30) <= send_time.time() < time(11,30) or time(13) <= send_time.time() < cutoff):
+                deadline_reason = ("CLOSED", "REJECTED")
+            elif not 0 <= (send_time-clock(q["at"])).total_seconds() <= config["max_quote_age_s"]:
+                deadline_reason = ("STALE_QUOTE", "REJECTED")
+            elif Path(config["stop_file"]).exists() and not (
+                    sell and m["urgency"] == "FORCE_EXIT" and config.get("allow_protective_exit") is True):
+                deadline_reason = ("STOP_TRADING", "REJECTED")
+            elif not self.model_ready():
+                deadline_reason = ("MODEL_UNAVAILABLE", "REJECTED")
+            else:
+                blocked = operator_link.reason(self.db,m)
+                if blocked:
+                    deadline_reason = (blocked,"REJECTED")
+            if deadline_reason:
+                # The venue has not been called. Only this unsubmitted intent can be released.
+                now = send_time
+                with self.db:
+                    self.db.execute("delete from children where parent=? and n=?",(parent,n))
+                    if not sell:
+                        self.db.execute("delete from attempts where parent=?",(parent,))
+                    stop(*deadline_reason)
+                return
+            self.venue.submit(child,send_time,q)
         if self.uses_model():
             with self.db:
                 self.db.execute("""update model_inbox set paper_called_utc=coalesce(paper_called_utc,
@@ -274,6 +291,8 @@ class DryLedger:
         is_buy=m["side"]=="BUY"
         stop=Path(config["stop_file"]).exists() and (m["urgency"]!="FORCE_EXIT" or not config.get("allow_protective_exit"))
         control=self.db.execute("select 1 from controls where parent=?",(parent,)).fetchone()
+        operator_cancel = self.db.execute("select 1 from operator_cancel where remark=?",(last["order_remark"],)).fetchone()
+        stop = stop or operator_cancel
         timeout=(now-clock(last["submitted_at"])).total_seconds()>=(10 if is_buy else 8)
         boundary=now.time()>=time(14,56,30) or time(11,29,50)<=now.time()<time(13)
         if current["state"] not in FINAL and (control or stop or timeout or boundary or now>=clock(m["expire_at"])):
@@ -291,7 +310,7 @@ class DryLedger:
             return
         self.db.execute("update children set confirmed=1 where parent=? and n=?",(parent,len(prior)))
         if (qty<last["target"] and m["urgency"]=="FORCE_EXIT" and len(prior)<6 and not
-                (control or stop or boundary or now>=clock(m["expire_at"]))):
+                (control or stop or boundary or now>=clock(m["expire_at"]) or operator_link.reason(self.db,m))):
             self.emit(m,now,"PARTIAL_FILLED" if qty else "SUBMITTED","REPRICE",qty=last["target"],
                       children=children,fills=fills,fee=fee)
         else:

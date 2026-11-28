@@ -1,0 +1,88 @@
+{
+  "release": "d1849cf6a71c3e57aecb428943aad310a04569cc",
+  "release_sha256": "14881f7995852322c59087af4a43314823e6bdf056e0c598c87a380046ca9c9c",
+  "fixture_sha256": "79b5fc92809d2da0c3b3d43b44b3c6413cd06061249689868a9a1fa005a19a40",
+  "execution": "test/dry_run",
+  "worker": "FrozenWorker",
+  "server": "36.134.112.19",
+  "date": "2026-11-28",
+  "input": "archived published report and contemporaneous level-1 quote; fixed Shanghai replay clock",
+  "first_run": {
+    "phase": "verify",
+    "report": "octop-ffe1b1cc98f430d87ad2e7edc5eb",
+    "symbol": "159253.SZ",
+    "filled_shares": 9000,
+    "cash": "40104.00",
+    "version": 1,
+    "reconciled": true,
+    "strategy_fill_count": 1,
+    "receipt_archive": [
+      "de5194a8faee615228687d66734756a4__r1.json",
+      "de5194a8faee615228687d66734756a4__r2.json",
+      "de5194a8faee615228687d66734756a4__r3.json"
+    ]
+  },
+  "frozen_dispatch": {
+    "phase": "dispatch",
+    "report": "octop-ffe1b1cc98f430d87ad2e7edc5eb",
+    "parents": [
+      "de5194a8faee615228687d66734756a4"
+    ]
+  },
+  "windows_original_receipts_retransmitted": 3,
+  "frozen_verify": {
+    "phase": "verify",
+    "report": "octop-ffe1b1cc98f430d87ad2e7edc5eb",
+    "symbol": "159253.SZ",
+    "filled_shares": 9000,
+    "cash": "40104.00",
+    "version": 1,
+    "reconciled": true,
+    "strategy_fill_count": 1,
+    "receipt_archive": [
+      "de5194a8faee615228687d66734756a4__r1.json",
+      "de5194a8faee615228687d66734756a4__r2.json",
+      "de5194a8faee615228687d66734756a4__r3.json"
+    ]
+  },
+  "replay": {
+    "phase": "replay",
+    "report": "octop-ffe1b1cc98f430d87ad2e7edc5eb",
+    "parents": [
+      "de5194a8faee615228687d66734756a4"
+    ]
+  },
+  "verify_repeated_unchanged": true,
+  "restored_ledger": {
+    "scope": "test/dry_run/exec-paper",
+    "cash": "40104.00",
+    "shares": 9000,
+    "halted": false,
+    "heartbeat_sequence": 4,
+    "verified_position_version": 1,
+    "parent_count": 1,
+    "reserved_cny": "0.00",
+    "reserved_shares": 0,
+    "terminal_revision": 3,
+    "distinct_fills": 1,
+    "reconciliation_passes": 2
+  },
+  "unprocessed_queue_counts": {
+    "pending": 0,
+    "control": 0,
+    "receipts": 0,
+    "heartbeat": 0
+  },
+  "windows_read_only_connect": {
+    "userdata": -1,
+    "userdata_mini": -1
+  },
+  "broker_transactions": 0,
+  "execution_server_bridge_tests": 17,
+  "backup_sha256": "2650c684d80f94cf5c7383fea19bd9161153824ab41c7580ed1c2807f7d32f04",
+  "archive_sha256": {
+    "de5194a8faee615228687d66734756a4__r1.json": "0828f3b2e21530b1bc1ec00227e3f0f69c50e940dd73e784adba463623c9dca8",
+    "de5194a8faee615228687d66734756a4__r2.json": "3f64ba6d17debe59aa3ca66627d0cd56a50e657166d955409977796e541d08bf",
+    "de5194a8faee615228687d66734756a4__r3.json": "480cbbd7e5e91852627713bd2adb214e5bdb256c9da66fd153ff3a75911fc715"
+  }
+}

@@ -235,3 +235,11 @@ Windows 真实窗口分别连到调测机和执行机的 panel-validation-1128 �
 ## 25 控制台放置、换机与后续远程暂停需求
 
 2026-11-28，已将本机快捷方式的复制方法、项目迁移时的路径调整和换机部署条件补入开发文档 §10.1。核对了启动脚本，将已安装的快捷方式复制到临时目录后，读回的目标、启动参数和起始位置与原件一致，解释器及面板入口均可定位。本次只校验路径，未启动交易链路。§10.2 登记跨电脑远程暂停需求及双机验收条件。换机迁移待实机验证，远程暂停待开发。
+
+## 26 QMT 主线交付与默认模拟回归
+
+调测机在全新隔离 PostgreSQL 和 Redis 上单跑迁移 1 项，通过。全量发现 1,137 项，运行通过 1,135 项，跳过已单跑的迁移和 Windows 专属窗体各 1 项。随后 ETF 专项 42 项全部通过。Windows 独立窗体连续 5 次通过，本机桥接与窗体合跑 32 项，其中 PostgreSQL 用例在调测机执行。前端 30 项通过。 修复 Windows 窗体验收脚本的收尾。虚拟环境解释器可能经启动器派生后台子进程，测试改为等待本次启动的进程树退出后再清理临时 SQLite 文件。日常关窗继续后台收尾的行为沿用第 24 节。
+
+对照样本为 `tests/fixtures/qmt_report_quote_20261125.json`。两个版本分别在隔离命名空间通过 FrozenWorker 的默认账户执行报告、盘口与重复盘口，在持久化读回后比较完整账本。命令入口为 CI 中的迁移用例、`python -B -m unittest discover -s tests -q`、`PYTHONPATH=tests python -B -m unittest tools.etf_v32_acceptance -q` 和 Windows 的 `test_qmt_panel_ui.py`。测试日志与逐字节相同的两份模拟账本保存在调测机 `/opt/workspace/qmt-main-release-20261128`。完整日志 SHA-256 为 `f16292b16832d855b4562d4509628e13dd947d5ed9b42a52164c993dd49c8c63`。
+
+四个独立交易方案分支的验收前提交为 ATR `55ebd3c`、成本 `904412b`、规则 `65fef46`、候选 `6abdfc6`。本次纳入 QMT 分支新增提交；阶段方案仍保留原分支。发布后的实际回执与双机同步结果见[版本记录](https://github.com/NAXI947/stock_rebuild/releases/tag/qmt-dry-run-20261128)。

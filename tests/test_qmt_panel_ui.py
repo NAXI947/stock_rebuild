@@ -1,6 +1,7 @@
 """Exercise the Windows panel buttons against its real local runner and SQLite ledger."""
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import time
@@ -48,6 +49,11 @@ class WindowsPanelTests(unittest.TestCase):
             finally:
                 if not panel.closed:
                     root.destroy()
-                if panel.process is not None:
-                    panel.process.terminate()
+                if panel.process is not None and panel.process.poll() is None:
+                    # A Windows venv may start the interpreter through a redirector.
+                    # End the test's whole process tree before removing its SQLite files.
+                    subprocess.run(
+                        ["taskkill", "/PID", str(panel.process.pid), "/T", "/F"],
+                        check=True, capture_output=True, timeout=10,
+                    )
                     panel.process.wait(timeout=10)

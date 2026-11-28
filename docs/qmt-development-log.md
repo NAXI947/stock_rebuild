@@ -43,3 +43,12 @@ Windows 的 16 项离线用例通过，PostgreSQL 用例在服务器执行。调
 | PostgreSQL 回归 | 从仓库根目录，在隔离实例设 QMT_TEST_DSN 后运行 `python -B -m unittest discover -s tests -p test_qmt_bridge.py -v`。宿主队列仅挂载相应作用域。 |
 
 当前执行器为独立演练账本。使用固定历史时钟、真实报告和买卖一档，涨跌停边界、手续费和演练成交量为测试参数。只读 SDK 尚缺有效 MiniQMT 会话。券商实时报撤、真实回调、交割和盘前盘后持续运行、QQ 实际投递及实盘灰度均待对应环境验收。
+
+
+## 8 执行机首次联调与冻结 worker 入口复核
+
+提交 f2d021420ac8064a64eaf2fd1e81310abddda3c7 的发布包在调测机、Windows、执行机三方 SHA-256 一致。执行机首次部署目录 /opt/stock-v4-qmt-accept-20261128，使用原有镜像 06b7bb21e99f 的解释器，只读挂载发布包，以 UID 10001 运行，PostgreSQL 仅容器内回环可达。Windows 用此前为空的 exec-paper 账本首报。11 月 25 日真实历史报告的父单 de5194a8faee615228687d66734756a4 取得三版不可变回执，成交 9,000 份，每份 1.099 元，费用 5.00 元，结余 40,104.00 元。归档后二次运行结果逐字节一致。数据库汇总一父单、一成交，份额版本 1，剩余资金和份额预占均为零。三份对账样本通过。导出的 PostgreSQL 备份已在独立数据库恢复核对，执行机桥接测试 17/17 通过。
+
+随后核对到正常冻结 worker 原仅构造 FrozenAccount。已修改 stage2/v22_worker.py 的 FrozenWorker 选择及 qmt_bridge/integration.py 的环境校验，演练入口改用项目自身的 FrozenWorker 与 PostgresLedger，移除替代账本连接。正常测试 worker 配置同时指定 HERMES_V22_TEST_CONFIG、HERMES_EXECUTION_BACKEND=qmt_sftp 及 HERMES_QMT_CONFIG。测试配置 namespace 与账户别名一致。发布包包含 Windows 的 qmt_bridge/requirements-windows.lock。
+
+调测机另建空库 qmt_bridge_frozen，以首次实际 SFTP 归档的期初心跳恢复服务端。从项目冻结 worker 重放报告和盘口，生成的指令与第一次归档逐字节一致；Windows 命令 `python -B -m qmt_bridge.rehearse redeliver --config <本机配置>` 从原 SQLite outbox 回传三版原始回执。随后服务端 verify 对账、replay 再处理相同报告，各保持一笔策略成交。冻结 worker 和 v2.2 专项 24+28 项、桥接 17 项全部通过。历史回放 CLI 仅接受库名以 qmt_bridge_ 开头的专用库，表位于 stock_v4_stage2 schema。

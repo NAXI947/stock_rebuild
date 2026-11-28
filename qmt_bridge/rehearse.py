@@ -1,13 +1,13 @@
 """Separate historical replay processes for the Windows-SFTP-PostgreSQL acceptance run."""
 import argparse
-from contextlib import contextmanager
 import json
 import os
+import sqlite3
 from pathlib import Path
-from types import SimpleNamespace
+from tempfile import TemporaryDirectory
 
-from .protocol import clock, require
-from .transport import LocalFiles
+from .protocol import clock, dump, load, require, scope, validate
+from .transport import LocalFiles, SftpFiles
 
 ROOT=Path(__file__).resolve().parents[1]
 DAY="2026-11-25"
@@ -32,10 +32,36 @@ def desktop(config):
     run(cfg,once=True,as_of=clock(AT))
 
 
+def redeliver(config):
+    """Resend the durable original receipts for matching reissued commands; never call the venue."""
+    from contextlib import closing
+    from .runner import owner
+    key=scope(config)
+    require(key[:2]==("test","dry_run"),"dry-run recovery only")
+    uri=Path(config["ledger"]).resolve().as_uri()+"?mode=ro"
+    with owner(config["ledger"]), closing(sqlite3.connect(uri,uri=True)) as db, closing(SftpFiles(**config["sftp"])) as files:
+        require(db.execute("select scope from identity").fetchone()==(dump(key),),"wrong recovery ledger")
+        count=0
+        for name in files.list("pending"):
+            raw=files.read("pending",name)
+            msg=load(raw)
+            require(validate("pending",msg,key)==name,"recovery command filename")
+            parent=msg["client_order_id"]
+            require(db.execute("select raw from parents where id=?",(parent,)).fetchone()==(raw,),
+                    "reissued authorization differs from durable original")
+            for (receipt,) in db.execute("select raw from events where parent=? order by rev",(parent,)):
+                files.publish("receipts",validate("receipts",load(receipt),key),receipt)
+                count+=1
+        print(json.dumps(dict(phase="redeliver",account_alias=key[2],original_receipts=count)))
+
+
 def linux(phase,alias,root):
     import psycopg
     from psycopg.types.json import set_json_loads
-    from .integration import StrategyAccount,receive_for_strategy
+    from modules.strategy_hermes.stage2.postgres import PostgresLedger
+    from modules.strategy_hermes.stage2.settings import Settings
+    from modules.strategy_hermes.stage2.v22_worker import FrozenWorker
+    from .integration import receive_for_strategy
     from .server import Account
     from .service import pump
 
@@ -44,30 +70,40 @@ def linux(phase,alias,root):
     files=LocalFiles(root)
     sample=fixture()
     timestamp=clock(AT)
-    with psycopg.connect(os.environ["QMT_TEST_DSN"],autocommit=True) as conn:
+    dsn=os.environ["QMT_TEST_DSN"]
+    with psycopg.connect(dsn,autocommit=True) as conn, TemporaryDirectory() as settings_dir:
+        require(conn.execute("select current_database()").fetchone()[0].startswith("qmt_bridge_"),
+                "dedicated qmt_bridge_ rehearsal database required")
+        conn.execute("create schema if not exists stock_v4_stage2")
+        conn.execute("set search_path to stock_v4_stage2, pg_catalog")
         set_json_loads(lambda raw:raw.decode("utf8"),context=conn)
-        @contextmanager
-        def connect():
-            yield conn
-        ledger=SimpleNamespace(ns=ns,origin="LIVE",settings=SimpleNamespace(evaluation_rule="hermes_signal_cycle_v2_2"),
-                               _connect=connect)
-        class ArchivedAdmission(StrategyAccount):
-            def _annotate_admission(self,conn,state,event):
-                # The report was projected using the frozen native context. Do not read current product metadata.
-                return event
-        store=ArchivedAdmission(ledger,config=dict(environment=key[0],bridge_mode=key[1],account_alias=key[2]))
-        store.initialize("50000.00",[DAY,"2026-11-26"])
+        cfg=Path(settings_dir)/"scope.json"
+        cfg.write_text(json.dumps(dict(environment=key[0],bridge_mode=key[1],account_alias=key[2])),encoding="utf8")
+        os.environ.update(HERMES_EXECUTION_BACKEND="qmt_sftp",HERMES_QMT_CONFIG=str(cfg))
+        settings=Settings("test",dsn,"","stock-v4:test:",ns,"hermes_signal_cycle_v2_2","DUAL")
+        worker=FrozenWorker(PostgresLedger(settings,"FROZEN"),dict(namespace=ns,calendar=[DAY,"2026-11-26"],
+                           sessions={},capital="50000.00",failure_threshold=6))
+        store=worker.store
         account=Account(conn,key)
         settle=lambda raw: receive_for_strategy(account,raw)
         pump(account,files,timestamp,settle=settle)
-        if phase=="dispatch":
-            require(account.reconcile(timestamp,acknowledge=True,operator="fixture-initialization"),"opening reconciliation failed")
+        if phase in {"dispatch","replay"}:
+            if phase=="replay":
+                before=store.read()
+            else:
+                require(not store.read()["orders"],"use replay for an existing account")
+            require(account.reconcile(timestamp,acknowledge=phase=="dispatch",operator="fixture-initialization"),
+                    "opening reconciliation failed")
             store.process(sample["report"])
             q=sample["quote"]
             state=store.process(dict(kind="quote",id="quote:"+q["code"]+":"+AT,at=AT,data_at=q["observed_at"],
                                      etf=q["code"],quote=q))
             parents=[o["bridge_parent"] for o in state["orders"] if o.get("bridge_parent")]
-            require(len(parents)==1 and not state["fills"] and not state["positions"],"dispatch boundary failed")
+            require(len(parents)==1,"unexpected parent count")
+            if phase=="replay":
+                require(before==state,"strategy replay changed account")
+            else:
+                require(not state["fills"] and not state["positions"],"dispatch boundary failed")
             account.publish(files)
             print(json.dumps(dict(phase=phase,report=sample["report"]["id"],parents=parents)))
         else:
@@ -87,13 +123,14 @@ def linux(phase,alias,root):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("phase",choices=["desktop","dispatch","verify"])
+    p.add_argument("phase",choices=["desktop","dispatch","verify","replay","redeliver"])
     p.add_argument("--config",type=Path)
     p.add_argument("--alias")
     p.add_argument("--root",type=Path)
     args=p.parse_args()
-    if args.phase=="desktop":
-        desktop(json.loads(args.config.read_text("utf8")))
+    if args.phase in {"desktop","redeliver"}:
+        config=json.loads(args.config.read_text("utf8"))
+        (desktop if args.phase=="desktop" else redeliver)(config)
     else:
         linux(args.phase,args.alias,args.root)
 

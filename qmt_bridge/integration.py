@@ -6,13 +6,13 @@ from decimal import Decimal as D
 
 from modules.strategy_hermes import account_v22 as engine
 from modules.strategy_hermes.ledger import encode
-from modules.strategy_hermes.stage2.v22_replay import LiveAccount, apply
+from modules.strategy_hermes.stage2.v22_replay import FrozenAccount, LiveAccount, _BaseAccount, apply
 from .protocol import clock, require, scope
 from .server import Account
 from .strategy import Dispatch
 
 
-class StrategyAccount(LiveAccount):
+class StrategyAccount(_BaseAccount):
     accounts_table="qmt_strategy_accounts"
     receipts_table="qmt_strategy_events"
     quotes_table="qmt_strategy_quotes"
@@ -22,8 +22,12 @@ class StrategyAccount(LiveAccount):
         super().__init__(ledger,qq_enabled=False)
         self.key=scope(config)
         require(self.key[:2]==("test","dry_run"),"only isolated dry-run is commissioned")
+        require(ledger.settings.env=="test" and ledger.origin=="FROZEN","isolated frozen test worker required")
         require(ledger.ns=="stock-v4:test:qmt:"+self.key[2],"dedicated bridge namespace required")
         self.config=config
+
+    def _acquire_locks(self,conn):
+        conn.execute("select pg_advisory_xact_lock(hashtextextended(%s,0))",(self.ledger.ns,))
 
     def initialize(self,capital,calendar,parameters=None,costs=None,*,strategy_revision=None):
         super().initialize(capital,calendar,parameters,costs,strategy_revision=strategy_revision)
@@ -42,7 +46,7 @@ class StrategyAccount(LiveAccount):
 def select_store(ledger,qq_enabled):
     backend=os.environ.get("HERMES_EXECUTION_BACKEND","sim")
     if backend=="sim":
-        return LiveAccount(ledger,qq_enabled=qq_enabled)
+        return FrozenAccount(ledger) if ledger.origin=="FROZEN" else LiveAccount(ledger,qq_enabled=qq_enabled)
     require(backend=="qmt_sftp","unknown execution backend")
     with open(os.environ["HERMES_QMT_CONFIG"],encoding="utf8") as fp:
         return StrategyAccount(ledger,config=json.load(fp))

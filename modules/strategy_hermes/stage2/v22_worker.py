@@ -40,9 +40,12 @@ class FrozenWorker:
         self.source = ledger
         if ledger.settings.env != "test" or ledger.origin != "FROZEN":
             raise ValueError("v2.2 worker configuration requires the frozen test service")
-        self.store = FrozenAccount(
-            PostgresLedger(replace(ledger.settings, namespace=config["namespace"]), "FROZEN")
-        )
+        account_ledger = PostgresLedger(replace(ledger.settings, namespace=config["namespace"]), "FROZEN")
+        if os.environ.get("HERMES_EXECUTION_BACKEND", "sim") == "sim":
+            self.store = FrozenAccount(account_ledger)
+        else:
+            from qmt_bridge.integration import select_store
+            self.store = select_store(account_ledger, False)
         self.calendar = Calendar(config["calendar"])
         self.strategy_revision = config.get("strategy_revision")
         self.store.initialize(config["capital"], config["calendar"], config.get("ratchet_parameters"),

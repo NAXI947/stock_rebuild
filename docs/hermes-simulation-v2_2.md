@@ -2,13 +2,15 @@
 
 `hermes_signal_cycle_v2_2` 把已发布的板块判断、ETF 候选和行情送入一个共享资金账户。正式行情模拟使用 `LiveAccount`，冻结回放使用 `FrozenAccount`，两者共用撮合与风控逻辑，使用各自的账本表。
 
+当前正式配置、详细公式、参数表和调参入口见[现行策略与系统架构](strategy-and-architecture.md)。
+
 ## 配置与运行入口
 
 | 项目 | 当前仓库的配置 |
 | --- | --- |
 | 策略 | `MODEL_EVALUATION_RULE=v2.2`（也接受全名）、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop` |
 | 正式行情模拟 | 在生产模式启用调度与官方采集，向 worker 提供交易日历、映射、共享快照键、行情供应商配置和 OCTOP transport。由一个 worker 获取同一命名空间的 ETF 采集锁。 |
-| 本金与成本 | `AUTO_CYCLE_REFERENCE_CAPITAL` 默认 50,000 元。未提供 `MODEL_COSTS_CONFIG` 时按毛额记账。显式配置 `fee_rate`、`minimum_fee`、`slippage_bps` 可模拟费用和滑点，配置随账户保存。券商实收和净额对账留待 QMT 接入。 |
+| 本金、修订与成本 | 正式账户本金 50,000 元，启用 `v22-freeze-20261127`。新买单绑定万一费率、每单最低 5 元和单边 1 bp 滑点，旧周期保留原费用规则。`MODEL_COSTS_CONFIG` 为空的账户使用毛额。券商实收和净额对账留待 QMT 接入。 |
 | 冻结账户 | `APP_ENV=test`、`FROZEN` 输入、`stock-v4:test:v22:` 前缀。回放文件显式给出本金、日历和事件，也可在既有测试 worker 中通过 `HERMES_V22_TEST_CONFIG` 指定场景。 |
 
 服务入口为 `python -m modules.strategy_hermes.runtime worker` 和 `python -m modules.strategy_hermes.runtime api`。生产开关与私有配置的装配见[自动化运行手册](../deploy/AUTOMATION.md)。配置校验与正式、冻结账户的接线分别见[设置](../modules/strategy_hermes/stage2/settings.py)和 [v2.2 worker](../modules/strategy_hermes/stage2/v22_worker.py)。
@@ -23,10 +25,10 @@
 
 | 触发来源 | v2.2 处理 |
 | --- | --- |
-| 大盘档位 | 开仓时按前一交易日已收盘的沪深 300、中证 1000 指数和该 ETF 的 ATR20 生成退出线。指数不足回退震荡，ATR 缺失用各线下限。盘前依新档位重算，止损价和已启用的保护价只向上调整，并保存调整前后值。 |
+| 大盘档位 | 开仓时按前一交易日已收盘的沪深 300、中证 1000 指数和该 ETF 的 ATR20 生成退出线。指数不足回退震荡，现行修订在 ATR 缺失时按档位及 10%/20% 涨跌幅回退。未绑定修订的旧周期沿用各线下限口径。盘前重算保存调整前后值，硬止损价和已启用的移动保护价只向上调整。 |
 | 盘中报价 | 开盘至 09:35 前仅判价格硬止损。09:35 起先更新峰值、保本及移动止盈线，再依次检查保本、硬止损、移动止盈、时间退出、目标止盈减半。14:05 起检查持有上限与滞涨；达到上限时，当日最近有效方向为非重复 `UP` 或浮盈达到 ATR，可豁免本次上限退出。 |
 | 主板块报告 | 明确退潮申请全清。同日多次减弱只计一天，首次且尚未减仓时申请减半，第二个减弱交易日申请全清。独立的新 `UP` 清零计数，`HOLD` 保留。 |
-| 隔夜待卖 | 全清单先查价格是否急跌。硬止损单可依次日走势、VWAP 和早盘方向按条件撤销一次。目标减半单自 09:40 复核，浮盈仍达目标线的 60% 时继续撮合。 |
+| 隔夜待卖 | 全清单先查价格是否急跌。现行修订的隔夜硬止损单最晚于 09:40 根据次日走势、VWAP 和已发布早盘方向按条件撤销一次。目标减半单自 09:40 复核，浮盈仍达目标线的 60% 时继续撮合。硬止损后同日禁买及次日净额豁免详见现行策略。 |
 
 各档 ATR 倍数、上下限、滞涨天数、持有上限以及 20% 涨跌幅产品的参数直接维护在[退出规则表和判定函数](../modules/strategy_hermes/ratchet_v22.py)。旧 v2、v2.1 周期及一次性迁移见[历史规则记录](archive/hermes_signal_cycle_v2.md)。
 

@@ -4,7 +4,7 @@
 
 本文是 Hermes 服务端、Windows 桥接端和联调人员共同使用的开发主文档。服务端产生订单意图，Windows 通过 SFTP 主动领取，券商委托和成交回报驱动桥接账本。项目级约束见[QMT 接入硬约束](../AGENTS.md)。[v1.0 审查记录](qmt_access_review_20261128.md)中的行号对应送审时的原稿。
 
-截至 2026-11-28，生产策略使用 `sim`。执行机已验版本 `d1849cf6` 在隔离数据库重放 11 月 25 日已发布报告与同期盘口，Windows 经实际 SFTP 接管指令并回传三版回执。数据库恢复和重复投递后均为 1 笔演练成交、9,000 份、现金 40,104.00 元。调测全量发现 1,122 项，其中迁移用例在空库单独通过。本轮授权范围为只读和 dry-run。 [分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
+截至 2026-11-28，生产策略使用 `sim`。执行机已验版本 `d1849cf6` 在隔离数据库重放 11 月 25 日已发布报告与同期盘口，Windows 经实际 SFTP 接管指令并回传三版回执。数据库恢复和重复投递后均为 1 笔演练成交、9,000 份、现金 40,104.00 元。调测全量发现 1,122 项，其中迁移用例在空库单独通过。本轮已验代码 `65c81b27`。两台服务器在模型缺席时按期收尾，专项回归各 77 项通过。客户端原生模型受文件读取权限限制，详情见 §9.2–9.3。当前授权范围为只读和 dry-run。 [分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
 
 
 ## 1 项目入口与改造边界
@@ -15,7 +15,7 @@
 | 账户装配及事件 | `modules/strategy_hermes/stage2/v22_worker.py` 装配 `LiveAccount`。`stage2/v22_replay.py` 的 `apply` 将报价送入 `engine.quote`，`process_locked` 持久化 | 为独立桥接账户增加执行分派。已发布报告、盘口门槛、次序、资金分配和退出意图继续使用同版本策略。 |
 | 执行与记账 | `modules/strategy_hermes/account_v22.py` 的 `allocate`、`request_sale` 建立订单，`buy_quote`、`sell_quote` 将通过条件的报价用于模拟记账 | 从现有函数抽出可复用的准入/退出判定，在模拟持仓、现金、成交、撤单结果产生前分派。接入前运行等价回归。桥接订单由券商事实驱动。保留 `TARGET_PROFIT_REDUCE` 等原始原因。 |
 | 现有账户 | `LiveAccount` 是正式行情模拟，`FrozenAccount` 用于冻结回放，`actual_trades.py` 处理人工成交 | QMT 模拟柜台和实盘各建账户命名空间、资金及持仓账本、回执和展示来源。保留既有模拟本金、历史规则、人工成交和回放来源。新旧命名空间合并展示时按来源标识。 |
-| 调测端与 Windows | `106.53.186.201:/opt/workspace/stock-v4-source`。Windows 代码根 `D:\XTQMT\python\etf_trader`，复核时为空 | Windows 新建传输、SQLite、独立风控、券商执行器和有界轮询任务。开发交付须提供 Windows 启动脚本、测试入口和锁定依赖。 |
+| 调测端与 Windows | `106.53.186.201:/opt/workspace/stock-v4-source`。Windows 代码根 `D:\XTQMT\python\etf_trader`，调测工作树为 `/opt/workspace/hermes-qmt-v2` | Windows 新建传输、SQLite、独立风控、券商执行器和有界轮询任务。开发交付须提供 Windows 启动脚本、测试入口和锁定依赖。 |
 
 **运行方式。** 测试工作树已接入 `HERMES_EXECUTION_BACKEND`。缺省 `sim` 走现有模拟路径。选用 `qmt_sftp` 的独立账户只走桥接路径。已验入口为冻结 worker 与隔离账户。正式行情 worker 的接线和生产放行分别验收。Windows 的 `bridge_mode` 取 `dry_run`、`sim`（券商模拟账户）、`live`（已批准的实盘账户）。`dry_run` 使用测试执行器，委托和回执均标识为演练。切换只改变新意图的去向，旧订单始终由原通道收尾。
 
@@ -336,10 +336,10 @@ docker run --rm --pull never --network none --read-only \
 | 执行机 SFTP 基准 | 11 月 28 日 20:32，首次建连 2.620 秒，随后复用连接测试 20 轮。列出控制和指令目录的中位数 0.411 秒；再读一份 1,015 字节归档，中位数 0.620 秒、P95 0.747 秒、最大 0.842 秒。旧版每轮完成后再等 2 秒，扫描间隔已超出 §4.1 的目标。 |
 | 故障与恢复 | 既有演练覆盖去重、断线补证、部分成交后撤、T+1、账户差异熔断、归档及备份恢复。按 §7.1 逐项保留验收证据；自然交易日的缺窗恢复、告警实际投递、断电恢复及券商特有回报待补。 |
 
-### 9.1 当前开发顺序
+### 9.1 开发步骤与阶段状态
 
-1. 调整 Windows 轮询节拍。记录相邻扫描起点及超时，在每笔模拟提交前重取时钟。用买单恰好到期、午休、卖单 14:56:30 及过期盘口回归。
-2. Windows 接收端在本地持久化指令。行情＋交易 QMT 内置模型从本地读取，只回写接收凭据。由 Windows 在重新风控后提交给既有演练撮合器。QMT 模型、SFTP 和纸面账本使用同一隔离作用域；回放业务时间与墙钟耗时分别记录。先核验实际客户端参与、重复投递和晚到拦截。
+1. 已完成轮询节拍调整及提交时钟复核。记录相邻扫描起点及超时，在每笔模拟提交前重取时钟。用买单恰好到期、午休、卖单 14:56:30 及过期盘口回归。
+2. 接收端持久化及模型缺席的到期路径已通过。模型收到指令的正向路径待客户端权限。Windows 接收端在本地持久化指令。行情＋交易 QMT 内置模型从本地读取，只回写接收凭据。由 Windows 在重新风控后提交给既有演练撮合器。QMT 模型、SFTP 和纸面账本使用同一隔离作用域；回放业务时间与墙钟耗时分别记录。先核验实际客户端参与、重复投递和晚到拦截。
 3. 在交易时段验证模型持续运行、真实盘口与只读账户状态、报单前行情新鲜度、队列积压和断线重连。记录服务器创建、发布、Windows 接管、模型收到与演练提交的时间，按 §5 各自检查报单有效期和报后撤单期限。跑通盘前盘后对账与告警。
 4. 获得券商模拟账户及相应接口权限后，验收真实报撤回调、账户绑定、未决委托补查、成交与费用，按 §8 至少观察 3 个交易日、目标 5 日。
 5. 经单独批准后按 §8 进入小额灰度、核账及正式额度放行。运行时保持 Windows QMT 登录、客户端模型及本地接收程序在线。
@@ -352,10 +352,18 @@ Windows 常驻轮询按单调时钟从每轮起点计时，目标周期 1.25 秒
 
 客户端参与的独立演练账户需在首次注册时配置 `require_qmt_model=true`。运行时核对已落盘的绑定。客户端使用 `qmt_bridge/embedded_model.py` 的完整源码，仅从本机已接管指令计算摘要并写入接收时间。此模型没有报单、撤单函数。Windows 核对摘要和模型最近 30 秒活动后才调用纸面撮合器。SQLite 分别保存 Windows 收取、模型确认和撮合返回墙钟时间；交易指令自身携带服务器创建业务时间。既有独立纸面账本可继续不依赖 QMT 运行。
 
-2026-11-28，QMT 2.1.29.0 图形界面中运行 HERMESDRY1128，客户端日志显示 `[quote]start simulation mode`。先以文件加载源码，再将完整源码直接存入客户端，两次运行均报 `PermissionError: Forbidden FileIO`。第二次在读取本地绑定文件时退出，未注册执行定时器。当前客户端模型尚未收到跨进程指令。需向券商核实该模式支持的文件目录与权限，或外部 XtQuant 接口的开通条件。
+2026-11-28，QMT 2.1.29.0 图形界面中运行 HERMESDRY1128，客户端日志显示 `[quote]start simulation mode`。先以文件加载源码，再将完整源码直接存入客户端，两次运行均报 `PermissionError: Foribdden FileIO`。直接运行版本在读取本地绑定文件时退出，未注册执行定时器。当前客户端模型尚未收到跨进程指令。需向券商核实该模式支持的文件目录与权限，或外部 XtQuant 接口的开通条件。
 
 | 复测项目 | 入口 |
 |---|---|
 | Windows 离线回归 | 项目根运行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_qmt_bridge.py -v`。模型函数的正向回归在独立 Python 进程内执行。 |
 | Windows 模型绑定 | 对全新隔离账本用 `python -B -m qmt_bridge.runner --config <本机配置> --initialize`。将同一配置的 `environment/bridge_mode/account_alias/ledger/require_qmt_model` 五项写入本机 `%LOCALAPPDATA%\HermesQmtBridge\model-binding.json`。此文件只含本机绑定。启动接收程序时去掉 `--initialize`。QMT 模型研究使用「运行」，在模型日志核对权限和接收记录。 |
 | 已授权父单在模型缺席时到期 | Linux 在独立的 qmt_bridge_ 测试库恢复已归档期初心跳，用 `python -B -m qmt_bridge.rehearse dispatch --alias <别名> --root /queue` 发布。Windows 使用 `python -B -m qmt_bridge.rehearse desktop --config <隔离配置>` 接管，再用 `python -B -m qmt_bridge.runner --once --replay-at 2026-11-25T14:07:12.397602+08:00 --config <隔离配置>` 到期收尾。服务端用 `python -B -m qmt_bridge.rehearse verify-expired --alias <别名> --root /queue` 核对期末资金、预占、零子单、零成交和两版回执。恢复原期初证据时沿用其心跳序号。 |
+
+### 9.3 执行服务器验收结论
+
+2026-11-28，代码 `65c81b27` 发布至执行机隔离目录 `/opt/stock-v4-qmt-accept-20261128-r3`。实际冻结 worker 从历史报告和盘口发令。调测机、执行机均经真实 SFTP 完成 Windows 接管、超时回传和服务端结算。每端 2 条已归档回执（ACKED、EXPIRED），均为 0 子委托、0 成交、50,000.00 元演练现金、0 预占。执行机再查本地账本，模型接收时间与纸面撮合返回时间均为空。两台桥接、PostgreSQL、Redis 与 v2.2 专项各 77 项通过。生产账户沿用 sim。
+
+执行机真实 SFTP 空队列、含正常心跳的 20 个稳态扫描间隔，中位数和 P95 均为 1.250 秒，最大 1.266 秒。首次建连所在轮耗时 2.969 秒。模型参与后的盘中延迟、负载和重连时延仍待验。
+
+后续按顺序还有四步：核实并跑通券商支持的模型读信号入口；交易时段进行只读与 dry-run 全链路验收；独立模拟柜台联调至少 3 个交易日、目标 5 日；取得单独实盘批准后执行小额灰度，满足 §8 的五日对账条件后申请放量。

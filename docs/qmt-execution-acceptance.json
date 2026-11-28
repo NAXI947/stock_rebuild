@@ -84,5 +84,67 @@
     "de5194a8faee615228687d66734756a4__r1.json": "0828f3b2e21530b1bc1ec00227e3f0f69c50e940dd73e784adba463623c9dca8",
     "de5194a8faee615228687d66734756a4__r2.json": "3f64ba6d17debe59aa3ca66627d0cd56a50e657166d955409977796e541d08bf",
     "de5194a8faee615228687d66734756a4__r3.json": "480cbbd7e5e91852627713bd2adb214e5bdb256c9da66fd153ff3a75911fc715"
+  },
+  "model_validation_20261128": {
+    "release": "65c81b27d1e3b485e836504b536974614a49fba7",
+    "release_sha256": "e017f3b634312c246f8a87ad132149c2f79d9a61322d5f7c0490156075ed572f",
+    "report": "octop-ffe1b1cc98f430d87ad2e7edc5eb",
+    "input": "restored archived opening heartbeat; published report and book replay; terminal at frozen business time",
+    "result": {
+      "phase": "verify-expired",
+      "parent": "de5194a8faee615228687d66734756a4",
+      "status": "EXPIRED",
+      "cash": "50000.00",
+      "strategy_fills": 0,
+      "children": 0,
+      "reserved": "0.00",
+      "account_alias": "exec-paper",
+      "model_ready": false,
+      "receipt_archives": [
+        "de5194a8faee615228687d66734756a4__r1.json",
+        "de5194a8faee615228687d66734756a4__r2.json"
+      ]
+    },
+    "windows_received_utc": "2026-11-28T12:53:31.890Z",
+    "model_seen_utc": null,
+    "paper_called_utc": null,
+    "terminal_receipts_confirmed_locally": 2,
+    "qmt_model": "HERMESDRY1128",
+    "client_run": "quote simulation",
+    "qmt_error": "PermissionError Foribdden FileIO",
+    "steady_poll_sample_seconds": {
+      "warmup_interval": 1.359,
+      "count": 20,
+      "median": 1.25,
+      "p95": 1.25,
+      "maximum": 1.266,
+      "over_2s": 0,
+      "seconds": [
+        1.25,
+        1.25,
+        1.25,
+        1.25,
+        1.25,
+        1.25,
+        1.25,
+        1.25,
+        1.25,
+        1.25,
+        1.25,
+        1.266,
+        1.25,
+        1.25,
+        1.25,
+        1.25,
+        1.25,
+        1.25,
+        1.25,
+        1.25
+      ]
+    },
+    "first_cycle_seconds": 2.969,
+    "stage_targeted_tests": 77,
+    "execution_targeted_tests": 77,
+    "backup_sha256": "4710fe9cc35123b74083df6829d1233c2eacce13bbcc95018b21256d75ded429"
   }
 }

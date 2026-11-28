@@ -153,3 +153,69 @@ finally:
 ```
 
 文档第 4 节要求每 1–2 秒轮询。当前 Windows runner 在每轮操作完成后固定休眠 2 秒，下一轮开始还要计入本轮 I/O；上述条件下，仅两次列目录加休眠的中位耗时已约 2.41 秒。当前 dry-run 每轮只在读取队列前取一次业务时间，处理积压时可能跨过指令有效期。盘中模型接入需在提交点重新取时、复核行情及买卖边界。内置回测模型只处理历史行情，尚无 SFTP 到客户端盘中策略的交接。待用只读与 dry-run 记录服务器创建指令、Windows 收取、QMT 模型接收和模拟提交各时间点，并验证临近截止与超时的指令被拦截。柜台受理耗时待具备相应验收条件后单独测量。
+
+## 18 开发文档 2.1 与计时修复
+
+2026-11-28，在调测工作树 /opt/workspace/hermes-qmt-v2 的 feature/hermes-qmt-v2 分支开发。主文档合并客户端版本、两种 Python 入口、独立交易连接结果、历史回测和执行机 SFTP 基准。runner 以单调时钟从每轮起点扣除处理时间，常驻循环按队列限批续扫。提交边界测试覆盖已落盘后刚好到期、午休、卖单截止和行情变旧，均未调用纸面撮合器。另测控制分页优先与空队列轮询。
+
+## 19 内置模型交接及权限实测
+
+新增 qmt_bridge/embedded_model.py、SQLite 模型绑定及接收证据，限 test/dry_run 的新独立账本。可复核的本机入口为 QMT「我的 → 策略列表 → HERMESDRY1128 → 编辑 → 运行」。源码无报撤接口，权限拒绝时停止注册定时器。普通 Python 回归单测覆盖有效确认后的纸面撮合、重复确认、错误作用域和模型心跳老化。
+
+客户端内 20:43 试读源码文件被拒。20:45 直接写入原生模型并运行，在读取本地绑定文件时被拒。客户端重新启动后 20:55 在执行机作用域复测，日志再次出现「[quote]start simulation mode」和「HERMES_QMT_DRY binding denied PermissionError Foribdden FileIO」（原文拼写）。在 XtClient_FormulaOutput_20261128.log 中核验；外部探针对 userdata 再测仍为 connect=-1。本机未取得券商模拟会话。QMT 模型实际收取、实时账户查询和报单至受理的时延均待相应权限。
+
+## 20 调测机与执行机隔离联调
+
+代码提交 65c81b27d1e3b485e836504b536974614a49fba7。调测打包、Windows 中转及执行机的 SHA-256 均为 e017f3b634312c246f8a87ad132149c2f79d9a61322d5f7c0490156075ed572f。执行机验收目录 /opt/stock-v4-qmt-accept-20261128-r3。两台的既有 SFTP 测试账号在各自作用域下使用隔离子目录 model-validation-1128。每台使用独立 PostgreSQL、Redis 和新 Windows 演练账本，保留先前验收队列及账户。
+
+从同一历史报告 octop-ffe1b1cc98f430d87ad2e7edc5eb 和 11 月 25 日同期盘口出发。各自恢复已归档的期初心跳 hb_1，Windows 新账本仅续接此历史序号。冻结 worker 实际重新创建授权并经 SFTP 发布。Windows 在历史 14:06:42.397602 接管；在 14:07:12.397602 逐笔复核到期并送回终态。两机均核得一笔父单、两版回执（ACKED、EXPIRED）、0 子委托、0 成交、50,000.00 元现金、0 预占。两份 Windows 账本均确认 2 条服务端归档，模型确认和撮合返回时刻为空。
+
+| 测试端 | 父单 | Windows 实际接管墙钟（北京时间） |
+|---|---|---|
+| 调测机 | 9b35f62f04fe70c4a9321a81bc2bf4dc | 20:48:31.180 |
+| 执行机 | de5194a8faee615228687d66734756a4 | 20:53:31.890 |
+
+Windows 桥接回归 24 项通过，依赖 PostgreSQL 的 1 项在两台 Linux 上执行。两台均运行相同的 77 项桥接与 v2.2 专项，全部通过。独立 PostgreSQL 和 Redis 的集成配置文件权限 0600。当前轮次未重跑全项目 1,122 项；上一轮结果见 §10。命令与数据入口见开发主文档 §9.2。两台 Linux 本轮回归命令如下，先设置隔离的 QMT_TEST_DSN 和 STAGE2_TEST_ENV_FILE，再将仓库根、tests 加入 PYTHONPATH。
+
+```sh
+python -B -m unittest -q test_qmt_bridge test_engine_v22 test_v22_account_projections test_v22_execution_notices test_v22_fallback_table test_v22_fee_versions test_v22_freeze_rules test_v22_optimizations test_v22_prod_wiring
+```
+
+## 21 常驻程序轮询实测
+
+在执行机隔离队列已归档、QMT 模型未就绪的情况下运行正常 Windows 接收循环，按每次开始列 control 目录的单调时钟求间隔。持续写正常心跳。记录 22 个起点，首次扫描到第二次为 1.359 秒；其后 20 个间隔中位数与 P95 均为 1.250 秒、最大 1.266 秒，超过 2 秒为 0。含首次建连的整轮用时 2.969 秒，已产生超时日志。工作日有单、有积压、行情波动、连接恢复时的分位数另验。复测需用专用隔离队列；退出后由 runner 关闭 SFTP 会话并释放执行权。
+
+
+```powershell
+@'
+import json,os,statistics,time
+from pathlib import Path
+from unittest.mock import patch
+from qmt_bridge.runner import run
+from qmt_bridge.transport import SftpFiles
+root = Path(os.environ["LOCALAPPDATA"])/"HermesQmtBridge"/"model-validation-1128"/"exec"
+cfg = json.loads((root/"config.json").read_text("utf8"))
+assert cfg["require_qmt_model"] and cfg["sftp"]["root"]=="/model-validation-1128"
+samples=[]
+old = SftpFiles.list
+class SamplingComplete(Exception): pass
+def timed(files,queue):
+    if queue=="control":
+        samples.append(time.monotonic())
+        if len(samples)==22: raise SamplingComplete
+    return old(files,queue)
+try:
+    with patch.object(SftpFiles,"list",timed): run(cfg)
+except SamplingComplete: pass
+elapsed=[round(b-a,3) for a,b in zip(samples,samples[1:])]
+steady=elapsed[1:]
+result=dict(warmup_interval=elapsed[0],count=len(steady),median=statistics.median(steady),p95=sorted(steady)[18],
+            maximum=max(steady),over_2s=sum(x>2 for x in steady),seconds=steady)
+(root/"poll-sample.json").write_text(json.dumps(result),"utf8")
+print(json.dumps(result))
+'@ | .\.venv\Scripts\python.exe -B -
+```
+
+## 22 备份恢复与交付
+
+两端使用 pg_dump 导出本轮专库，再由 pg_restore --exit-on-error 恢复到独立的 qmt_bridge_model_restore，逐端核对余额 50,000.00 元、预占 0.00 元及 0 份、最新回执和终态均为版本 2。执行机备份 model-acceptance.pgcustom 的 SHA-256 为 4710fe9cc35123b74083df6829d1233c2eacce13bbcc95018b21256d75ded429。真实 SFTP 时序与本轮验收摘要已追加至 QMT执行机验收.json。生产 worker 的后端变量取默认 sim，健康状态为 healthy。

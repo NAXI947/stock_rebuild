@@ -371,7 +371,7 @@ function tradingChainCard(view, {activeOnly=false, limit=5}={}) {
     const currentOrder=[...(cycle.orders || [])].reverse().find(o=>o.status==="PENDING") || cycle.orders?.at(-1);
     const fills=cycle.book?.fills || [], lastFill=fills.at(-1);
     const entryOrder=(cycle.orders || []).find(o=>o.action==="BUY");
-    const directionLabel=direction?.label || entryOrder?.evidence?.label || ({UP:"方向向上",HOLD:"维持",WEAK:"转弱",EXIT:"退潮"})[cycle.last_decision] || statusName(cycle.last_decision);
+    const directionLabel=entryOrder?.evidence?.label || direction?.label || ({UP:"方向向上",HOLD:"维持",WEAK:"转弱",EXIT:"退潮"})[cycle.last_decision] || statusName(cycle.last_decision);
     const orderNote=currentOrder ? [
       exitReasons[currentOrder.trigger_reason],
       currentOrder.status==="PENDING" ? executionLabel(currentOrder.close_reason ?? currentOrder.last_block ?? cycle.pending_reason) : null,

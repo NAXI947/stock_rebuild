@@ -230,7 +230,8 @@ class DryLedger:
             n=len(prior)+1
             remark=digest(dump([self.scope,parent,n]))[:24]
             child=dict(attempt_id=f"a{n}",order_remark=remark,order_id="dry-"+remark,order_sysid="dry-"+remark,
-                       symbol=code,price=str(px),submitted_shares=qty,submitted_at=now.isoformat(),
+                       symbol=code,side=m["side"],order_record_version=2,
+                       price=str(px),submitted_shares=qty,submitted_at=now.isoformat(),
                        target=target,state="PENDING_SEND")
             self.db.execute("insert into children(parent,n,symbol,remark,raw) values(?,?,?,?,?)",
                             (parent,n,code,remark,dump(child)))

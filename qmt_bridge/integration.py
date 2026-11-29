@@ -1,13 +1,13 @@
 """Bridge account projection, separate from v22_accounts and the manual fill ledger."""
 import json
 import os
-from datetime import date
+from datetime import date, time
 from decimal import Decimal as D
 
 from modules.strategy_hermes import account_v22 as engine
 from modules.strategy_hermes.ledger import encode
 from modules.strategy_hermes.stage2.v22_replay import FrozenAccount, LiveAccount, _BaseAccount, apply
-from .protocol import clock, require, scope
+from .protocol import FINAL, clock, require, scope
 from .server import Account
 from .strategy import Dispatch
 
@@ -31,8 +31,12 @@ class StrategyAccount(_BaseAccount):
 
     def initialize(self,capital,calendar,parameters=None,costs=None,*,strategy_revision=None):
         super().initialize(capital,calendar,parameters,costs,strategy_revision=strategy_revision)
-        with self.ledger._connect() as conn:
-            Account(conn,self.key,capital)
+        with self.ledger._connect() as conn, conn.transaction():
+            self._acquire_locks(conn)
+            account = Account(conn,self.key,capital)
+            state = self.read_locked(conn)
+            if recover_exit_replacements(state, account):
+                conn.execute("UPDATE qmt_strategy_accounts SET body=%s WHERE ns=%s", (encode(state), self.ledger.ns))
 
     def _refresh_views(self,conn,state,event):
         state["view_revision"]=state.get("view_revision",0)+1
@@ -52,7 +56,58 @@ def select_store(ledger,qq_enabled):
         return StrategyAccount(ledger,config=json.load(fp))
 
 
-def project(state,command,e):
+def resume_exit(state, item, account):
+    # Legacy projections kept the reason. Their durable cancellation can still date the upgrade.
+    signal = item.get("replacement_signal")
+    legacy_review_from = None
+    if signal:
+        event, price = signal["event"], signal["price"]
+    else:
+        at = None
+        if account is not None and item.get("bridge_control"):
+            row = account.conn.execute(
+                """SELECT convert_from(raw,'UTF8')::jsonb->>'created_at' FROM qmt_publish
+                   WHERE scope=%s AND queue='control' AND name=%s
+                     AND convert_from(raw,'UTF8')::jsonb->>'reason_code'='SUPERSEDED'""",
+                (account.key, item["bridge_control"] + ".json"),
+            ).fetchone()
+            at = row[0] if row else None
+        if not at:
+            legacy_review_from = item.get("bridge_day")
+        event = dict(id=item["bridge_parent"] + ":terminal", kind="broker",
+                     at=at or item["closed_at"], data_at=item["bridge_quote"]["observed_at"])
+        price = None  # A reduction trigger is not evidence of the price that triggered the exit.
+    replacement = engine.record_admitted_sale(state, event, item["etf"], item["replacement_reason"], price)
+    if replacement is not None:
+        terminal = clock(item["closed_at"])
+        replacement["bridge_terminal_at"] = item["closed_at"]
+        if legacy_review_from:
+            replacement["bridge_review_from"] = legacy_review_from
+        if terminal.time() >= time(14, 56, 30):
+            replacement["bridge_wait_after"] = terminal.date().isoformat()
+    item["replacement_resumed"] = True
+
+
+def recover_exit_replacements(state, account=None):
+    """Repair previously settled reductions once, only for a still-owned cycle."""
+    changed = False
+    later_exits = set()
+    for item in reversed(tuple(state["orders"])):
+        code = item["etf"]
+        if item["action"] == "EXIT":
+            later_exits.add(code)
+        elif (item["action"] == "REDUCE" and item.get("replacement_reason")
+              and item.get("bridge_parent") and item.get("bridge_status") in FINAL
+              and not item.get("replacement_resumed") and code not in later_exits):
+            position = state["positions"].get(code)
+            if position and item.get("bridge_cycle") and position.get("bridge_cycle") == item["bridge_cycle"]:
+                resume_exit(state, item, account)
+                later_exits.add(code)
+                changed = True
+    return changed
+
+
+def project(state,command,e, *, account=None):
     item=next(o for o in state["orders"] if o["id"]==command["source_order_id"])
     parent=command["client_order_id"]
     record=item if item.get("bridge_parent")==parent else item.get("bridge_history",{}).get(parent)
@@ -97,13 +152,13 @@ def project(state,command,e):
             engine.book_sell_fill(state,event,item,q,qty,px,day,actual=terms)
     item.update(state=e["status"],bridge_status=e["status"],closed_at=e["reported_at"],
                 bridge_filled=qty,bridge_fee=e["fee_cny"])
-    if command["side"]=="SELL" and item["remaining"] and code in state["positions"]:
-        state.setdefault("bridge_residuals",[]).append(dict(parent=command["client_order_id"],
-            remaining=item["remaining"],reason=item["reason"],trade_date=command["trade_date"]))
-        replacement=item.get("replacement_reason")
-        if replacement:
-            engine.request_sale(state,event,code,replacement,item.get("trigger_price"))
-        elif not item.get("bridge_cancel"):
+    if command["side"]=="SELL" and code in state["positions"]:
+        if item["remaining"]:
+            state.setdefault("bridge_residuals",[]).append(dict(parent=command["client_order_id"],
+                remaining=item["remaining"],reason=item["reason"],trade_date=command["trade_date"]))
+        if item.get("replacement_reason"):
+            resume_exit(state, item, account)
+        elif item["remaining"] and not item.get("bridge_cancel"):
             item.setdefault("bridge_history",{})[parent]=dict(bridge_fee=item["bridge_fee"],bridge_filled=qty,
                                                              status=e["status"])
             for key in ("bridge_parent","bridge_cancel","bridge_control","closed_at"):
@@ -119,5 +174,5 @@ def receive_for_strategy(account,raw):
         row=conn.execute("select body from qmt_strategy_accounts where ns=%s for update",(ns,)).fetchone()
         require(row is not None,"bridge account projection missing")
         state=row[0] if isinstance(row[0],dict) else json.loads(row[0])
-        account.receive(raw,lambda command,e:project(state,command,e))
+        account.receive(raw,lambda command,e:project(state,command,e,account=account))
         conn.execute("update qmt_strategy_accounts set body=%s where ns=%s",(encode(state),ns))

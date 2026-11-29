@@ -2,7 +2,7 @@
 from datetime import timedelta
 from decimal import Decimal as D
 
-from .protocol import FINAL, clock, digest, dump, load, require, validate
+from .protocol import ACTIVE, FINAL, SYMBOL, clock, dump, load, require, validate
 
 DDL = """
 create table if not exists qmt_account(
@@ -33,6 +33,7 @@ create table if not exists qmt_fault(scope text,reason text,first_at timestamptz
  primary key(scope,reason));
 create table if not exists qmt_recon_result(scope text,seq bigint,passed boolean not null,checked_at timestamptz not null,
  primary key(scope,seq));
+alter table qmt_recon_result add column if not exists differences jsonb;
 create table if not exists qmt_release_log(scope text,seq bigint,operator text not null,logged_at timestamptz default now());
 alter table qmt_parent add column if not exists authorization_seq bigint not null default 1;
 create unique index if not exists qmt_authorized_source on qmt_parent(scope,source,day,authorization_seq);
@@ -45,6 +46,131 @@ class AdmissionDeferred(ValueError):
 def admit(ok, reason):
     if not ok:
         raise AdmissionDeferred(reason)
+
+
+def order_differences(receipts, reported, *, legacy_paper=False):
+    """Match one account's broker orders to the latest applied child states."""
+    differences = []
+    expected = []
+    for receipt in receipts:
+        filled = {}
+        for fill in receipt["fills"]:
+            attempt = fill["attempt_id"]
+            filled[attempt] = filled.get(attempt, 0) + fill["shares"]
+        for child in receipt["children"]:
+            expected.append(dict(child, symbol=receipt["symbol"], side=receipt["side"],
+                                 side_recorded="side" in child, filled_shares=filled.get(child["attempt_id"], 0)))
+            if child.get("side", receipt["side"]) != receipt["side"]:
+                differences.append(dict(code="RECEIPT_SIDE_CONFLICT", parent=receipt["client_order_id"],
+                                        attempt=child["attempt_id"]))
+            if child.get("symbol", receipt["symbol"]) != receipt["symbol"]:
+                differences.append(dict(code="RECEIPT_SYMBOL_CONFLICT", parent=receipt["client_order_id"],
+                                        attempt=child["attempt_id"]))
+
+    def index(rows, source):
+        aliases = {}
+        seen = set()
+        for n, row in enumerate(rows):
+            ref = row.get("order_remark") or row.get("order_id") or row.get("order_sysid")
+            symbol = row.get("symbol")
+            if symbol is not None and (not isinstance(symbol, str) or not SYMBOL.fullmatch(symbol)):
+                differences.append(dict(code="INVALID_ORDER_SYMBOL", source=source, ref=ref))
+            for field in ("order_remark", "order_id", "order_sysid"):
+                value = row.get(field)
+                if value is None or value == "":
+                    continue
+                if (not isinstance(value, (str, int)) or isinstance(value, bool)
+                        or not str(value).strip() or (type(value) is int and field == "order_remark")):
+                    differences.append(dict(code="INVALID_ORDER_ID", source=source, ref=ref, field=field))
+                    continue
+                key = field, str(value)
+                aliases.setdefault(key, set()).add(n)
+                market = symbol[-2:] if field == "order_sysid" and isinstance(symbol, str) else None
+                if (key, market) in seen:
+                    code = "DUPLICATE_ORDER_REMARK" if field == "order_remark" else "DUPLICATE_ORDER_ID"
+                    differences.append(dict(code=code, source=source, ref=ref, field=field))
+                seen.add((key, market))
+            version = row.get("order_record_version")
+            if version is not None and (type(version) is not int or version != 2):
+                differences.append(dict(code="UNSUPPORTED_ORDER_RECORD_VERSION", source=source, ref=ref))
+            if version == 2 and (row.get("side") not in ("BUY", "SELL") or not row.get("side_recorded", True)):
+                differences.append(dict(code="MISSING_ORDER_SIDE", source=source, ref=ref))
+            if version == 2 and source == "venue" and "filled_shares" not in row:
+                differences.append(dict(code="MISSING_ORDER_FILL_QUANTITY", source=source, ref=ref))
+            state = row.get("state")
+            if not isinstance(state, str) or state not in ACTIVE | FINAL | {"PENDING_SEND", "CANCEL_PENDING"}:
+                differences.append(dict(code="INVALID_ORDER_STATE", source=source, ref=ref))
+            qty = row.get("submitted_shares")
+            if type(qty) is not int or qty <= 0:
+                differences.append(dict(code="INVALID_ORDER_QUANTITY", source=source, ref=ref))
+            elif "filled_shares" in row:
+                filled = row["filled_shares"]
+                if (type(filled) is not int or not 0 <= filled <= qty or (state == "FILLED" and filled != qty)
+                        or (state in ("REJECTED", "CANCELLED", "EXPIRED") and filled != 0)
+                        or (state in ("PARTIAL_FILLED", "PARTIAL_CANCELLED") and not 0 < filled < qty)):
+                    differences.append(dict(code="INVALID_ORDER_FILL_QUANTITY", source=source, ref=ref))
+        return aliases
+
+    aliases = index(expected, "ledger")
+    index(reported, "venue")
+    matched = set()
+    for row in reported:
+        remark = row.get("order_remark")
+        ref = remark or row.get("order_id") or row.get("order_sysid")
+        matches = []
+        broker_matches = set()
+        for field in ("order_remark", "order_id", "order_sysid"):
+            value = row.get(field)
+            if value is None or value == "":
+                continue
+            hits = aliases.get((field, str(value)), set())
+            if field == "order_sysid" and isinstance(row.get("symbol"), str):
+                hits = {n for n in hits if expected[n]["symbol"][-2:] == row["symbol"][-2:]}
+            if hits:
+                matches.append(hits)
+                if field != "order_remark":
+                    broker_matches.update(hits)
+        if not matches:
+            detail = dict(code="UNMATCHED_VENUE_ORDER", state=row.get("state"))
+            if remark:
+                detail["remark"] = remark
+            else:
+                detail.update(order_id=row.get("order_id"), order_sysid=row.get("order_sysid"))
+            differences.append(detail)
+            continue
+        candidates = set.intersection(*matches)
+        if len(candidates) != 1:
+            differences.append(dict(code="AMBIGUOUS_ORDER_IDENTITY", ref=ref))
+            continue
+        n = next(iter(candidates))
+        if n in matched:
+            differences.append(dict(code="REPEATED_VENUE_ORDER", ref=ref))
+        matched.add(n)
+        if n not in broker_matches:
+            differences.append(dict(code="NO_MATCHING_BROKER_ID", ref=ref))
+        wanted = expected[n]
+        # Older children may lack symbol or side. A single unambiguous
+        # broker-ID match still establishes ownership; never use attempt_id
+        # (local to a parent) or a missing field to infer a second match.
+        fields = ["state", "submitted_shares"]
+        if not legacy_paper or wanted["side_recorded"] or wanted.get("order_record_version") or "side" in row:
+            fields.append("side")
+        fields.extend(k for k in ("symbol", "attempt_id", "filled_shares") if k in row)
+        for field in fields:
+            a, b = wanted.get(field), row.get(field)
+            if a != b or type(a) is not type(b):
+                differences.append(dict(code="ORDER_FIELD_MISMATCH", ref=ref, field=field,
+                                        expected=a, observed=b))
+        for field in ("order_id", "order_sysid", "order_remark"):
+            a, b = wanted.get(field), row.get(field)
+            if a not in (None, "") and b not in (None, "") and str(a) != str(b):
+                differences.append(dict(code="ORDER_FIELD_MISMATCH", ref=ref, field=field,
+                                        expected=a, observed=b))
+    for n, row in enumerate(expected):
+        if n not in matched:
+            differences.append(dict(code="MISSING_VENUE_ORDER", remark=row.get("order_remark"),
+                                    order_id=row.get("order_id"), state=row["state"]))
+    return differences
 
 
 class Account:
@@ -70,8 +196,13 @@ class Account:
         with self.conn.transaction():
             _,old,halted,seq = self.lock()
             if "reconciliation" in m:
-                self.conn.execute("insert into qmt_recon values(%s,%s,%s) on conflict do nothing",
-                                  (self.key,m["sequence"],dump(m)))
+                proof = dump(m)
+                inserted = self.conn.execute("insert into qmt_recon values(%s,%s,%s) on conflict do nothing",
+                                             (self.key,m["sequence"],proof))
+                if not inserted.rowcount:
+                    saved = self.conn.execute("select raw from qmt_recon where scope=%s and seq=%s",
+                                              (self.key,m["sequence"])).fetchone()[0]
+                    require(bytes(saved) == proof, "conflicting reconciliation heartbeat")
             if m["sequence"] == seq and old:
                 require(bytes(old)==dump(m),"conflicting heartbeat")
             if m["sequence"]>seq:
@@ -89,29 +220,69 @@ class Account:
         with self.conn.transaction():
             cash,raw,halted,_ = self.lock()
             snap = sample or (load(bytes(raw)) if raw else None)
-            good = bool(snap and self.healthy(snap,now))
-            active = self.conn.execute("select count(*) from qmt_parent where scope=%s and terminal is null",
-                                       (self.key,)).fetchone()[0]
-            if snap and good:
-                rows = self.conn.execute("select symbol,shares,bought_on from qmt_position where scope=%s and shares>0",
-                                         (self.key,)).fetchall()
-                proof=snap.get("reconciliation",{})
-                caught_up=all(self.conn.execute("select 1 from qmt_parent where scope=%s and id=%s and rev>=%s",
-                              (self.key,k,v)).fetchone() for k,v in proof.get("receipt_watermarks",{}).items())
-                stored=self.conn.execute("select raw from qmt_fill where scope=%s and day=%s",
-                                         (self.key,now.date())).fetchall()
-                trades=sorted(dump(load(bytes(r[0]))) for r in stored)
-                good = (not active and proof.get("orders_query_ok") is True and proof.get("trades_query_ok") is True
-                        and caught_up and proof.get("trade_date")==now.date().isoformat()
-                        and trades==sorted(dump(f) for f in proof.get("trades",[]))
-                        and D(snap["total_asset"])==cash+sum(D(p["market_value"]) for p in snap["positions"])
-                        and {code:(qty,qty if day and day<now.date() else 0) for code,qty,day in rows}
-                        =={p["symbol"]:(p["total_shares"],p["sellable_shares"]) for p in snap["positions"]}
-                        and cash==D(snap["cash_available"]) and D(snap["cash_frozen"])==0)
+            if acknowledge and sample is not None and (raw is None or bytes(raw) != dump(sample)):
+                # An old clean window cannot release a later halt.
+                return False
+            differences = []
+            if not snap or not self.healthy(snap, now):
+                differences.append(dict(code="SNAPSHOT_UNHEALTHY"))
+            else:
+                proof = snap.get("reconciliation", {})
+                if proof.get("trade_date") != now.date().isoformat():
+                    differences.append(dict(code="RECONCILIATION_DATE"))
+                if proof.get("orders_query_ok") is not True:
+                    differences.append(dict(code="ORDERS_QUERY_UNAVAILABLE"))
+                if proof.get("trades_query_ok") is not True:
+                    differences.append(dict(code="TRADES_QUERY_UNAVAILABLE"))
+                rows = self.conn.execute("""select p.id,p.rev,p.terminal,e.raw
+                    from qmt_parent p left join qmt_event e on e.scope=p.scope and e.parent=p.id
+                    and e.rev=coalesce(p.terminal,p.rev) and e.applied
+                    where p.scope=%s and (p.day=%s or p.terminal is null)""",
+                    (self.key,now.date())).fetchall()
+                revisions = {parent: rev for parent, rev, _, _ in rows}
+                for parent, watermark in proof.get("receipt_watermarks", {}).items():
+                    if revisions.get(parent, -1) < watermark:
+                        differences.append(dict(code="RECEIPT_WATERMARK", parent=parent, revision=watermark))
+                receipts = []
+                for parent, rev, terminal, raw_event in rows:
+                    if terminal is None:
+                        differences.append(dict(code="UNSETTLED_PARENT", parent=parent))
+                    if raw_event is not None:
+                        receipt = load(bytes(raw_event))
+                        receipts.append(receipt)
+                        if (receipt["trade_date"] == now.date().isoformat()
+                                and proof.get("receipt_watermarks", {}).get(parent, 0) < receipt["revision"]):
+                            differences.append(dict(code="RECEIPT_WATERMARK_BEHIND", parent=parent,
+                                                    revision=receipt["revision"]))
+                    elif rev:
+                        differences.append(dict(code="MISSING_ORDER_STATE", parent=parent, revision=rev))
+                if proof.get("orders_query_ok") is True:
+                    differences.extend(order_differences(receipts, proof["orders"], legacy_paper=self.scope[1] == "dry_run"))
+                if proof.get("trades_query_ok") is True:
+                    stored = self.conn.execute("select raw from qmt_fill where scope=%s and day=%s",
+                                              (self.key,now.date())).fetchall()
+                    if sorted(dump(load(bytes(r[0]))) for r in stored) != sorted(dump(f) for f in proof["trades"]):
+                        differences.append(dict(code="TRADE_MISMATCH"))
+                if D(snap["total_asset"]) != cash + sum(D(p["market_value"]) for p in snap["positions"]):
+                    differences.append(dict(code="TOTAL_ASSET_MISMATCH"))
+                positions = self.conn.execute("select symbol,shares,bought_on from qmt_position where scope=%s and shares>0",
+                                              (self.key,)).fetchall()
+                expected = {code:(qty, qty if day and day < now.date() else 0) for code,qty,day in positions}
+                observed = {p["symbol"]:(p["total_shares"],p["sellable_shares"]) for p in snap["positions"]}
+                if observed != expected:
+                    differences.append(dict(code="POSITION_MISMATCH"))
+                if cash != D(snap["cash_available"]) or D(snap["cash_frozen"]) != 0:
+                    differences.append(dict(code="CASH_MISMATCH"))
+            good = not differences
             if snap and "reconciliation" in snap:
-                self.conn.execute("""insert into qmt_recon_result values(%s,%s,%s,%s) on conflict(scope,seq)
-                    do update set passed=excluded.passed,checked_at=excluded.checked_at""",
-                    (self.key,snap["sequence"],good,now))
+                # Keep the original failure for this immutable sample. A new
+                # successful sample and an operator are needed to clear the halt.
+                good = self.conn.execute("""insert into qmt_recon_result
+                    (scope,seq,passed,checked_at,differences) values(%s,%s,%s,%s,%s::jsonb)
+                    on conflict(scope,seq) do update set passed=qmt_recon_result.passed and excluded.passed,
+                    checked_at=case when qmt_recon_result.passed then excluded.checked_at else qmt_recon_result.checked_at end,
+                    differences=case when qmt_recon_result.passed then excluded.differences else qmt_recon_result.differences end
+                    returning passed""", (self.key,snap["sequence"],good,now,dump(differences).decode())).fetchone()[0]
             if good and acknowledge:
                 require(isinstance(operator,str) and operator.strip(),"operator required for reconciliation release")
                 self.conn.execute("insert into qmt_release_log(scope,seq,operator) values(%s,%s,%s)",

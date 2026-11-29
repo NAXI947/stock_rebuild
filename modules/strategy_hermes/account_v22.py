@@ -185,10 +185,15 @@ def allocate(state, event):
 
 
 def request_sale(state, event, code, reason, price):
-    pos = state["positions"][code]
     if moment(event["at"]).time() >= time(14, 56, 30):
         record(state, event, "SKIP_SELL_CUTOFF", code)
         return
+    record_admitted_sale(state, event, code, reason, price)
+
+
+def record_admitted_sale(state, event, code, reason, price):
+    """Persist a strategy intent. A later eligible quote drives execution."""
+    pos = state["positions"][code]
     action = "REDUCE" if reason in ("TARGET_PROFIT_REDUCE", "AI_FIRST_WEAK_REDUCE") else "EXIT"
     existing = active(state, code)
     if existing:
@@ -196,7 +201,12 @@ def request_sale(state, event, code, reason, price):
             return
         cancel(state, event, existing, "SUPERSEDED", replacing_reason=reason)
         if existing.get("bridge_parent"):
-            existing["replacement_reason"] = reason
+            if existing.get("replacement_reason") != reason or "replacement_signal" not in existing:
+                existing["replacement_reason"] = reason
+                existing["replacement_signal"] = {
+                    "event": {key: event[key] for key in ("id", "kind", "at", "data_at")},
+                    "price": str(price) if price is not None else None,
+                }
             return
     quantity = shares(pos["book"])
     if action == "REDUCE":
@@ -221,6 +231,7 @@ def request_sale(state, event, code, reason, price):
         item["stop_triggered_date"] = trigger_date
         state["stopped"][code] = trigger_date
         state.get("stop_settlements", {}).pop(code, None)
+    return item
 
 
 def allows_reentry(state, event, row, signal, calendar):
@@ -480,12 +491,14 @@ def sell_quote(state, event, o, q, dispatch=None):
     code = o["etf"]
     pos = state["positions"][code]
     clock = moment(q["observed_at"])
-    if moment(event["at"]).time() >= time(14, 57) or moment(q.get("book_observed_at", event["at"])) < moment(
-        o["at"]
-    ):
+    if moment(event["at"]).time() >= time(14, 57):
+        return
+    book_at = moment(q.get("book_observed_at", event["at"]))
+    if book_at < moment(o["at"]) or (o.get("bridge_terminal_at") and book_at < moment(o["bridge_terminal_at"])):
         return
     day = clock.date()
-    if moment(o["at"]).date() < day and o.get("reviewed_day") != day.isoformat():
+    review_from = o.get("bridge_review_from") or moment(o["at"]).date().isoformat()
+    if review_from < day.isoformat() and o.get("reviewed_day") != day.isoformat():
         morning = state["morning"].get(code)
         decision = exits.overnight(
             o,

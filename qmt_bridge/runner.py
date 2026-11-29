@@ -6,6 +6,7 @@ from . import operator_link
 import json
 import os
 import sys
+import sqlite3
 import time
 from datetime import datetime, timezone, timedelta, time as wall_time
 from decimal import Decimal as D
@@ -46,13 +47,22 @@ def heartbeat(ledger, now, config, quotes, *, window=None):
         if link:
             result["request_link_state"] = link[0]
         if window:
-            from .protocol import load
-            events=[load(bytes(r[0])) for r in db.execute("select raw from events order by parent,rev")]
-            latest={e["client_order_id"]:e for e in events if e["trade_date"]==now.date().isoformat()}
-            result["reconciliation"]=dict(trade_date=now.date().isoformat(),window=window,as_of=now.isoformat(),
-                    orders_query_ok=True,trades_query_ok=True,orders=[c for e in latest.values() for c in e["children"]],
-                    trades=[f for e in latest.values() for f in e["fills"]],
-                    receipt_watermarks={p:e["revision"] for p,e in latest.items()})
+            day = now.date()
+            # Receipt revisions describe the bridge ledger. Orders and fills are
+            # a separate observation of the enrolled paper venue.
+            watermarks = dict(db.execute("""select parent,max(rev) from events
+                where json_extract(cast(raw as text),'$.trade_date')=? group by parent""",
+                (day.isoformat(),)))
+            try:
+                orders, trades = ledger.venue.reconciliation(day)
+                queried = True
+            except (sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+                print("paper venue reconciliation query failed:", type(exc).__name__,
+                      file=sys.stderr, flush=True)
+                orders, trades, queried = [], [], False
+            result["reconciliation"] = dict(trade_date=day.isoformat(), window=window, as_of=now.isoformat(),
+                    orders_query_ok=queried, trades_query_ok=queried, orders=orders, trades=trades,
+                    receipt_watermarks=watermarks)
         validate("heartbeat",result,ledger.scope)
         return result
 

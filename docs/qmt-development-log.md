@@ -247,3 +247,7 @@ Windows 真实窗口分别连到调测机和执行机的 panel-validation-1128 �
 ## 2026-11-29 本地面板与 QQ
 
 功能版本 a69aea4 在 feature/qmt-panel-exit-only 交付。开启、暂停新开、停止分离，Windows 关窗收至托盘，确认退出会暂停买卖。两台服务器各跑过 53 个 QMT 专项，本机安装后 36 项通过。exec-paper 的两份真实状态心跳及 QQ 通道接受时间见[开发文档第 14 节](hermes_qmt_sftp.md)。上轮 QMT 客户端文件读取失败的证据继续保留。券商联调等待 MiniQMT 开通。
+
+## 2026-11-29 面板主线交付
+
+main 接收面板实现 `a69aea4` 及验收记录 `adb70af`。Windows 模块、两台服务器的 QMT 验收、四个交易方案分支和执行机 QQ 状态均纳入核对。生产模拟容器继续原版本运行，MiniQMT 券商联调单列至下一阶段。[主线同步范围与复测命令](hermes_qmt_sftp.md#15-面板合入-main-与运行范围2026-11-29)

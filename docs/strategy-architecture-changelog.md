@@ -32,3 +32,5 @@
 ### 2026-11-29 · QMT 演练面板退出保护
 
 本机和服务器授权新增 EXIT_ONLY，窗口关闭改收至托盘，确认退出进入全暂停。新增心跳转移记录及执行机 QQ 观察进程，沿用既有持仓的退出规则。代码入口为 qmt_bridge/panel.py、operator_link.py、runner.py、server.py、strategy.py、link_alerts.py。迁移、回归和部署记录见[开发文档第 14 节](hermes_qmt_sftp.md)。
+
+该面板版本已纳入 main，Windows 与执行机使用 exec-paper 隔离演练配置。此次同步沿用原生产模拟容器。具体版本、验证和服务器目录见[开发文档第 15 节](hermes_qmt_sftp.md#15-面板合入-main-与运行范围2026-11-29)。

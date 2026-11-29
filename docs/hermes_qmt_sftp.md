@@ -4,7 +4,7 @@
 
 本文是 Hermes 服务端、Windows 桥接端和联调人员共同使用的开发主文档。服务端产生订单意图，Windows 通过 SFTP 主动领取，券商委托和成交回报驱动桥接账本。项目级约束见[QMT 接入硬约束](../AGENTS.md)。[v1.0 审查记录](qmt_access_review_20261128.md)中的行号对应送审时的原稿。
 
-当前生产策略使用 `sim`；QMT 已完成隔离 SFTP 与本地控制台演练，券商接口及实盘验收仍按 §8–9 推进。控制台操作和迁移见 §10，主线交付与默认模拟回归见 §11。本版面板、托盘和 QQ 验收见 §14。[分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
+当前生产策略使用 `sim`；QMT 已完成隔离 SFTP 与本地控制台演练，券商接口及实盘验收仍按 §8–9 推进。控制台操作和迁移见 §10，主线交付与默认模拟回归见 §11。本版面板、托盘和 QQ 验收见 §14，主线同步范围见 §15。[分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
 
 
 ## 1 项目入口与改造边界
@@ -492,6 +492,16 @@ Windows 心跳使用 `request_link_state`，取 ACTIVE、EXIT_ONLY、PAUSED、ST
 
 本次为周日，实发均标注“QMT 演练链路 · 状态提示”。交易日盘中高优先级通过交易日历与时间回放验证。验收结束后 Windows 为 PAUSED、接收程序 ONLINE，持仓、在途、子委托均为 0，历史父单数 1、回执数 2；此次只切换状态。券商联调延后至开通 MiniQMT。§13.1 的客户端文件权限失败保留为上一轮结果。
 
-9. 版本与复测。调测机功能分支、执行机独立工作树和 GitHub 分支均为 feature/qmt-panel-exit-only，功能提交 a69aea4。该版本未合并 main。Windows 运行入口为开始菜单“Hermes 交易链路控制台”或项目内启动器。核心入口为 qmt_bridge/panel.py、operator_link.py、runner.py、strategy.py、server.py、link_alerts.py。服务端用第 10 节的隔离环境运行 `QMT_TEST_DSN=<专用 PostgreSQL DSN> python -B -m unittest discover -s tests -p 'test_qmt*.py' -v`，Windows 分别对 test_qmt_bridge.py、test_qmt_panel_ui.py、test_qmt_link_alerts.py 运行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p <文件名> -v`。执行机通过 `docker logs --timestamps qmt-panel-alerts-exec-paper` 核对投递；SQLite 的 cursor 和 notices 表可只读核对游标、事件键、次数和结果。
+9. 版本与复测。调测机功能分支、执行机独立工作树和 GitHub 分支均为 feature/qmt-panel-exit-only，功能提交 a69aea4。此处记录功能分支验收时的版本，之后的主线交付见 §15。Windows 运行入口为开始菜单“Hermes 交易链路控制台”或项目内启动器。核心入口为 qmt_bridge/panel.py、operator_link.py、runner.py、strategy.py、server.py、link_alerts.py。服务端用第 10 节的隔离环境运行 `QMT_TEST_DSN=<专用 PostgreSQL DSN> python -B -m unittest discover -s tests -p 'test_qmt*.py' -v`，Windows 分别对 test_qmt_bridge.py、test_qmt_panel_ui.py、test_qmt_link_alerts.py 运行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p <文件名> -v`。执行机通过 `docker logs --timestamps qmt-panel-alerts-exec-paper` 核对投递；SQLite 的 cursor 和 notices 表可只读核对游标、事件键、次数和结果。
 
 调测机日志和 PostgreSQL 归档位于 /opt/workspace/qmt-panel-acceptance-20261129，执行机位于 /var/lib/hermes-qmt-panel-1129-proof，两份 pg_dump 均以 pg_restore -l 核对并已回收本次临时数据库。Windows 升级前备份和安装后专项日志位于 %LOCALAPPDATA%\HermesQmtBridge\panel-upgrade-1129\133036。
+
+## 15 面板合入 main 与运行范围（2026-11-29）
+
+主线从 `6d049a1` 快进接收功能提交 `a69aea4` 和验收文档 `adb70af`。本节随后的文档提交只更新主线交付记录。正式运行入口仍为 Windows 开始菜单的“Hermes 交易链路控制台”，默认绑定 `test/dry_run/exec-paper`。执行机只读告警进程为 `qmt-panel-alerts-exec-paper`。本次按操作者选择同步源码、面板和文档，生产模拟 backend、worker、Web 继续运行原镜像。
+
+**合并核对。** Windows 安装目录的 17 个 Python 模块与候选版本逐个比对一致。再次运行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p "test_qmt*.py" -v`，38 项中 36 项通过；依赖 PostgreSQL 与 Linux QQ relay 的 2 项在服务器验收。两台服务器各有 53 项 QMT 通过、1 项 Windows 专属测试跳过。调测机额外运行 v2.2 引擎、规则、优化与生产接线 4 组回归，42 项中 39 项通过、3 项按条件跳过。合并前复核本机为 PAUSED、持仓与在途均为 0，执行机仍可读到两条已接受的演练 QQ 回执。复测详见 §14；调测机本次回归日志位于 `/opt/workspace/qmt-panel-acceptance-20261129/`。
+
+**同步与复核入口。** GitHub 的 `main`、调测机 `/opt/workspace/stock-v4-source` 和执行机 `/opt/stock-v4-source` 使用同一主线提交。调测机 `/opt/workspace/stock-v4-etf-v32` 的 main 工作树同步该版本，该仓库的交易方案继续各自开发：ATR `55ebd3c`、成本 `904412b`、规则 `65fef46`、候选 `6abdfc6`。使用 `git rev-parse HEAD`、`git worktree list` 及 `git ls-remote origin refs/heads/main` 核对。GitHub 的 Verify and Build 随 main 推送自动运行。
+
+**下一阶段。** MiniQMT 开通后再进行券商只读连接与 dry-run 联调。本次合并的验收范围为本地面板、SFTP 链路和执行机告警。客户端上一次文件权限失败记录保留在 §13.1。

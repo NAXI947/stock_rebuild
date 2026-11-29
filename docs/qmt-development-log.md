@@ -243,3 +243,7 @@ Windows 真实窗口分别连到调测机和执行机的 panel-validation-1128 �
 对照样本为 `tests/fixtures/qmt_report_quote_20261125.json`。两个版本分别在隔离命名空间通过 FrozenWorker 的默认账户执行报告、盘口与重复盘口，在持久化读回后比较完整账本。命令入口为 CI 中的迁移用例、`python -B -m unittest discover -s tests -q`、`PYTHONPATH=tests python -B -m unittest tools.etf_v32_acceptance -q` 和 Windows 的 `test_qmt_panel_ui.py`。测试日志与逐字节相同的两份模拟账本保存在调测机 `/opt/workspace/qmt-main-release-20261128`。完整日志 SHA-256 为 `f16292b16832d855b4562d4509628e13dd947d5ed9b42a52164c993dd49c8c63`。
 
 四个独立交易方案分支的验收前提交为 ATR `55ebd3c`、成本 `904412b`、规则 `65fef46`、候选 `6abdfc6`。本次纳入 QMT 分支新增提交；阶段方案仍保留原分支。发布后的实际回执与双机同步结果见[版本记录](https://github.com/NAXI947/stock_rebuild/releases/tag/qmt-dry-run-20261128)。
+
+## 2026-11-29 本地面板与 QQ
+
+功能版本 a69aea4 在 feature/qmt-panel-exit-only 交付。开启、暂停新开、停止分离，Windows 关窗收至托盘，确认退出会暂停买卖。两台服务器各跑过 53 个 QMT 专项，本机安装后 36 项通过。exec-paper 的两份真实状态心跳及 QQ 通道接受时间见[开发文档第 14 节](hermes_qmt_sftp.md)。上轮 QMT 客户端文件读取失败的证据继续保留。券商联调等待 MiniQMT 开通。

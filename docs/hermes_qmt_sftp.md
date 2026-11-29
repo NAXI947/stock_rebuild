@@ -1,10 +1,10 @@
 # Hermes ETF 策略 QMT 接入开发文档
 
-**版本 2.3 · 2026-11-28 · 开发与验收基线**
+**版本 2.4 · 2026-11-29 · 本地面板和演练链路验收**
 
 本文是 Hermes 服务端、Windows 桥接端和联调人员共同使用的开发主文档。服务端产生订单意图，Windows 通过 SFTP 主动领取，券商委托和成交回报驱动桥接账本。项目级约束见[QMT 接入硬约束](../AGENTS.md)。[v1.0 审查记录](qmt_access_review_20261128.md)中的行号对应送审时的原稿。
 
-当前生产策略使用 `sim`；QMT 已完成隔离 SFTP 与本地控制台演练，券商接口及实盘验收仍按 §8–9 推进。控制台操作和迁移见 §10，主线交付与默认模拟回归见 §11。[分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
+当前生产策略使用 `sim`；QMT 已完成隔离 SFTP 与本地控制台演练，券商接口及实盘验收仍按 §8–9 推进。控制台操作和迁移见 §10，主线交付与默认模拟回归见 §11。本版面板、托盘和 QQ 验收见 §14。[分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
 
 
 ## 1 项目入口与改造边界
@@ -478,3 +478,20 @@ Windows 心跳使用 `request_link_state`，取 ACTIVE、EXIT_ONLY、PAUSED、ST
 4. Windows 实窗回归。首次测试发现托盘的窗口过程在 Tk 线程中启动回调时解释器异常退出。改为独立 Win32 消息线程和 Tk 队列，退出确认使用不阻塞事件循环的窗体。测试在托盘和退出确认框分别等待超过 6 秒，再恢复、取消、确认退出，并读回账本与后台进程状态。
 
 5. 执行机 QQ 目标。操作者在本次开发中指定 exec-paper 演练复用执行机现有 QQ，消息标题包含“QMT 演练链路”。初次启动仅建立当前心跳基线。重复事件按账户和历史 ID 去重。交易时段回退、停止和运行中心跳超时按高优先级处理，退出保护状态变更发送提示。投递结果不确定单独留档供人工核对。
+
+6. 两台服务器分别使用独立 PostgreSQL、已发布的 2026-11-27 报告和归档盘口运行 QMT 专项。每台发现 54 项，53 项通过，Windows 原生窗体 1 项在本机运行。拒买用例先完成服务端授权，再切至 EXIT_ONLY，核到 ACKED / REJECTED、原因 LOCAL_PAUSED_NEW_BUY、父单和回执归档、资金及份额预占各归零，策略订单退出占位。既有卖仓覆盖 STOP_LOSS_HIT 的部分成交与重报、移动止盈、保本、退潮以及减半卖出。旧 PAUSED 迁移、独立买卖时间边界、同一心跳内快速回退、消息去重、交易时段断心跳和 QQ 回执不明时挂起均已回归。
+
+7. 本机安装。核对默认配置为 test/dry_run/exec-paper，无持仓和在途委托；备份桥接 SQLite、纸面场所 SQLite、配置和被替换源码后，重启该账户的纸面接收程序。该演练配置的保护性退出白名单现含 STOP_LOSS_HIT、BREAKEVEN_PROTECT、TRAILING_TAKE_PROFIT 和 AI_RETREAT。账户仍使用已登记的标的和历史演练交易日，独立演练不要求 QMT 模型。Windows 已安装 pywin32 311，开始菜单原快捷方式可用。安装后本机发现 38 项、36 项通过；另 2 项分别依赖 PostgreSQL 与 Linux QQ relay，已在服务器执行。实际托盘图标回调、托盘恢复、菜单退出、超过 6 秒的隐藏和确认等待、取消、确认退出及后台继续运行均通过。
+
+8. 执行机端到端验收（北京时间）。只读观察容器 qmt-panel-alerts-exec-paper 接管账户专属心跳目录，使用持久化 /state/alerts.db，已设置容器重启策略。在无持仓、无在途和无待处理请求时，通过 Windows 实际按钮进入 EXIT_ONLY，随后中断该演练窗口以触发租约回退。执行机通过既有受限 SFTP 收到以下记录，QQ 复用本次指定的收件通道。
+
+| 本地时间 | 状态与来源 | 执行机心跳 | QQ 通道结果 |
+|---|---|---|---|
+| 13:31:26.937 | EXIT_ONLY / OPERATOR（暂停新开） | hb_1294.json，历史 ID 10 | 13:31:33.253，ACCEPTED，1 次 |
+| 13:31:36.504 | PAUSED / LEASE_LOST（面板失联回退） | hb_1295.json，历史 ID 11 | 13:31:41.243，ACCEPTED，1 次 |
+
+本次为周日，实发均标注“QMT 演练链路 · 状态提示”。交易日盘中高优先级通过交易日历与时间回放验证。验收结束后 Windows 为 PAUSED、接收程序 ONLINE，持仓、在途、子委托均为 0，历史父单数 1、回执数 2；此次只切换状态。券商联调延后至开通 MiniQMT。§13.1 的客户端文件权限失败保留为上一轮结果。
+
+9. 版本与复测。调测机功能分支、执行机独立工作树和 GitHub 分支均为 feature/qmt-panel-exit-only，功能提交 a69aea4。该版本未合并 main。Windows 运行入口为开始菜单“Hermes 交易链路控制台”或项目内启动器。核心入口为 qmt_bridge/panel.py、operator_link.py、runner.py、strategy.py、server.py、link_alerts.py。服务端用第 10 节的隔离环境运行 `QMT_TEST_DSN=<专用 PostgreSQL DSN> python -B -m unittest discover -s tests -p 'test_qmt*.py' -v`，Windows 分别对 test_qmt_bridge.py、test_qmt_panel_ui.py、test_qmt_link_alerts.py 运行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p <文件名> -v`。执行机通过 `docker logs --timestamps qmt-panel-alerts-exec-paper` 核对投递；SQLite 的 cursor 和 notices 表可只读核对游标、事件键、次数和结果。
+
+调测机日志和 PostgreSQL 归档位于 /opt/workspace/qmt-panel-acceptance-20261129，执行机位于 /var/lib/hermes-qmt-panel-1129-proof，两份 pg_dump 均以 pg_restore -l 核对并已回收本次临时数据库。Windows 升级前备份和安装后专项日志位于 %LOCALAPPDATA%\HermesQmtBridge\panel-upgrade-1129\133036。

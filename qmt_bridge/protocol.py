@@ -77,6 +77,8 @@ def order(m):
     require(created < expires and created.date() == expires.date() == date.fromisoformat(m["trade_date"]),
             "invalid validity window")
     integer(m["position_version"])
+    if "signal_at" in m:
+        require(clock(m["signal_at"]) <= created,"signal follows authorization")
     token(m["cycle_id"])
     require(isinstance(m["source_order_id"],str) and 0 < len(m["source_order_id"]) <= 1024, "source id missing")
     require(SYMBOL.fullmatch(m["symbol"]), "invalid ETF symbol")
@@ -155,7 +157,22 @@ def receipt(m):
 def validate(kind, m, expected_scope):
     require(m.get("schema_version") == VERSION and scope(m) == tuple(expected_scope), "schema/scope mismatch")
     if kind == "heartbeat":
-        require(m.get("request_link_state",None if m["bridge_mode"]=="live" else "ACTIVE") in ("ACTIVE","PAUSED","STOPPED"),"invalid request link state")
+        require(m.get("request_link_state",None if m["bridge_mode"]=="live" else "ACTIVE") in ("ACTIVE","EXIT_ONLY","PAUSED","STOPPED"),"invalid request link state")
+        if "buy_enabled_after" in m:
+            clock(m["buy_enabled_after"])
+        if "external_stop_active" in m:
+            require(type(m["external_stop_active"]) is bool, "invalid external stop flag")
+        if "state_source" in m:
+            token(m["state_source"])
+        changes = m.get("link_transitions", [])
+        require(isinstance(changes,list) and len(changes)<=32,"invalid link transition window")
+        last = 0
+        for change in changes:
+            require(isinstance(change,dict) and change["mode"] in ("ACTIVE","EXIT_ONLY","PAUSED","STOPPED"),"invalid link transition")
+            require(integer(change["id"],1)>last,"unordered link transitions")
+            last=change["id"]
+            token(change["source"])
+            clock(change["at"])
         seq = integer(m["sequence"],1)
         clock(m["reported_at"])
         clock(m["executor_progress_at"])

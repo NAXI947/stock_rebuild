@@ -94,6 +94,77 @@ class LocalBridgeTests(unittest.TestCase):
         self.assertEqual((self.latest()["status"],self.latest()["filled_shares"]),("PARTIAL_CANCELLED",100))
         self.assertEqual(panel.snapshot()["outstanding"],0)
 
+    def test_upgrade_keeps_legacy_pause_and_history(self):
+        from qmt_bridge import operator_link
+        panel = self.attach_panel()
+        panel.set("PAUSED")
+        db = self.ledger.db
+        with db:
+            db.execute("alter table operator_link rename to panel_new")
+            db.execute("""create table operator_link(id integer primary key, mode text check(mode in
+                        ('ACTIVE','PAUSED','STOPPED')),armed_after real,lease_until real,worker text,progress real)""")
+            db.execute("insert into operator_link select id,mode,armed_after,lease_until,worker,progress from panel_new")
+            db.execute("drop table panel_new")
+            db.execute("drop table operator_delivery")
+        history = db.execute("select * from operator_history order by id").fetchall()
+        restored = operator_link.Operator(self.cfg)
+        self.assertEqual(restored.snapshot()["mode"],"PAUSED")
+        self.assertEqual(db.execute("select * from operator_history order by id").fetchall(),history)
+        self.assertEqual(db.execute("select published from operator_delivery").fetchone()[0],history[-1][0])
+        restored.set("EXIT_ONLY")
+        self.assertEqual(restored.snapshot()["mode"],"EXIT_ONLY")
+
+    def test_exit_only_rejects_buy_and_publishes_final(self):
+        panel = self.attach_panel()
+        panel.set("ACTIVE")
+        panel.set("EXIT_ONLY")
+        self.send()
+        self.run_tick()
+        event = self.latest()
+        self.assertEqual((event["status"], event["reason_code"], event["is_final"]),
+                         ("REJECTED", "LOCAL_PAUSED_NEW_BUY", True))
+        self.assertFalse(event["children"])
+        self.assertEqual(self.ledger.db.execute("select count(*) from attempts").fetchone()[0],0)
+        hb = heartbeat(self.ledger,self.now,self.cfg,self.quote)
+        self.assertEqual((hb["request_link_state"],hb["link_transitions"][-1]["mode"]),("EXIT_ONLY","EXIT_ONLY"))
+        panel.set("STOPPED")
+        self.assertTrue(heartbeat(self.ledger,self.now,self.cfg,self.quote)["kill_switch_active"])
+
+    def test_exit_only_protective_sale_reasons(self):
+        code = self.m["symbol"]
+        reasons = ("TRAILING_TAKE_PROFIT","BREAKEVEN_PROTECT","AI_RETREAT")
+        self.cfg["force_exit_reasons"] += list(reasons)
+        self.attach_panel().set("EXIT_ONLY")
+        for i,reason in enumerate(reasons):
+            with self.subTest(reason=reason):
+                m = dict(EXAMPLES[1],bridge_mode="dry_run",client_order_id=f"protect-{i}",
+                         action_type="CLOSE_ALL",sell_ratio="1.0",urgency="FORCE_EXIT",
+                         target_shares=1200,reason_code=reason)
+                with self.ledger.db:
+                    self.ledger.db.execute("insert or replace into holdings values(?,?,?,?,?)",
+                                           (code,m["position_version"],1200,1200,m["cycle_id"]))
+                self.now=clock(m["created_at"])
+                self.quote[code].update(at=self.now.isoformat(),bid="0.730",ask="0.731")
+                self.send(m)
+                self.run_tick()
+                event=self.latest(m["client_order_id"])
+                self.assertEqual((event["status"],event["filled_shares"]),("FILLED",1200))
+
+    def test_cutoffs_remain_independent_for_buy_and_sell(self):
+        from unittest.mock import patch
+        from qmt_bridge import operator_link
+        panel = self.attach_panel()
+        panel.set("ACTIVE")
+        with patch.object(operator_link.time,"time",return_value=self.now.timestamp()+1):
+            panel.set("EXIT_ONLY")
+            sell = dict(self.m,side="SELL")
+            self.assertIsNone(operator_link.reason(self.ledger.db,sell))
+            panel.set("ACTIVE")
+            self.assertIsNone(operator_link.reason(self.ledger.db,sell))
+            self.assertEqual(operator_link.reason(self.ledger.db,self.m),"BEFORE_LINK_OPEN")
+            revived = dict(self.m,signal_at=self.m["created_at"],created_at=(self.now+timedelta(seconds=2)).isoformat())
+            self.assertEqual(operator_link.reason(self.ledger.db,revived),"BEFORE_LINK_OPEN")
+
     def test_panel_late_backlog_before_open_is_rejected(self):
         from unittest.mock import patch
         from qmt_bridge import operator_link
@@ -386,6 +457,7 @@ class LocalBridgeTests(unittest.TestCase):
         self.assertEqual(self.ledger.db.execute("select cash from balance").fetchone()[0],"44323.00")
 
     def test_force_exit_late_fill_then_reprice(self):
+        self.attach_panel().set("EXIT_ONLY")
         code="512480.SH"
         self.ledger.db.execute("insert into holdings values(?,?,?,?,?)",(code,1,1200,1200,"cycle-102"))
         self.ledger.db.commit()
@@ -419,6 +491,7 @@ class LocalBridgeTests(unittest.TestCase):
         self.send()
         self.run_tick()
         sell=dict(EXAMPLES[1],bridge_mode="dry_run")
+        self.attach_panel().set("EXIT_ONLY")
         self.now=clock(sell["created_at"])
         self.quote[sell["symbol"]].update(at=self.now.isoformat(),bid="0.730",ask="0.731")
         self.send(sell)
@@ -478,11 +551,44 @@ class HistoricalIntegration(unittest.TestCase):
             account.authorize(original,now)
             with self.assertRaisesRegex(ValueError,"local request link disabled"):
                 account.authorize(extra,now)
+        with conn.transaction(force_rollback=True):
+            account.heartbeat(dict(hb,sequence=hb["sequence"]+1,request_link_state="EXIT_ONLY"),now)
+            with self.assertRaisesRegex(ValueError,"LOCAL_PAUSED_NEW_BUY"):
+                account.authorize(extra,now)
         with self.assertRaisesRegex(RuntimeError,"injected rollback"),conn.transaction():
             account.authorize(extra,now)
             raise RuntimeError("injected rollback")
         self.assertIsNone(conn.execute("select 1 from qmt_publish where scope=%s and name=%s",
                                        (account.key,"rollback-order.json")).fetchone())
+        with conn.transaction(force_rollback=True), tempfile.TemporaryDirectory() as folder:
+            from qmt_bridge import operator_link
+            from qmt_bridge.integration import project
+            tmp = Path(folder)
+            queue = LocalFiles(tmp)
+            for name in QUEUES:
+                (tmp/name).mkdir()
+            other = DryLedger(tmp/"race.sqlite",key,"50000")
+            try:
+                with other.db:
+                    operator_link.enroll(other.db)
+                operator_link.worker_event(other.db,"ONLINE")
+                with other.db:
+                    operator_link.change(other.db,"EXIT_ONLY","OPERATOR")
+                pump(account,queue,now)
+                other.run_once(queue,now,cfg,quotes)
+                shadow = copy.deepcopy(state)
+                for (raw,) in other.db.execute("select raw from events order by rev"):
+                    account.receive(bytes(raw),lambda m,e:project(shadow,m,e,account=account))
+                pump(account,queue,now)
+                self.assertEqual(shadow["orders"][-1]["state"],"REJECTED")
+                self.assertEqual(shadow["positions"],{})
+                self.assertEqual(shadow["cash"],state["cash"])
+                self.assertEqual(conn.execute("select amount_reserved,shares_reserved from qmt_parent where scope=%s and id=%s",
+                                              (account.key,parent)).fetchone(),(0,0))
+                self.assertEqual(len(list((tmp/"pending_archive").glob("*.json"))),1)
+                self.assertEqual(len(list((tmp/"receipts_archive").glob("*.json"))),2)
+            finally:
+                other.close()
         pump(account,self.files,now)
         local.run_once(self.files,now,cfg,quotes)
         rows=[bytes(r[0]) for r in local.db.execute("select raw from events order by rev desc")]
@@ -495,9 +601,20 @@ class HistoricalIntegration(unittest.TestCase):
         self.assertEqual(conn.execute("select shares from qmt_position where scope=%s",(account.key,)).fetchone()[0],9600)
         self.assertEqual(conn.execute("select rev,amount_reserved from qmt_parent where scope=%s and id=%s",
                                      (account.key,parent)).fetchone(),(3,0))
+        local.run_once(self.files,now,cfg,quotes)  # ingest both archived receipts before a new sale
         good=heartbeat(local,now,cfg,quotes,window="POST_CLOSE")
         account.heartbeat(good,now)
         self.assertTrue(account.reconcile(now))
+        with conn.transaction(force_rollback=True):
+            account.heartbeat(dict(good,sequence=good["sequence"]+1,request_link_state="EXIT_ONLY"),now)
+            sell = dict(EXAMPLES[1], environment=key[0],bridge_mode=key[1],account_alias=key[2],
+                        client_order_id="protected-exit",source_order_id="protected-exit",symbol=code,
+                        position_version=good["position_versions"][code],cycle_id=original["cycle_id"],
+                        trade_date=now.date().isoformat(),created_at=now.isoformat(),
+                        expire_at=(now+timedelta(seconds=20)).isoformat(),target_shares=100)
+            account.authorize(sell,now)
+            self.assertEqual(conn.execute("select shares_reserved from qmt_parent where scope=%s and id=%s",
+                                          (account.key,"protected-exit")).fetchone(),(100,))
         mismatch=copy.deepcopy(good)
         mismatch["sequence"]+=1
         mismatch["positions"][0]["sellable_shares"]=1

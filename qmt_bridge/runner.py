@@ -45,7 +45,19 @@ def heartbeat(ledger, now, config, quotes, *, window=None):
                     positions=positions,position_versions=versions)
         link = operator_link.read(db)
         if link:
+            if link[0] == "PAUSED" and db.execute("select mode from operator_link").fetchone()[0] in operator_link.ARMED:
+                operator_link.change(db,"PAUSED","LEASE_LOST")
             result["request_link_state"] = link[0]
+            buy_after = db.execute("select buy_after from operator_link").fetchone()[0]
+            result["buy_enabled_after"] = datetime.fromtimestamp(buy_after, SHANGHAI).isoformat()
+            result["external_stop_active"] = result["kill_switch_active"]
+            result["kill_switch_active"] |= link[0] == "STOPPED"
+            result["state_source"] = db.execute("select reason from operator_history order by id desc limit 1").fetchone()[0]
+            rows = db.execute("""select id,at,mode,reason from operator_history
+                where id>(select published from operator_delivery where id=1) order by id limit 32""")
+            result["link_transitions"] = [
+                dict(id=i, at=datetime.fromtimestamp(at, SHANGHAI).isoformat(), mode=mode, source=cause)
+                for i, at, mode, cause in rows]
         if window:
             day = now.date()
             # Receipt revisions describe the bridge ledger. Orders and fills are
@@ -192,12 +204,18 @@ def run_owned(config, once, as_of):
                             raise RuntimeError("local order supervision failed") from errors[0]
                         operator_link.worker_event(ledger.db,"ONLINE")
                     current_link = operator_link.read(ledger.db)
+                    unsent = current_link and ledger.db.execute("""select exists(select 1 from operator_history
+                        where id>(select published from operator_delivery where id=1))""").fetchone()[0]
                     link_mode = current_link[0] if current_link else None
-                    if time.monotonic()>=next_heartbeat or last_link_mode != link_mode:
+                    if time.monotonic()>=next_heartbeat or last_link_mode != link_mode or unsent:
                         now=business_clock()
                         window=config.get("reconciliation_window") or scheduled_window(ledger.db,now,config["trading_days"])
                         hb=heartbeat(ledger,now,config,quotes,window=window or ("RECOVERY" if recovering else None))
                         files.publish("heartbeat",validate("heartbeat",hb,key),dump(hb))
+                        if hb.get("link_transitions"):
+                            with ledger.db:
+                                ledger.db.execute("update operator_delivery set published=max(published,?) where id=1",
+                                                  (hb["link_transitions"][-1]["id"],))
                         if window:
                             with ledger.db:
                                 ledger.db.execute("insert or ignore into windows_sent values(?,?)",(now.date().isoformat(),window))

@@ -56,6 +56,7 @@ class DryLedger:
             else:
                 self.db.execute("insert into identity values(?)",(dump(scope),))
                 self.db.execute("insert into balance values(1,?)",(str(decimal(opening_cash)),))
+            operator_link.upgrade(self.db)
         self.venue=PaperVenue(str(path)+".paper.sqlite")
 
     def decision_time(self, fallback):

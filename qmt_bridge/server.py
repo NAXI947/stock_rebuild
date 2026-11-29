@@ -211,8 +211,9 @@ class Account:
         return self.healthy(m,now)
 
     @staticmethod
-    def healthy(m,now):
-        return m["account_query_ok"] and m["qmt_connected"] and not m["kill_switch_active"] and all(
+    def healthy(m,now,*,reconciliation=False):
+        return m["account_query_ok"] and m["qmt_connected"] and (not m["kill_switch_active"] or
+            (reconciliation and m.get("request_link_state") == "STOPPED" and m.get("external_stop_active") is False)) and all(
             0<=(now-clock(m[k])).total_seconds()<=30 for k in ("reported_at","executor_progress_at","snapshot_at"))
 
     def reconcile(self, now, *, acknowledge=False, sample=None, operator=None):
@@ -224,7 +225,7 @@ class Account:
                 # An old clean window cannot release a later halt.
                 return False
             differences = []
-            if not snap or not self.healthy(snap, now):
+            if not snap or not self.healthy(snap, now, reconciliation=True):
                 differences.append(dict(code="SNAPSHOT_UNHEALTHY"))
             else:
                 proof = snap.get("reconciliation", {})
@@ -305,7 +306,13 @@ class Account:
             require(clock(m["created_at"])<=now<clock(m["expire_at"]),"out-of-window authorization")
             hb = load(bytes(snapshot)) if snapshot else None
             admit(hb and self.healthy(hb,now),"stale bridge")
-            admit(hb.get("request_link_state",None if self.scope[1]=="live" else "ACTIVE")=="ACTIVE","local request link disabled")
+            mode = hb.get("request_link_state", None if self.scope[1]=="live" else "ACTIVE")
+            if mode == "EXIT_ONLY":
+                admit(m["side"] == "SELL", "LOCAL_PAUSED_NEW_BUY")
+            else:
+                admit(mode == "ACTIVE", "local request link disabled")
+            if m["side"] == "BUY" and "buy_enabled_after" in hb:
+                admit(clock(m.get("signal_at",m["created_at"])) > clock(hb["buy_enabled_after"]),"BEFORE_LINK_OPEN")
             admit(not self.conn.execute("select 1 from qmt_parent where scope=%s and symbol=%s and terminal is null",
                   (self.key,code)).fetchone(),"symbol has outstanding authorization")
             self.conn.execute("insert into qmt_position(scope,symbol,cycle) values(%s,%s,%s) on conflict do nothing",

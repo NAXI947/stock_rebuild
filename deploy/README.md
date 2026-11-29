@@ -61,3 +61,7 @@ Windows 桌面启动器「启动交易链路控制台.cmd」从本机已绑定�
 **主线发布与复核**
 
 生产安装使用经审核的镜像摘要及当前活动包的自动化设置。发布前后核对 `stock-v4-worker` 的执行后端（未设置时取 `sim`）、模拟现金、委托、成交和持仓。检查 worker、backend、web 的版本和健康状态。三端同步与 2026-11-28 发布结果见[版本记录](https://github.com/NAXI947/stock_rebuild/releases/tag/qmt-dry-run-20261128)。
+
+### QMT 面板演练观察进程
+
+运行入口为 `python -B -m qmt_bridge.link_alerts --queue /queue --account exec-paper --state /state/alerts.db --calendar /calendar/trading-calendar.json --socket /relay/bridge.sock`。仅挂载演练的 heartbeat 与 heartbeat_archive、交易日历及经选择的 QQ relay，用独立持久目录写告警 SQLite，单实例运行。省略 --socket 时仅记录待发通知。本次 exec-paper 使用操作者指定的现有 QQ，所有通知标注演练。回退前停止观察进程，保留状态库。在 Windows 先暂停并核清在途，备份账本、纸面账本和运行配置再升级。旧代码不识别 EXIT_ONLY；如需回退，须退出面板并停止其演练接收程序，按已核对的回执恢复兼容版本和账本。见[面板开发与验收](../docs/hermes_qmt_sftp.md)。

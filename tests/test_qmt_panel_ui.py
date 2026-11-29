@@ -39,12 +39,45 @@ class WindowsPanelTests(unittest.TestCase):
                     time.sleep(0.04)
                 panel.refresh()
                 self.assertTrue(control.snapshot()["online"])
-                for mode in ("ACTIVE","PAUSED","ACTIVE","STOPPED","ACTIVE"):
+                import win32con
+                import win32gui
+                for mode in ("ACTIVE","EXIT_ONLY","ACTIVE","STOPPED","EXIT_ONLY"):
                     self.assertEqual(str(panel.buttons[mode]["state"]),"normal")
                     panel.buttons[mode].invoke()
                     self.assertEqual(control.snapshot()["mode"],mode)
+                root.deiconify()
+                root.update()
                 panel.close()
+                self.assertEqual(root.state(),"withdrawn")
+                end=time.monotonic()+7.1
+                while time.monotonic()<end:
+                    root.update()
+                    time.sleep(0.04)
+                self.assertEqual(control.snapshot()["mode"],"EXIT_ONLY")
+                win32gui.PostMessage(panel.tray.hwnd,panel.tray.callback,1,win32con.WM_LBUTTONUP)
+                end=time.monotonic()+2
+                while root.state()!="normal" and time.monotonic()<end:
+                    root.update()
+                    time.sleep(0.02)
+                self.assertEqual(root.state(),"normal")
+                win32gui.PostMessage(panel.tray.hwnd,win32con.WM_COMMAND,2,0)
+                end=time.monotonic()+2
+                while panel.confirmation is None and time.monotonic()<end:
+                    root.update()
+                    time.sleep(0.02)
+                self.assertIsNotNone(panel.confirmation)
+                self.assertEqual(str(panel.cancel_button["default"]),"active")
+                end=time.monotonic()+7.1
+                while time.monotonic()<end:
+                    root.update()
+                    time.sleep(0.04)
+                panel.cancel_button.invoke()
+                self.assertIsNone(panel.confirmation)
+                self.assertEqual(control.snapshot()["mode"],"EXIT_ONLY")
+                panel.quit_panel()
+                panel.exit_button.invoke()
                 self.assertEqual(control.snapshot()["mode"],"PAUSED")
+                self.assertEqual(control.snapshot()["history"][0][2],"WINDOW_CLOSED")
                 self.assertIsNone(panel.process.poll())
             finally:
                 if not panel.closed:

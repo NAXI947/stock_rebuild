@@ -49,10 +49,14 @@ class Dispatch:
                ref_price=item["candidate"]["reference_price"] if buy else str(price),
                limit_price=str(limit),max_buy_price=str(limit) if buy else None,
                min_sell_price=None if buy else str(limit))
+        if buy:
+            m["signal_at"] = item["at"]
         try:
             account.authorize(m,now)
         except AdmissionDeferred as exc:
             item["last_block"]=str(exc)
+            if buy and str(exc) in ("LOCAL_PAUSED_NEW_BUY","BEFORE_LINK_OPEN"):
+                item.update(state="REJECTED",closed_at=event["at"])
             return
         item.update(bridge_parent=parent,bridge_cycle=cycle,bridge_quote=quote,bridge_day=day,
                     bridge_sellable_from=next_day.isoformat() if next_day else None)

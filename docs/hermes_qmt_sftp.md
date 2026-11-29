@@ -4,7 +4,7 @@
 
 本文是 Hermes 服务端、Windows 桥接端和联调人员共同使用的开发主文档。服务端产生订单意图，Windows 通过 SFTP 主动领取，券商委托和成交回报驱动桥接账本。项目级约束见[QMT 接入硬约束](../AGENTS.md)。[v1.0 审查记录](qmt_access_review_20261128.md)中的行号对应送审时的原稿。
 
-当前生产策略使用 `sim`；QMT 已完成隔离 SFTP 与本地控制台演练，券商接口及实盘验收仍按 §8–9 推进。控制台操作和迁移见 §10，主线交付与默认模拟回归见 §11。本版面板、托盘和 QQ 验收见 §14，主线同步范围见 §15。[分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
+当前生产策略使用 `sim`；QMT 已完成隔离 SFTP 与本地控制台演练，券商接口及实盘验收仍按 §8–9 推进。控制台操作和迁移见 §10，主线交付与默认模拟回归见 §11。本版面板、托盘和 QQ 验收见 §14，主线同步范围见 §15。MiniQMT 开通后的登录及单笔联调操作见 §16。[分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
 
 
 ## 1 项目入口与改造边界
@@ -505,3 +505,46 @@ Windows 心跳使用 `request_link_state`，取 ACTIVE、EXIT_ONLY、PAUSED、ST
 **同步与复核入口。** GitHub 的 `main`、调测机 `/opt/workspace/stock-v4-source` 和执行机 `/opt/stock-v4-source` 使用同一主线提交。调测机 `/opt/workspace/stock-v4-etf-v32` 的 main 工作树同步该版本，该仓库的交易方案继续各自开发：ATR `55ebd3c`、成本 `904412b`、规则 `65fef46`、候选 `6abdfc6`。使用 `git rev-parse HEAD`、`git worktree list` 及 `git ls-remote origin refs/heads/main` 核对。GitHub 的 Verify and Build 随 main 推送自动运行。
 
 **下一阶段。** MiniQMT 开通后再进行券商只读连接与 dry-run 联调。本次合并的验收范围为本地面板、SFTP 链路和执行机告警。客户端上一次文件权限失败记录保留在 §13.1。
+
+## 16 MiniQMT 开通后的首次联调操作单（2026-11-30，待执行）
+
+**开始口令。** 请先等一创证券确认目标账户的 MiniQMT / XtQuant 接口权限已生效。操作者完成下述登录后，在聊天中回复「MiniQMT 已开通，独立交易已登录，可以开始只读和 dry-run」。收到确认后，依次做 A、B 两项。A 使用券商账户只读查询，B 使用执行机和 Windows 的独立纸面账本。本轮实盘报单、撤单次数的目标均为 0。
+
+### 16.1 你在本机怎么点
+
+1. 打开平时使用的**一创证券迅投 QMT**。如果还在昨晚的「行情＋交易」主窗口，先确认没有正在使用的会话需要保留，再正常退出并重新打开，回到登录页。
+2. 在登录框选择券商开通权限的账户，自行输入登录密码及界面要求的验证码。看**密码框下方、登录按钮上方**，勾选 **「独立交易」**，再点 **「登录」**。本机随附手册的示例显示，上方可选「行情＋交易」，下方「独立交易」是单独的复选框。部分版本将复选框标为「极简模式」。本机依据为《迅投QMT极速策略交易系统说明文档》PDF 第 6 页登录图和第 8 页独立交易说明。
+3. 看到**独立交易面板**后，在本机核对当前账户及登录状态，保持客户端打开。若能查看「当日委托」「当日成交」，记下测试前时间及已有记录，供结束时比对。Hermes 控制台保持全暂停，本次无需点「开启链路」、运行客户端策略或打开「便捷交易」。如果登录页没有上述选项、提示权限未开通或跳转后账户未登录，停在当前页，把按钮文字或遮住账号的截图发来即可。密码、验证码只在券商客户端输入。
+
+### 16.2 A · 验证 Python 只读连接
+
+收到确认后由联调人员操作。先核对本机 `XtMiniQmt.exe` 的实际安装路径及对应会话目录；当前安装根目录为 `D:\XTQMT`。若券商换发客户端，先核对新安装目录、SDK 和 Python 兼容性。然后在本机 PowerShell 运行：
+
+```powershell
+Set-Location -LiteralPath 'D:\XTQMT\python\etf_trader'
+& '.\.venv\Scripts\python.exe' -B -m qmt_bridge.probe --root 'D:\XTQMT' --session 'D:\XTQMT\userdata_mini'
+$LASTEXITCODE
+```
+
+探针使用独立会话号，依次连接、枚举证券账户、订阅并查询资产、持仓、当日全部委托、当日成交，结束时关闭探针连接。**通过条件**为进程退出码 0、`connect=0`，目标账户对应的 `subscribe=0` 且 `asset/positions/orders/trades` 四项均为 `true`。后四项表示查询对象已返回；空持仓或当日无成交可以通过。探针只输出可用性，不输出账号、金额或委托明细。如果返回多个证券账户，退出码 0 只表示其中至少一个成功；由联调人员在本机用只读 SDK 按目标账户单独查询、与客户端显示比对；不根据匿名数组的先后顺序猜测账户。
+
+**若未通过，停在 A。** 记录北京时间、客户端版本、会话目录、返回码和四项查询结果。若 `connect=-1`，先查是否确用独立交易登录、`XtMiniQmt.exe` 是否来自本次登录的安装目录、`userdata_mini` 是否匹配；均正确时核查该目录的 `up_queue_xtquant` 线索，并请一创确认目标账户的 XtQuant 接口授权。若已连接但账户为空、订阅失败或某项查询失败，记录具体项目；超时退出码为 3。修正原因后重跑只读探针。11 月 28 日的 `-1` 和 §13.1 的内置模型 `Foribdden FileIO` 分别保留为既有记录。[迅投连接排查](https://dict.thinktrader.net/nativeApi/question_function.html) · [迅投交易查询接口](https://dict.thinktrader.net/nativeApi/xttrader.html)
+
+### 16.3 B · 执行服务器发一条，Windows 经真实 SFTP 接收
+
+A 通过后，操作者只需保持 MiniQMT 登录。联调人员采用已有的 `qmt_bridge.rehearse` 单笔正向回放，Windows 使用开发记录「跨机演练」的独立纸面配置。**指令在本次联调时新发布**，输入是 2026-11-25 的已发布报告与归档盘口。SFTP 传输使用实际网络；报价、成交和费用按冻结业务时间在 Windows 的 `PaperVenue` 计算。MiniQMT 端的观察项是目标账户只读连接和委托、成交前后对照；SFTP 接收凭据保存在 Windows 桥接账本，演练父单不会显示为券商委托。
+
+| 顺序 | 操作位置与入口 | 核对和留证 |
+|---|---|---|
+| 1. 准备 | 在执行机的隔离测试环境准备 `qmt_bridge_` 前缀的独立 PostgreSQL 库，以及一个本轮专用的 `test/dry_run/<alias>` 授权作用域和空队列。Windows 使用同一别名的专用临时配置、新账本和纸面初始资金 50,000 元。 | 使用经核验指纹的受限 SFTP 凭据，核对独立队列、账户别名与账本路径。生产 worker 继续 `sim`；日常 `exec-paper` 的面板配置与账本维持原状态。下列命令中的别名、专用配置和挂载目录须先由联调人员填实。 |
+| 2. 发期初心跳 | Windows 项目根目录用项目解释器运行 `-B -m qmt_bridge.runner --config "<本轮配置>" --initialize`（仅全新账本一次），然后运行 `-B -m qmt_bridge.rehearse desktop --config "<本轮配置>"`。 | 指令队列为空，执行机收到本轮纸面期初心跳；核对期初持仓为 0。这份演练心跳与 A 的 MiniQMT 查询结果分别归档。 |
+| 3. 单次发令 | 执行机在挂载本轮队列为 `/queue` 的隔离环境运行 `python -B -m qmt_bridge.rehearse dispatch --alias <alias> --root /queue`，仅调用一次。 | `parents` 恰有一个此前未使用的 `client_order_id`。记录报告 ID、父单 ID、实际发布时间、`pending/<父单ID>.json` 的 SHA-256。 |
+| 4. Windows 收信 | 用步骤 2 的同一个配置再次运行 `-B -m qmt_bridge.rehearse desktop --config "<本轮配置>"`。 | 记录接收轮次的实际起止时间，按父单 ID 只读查本地 SQLite `parents.raw` 和 `events`。原始字节 SHA-256 应与执行机相同，回执应依次为 `ACKED → SUBMITTED → FILLED`。此处 FILLED 为纸面成交。业务报文里的历史时间不用于计算当日传输延迟。 |
+| 5. 执行机收尾 | 执行机运行 `python -B -m qmt_bridge.rehearse verify --alias <alias> --root /queue`，再由 Windows 执行一次 `desktop` 读回已归档回执，执行机再次 `verify` 核对。 | 核对相同父单的 3 版回执、1 笔纸面成交、159253.SZ 共 9,000 份、纸面结余 40,104.00 元、预占释放、`pending/` 清空和对账通过。收尾轮次只读回执及复核，不再发令。 |
+| 6. 客户端复核 | 保持同一券商账户登录，按测试前后的时间窗查看「当日委托」「当日成交」；需要时由联调人员补做目标账户的只读查询。 | 留存脱敏的前后差异，核对本次联调实盘委托 0、撤单 0。账户其他来源的既有记录单列。账户有来源不明的新增记录时，保留现场、暂停验收。 |
+
+若派发超时、断线或回执缺失，先沿**同一父单 ID**查执行机 outbox、待收及归档文件、Windows `parents/events`，记录最后完成的一步。若发布结果未知，先查已生成父单和队列，避免重复发令。A 或 B 可分别登记通过、失败或待执行。
+
+**本次填写栏（截至 2026-11-29 均待执行）**
+
+开通与登录确认时间 ___；A 的目标账户核对、连接码及四项查询 ___；B 的别名、父单 ID、两端摘要、实际收发时间与终态 ___；服务端归档及预占 ___；客户端委托/成交前后差异 ___；结论与证据位置 ___。

@@ -1,10 +1,10 @@
 # Hermes ETF 策略 QMT 接入开发文档
 
-**版本 2.7 · 盘后内置交易函数核验更新于 2026-11-30**
+**版本 2.8 · 首笔实盘验收准备更新于 2026-11-30**
 
 本文是 Hermes 服务端、Windows 桥接端和联调人员共同使用的开发主文档。服务端产生订单意图，Windows 通过 SFTP 主动领取，原设计以券商委托和成交回报驱动桥接账本。项目级约束见[QMT 接入硬约束](../AGENTS.md)。[v1.0 审查记录](qmt_access_review_20261128.md)中的行号对应送审时的原稿。
 
-**当前目标是由一创 QMT 内置 Python 自动执行 Hermes 信号。** 券商建议使用内置脚本。QMT 已在模拟模式读到本机 HTTP 健康页，见 §17.6。执行机经 SFTP、Windows 本机 HTTP 向模型发送一条新指令并取得实读回执，见 §18.4。保护性卖出与领单后停止见 §18.5，连续快照、40 笔收盘后收件演练及各段 P95 见 §18.6。生产策略继续使用 `sim`，现有 SFTP、面板和 QQ 告警用于隔离演练。§16 的 MiniQMT 操作单已归档。[分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
+**当前可准备首笔实盘验收。** 执行机签发单笔，Windows 经 SFTP 接收，常驻的 QMT 内置 Python 通过本机 HTTP 取得指令并返回结果。首次验收操作见第 18.9 节；生产策略默认使用模拟后端。第 18.5 至 18.8 节保留面板、连续收件和内置交易函数演练证据。[分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
 
 
 ## 1 项目入口与改造边界
@@ -840,3 +840,42 @@ Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_2026113
 
 4. **运行和测试入口。** Windows 独立空账户先执行 `python -B -m qmt_bridge.native_runner enroll --config <本地演练配置>`，已注册账户通过 `python -B -m qmt_bridge.panel --config <同一配置>` 启动；接收器入口为 `python -B -m qmt_bridge.native_runner serve --config <同一配置>`。模型模板默认空绑定。执行机用隔离 PostgreSQL 和专用 SFTP 目录执行 `python -B -m tools.rehearse_qmt_native --root /queue`，配置包和凭据仅留部署环境。调测机执行 `python3 -B -m unittest discover -s tests -p test_qmt_native.py`，7 项通过。重启、遗失响应、停止后重新开启、异步部分成交和撤单、账户错配、委托缺失和额外成交、直接废单的回归使用注入数据。原生成交结算仍待真实柜台样本。
 5. **收尾和下一步。** Windows 两项任务均已终结，面板为停止，本轮端口关闭，隔离配置撤去绑定。模型研究中保存了空操作模型并停止运行，临时执行机数据库已备份并停止。生产策略继续使用现有模拟后端。执行机策略适配器当前仅放行冻结演练，真实账户首次报单前须完成生产侧单笔放行接入、模型交易账户绑定及盘中只读核对。实盘验收按事先确认的证券、方向、数量与限价发一笔，核对柜台委托号、余量及真实终态回传。即时报撤有先成交或部分成交的可能，按实际回报入账。常态化自动实盘开启另行决定。
+
+### 18.9 首笔实盘验证准备（2026-11-30）
+
+**交付范围。** 执行机新增独立单笔验收入口，使用 `prod/live/first-trial`、独立 PostgreSQL、受限 SFTP 和本机 HTTP。原策略和模拟容器继续使用原后端。发布代码、登录 QMT、启动模型或打开面板都不会自行签发这笔委托。首次签发需要完成当日只读核对、操作人放行和指定指令摘要确认。一个验收账本只登记一个父单；重新运行命令会返回已有状态。
+
+**12 月 1 日操作者清单**
+
+1. 在 Windows 上登录一创 QMT，确认行情及交易连接在线。准备本人确认的 ETF、买卖方向、份数、限价、实际佣金参数及允许承担的成交金额。卖出还要确认持仓归属和可卖份额。按第 8 节确认目标账户交易权限及适用的程序化交易报告状态。单笔上限含预估费用为 5,000 元。
+2. 运行人员根据确认的 ETF 生成本次专用模型。在 QMT「模型研究」新建 Python 模型并保存生成的源码；到「模型交易」选择该模型和实际资金账户，启动一次。运行人员先启动只读采集，核对本机显示的账号、当日资金、持仓、委托、成交和有效盘口。需要模型绑定资金账户；编辑器调试运行见 §18.7，明日使用模型交易模式。正常情况下只需这一次启动。盘中需保持 QMT 登录和电脑唤醒。
+3. 核对只读结果和单笔条款摘要；完成双方登记后，在该实盘验收专用 Windows 控制台确认“接收程序在线、QMT 模型就绪”，点一次「开启链路」。现有演练快捷方式继续控制演练账户。运行人员核对最新对账和摘要后，按当次确认执行一次签发。买入还会查询生产系统当前发布的 ETF 准入资料。买卖均按原风控取盘口，提交价必须等于批准价；撤回授权、盘口不符、超时或门禁不满足时停止该笔。
+4. 在 QMT「交易」的当日委托、当日成交核对委托备注、证券、方向、数量、合同号和剩余可撤量。需停止时点本机「停止并撤余单」，或由执行机向该父单发送撤单控制。柜台可能先全成或部分成交。运行人员核对最终回执、成交明细、费用、资金、持仓和预占，保存脱敏证据。存在未知状态时继续查原单，禁止用另一笔试单代替。盘中验证完成后关闭本次放行。首笔通过后，是否启用日常自动策略另行决定。
+
+**运行人员入口。** Windows 在 `D:\XTQMT\python\etf_trader` 使用项目虚拟环境；以下 `python` 指该虚拟环境解释器。首次使用的钥匙和配置保存在当前用户的私有目录 `%LOCALAPPDATA%\HermesQmtBridge\live-trial`。只将 `enrollment.json` 经已验证 SSH 送到执行机。模型源码、真实账号、私钥和 HTTP 会话配置留在本机。命令中的参数由本次审核填写。
+
+```powershell
+python -B -m qmt_bridge.trial_windows model --symbol <ETF代码>
+python -B -m qmt_bridge.trial_windows capture
+python -B -m qmt_bridge.trial_windows review --side <BUY或SELL> --shares <份数> --limit-price <限价> --minimum-fee <最低佣金元> --fee-rate <佣金率>
+python -B -m qmt_bridge.trial_windows enroll --confirm <完整摘要>
+$trial = Join-Path $env:LOCALAPPDATA 'HermesQmtBridge\live-trial'
+Get-Content -Raw -Encoding UTF8 (Join-Path $trial 'enrollment.json') | ssh telestock /usr/local/bin/qmt-first-trial register
+ssh telestock /usr/local/bin/qmt-first-trial start-watch
+python -B -m qmt_bridge.panel --config (Join-Path $trial 'panel.json')
+```
+
+卖出时给 `review` 加 `--confirm-owned-exit`。初次采集等待 180 秒，支持重复只读采集。审核使用五分钟内的同日快照，要求当日尚无委托和成交、冻结资金为零，资金与持仓估值相符。本次期初仅支持全部可卖或全部锁定的单证券持仓；其他情形在登记前提示核对。控制台启动接收器；若模型暂时未就绪，等待新心跳。首单计划为单账户、单标的、单次限价，不设置盘中自动重新开启。
+
+```sh
+qmt-first-trial status
+qmt-first-trial product <ETF代码>
+qmt-first-trial release --operator <复核人标识> --confirm <完整摘要>
+qmt-first-trial issue --confirm <完整摘要>
+qmt-first-trial status
+qmt-first-trial cancel
+```
+
+`release` 只解除已核对账户的签发限制。`issue` 是唯一新增该笔委托的验收命令，应在用户确认实际条款后运行。`cancel` 仅处理已登记的父单。状态由实际回执推进，`UNKNOWN`、已发撤单请求、未收到最终成交明细均继续跟踪。执行机使用独立的 `qmt_bridge.first_trial`、已验证的 `Account.authorize`、SFTP 文件泵和实际回执结算；Windows 使用持久化原生执行器。两端共同核对同一份验收摘要。
+
+**验证记录。** 在调测机首先建立独立数据库，以冻结时钟和注入的柜台委托状态运行 `python -B -m unittest discover -s tests -p test_qmt_first_trial.py -v`。已复核买卖两方向、并发和重试单次签发、独立撤单控制、终态归档、金额及持仓归属门禁、只读 HTTP 鉴权以及 QMT 时间字段。当前收盘后已验证 Windows 到执行机的实盘专用 SFTP 认证、回执与心跳目录写入、签发目录拒写。只读查询也已从运行中的生产系统读到发布的产品准入和交易单位。禁止把注入的状态计为券商成交。真实账户绑定、当日只读快照、首笔柜台受理及撤成或成交回报应于交易时段逐项记录。[迅投行情字段](https://dict.thinktrader.net/innerApi/data_function.html) · [迅投账户和委托字段](https://dict.thinktrader.net/innerApi/data_structure.html)

@@ -41,6 +41,13 @@ def binding(cfg):
     if mode == 'broker_live':
         require('sftp' in cfg and 'editor_quotes' not in cfg and 'windows_start' not in cfg,
                 'live transport and clock')
+        from .first_trial import approved
+        m=cfg['manifest']
+        approved(m)
+        require(all(cfg[k]==m[k] for k in ('environment','bridge_mode','account_alias','live_trial','allowed_etfs',
+            'opening_cash','opening_positions','minimum_fee','fee_rate')) and
+            m['account_hash']==hashlib.sha256(account.encode()).hexdigest() and
+            cfg['trading_days']==[m['opening_day']], 'live enrollment differs from reviewed manifest')
         approval = cfg['live_trial']
         require(approval['approved'] is True and token(approval['parent']) and
                 approval['side'] in ('BUY','SELL') and integer(approval['shares'],1) and
@@ -124,7 +131,7 @@ def settle_snapshot(db, cfg, sample):
         require(row['day']==day and row['side']==child['side'] and row['symbol']==child['symbol'] and
                 integer(row['quantity'],1)==child['submitted_shares'] and decimal(row['price'],True)==decimal(child['price']),
                 'broker order identity mismatch')
-        if not row['sysid'] and not old_raw:
+        if (not row['sysid'] or row['status']==48) and not old_raw:
             continue  # Broker may expose a local reference before assigning an exchange ID.
         sysid = token(row['sysid'])
         state = STATES[row['status']]

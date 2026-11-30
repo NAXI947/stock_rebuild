@@ -62,8 +62,9 @@ def enroll(cfg,files):
         db.execute('insert into native_identity values(?)',(identity,))
 
 
-def serve_http(cfg,stop,ready=None):
-    ledger=NativeLedger(cfg)
+def serve_http(cfg,stop,ready=None,*,capture=None):
+    # Capture is a read-only startup operation; no SQLite executor is opened.
+    ledger=NativeLedger(cfg) if capture is None else None
     class Handler(BaseHTTPRequestHandler):
         timeout=2
         def log_message(self,*args):
@@ -94,7 +95,16 @@ def serve_http(cfg,stop,ready=None):
                 if cfg['native_mode']=='editor':
                     require(request['snapshot'].get('editor') is True,'editor handshake')
                     request['snapshot']=editor_sample(cfg)
-                cmd=poll(ledger,request,business(cfg))
+                if capture is None:
+                    cmd=poll(ledger,request,business(cfg))
+                else:
+                    import hashlib
+                    require(cfg['native_mode']=='broker_live' and request['mode']=='broker_live' and
+                            request['session']==cfg['session'] and abs(time.time()-request['wall'])<=3 and
+                            request['account_hash']==hashlib.sha256(cfg['broker_account'].encode()).hexdigest()
+                            and request['snapshot'].get('ok') is True,'invalid read-only identity')
+                    capture(request['snapshot'])
+                    cmd={}
             except (KeyError,TypeError,ValueError,ArithmeticError) as exc:
                 print('QMT poll denied:',type(exc).__name__,flush=True)
                 return self.reply(409)
@@ -109,7 +119,8 @@ def serve_http(cfg,stop,ready=None):
             while not stop.is_set():
                 http.handle_request()
     finally:
-        ledger.close()
+        if ledger is not None:
+            ledger.close()
 
 
 def transport(cfg):
@@ -176,6 +187,9 @@ def sync(cfg,stop):
                             if window and cfg['native_mode']!='editor':
                                 # A dedicated account must disclose external activity as a discrepancy.
                                 verify_broker_snapshot(hb['reconciliation'], sample)
+                            if cfg['native_mode']=='broker_live':
+                                from .first_trial import fingerprint
+                                hb['trial_digest']=fingerprint(cfg['manifest'])
                             files.publish('heartbeat',validate('heartbeat',hb,ledger.scope),dump(hb))
                             with ledger.db:
                                 if hb.get('link_transitions'):

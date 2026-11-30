@@ -50,21 +50,34 @@ def account_rows(kind):
 
 
 def market(C):
-    ticks = C.get_full_tick(list(SYMBOLS))
+    try:
+        ticks = C.get_full_tick(list(SYMBOLS)) or {}
+    except (RuntimeError,ValueError):
+        return {}
     result = {}
     for code in SYMBOLS:
         tick = ticks.get(code)
         if not tick:
             continue
-        detail = C.get_instrument_detail(code)
-        stamp = datetime.datetime.fromtimestamp(tick['time']/1000.)
-        ask,bid = tick['askPrice'][0],tick['bidPrice'][0]
-        result[code]=dict(at=stamp.isoformat()+'+08:00',ask=textnum(ask),bid=textnum(bid),
-                          bid2=textnum(tick['bidPrice'][1]) if len(tick['bidPrice'])>1 and tick['bidPrice'][1]>0 else None,
-                          ask_depth_cny=textnum(ask*tick['askVol'][0]*100),
-                          tick_size=textnum(detail['PriceTick']),upper=textnum(detail['UpStopPrice']),
-                          lower=textnum(detail['DownStopPrice']),
-                          tradeable=bool(detail['IsTrading'] and ask>0 and bid>0))
+        try:
+            get_detail=getattr(C,'get_instrument_detail',None) or C.get_instrumentdetail
+            detail=get_detail(code)
+            if tick.get('time'):
+                zone=datetime.timezone(datetime.timedelta(hours=8))
+                stamp=datetime.datetime.fromtimestamp(tick['time']/1000.,zone).replace(tzinfo=None)
+            else:
+                tag=tick['timetag']
+                fmt='%Y%m%d %H:%M:%S.%f' if '.' in tag else '%Y%m%d %H:%M:%S'
+                stamp=datetime.datetime.strptime(tag,fmt)
+            ask,bid=tick['askPrice'][0],tick['bidPrice'][0]
+            result[code]=dict(at=stamp.isoformat()+'+08:00',ask=textnum(ask),bid=textnum(bid),
+                              bid2=textnum(tick['bidPrice'][1]) if len(tick['bidPrice'])>1 and tick['bidPrice'][1]>0 else None,
+                              ask_depth_cny=textnum(ask*tick['askVol'][0]*100),
+                              tick_size=textnum(detail['PriceTick']),upper=textnum(detail['UpStopPrice']),
+                              lower=textnum(detail['DownStopPrice']),
+                              tradeable=bool(detail['IsTrading'] and ask>0 and bid>0))
+        except (KeyError,ValueError,TypeError,IndexError,OverflowError,AttributeError,RuntimeError):
+            continue  # Keep observing broker orders even if this instrument has no usable book.
     return result
 
 
@@ -92,7 +105,7 @@ def snapshot(C):
     return dict(ok=True,orders=orders,deals=deals,available=textnum(funds[0].m_dAvailable),
                 frozen=textnum(funds[0].m_dFrozenCash),asset=textnum(funds[0].m_dBalance),
                 positions=[dict(symbol=symbol(p),total_shares=p.m_nVolume,sellable_shares=p.m_nCanUseVolume,
-                                market_value=textnum(p.m_dMarketValue)) for p in positions if p.m_nVolume],
+                                market_value=textnum(p.m_dMarketValue),unit_cost=str(p.m_dOpenPrice)) for p in positions if p.m_nVolume],
                 sellable={symbol(p):p.m_nCanUseVolume for p in positions},quotes=market(C))
 
 

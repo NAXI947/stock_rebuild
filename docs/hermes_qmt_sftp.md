@@ -198,7 +198,7 @@
 
 ### 4.1 队列与角色权限
 
-拟将宿主机 `/srv/hermes-qmt-bridge/` 挂载为 worker 的 `/app/qmt-bridge/`。每个 `environment/bridge_mode/account_alias/` 对应独立队列、授权和凭据，Windows SFTP 会话只能看到分配的作用域。Windows 每 1–2 秒轮询，优先获取控制指令，单次扫描受批量和运行时长预算限制。本地只主动向指定服务器发起 SSH/SFTP。首次部署核对并固定服务端主机公钥，指纹变更暂停传输并核验。SFTP 专用用户强制 `internal-sftp`，限公钥认证、禁 Shell 和转发，chroot 根及上级路径由 root 管理。开发时使用调测环境队列。将对应宿主目录挂载至 worker 后，以实际容器 UID 和 SFTP 用户验证权限。
+拟将宿主机 `/srv/hermes-qmt-bridge/` 挂载为 worker 的 `/app/qmt-bridge/`。每个 `environment/bridge_mode/account_alias/` 对应独立队列、授权和凭据，Windows SFTP 会话只能看到分配的作用域。Windows 每 1–2 秒轮询，优先获取控制指令，单次扫描受批量和运行时长预算限制。跨机 SFTP 由 Windows 主动连接指定服务器。本机回环 HTTP 联调见 §17.5。首次部署核对并固定服务端主机公钥，指纹变更暂停传输并核验。SFTP 专用用户强制 `internal-sftp`，限公钥认证、禁 Shell 和转发，chroot 根及上级路径由 root 管理。开发时使用调测环境队列。将对应宿主目录挂载至 worker 后，以实际容器 UID 和 SFTP 用户验证权限。
 
 | scope 内目录 | 生产者 | 消费、归档和权限 |
 |---|---|---|
@@ -581,7 +581,7 @@ A 通过后，操作者只需保持 MiniQMT 登录。联调人员采用已有的
 | QMT 自身的行情和模型计算 | 内置策略可订阅行情，在回调中计算交易条件，在已获准的策略交易模式下用 `passorder` 发起委托。QMT 提供委托和成交回报。仅凭行情计算的信号与服务器生成的 Hermes 指令有不同来源。[迅投内置策略运行机制](https://knowledge.thinktrader.net/docs/python/start_now.html) · [交易函数](https://knowledge.thinktrader.net/docs/python/trading_function.html) |
 | 执行服务器的 Hermes 指令 | Windows 通过 SFTP 收件已验证。§13.1 记录了内置模型在读取本地绑定文件时被拒绝，本轮查到的资料没有给出本账户可用的外部信号入口。需要一创说明内置策略可使用的信号源。例如，是否允许模型向指定服务器主动通过 HTTPS 读取一条自有策略信号，或是否提供专门的信号订阅。HTTPS 取信是待确认的能力，库白名单和目标地址许可分别核实。外部服务只提供信号，下单始终由 QMT 内置模型完成。[迅投常见问题](https://dict.thinktrader.net/innerApi/question_answer.html) |
 
-先向一创索取这个账户的**只收信、不报单**的最小官方示例或对应说明，含允许的来源、运行模式和频率。若有支持的入口，首次验收只做一件事：模型启动后，执行机生成一条全新 dry-run，模型从该入口实际读取后在策略日志中打印信号 ID、代码、方向、数量和接收时间。逐项对照两端原始记录，并记录超时或重复情况。验收脚本不包含交易或撤单调用，模型接收、柜台委托、实际成交分别留证。项目禁止本机开放回调监听端口。
+先向一创索取这个账户的**只收信、不报单**的最小官方示例或对应说明，含允许的来源、运行模式和频率。若有支持的入口，首次验收只做一件事：模型启动后，执行机生成一条全新 dry-run，模型从该入口实际读取后在策略日志中打印信号 ID、代码、方向、数量和接收时间。逐项对照两端原始记录，并记录超时或重复情况。验收脚本不包含交易或撤单调用，模型接收、柜台委托、实际成交分别留证。本机回环监听按项目硬约束第 3 条及 §17.5 执行。
 
 若一创确认内置策略只能消费终端原生数据，则执行服务器的原始指令无法通过现有链路进入模型。行情回调能承载在 QMT 内可独立计算的规则；Hermes 选板结果、指令归属及有效期等服务端输入需要逐项解决，才能复现同一策略。现有 1.250 秒是 Windows 稳态扫描间隔的 P95，尚无执行机到内置模型的收信延迟实测。
 
@@ -633,7 +633,23 @@ Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_2026113
 | 方案 | 核对范围与结论 |
 |---|---|
 | SQLite／JSON | Windows 项目环境实际运行 `test_model_receipt_replay_and_scope`，1 项通过，覆盖纸面接收、作用域和重放处理。QMT 上次在读取本地绑定 JSON 时已返回 `PermissionError Foribdden FileIO`，本账户的本地读取限制已确认。未在 QMT 中改换目录探测。 |
-| 本地 HTTP／Tornado | 本机监听与当前项目硬约束第 3 条冲突。本轮未启动本地收信服务或让 QMT 对外监听，未作端到端验收。 |
+| 本地 HTTP／Tornado | 该轮测试时，项目硬约束第 3 条禁止本机监听；后续修订见 §17.5。本轮未启动本地收信服务或让 QMT 对外监听，未作端到端验收。 |
 | 本地 Redis | Windows 未发现名为 Redis／Memurai 的服务，默认 6379 端口无监听；未安装 Redis，未进行 QMT 发布、订阅或消费测试。此项仅核查现有环境。 |
 
 **复核命令与证据。** Windows 项目目录运行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_qmt_bridge.py -k test_model_receipt_replay_and_scope -v`。客户端实际日志为 `D:\XTQMT\userdata\log\XtClient_FormulaOutput_20261130.log`，可用 `Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_20261130.log' -Pattern 'HRO1130'` 查看。执行机的 `message.json` 和 `access.log` 可逐条对照。公网入口具备后，先在执行机以外验证取信，再用一条全新指令复测 QMT。
+
+### 17.5 公网 443 定位与本机回环监听（2026-11-30）
+
+操作顺序为执行机同机验证 → 调测机和 Windows 分别通过真实 HTTPS 鉴权读取健康页 → QMT 拉取一条新的 dry-run。公网对照未通过时，保留失败记录，停止在该步骤。对照使用独立健康数据，不预先生成交易指令。
+
+| 13:32 北京时间的检查 | 结果 |
+|---|---|
+| 执行机应用及系统 | OpenResty 监听 443，配置校验通过。主机 UFW 已允许 TCP 443。临时测试站点以专用 CA 验证服务器身份，同机鉴权读取 200、匿名读取 403、写请求 405。 |
+| 调测机 | 测试域名解析到执行机公网 IP；域名和直连 IP 两组 TCP 443 建连均超时，调测机网卡向该 IP 发出了 8 个 SYN（含重传）。同一时间访问已有 34234 的健康页返回 200。 |
+| Windows | 直连公网 IP 与按域名访问均在 TLS 握手约 4 秒后超时。该机测试域名解析为 198.18.0.115，和调测机解析不同。Windows 也从 34234 取得 200。 |
+| 执行机入站抓包 | 在 eth0 的同一取证窗口，目的端口 34234 收到两端各 1 个 SYN 并回了 SYN-ACK；目的端口 443 收到 0 个入站 SYN。阻断点在到达执行机网卡之前。安全组、云防火墙或公网端口管控的具体匹配结果需在移动云控制台核对。 |
+| 移动云核对 | 找到绑定公网 IP 36.134.112.19、内网 IP 192.168.1.153 的实例，检查其实际绑定的安全组入方向是否允许两个测试来源的 IPv4 TCP 443；若已有规则，核对启用的云防火墙、访问记录及 Web 端口放行状态。确认公网 IP 是直接绑定还是经过 DNAT 转发。如有备案或端口管控提示，按控制台指引处理。[移动云云主机网络自查](https://ecloud.10086.cn/op-help-center/doc/article/23872) |
+| 本机 HTTP | 按操作者要求修订项目硬约束第 3 条，允许有鉴权的本机回环联调。Windows 独立服务进程仅绑定 127.0.0.1:61389，另一个进程读取健康页，鉴权 GET 200、无凭据 GET 403、POST 405，结束后确认监听关闭。此次仅使用健康报文，未让 QMT 读取信号。 |
+| SQLite 与 Redis | §13.1 的 FileIO 错误发生在当前一创 QMT 会话的内置 Python 环境；Windows 同机进程的 SQLite 权限独立。现有日志不能定位券商配置具体绑定到账户、客户端版本还是运行模式。§17.4 的 Windows SQLite 专项已通过。本机 Redis 服务端未部署，如使用本地 Redis 方案，需先有可连接的隔离服务端和兼容客户端。HTTP 联调不需要 Redis。 |
+
+此次客户端公网前置条件未满足，未启动 QMT 发单或取单模型。本机回环通路与公网 HTTPS 分别核验。步骤 17.4 的 `SELL/600` 属于上一轮，未作为本轮收件证据。

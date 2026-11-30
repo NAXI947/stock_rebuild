@@ -1,0 +1,220 @@
+"""Windows SFTP runner and authenticated loopback dispatch for the resident QMT model."""
+import argparse
+from contextlib import closing
+from datetime import datetime, timedelta
+from decimal import Decimal
+import hmac
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+import sqlite3
+from threading import Event, Thread
+import time
+
+from . import operator_link
+from .local import DDL
+from .native import SCHEMA, NativeLedger, binding, poll
+from .protocol import clock, decimal, dump, integer, load, require, scope, token, validate
+from .runner import SHANGHAI, heartbeat, owner, scheduled_window
+from .transport import LocalFiles, SftpFiles
+
+
+def business(cfg):
+    if cfg['native_mode']=='editor':
+        return clock(cfg['business_start'])+timedelta(seconds=time.time()-cfg['windows_start'])
+    return datetime.now(SHANGHAI)
+
+
+def editor_sample(cfg):
+    # Historical quotes and opening inventory are confined to the editor-only scope.
+    now=business(cfg)
+    quotes={symbol:dict(q,at=now.isoformat()) for symbol,q in cfg['editor_quotes'].items()}
+    pos=cfg['opening_positions']
+    return dict(ok=True,orders=[],deals=[],available=cfg['opening_cash'],frozen='0.00',
+                asset=str(decimal(cfg['opening_cash'])+sum(decimal(p['market_value']) for p in pos)),
+                sellable={p['symbol']:p['sellable'] for p in pos},quotes=quotes,positions=[
+                    dict(symbol=p['symbol'],total_shares=p['total'],sellable_shares=p['sellable'],
+                         market_value=p['market_value']) for p in pos])
+
+
+def enroll(cfg,files):
+    identity=binding(cfg)
+    require(all(not files.list(q) for q in ('pending','control','receipts','receipts_archive','pending_archive',
+                                            'control_archive','heartbeat','heartbeat_archive','quarantine')),
+            'new, empty account queue required')
+    path=Path(cfg['ledger']).resolve()
+    require(not Path(str(path)+'.paper.sqlite').exists(),'paper account already exists')
+    with path.open('xb'):
+        pass
+    # An incomplete enrollment fails closed and is never reinitialized by serve.
+    with closing(sqlite3.connect(path)) as db,db:
+        db.executescript(DDL+operator_link.SCHEMA+SCHEMA)
+        db.execute('begin immediate')
+        db.execute('insert into balance values(1,?)',(str(decimal(cfg['opening_cash'])),))
+        for p in cfg['opening_positions']:
+            require(integer(p['sellable'])<=integer(p['total'],1),'invalid opening position')
+            db.execute('insert into holdings values(?,?,?,?,?)',(p['symbol'],integer(p['version']),
+                       p['total'],p['sellable'],token(p['cycle'])))
+            db.execute('insert into confirmed_versions values(?,?)',(p['symbol'],p['version']))
+        db.execute('insert into identity values(?)',(dump(scope(cfg)),))
+        db.execute('insert into model_binding values(1)')
+        operator_link.upgrade(db)
+        operator_link.enroll(db)
+        db.execute('insert into native_identity values(?)',(identity,))
+
+
+def serve_http(cfg,stop,ready=None):
+    ledger=NativeLedger(cfg)
+    class Handler(BaseHTTPRequestHandler):
+        timeout=2
+        def log_message(self,*args):
+            pass
+
+        def reply(self,status,body=b'',signature=None):
+            self.send_response(status)
+            self.send_header('Content-Type','application/json')
+            self.send_header('Cache-Control','no-store')
+            self.send_header('Content-Length',str(len(body)))
+            if signature:
+                self.send_header('X-Hermes-MAC',signature)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            if self.path!='/v1/native/poll':
+                return self.reply(404)
+            try:
+                n=int(self.headers.get('Content-Length','0'))
+                require(0<n<=1048576,'snapshot size')
+                raw=self.rfile.read(n)
+                secret=cfg['token'].encode()
+                mac=hmac.new(secret,b'poll\0'+raw,'sha256').hexdigest()
+                if not hmac.compare_digest(self.headers.get('X-Hermes-MAC',''),mac):
+                    return self.reply(403)
+                request=load(raw)
+                if cfg['native_mode']=='editor':
+                    require(request['snapshot'].get('editor') is True,'editor handshake')
+                    request['snapshot']=editor_sample(cfg)
+                cmd=poll(ledger,request,business(cfg))
+            except (KeyError,TypeError,ValueError,ArithmeticError) as exc:
+                print('QMT poll denied:',type(exc).__name__,flush=True)
+                return self.reply(409)
+            body=dump(cmd)
+            signed=hmac.new(secret,b'reply\0'+mac.encode()+body,'sha256').hexdigest()
+            self.reply(200,body,signed)
+    try:
+        with HTTPServer(('127.0.0.1',cfg['port']),Handler) as http:
+            http.timeout=0.2
+            if ready:
+                ready(http.server_port)
+            while not stop.is_set():
+                http.handle_request()
+    finally:
+        ledger.close()
+
+
+def transport(cfg):
+    if 'sftp' in cfg:
+        return SftpFiles(**cfg['sftp'])
+    require(cfg['native_mode']=='editor','SFTP required for broker')
+    from contextlib import nullcontext
+    return nullcontext(LocalFiles(cfg['queue_root']))
+
+
+def sync(cfg,stop):
+    ledger=NativeLedger(cfg,business_clock=lambda:business(cfg))
+    operator_link.worker_event(ledger.db,'STARTING')
+    ledger.db.execute('create table if not exists windows_sent(day text,window text,primary key(day,window))')
+    last_hb=0
+    try:
+        while not stop.is_set():
+            try:
+                conn=transport(cfg)
+                with (closing(conn) if isinstance(conn,SftpFiles) else conn) as files:
+                    while not stop.is_set():
+                        now=business(cfg)
+                        # Continue exporting outstanding receipts even if the QMT client is offline.
+                        row=ledger.db.execute('select seen,snapshot from native_status where id=1').fetchone()
+                        fresh=row and 0<=time.time()-row[0]<=5
+                        sample=load(row[1]) if fresh else None
+                        if not fresh:
+                            operator_link.worker_event(ledger.db,'MODEL_OFFLINE')
+                        else:
+                            operator_link.worker_event(ledger.db,'ONLINE')
+                        ledger.run_once(files,now,cfg,sample['quotes'] if fresh else {},bounded=True)
+                        if time.monotonic()-last_hb>=3 and fresh:
+                            window=scheduled_window(ledger.db,now,cfg['trading_days'])
+                            if not window and not ledger.db.execute('select 1 from parents limit 1').fetchone():
+                                window='RECOVERY'
+                            marks=dict(sample['quotes'])
+                            for position in sample['positions']:
+                                if position['symbol'] not in marks:
+                                    marks[position['symbol']]=dict(bid=str(decimal(position['market_value'])/integer(position['total_shares'],1)))
+                            hb=heartbeat(ledger,now,cfg,marks,window=window)
+                            if cfg['native_mode']=='editor' and 'buy_enabled_after' in hb:
+                                after=clock(hb['buy_enabled_after']).timestamp()
+                                hb['buy_enabled_after']=(clock(cfg['business_start'])+timedelta(seconds=after-cfg['windows_start'])).isoformat()
+                            hb.update(cash_available=sample['available'],cash_frozen=sample['frozen'],
+                                      total_asset=sample['asset'],positions=sample['positions'],
+                                      snapshot_at=(now-timedelta(seconds=max(0,time.time()-row[0]))).isoformat())
+                            if window and cfg['native_mode']!='editor':
+                                # A dedicated account must disclose external activity as a discrepancy.
+                                known={x['order_remark'] for x in hb['reconciliation']['orders']}
+                                hb['reconciliation']['orders_query_ok']=all(o['remark'] in known for o in sample['orders'])
+                                sysids={x['order_sysid'] for x in hb['reconciliation']['orders']}
+                                hb['reconciliation']['trades_query_ok']=all(d['sysid'] in sysids for d in sample['deals'])
+                            files.publish('heartbeat',validate('heartbeat',hb,ledger.scope),dump(hb))
+                            with ledger.db:
+                                if hb.get('link_transitions'):
+                                    ledger.db.execute('update operator_delivery set published=max(published,?)',
+                                                      (hb['link_transitions'][-1]['id'],))
+                                if window:
+                                    ledger.db.execute('insert or ignore into windows_sent values(?,?)',(now.date().isoformat(),window))
+                            last_hb=time.monotonic()
+                        stop.wait(.35)
+            except (OSError,EOFError):
+                operator_link.worker_event(ledger.db,'RECONNECTING')
+                stop.wait(1)
+    finally:
+        operator_link.worker_event(ledger.db,'OFFLINE')
+        ledger.close()
+
+
+def run(cfg,ready=None,stop=None):
+    stop=stop or Event()
+    failures=[]
+    def worker():
+        try:
+            sync(cfg,stop)
+        except Exception as exc:
+            failures.append(exc)
+        finally:
+            stop.set()
+    with owner(cfg['ledger']):
+        t=Thread(target=worker,name='native-sftp')
+        t.start()
+        try:
+            serve_http(cfg,stop,ready)
+        finally:
+            stop.set()
+            t.join()
+    if failures:
+        raise RuntimeError('native SFTP worker stopped') from failures[0]
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action',choices=('enroll','serve'))
+    parser.add_argument('--config',type=Path,required=True)
+    args=parser.parse_args()
+    cfg=load(args.config.read_bytes())
+    if args.action=='serve':
+        run(cfg)
+    else:
+        with owner(cfg['ledger']):
+            conn=transport(cfg)
+            with (closing(conn) if isinstance(conn,SftpFiles) else conn) as files:
+                enroll(cfg,files)
+
+
+if __name__=='__main__':
+    main()

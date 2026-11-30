@@ -116,6 +116,17 @@ class Operator:
     def __init__(self, config):
         from .runner import owner
         self.key = scope(config)
+        self.native_mode=config.get("native_mode")
+        if self.native_mode:
+            from .native import binding
+            self.path=Path(config["ledger"]).resolve()
+            self.uri=self.path.as_uri()+"?mode=rw"
+            self.stop_file=Path(config["stop_file"])
+            self.observation_only=False
+            with closing(self.connect()) as db:
+                require(db.execute("select binding from native_identity").fetchone()==(binding(config),)
+                        and managed(db),"本机 QMT 执行账本不匹配")
+            return
         require(self.key[:2]==("test","dry_run"),"当前执行器仅支持已注册的隔离演练账户")
         self.path = Path(config["ledger"]).resolve()
         self.stop_file = Path(config["stop_file"])
@@ -157,6 +168,10 @@ class Operator:
                 require(not self.stop_file.exists(),"外部停止开关已生效")
                 require(row[2]=="ONLINE" and 0 <= time.time()-row[3] <= WORKER_FRESH,"等待接收程序连通")
                 require(model_available(db),"等待 QMT 模型就绪")
+                if getattr(self,"native_mode",None):
+                    native=db.execute("select seen from native_status where id=1").fetchone()
+                    require(native and 0<=time.time()-native[0]<=5 and not db.execute("select 1 from native_fault").fetchone(),
+                            "等待常驻模型新心跳或处理柜台差异")
                 if row[0] == "PAUSED" and db.execute("select mode from operator_link").fetchone()[0] in ARMED:
                     change(db,"PAUSED","LEASE_LOST")
             change(db,mode,cause)

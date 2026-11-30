@@ -38,14 +38,20 @@ def money(value):
 
 
 class DryLedger:
+    native = False
+
     def __init__(self, path, scope, opening_cash, *, business_clock=None):
         self.business_clock = business_clock
         self.execution_lock = RLock()
         self.scan_after = {}
         self.receipt_after = 0
-        require(scope[1]=="dry_run","dry-run executor requires dry_run scope")
+        if not self.native:
+            require(scope[1]=="dry_run","dry-run executor requires dry_run scope")
         self.scope = tuple(scope)
         self.db = sqlite3.connect(path, timeout=5, isolation_level="IMMEDIATE")
+        if not self.native and self.db.execute("select 1 from sqlite_master where name='native_identity'").fetchone():
+            self.db.close()
+            raise ValueError("native ledger requires native runner")
         self.db.executescript(DDL + operator_link.SCHEMA)
         self.db.execute("pragma synchronous=FULL")
         with self.db:
@@ -57,10 +63,16 @@ class DryLedger:
                 self.db.execute("insert into identity values(?)",(dump(scope),))
                 self.db.execute("insert into balance values(1,?)",(str(decimal(opening_cash)),))
             operator_link.upgrade(self.db)
-        self.venue=PaperVenue(str(path)+".paper.sqlite")
+        self.venue = self.open_venue(path)
+
+    def open_venue(self, path):
+        return PaperVenue(str(path)+".paper.sqlite")
 
     def decision_time(self, fallback):
         return self.business_clock() if self.business_clock else fallback
+
+    def operator_order(self,order):
+        return order
 
     def uses_model(self):
         return bool(self.db.execute("select 1 from model_binding where singleton=1").fetchone())
@@ -69,7 +81,8 @@ class DryLedger:
         return operator_link.model_available(self.db)
 
     def close(self):
-        self.venue.db.close()
+        if not self.native:
+            self.venue.db.close()
         self.db.close()
 
     def ingest(self, kind, name, raw, now):
@@ -88,7 +101,7 @@ class DryLedger:
             saved = self.db.execute("select raw from parents where id=?",(parent,)).fetchone()
             require(saved[0]==raw,"order conflict")
             if inserted:
-                if self.uses_model():
+                if self.uses_model() and not self.native:
                     self.db.execute("""insert into model_inbox(parent,content_hash,received_utc)
                         values(?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))""",(parent,digest(raw)))
                 self.emit(m,now,"ACKED")
@@ -136,7 +149,7 @@ class DryLedger:
                 return stop("SUPERSEDED","CANCELLED")
             if now >= clock(m["expire_at"]) or now.date().isoformat()!=m["trade_date"]:
                 return stop("STALE_AUTHORIZATION","EXPIRED")
-            blocked = operator_link.reason(self.db,m)
+            blocked = operator_link.reason(self.db,self.operator_order(m))
             if blocked:
                 return stop(blocked)
             if now < clock(m["created_at"]) or m["trade_date"] not in config["trading_days"]:
@@ -149,7 +162,7 @@ class DryLedger:
                 return stop("STOP_TRADING")
             if m["urgency"]=="FORCE_EXIT" and m["reason_code"] not in config["force_exit_reasons"]:
                 return stop("UNAUTHORIZED_EXIT")
-            if self.uses_model():
+            if self.uses_model() and not self.native:
                 seen = self.db.execute("""select 1 from model_inbox where parent=?
                     and model_seen_hash=content_hash and model_seen_utc is not null""",(parent,)).fetchone()
                 if not seen or not self.model_ready():
@@ -230,7 +243,8 @@ class DryLedger:
                 self.db.execute("insert into attempts values(?,?,?)",(parent,m["trade_date"],str(budget)))
             n=len(prior)+1
             remark=digest(dump([self.scope,parent,n]))[:24]
-            child=dict(attempt_id=f"a{n}",order_remark=remark,order_id="dry-"+remark,order_sysid="dry-"+remark,
+            child=dict(attempt_id=f"a{n}",order_remark=remark,order_id=None if self.native else "dry-"+remark,
+                       order_sysid=None if self.native else "dry-"+remark,
                        symbol=code,side=m["side"],order_record_version=2,
                        price=str(px),submitted_shares=qty,submitted_at=now.isoformat(),
                        target=target,state="PENDING_SEND")
@@ -256,7 +270,7 @@ class DryLedger:
             elif not self.model_ready():
                 deadline_reason = ("MODEL_UNAVAILABLE", "REJECTED")
             else:
-                blocked = operator_link.reason(self.db,m)
+                blocked = operator_link.reason(self.db,self.operator_order(m))
                 if blocked:
                     deadline_reason = (blocked,"REJECTED")
             if deadline_reason:
@@ -269,7 +283,7 @@ class DryLedger:
                     stop(*deadline_reason)
                 return
             self.venue.submit(child,send_time,q)
-        if self.uses_model():
+        if self.uses_model() and not self.native:
             with self.db:
                 self.db.execute("""update model_inbox set paper_called_utc=coalesce(paper_called_utc,
                     strftime('%Y-%m-%dT%H:%M:%fZ','now')) where parent=?""",(parent,))
@@ -286,8 +300,10 @@ class DryLedger:
                           fills=latest["fills"],fee=D(latest["fee_cny"]))
             return
         current=records[-1]
-        if latest["status"] in {"ACKED","UNKNOWN"} or len(latest["children"])<len(records):
-            submitted=dict(last,state="SUBMITTED")
+        if ((latest["status"] in {"ACKED","UNKNOWN"} or len(latest["children"])<len(records)) and
+                (not self.native or current.get("order_sysid"))):
+            submitted=dict(current if self.native else last,state="SUBMITTED")
+            submitted.pop("fills",None)
             self.emit(m,now,"SUBMITTED",qty=last["target"],children=latest["children"][:len(records)-1]+[submitted],
                       fills=latest["fills"],fee=D(latest["fee_cny"]))
         is_buy=m["side"]=="BUY"
@@ -311,12 +327,12 @@ class DryLedger:
                 self.emit(m,now,"PARTIAL_FILLED",qty=last["target"],children=children,fills=fills,fee=fee)
             return
         self.db.execute("update children set confirmed=1 where parent=? and n=?",(parent,len(prior)))
-        if (qty<last["target"] and m["urgency"]=="FORCE_EXIT" and len(prior)<6 and not
-                (control or stop or boundary or now>=clock(m["expire_at"]) or operator_link.reason(self.db,m))):
+        if (current["state"] not in {"REJECTED","EXPIRED"} and qty<last["target"] and m["urgency"]=="FORCE_EXIT" and len(prior)<6 and not
+                (control or stop or boundary or now>=clock(m["expire_at"]) or operator_link.reason(self.db,self.operator_order(m)))):
             self.emit(m,now,"PARTIAL_FILLED" if qty else "SUBMITTED","REPRICE",qty=last["target"],
                       children=children,fills=fills,fee=fee)
         else:
-            self.finalize(m,now,update,"VENUE_CONFIRMED")
+            self.finalize(m,now,update,current.get("reason_code") or "VENUE_CONFIRMED")
 
     def finalize(self,m,now,summary,reason):
         fills=summary["fills"]
@@ -336,7 +352,10 @@ class DryLedger:
         if buy:
             self.db.execute("update attempts set budget=? where parent=?",(str(amount+fee),m["client_order_id"]))
         target=summary["requested_shares"]
-        self.emit(m,now,"FILLED" if qty==target and qty else "PARTIAL_CANCELLED" if qty else "CANCELLED",
+        empty_state = summary["children"][-1]["state"] if summary["children"] else "CANCELLED"
+        if empty_state not in {"REJECTED","EXPIRED","CANCELLED"}:
+            empty_state="CANCELLED"
+        self.emit(m,now,"FILLED" if qty==target and qty else "PARTIAL_CANCELLED" if qty else empty_state,
                   reason,qty=target,children=summary["children"],fills=fills,fee=fee)
 
     def unlock(self,now,config):

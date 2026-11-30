@@ -43,7 +43,8 @@ class Panel:
         header = tk.Frame(content,bg=BG)
         header.pack(fill="x")
         self.label(header,"交易链路",23,INK,BG,bold=True).pack(side="left")
-        self.label(header,"隔离演练  /  "+control.key[2],10,MUTED,BG).pack(side="right")
+        scope_label="实盘单笔验收" if getattr(control,"native_mode",None)=="broker_live" else "隔离演练"
+        self.label(header,scope_label+"  /  "+control.key[2],10,MUTED,BG).pack(side="right")
         card = tk.Frame(content,bg=WHITE,padx=22,pady=16,highlightthickness=1,highlightbackground="#D8E2DF")
         card.pack(fill="x",pady=(13,12))
         self.status = self.label(card,"读取状态中",19,INK,WHITE,bold=True)
@@ -111,6 +112,8 @@ class Panel:
             log=self.control.path.parent/"panel-runner.log"
             with log.open("ab") as stream:
                 entry=["qmt_bridge.observation","serve"] if getattr(self.control,"observation_only",False) else ["qmt_bridge.runner"]
+                if getattr(self.control,"native_mode",None):
+                    entry=["qmt_bridge.native_runner","serve"]
                 self.process=subprocess.Popen([sys.executable,"-B","-m",*entry,"--config",str(self.path)],
                     cwd=Path(__file__).resolve().parents[1],stdin=subprocess.DEVNULL,stdout=stream,stderr=stream,
                     creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))

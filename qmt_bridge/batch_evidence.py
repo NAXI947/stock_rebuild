@@ -1,7 +1,6 @@
 """Join execution, receiver and QMT evidence and compute nearest-rank latency percentiles."""
 import argparse
 from collections import Counter
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -90,7 +89,7 @@ def join(server,closing,session,log):
         ms=lambda us:round(us/1000,3)
         latency=dict(commit_observed_to_file_mtime=ms(pub-record["committed_us"]),publish_to_windows=ms(rx+offset(rx)-pub),
                      windows_to_get=ms(get-rx),get_to_qmt_parse=ms(parsed-get),qmt_parse_to_post=ms(post-parsed),
-                     post_to_gate=ms(final-post),gate_to_sftp_receipt=ms(arrived-final-offset(final)),
+                     post_to_gate=ms(final-post),gate_to_windows_upload_ack=ms(uploaded-final),gate_to_sftp_receipt=ms(arrived-final-offset(final)),
                      receipt_to_server_proof_write=ms(record["saved_server_us"]-arrived),
                      publish_to_qmt=ms(parsed+offset(parsed)-pub),publish_to_receipt=ms(arrived-pub),
                      publish_to_terminal_archive=ms(terminal-pub))

@@ -36,3 +36,7 @@
 该面板版本已纳入 main，Windows 与执行机使用 exec-paper 隔离演练配置。此次同步沿用原生产模拟容器。具体版本、验证和服务器目录见[开发文档第 15 节](hermes_qmt_sftp.md#15-面板合入-main-与运行范围2026-11-29)。
 
 2026-11-30 新增隔离 QMT 仅收件入口。跨机继续走 SFTP，Windows 本机向模型提供 HTTP 原文并持久化实际映射回执。默认模拟策略、账户和在途单沿用原执行入口。[测试及回退](hermes_qmt_sftp.md#184-收件演练开发与执行记录)
+
+### 2026-11-30 · 仅收件账户的连续快照与批量联调
+
+观察账户从按消费时刻对比终态改为按本地举证的心跳序号对比对应回执。执行入口为 qmt_bridge.observation_account、batch_observe 和 batch_evidence。该模式只用于隔离空队列新注册会话，回退可停用该会话，保留原 SQLite 和 PostgreSQL 归档。调测机复核了两份既有备份，执行机与 Windows/QMT 的 40 笔收盘后样本通过；盘中与重连另验。[步骤与结果](hermes_qmt_sftp.md#186-连续快照消费与多笔买卖-dry-run2026-11-30)

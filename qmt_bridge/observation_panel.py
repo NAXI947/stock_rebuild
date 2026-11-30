@@ -18,7 +18,7 @@ def enroll(db, cfg):
     db.executescript(operator_link.SCHEMA + """
         create view children as select '' remark,0 confirmed where 0;
         create view model_binding as select 1 singleton;
-        create view model_health as select singleton,strftime('%Y-%m-%dT%H:%M:%fZ',last_get/1000000.0,'unixepoch') seen_utc from health;
+        create view model_health as select singleton,strftime('%Y-%m-%dT%H:%M:%fZ',last_get/1000000,'unixepoch') seen_utc from health;
         create table holdings(symbol text primary key, cycle text, version integer,total integer,sellable integer,mark text);
         create table claims(id text primary key,history_id integer,mode text,first_check text,
                             final_mode text,final_reason text,final_us integer);
@@ -45,7 +45,9 @@ def reason(db,cfg,msg,deadline):
     blocked=operator_link.reason(db,translated)
     if blocked:
         return blocked
-    if Path(cfg["stop_file"]).exists() or not operator_link.model_available(db):
+    last=db.execute("select last_get from health where singleton=1").fetchone()
+    now_us=time.time_ns()//1000
+    if Path(cfg["stop_file"]).exists() or not last or not 0<=now_us-last[0]<=30_000_000:
         return "LOCAL_INTERLOCK"
     if time.time_ns()//1000>=deadline:
         return "EXPIRED"

@@ -40,12 +40,12 @@ def dispatch(a,files,reason):
                              (a.key,code)).fetchone()
         require(exist==(pos["cycle"],pos["version"],pos["total"]),"server opening position mismatch")
     require(a.reconcile(now,acknowledge=True,sample=hb,operator="isolated-opening"),"isolated reconciliation failed")
-    state=dict(positions={code:{"book":{"lots":[{"remaining":pos["total"]}]}}},orders=[])
+    state=dict(positions={code:{"book":{"lots":[{"remaining":pos["total"]}]}}},orders=[],audit=[])
     event=dict(kind="quote",id="protect-"+a.scope[2],at=now.isoformat(),data_at=now.isoformat())
     quote=fixture()["quote"]
     require(quote["code"]==code and quote["bid1_cny"]==pos["mark"],"archived quote mismatch")
     buy=dict(action="BUY",etf="159805.SZ",id="entry-"+a.scope[2],candidate={"reference_price":"1.039"},
-             at=now.isoformat(),budget="1000",state="PENDING")
+             reason="ENTRY_SIGNAL",at=now.isoformat(),budget="1000",state="PENDING")
     send=Dispatch(a)
     send(state,event,buy,dict(ask1_cny="1.04"),100,None)
     require(buy.get("last_block")=="LOCAL_PAUSED_NEW_BUY" and not buy.get("bridge_parent"),"buy leaked")

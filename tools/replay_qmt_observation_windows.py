@@ -38,7 +38,7 @@ with psycopg.connect('postgresql://postgres@127.0.0.1/'+db,autocommit=True) as c
   rows=conn.execute('select seq,passed from qmt_recon_result order by seq').fetchall()
   assert len(rows)==len(relevant) and all(r[1] for r in rows),rows
   controls={}
-  for kind in ('cash','ahead','behind','disconnect'):
+  for kind in ('cash','ahead','behind','disconnect','stalled_worker','future_clock'):
    import copy
    with conn.transaction(force_rollback=True):
     s=copy.deepcopy(relevant[0] if kind=='ahead' else end)
@@ -46,8 +46,14 @@ with psycopg.connect('postgresql://postgres@127.0.0.1/'+db,autocommit=True) as c
     if kind=='cash':s['cash_available']='49999.00'
     if kind=='behind':s['reconciliation']['receipt_watermarks']={}
     if kind=='ahead':s['reconciliation']['receipt_watermarks']={pid:2}
+    if kind=='stalled_worker':s['executor_progress_at']=(clock(s['reported_at'])-timedelta(seconds=31)).isoformat()
+    if kind=='future_clock':s['reported_at']=(now+timedelta(seconds=2)).isoformat()
     if kind=='disconnect':s['qmt_connected']=False
     assert not a.reconcile(now,sample=s)
     assert conn.execute('select halted from qmt_account').fetchone()==(True,)
     controls[kind]=conn.execute('select differences from qmt_recon_result where seq=%s',(s['sequence'],)).fetchone()[0]
-  print(json.dumps(dict(scope=scope,original_failures=prior,received_descending=[s['sequence'] for s in reversed(relevant)],before_proof_results=0,verified=rows,replayed_results=len(rows),controls=controls,cutoff=cutoff)))
+  late=now+timedelta(minutes=5)
+  assert a.reconcile(late,sample=end) and not a.healthy(end,late)
+  with conn.transaction(force_rollback=True):
+   assert not a.reconcile(late,sample=end,acknowledge=True,operator='regression-stale-release')
+  print(json.dumps(dict(stale_release_denied=True,expired_health_denied=True,scope=scope,original_failures=prior,received_descending=[s['sequence'] for s in reversed(relevant)],before_proof_results=0,verified=rows,replayed_results=len(rows),controls=controls,cutoff=cutoff)))

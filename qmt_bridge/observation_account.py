@@ -60,12 +60,13 @@ class ObservationAccount(Account):
 
     def reconcile(self,now,*,acknowledge=False,sample=None,operator=None):
         with self.conn.transaction():
-            _,raw,_,latest=self.lock()
-            if sample is not None and not acknowledge and latest>sample["sequence"]:
-                newest=load(bytes(raw))
-                # Only newer authenticated progress can establish that a healthy old sample was delayed in transit.
-                if clock(newest["reported_at"])>=clock(sample["reported_at"]) and self.healthy(newest,now,reconciliation=True):
-                    now=clock(sample["reported_at"])
+            self.lock()
+            if sample is not None and not acknowledge:
+                # Compare immutable receipt-only economics at capture time. Admission and
+                # operator releases still check the latest heartbeat against the current clock.
+                captured=clock(sample["reported_at"])
+                if captured<=now:
+                    now=captured
             try:
                 return super().reconcile(now,acknowledge=acknowledge,sample=sample,operator=operator)
             except PendingProof:

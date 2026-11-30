@@ -653,3 +653,16 @@ Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_2026113
 | SQLite 与 Redis | §13.1 的 FileIO 错误发生在当前一创 QMT 会话的内置 Python 环境；Windows 同机进程的 SQLite 权限独立。现有日志不能定位券商配置具体绑定到账户、客户端版本还是运行模式。§17.4 的 Windows SQLite 专项已通过。本机 Redis 服务端未部署，如使用本地 Redis 方案，需先有可连接的隔离服务端和兼容客户端。HTTP 联调不需要 Redis。 |
 
 此次客户端公网前置条件未满足，未启动 QMT 发单或取单模型。本机回环通路与公网 HTTPS 分别核验。步骤 17.4 的 `SELL/600` 属于上一轮，未作为本轮收件证据。
+
+### 17.6 QMT 读取本机 HTTP 健康页（2026-11-30）
+
+| 步骤（北京时间） | 操作与结果 |
+|---|---|
+| 1. 复测公网入口 | 13:42，调测机和 Windows 同时请求执行机临时站点的 `/ready`。调测机访问域名和直连 IP 均在 TCP 建连时超时，Windows 两种访问均在 TLS 握手时超时。两端从原有 34234 健康入口均得到 HTTP 200。移动云控制台显示了 HTTPS 常用规则说明，实际绑定安全组中的入方向规则及来源仍待核对。 |
+| 2. 准备独立的本机检查 | Windows 在 `127.0.0.1:55768` 启动临时服务，仅凭本轮凭据提供 `GET /health`。服务生成随机健康编号。QMT 的研究模型 `HERMESLOOP1130` 只在初始化时用内置 Python 的 `requests` 发起一次 GET，读取并打印响应中的编号。模型不含预期编号、交易函数或文件读取。 |
+| 3. 客户端和服务端核对 | 13:46:06，QMT 日志出现 `[quote]start simulation mode`、`HLOOP1130 STATUS 200`、`HLOOP1130 HEALTH 3f66fa1514c0a773 15`。Windows 服务在同一秒记录一条请求，来源 `127.0.0.1`，状态 200，健康编号 `3f66fa1514c0a773`。15 毫秒为这一次本机 HTTP 请求和响应解析的用时。 |
+| 4. 结束与复核 | 健康服务关闭后，收尾时再次点击编辑器“运行”，13:46:36 客户端记录 `ConnectionError`，服务端成功记录仍只有一条。随后用图表上的“策略停止”结束模型，归档模板的地址和凭据已置空，回到主界面核对运行中策略为 0。本机端口已关闭、临时凭据文件已回收。 |
+
+**联调决定。** QMT 模拟策略读取本机 HTTP 已实测可行。可继续按“执行机 SFTP → Windows 接收程序 → 本机只读 HTTP → QMT”验收新指令。公网 HTTPS 直连仍需操作者在执行机绑定的安全组核对已保存的 443 入方向规则。按当前约定，两端公网 HTTPS 就绪后，再由执行机生成单条新 dry-run 并核对指令 ID、方向、数量。本轮仅验证健康编号，实盘报单和撤单均为零。
+
+**复核入口。** QMT 中打开“模型研究 → 我的策略 → HERMESLOOP1130 → 编辑”可看归档模板。Windows 通过 `Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_20261130.log' -Pattern 'HLOOP1130|start simulation mode'` 定位客户端时间、编号、耗时及服务关闭后的错误。Windows 服务记录已摘录在上表。

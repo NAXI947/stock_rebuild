@@ -89,18 +89,30 @@ def linux(phase,alias,root):
         store=worker.store
         account=Account(conn,key)
         settle=lambda raw: receive_for_strategy(account,raw)
+        if phase=="verify-observed":
+            from .observation_accept import verify
+            print(json.dumps(verify(account,files,store,timestamp,settle)))
+            return
         pump(account,files,timestamp,settle=settle)
-        if phase in {"dispatch","replay"}:
+        if phase in {"dispatch","dispatch-observed","replay"}:
             if phase=="replay":
                 before=store.read()
             else:
                 require(not store.read()["orders"],"use replay for an existing account")
-            require(account.reconcile(timestamp,acknowledge=phase=="dispatch",operator="fixture-initialization"),
+            require(account.reconcile(timestamp,acknowledge=phase in {"dispatch","dispatch-observed"},operator="fixture-initialization"),
                     "opening reconciliation failed")
             store.process(sample["report"])
             q=sample["quote"]
+            if phase=="dispatch-observed":
+                from .observation import micros
+                require(alias.startswith("observe-"),"observation namespace")
+                anchor=dict(environment=key[0],bridge_mode=key[1],account_alias=alias,session=alias,
+                            business_at=AT,wall_us=micros())
+                files.publish("observation_meta","clock.json",dump(anchor))
             state=store.process(dict(kind="quote",id="quote:"+q["code"]+":"+AT,at=AT,data_at=q["observed_at"],
                                      etf=q["code"],quote=q))
+            if phase=="dispatch-observed":
+                committed=micros()
             parents=[o["bridge_parent"] for o in state["orders"] if o.get("bridge_parent")]
             require(len(parents)==1,"unexpected parent count")
             if phase=="replay":
@@ -108,6 +120,9 @@ def linux(phase,alias,root):
             else:
                 require(not state["fills"] and not state["positions"],"dispatch boundary failed")
             account.publish(files)
+            if phase=="dispatch-observed":
+                files.publish("observation_meta","published.json",dump(dict(committed_us=committed,
+                              published_us=micros(),parent=parents[0],report=sample["report"]["id"])))
             print(json.dumps(dict(phase=phase,report=sample["report"]["id"],parents=parents)))
         elif phase in {"verify-expired","verify-stopped"}:
             state = store.read()
@@ -151,7 +166,7 @@ def linux(phase,alias,root):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("phase",choices=["desktop","dispatch","verify","verify-expired","verify-stopped","replay","redeliver"])
+    p.add_argument("phase",choices=["desktop","dispatch","dispatch-observed","verify-observed","verify","verify-expired","verify-stopped","replay","redeliver"])
     p.add_argument("--config",type=Path)
     p.add_argument("--alias")
     p.add_argument("--root",type=Path)

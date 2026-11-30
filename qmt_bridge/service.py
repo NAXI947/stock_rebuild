@@ -76,11 +76,20 @@ def main():
     require(key[:2]==("test","dry_run"),"isolated test worker required")
     files=LocalFiles(Path(cfg["queue_root"]).joinpath(*key))
     with psycopg.connect(os.environ["QMT_TEST_DSN"],autocommit=True) as conn:
-        account=Account(conn,key,cfg["opening_cash"])
+        observing=cfg.get("continuous_observation") is True
+        if observing:
+            from .observation_account import ObservationAccount
+            account=ObservationAccount(conn,key,cfg["opening_cash"])
+        else:
+            account=Account(conn,key,cfg["opening_cash"])
         while True:
             from .integration import receive_for_strategy
             now=datetime.now(SHANGHAI)
-            pump(account,files,now,settle=lambda raw:receive_for_strategy(account,raw))
+            if observing:
+                account.collect_proofs(files)
+                pump(account,files,now)
+            else:
+                pump(account,files,now,settle=lambda raw:receive_for_strategy(account,raw))
             if args.release_by:
                 require(account.reconcile(now,acknowledge=True,operator=args.release_by),"reconciliation failed")
             if args.once or args.release_by:

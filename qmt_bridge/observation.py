@@ -52,6 +52,10 @@ class Inbox:
                 config["opening_position"],config["windows_start_us"],config["business_start"],
                 str(Path(config["stop_file"]).resolve()),bool(config.get("hold_submit_check"))])
 
+        if config.get("continuous_observation"):
+            require(self.panel,"continuous observation requires managed panel")
+            self.identity=dump([self.identity.hex(),"continuous_v1"])
+
     def progress(self, status):
         if self.panel:
             with closing(sqlite3.connect(self.path.as_uri()+"?mode=rw",uri=True)) as db:
@@ -76,6 +80,9 @@ class Inbox:
             db.execute("insert into identity values(?)", (self.identity,))
             if self.panel:
                 observation_panel.enroll(db,self.cfg)
+            if self.cfg.get("continuous_observation"):
+                db.execute("create table delivery_count(id text primary key, gets integer not null)")
+                db.execute("create table visibility(id text primary key, after_seq integer not null)")
 
     @contextmanager
     def transaction(self):
@@ -121,6 +128,9 @@ class Inbox:
                         db.execute("update inbox set blocked=? where id=?",(denied,row[0]))
                         return None
                 db.execute("update inbox set first_read=coalesce(first_read,?) where id=?",(now,row[0]))
+                if self.cfg.get("continuous_observation"):
+                    db.execute("""insert into delivery_count values(?,1) on conflict(id)
+                                  do update set gets=delivery_count.gets+1""",(row[0],))
                 return row[1]
 
     def confirm(self, body):
@@ -161,6 +171,10 @@ class Inbox:
                 record["panel"]=dict(zip(("claim_mode","claim","final_mode","decision","final_us"),gate))
                 if gate[3]!="WOULD_ALLOW":
                     terminal=gate[3]
+            if self.cfg.get("continuous_observation"):
+                with self.transaction() as db:
+                    db.execute("insert or ignore into visibility select ?,seq from panel_heartbeat",(parent,))
+                    record["visible_after_seq"]=db.execute("select after_seq from visibility where id=?",(parent,)).fetchone()[0]
             proof=dump(record)
             order=load(raw)
             for revision,status,reason in [(1,"ACKED",None),(2,"REJECTED",terminal)]:

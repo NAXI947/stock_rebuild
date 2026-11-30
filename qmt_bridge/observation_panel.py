@@ -112,7 +112,8 @@ def heartbeat(box,files):
         hb["external_stop_active"]=Path(cfg["stop_file"]).exists()
         settled=dict(db.execute("select id,2 from inbox where uploaded is not null"))
         busy=db.execute("select 1 from inbox where uploaded is null limit 1").fetchone()
-        if not busy and (mode=="EXIT_ONLY" or (settled and mode=="STOPPED")):
+        opening_or_active=mode=="EXIT_ONLY" or (cfg.get("continuous_observation") and mode=="ACTIVE")
+        if not busy and (opening_or_active or (settled and mode=="STOPPED")):
             hb["reconciliation"]=dict(trade_date=clock(at).date().isoformat(),window="RECOVERY",as_of=at,
                                       orders_query_ok=True,trades_query_ok=True,orders=[],trades=[],receipt_watermarks=settled)
         hb["buy_enabled_after"]=business(cfg,db.execute("select buy_after from operator_link").fetchone()[0]).isoformat()

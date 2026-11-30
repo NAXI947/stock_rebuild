@@ -780,3 +780,9 @@ Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_2026113
 8. **复核入口与收尾。** Windows 本地收件、领取及门禁实现在 `qmt_bridge/observation.py`、`qmt_bridge/observation_panel.py`，桌面使用 `qmt_bridge.panel --config <本次专用配置>`。首次通过 `python -B -m qmt_bridge.observation enroll --config <配置>` 注册空账本。面板使用 `observation_panel=true`，只启动收件程序。执行侧使用 `python -B -m qmt_bridge.protect_rehearse dispatch --alias <新作用域> --root <隔离队列> --expect STOP_LOSS_HIT`，止盈使用 `TRAILING_TAKE_PROFIT`。回执上传后用同一模块 `verify` 检查对应 `--expect LINK_STOPPED` 或 `WOULD_ALLOW`，停止态完整快照用 `closing` 核账。执行机停止测试要求先看到客户端 READ、SQLite 的 POST 和空最终判定，再点击真实面板停止，核对操作历史后才能解除演练等待点。模型退出并恢复空凭据模板，临时 HTTP 监听已关闭，SQLite、QMT 日志与服务器归档保留。三份 PostgreSQL 备份均在独立库实际还原并核对，然后回收本次专用容器。
 
 回归命令为 `python -B -m unittest discover -s tests -p test_qmt_protect_panel.py -q` 与 `python -B -m unittest discover -s tests -p test_qmt_observation.py -q`。最终版在调测机、Windows 和执行机各通过 7 项面板专项及 7 项收件专项。Windows 首次从临时工作目录运行缺少开发文档里的测试样本，补入同版文档后通过，再在实际脚本目录复跑通过。本轮验证到 dry-run 提交前门禁。券商委托、撤单、成交回报和真实提交的最后一步竞态留待独立验收。[三端逐字段证据、QMT 日志、历史告警及数据库备份摘要](qmt-protection-c6032549.json)
+
+### 18.6 连续快照消费与多笔买卖 dry-run（2026-11-30）
+
+1. 读取根目录约束、18.5 证据与原始心跳。调测序号 30–32 均在签发前，执行序号 134 在签发后、回执发布前。旧程序在消费时批量拿终态账本比早期快照。本轮先复用既有隔离备份验证乱序、迟到、重复及真实差错，再运行独立的仅收件账户。
+
+2. 调测机将上轮两份数据库备份还原到独立副本，按降序送入 7 份原告警快照及两份终态快照，随后延迟送入持久化回执证据，再投递同一批心跳。两次均无重复结果，9 份均通过。两个作用域各注入现金错报、水位超前、水位落后、模型断连，8 次均保留对应差异并冻结测试账户。所有注入在可回滚事务内执行。执行机将用两份归档盘口和隔离持仓生成 20 对买卖信号，收盘后运行。

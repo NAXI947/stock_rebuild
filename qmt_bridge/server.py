@@ -216,6 +216,13 @@ class Account:
             (reconciliation and m.get("request_link_state") == "STOPPED" and m.get("external_stop_active") is False)) and all(
             0<=(now-clock(m[k])).total_seconds()<=30 for k in ("reported_at","executor_progress_at","snapshot_at"))
 
+    def reconciliation_rows(self,now,snap):
+        return self.conn.execute("""select p.id,p.rev,p.terminal,e.raw
+                    from qmt_parent p left join qmt_event e on e.scope=p.scope and e.parent=p.id
+                    and e.rev=coalesce(p.terminal,p.rev) and e.applied
+                    where p.scope=%s and (p.day=%s or p.terminal is null)""",
+                    (self.key,now.date())).fetchall()
+
     def reconcile(self, now, *, acknowledge=False, sample=None, operator=None):
         """Dedicated account comparison at a quiet, fully drained ledger watermark."""
         with self.conn.transaction():
@@ -235,11 +242,7 @@ class Account:
                     differences.append(dict(code="ORDERS_QUERY_UNAVAILABLE"))
                 if proof.get("trades_query_ok") is not True:
                     differences.append(dict(code="TRADES_QUERY_UNAVAILABLE"))
-                rows = self.conn.execute("""select p.id,p.rev,p.terminal,e.raw
-                    from qmt_parent p left join qmt_event e on e.scope=p.scope and e.parent=p.id
-                    and e.rev=coalesce(p.terminal,p.rev) and e.applied
-                    where p.scope=%s and (p.day=%s or p.terminal is null)""",
-                    (self.key,now.date())).fetchall()
+                rows = self.reconciliation_rows(now,snap)
                 revisions = {parent: rev for parent, rev, _, _ in rows}
                 for parent, watermark in proof.get("receipt_watermarks", {}).items():
                     if revisions.get(parent, -1) < watermark:

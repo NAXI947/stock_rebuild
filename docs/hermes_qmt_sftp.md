@@ -4,7 +4,7 @@
 
 本文是 Hermes 服务端、Windows 桥接端和联调人员共同使用的开发主文档。服务端产生订单意图，Windows 通过 SFTP 主动领取，原设计以券商委托和成交回报驱动桥接账本。项目级约束见[QMT 接入硬约束](../AGENTS.md)。[v1.0 审查记录](qmt_access_review_20261128.md)中的行号对应送审时的原稿。
 
-**当前目标是由一创 QMT 内置 Python 自动执行 Hermes 信号。** 券商建议使用内置脚本。QMT 已在模拟模式读到本机 HTTP 健康页，见 §17.6。执行机新指令经 Windows 进入模型的收件方案已列入 §18 待审。生产策略继续使用 `sim`，现有 SFTP、面板和 QQ 告警用于隔离演练。§16 的 MiniQMT 操作单已归档。[分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
+**当前目标是由一创 QMT 内置 Python 自动执行 Hermes 信号。** 券商建议使用内置脚本。QMT 已在模拟模式读到本机 HTTP 健康页，见 §17.6。执行机经 SFTP、Windows 本机 HTTP 向模型发送一条新指令并取得实读回执，见 §18.4。生产策略继续使用 `sim`，现有 SFTP、面板和 QQ 告警用于隔离演练。§16 的 MiniQMT 操作单已归档。[分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
 
 
 ## 1 项目入口与改造边界
@@ -669,7 +669,7 @@ Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_2026113
 
 ## 18 执行机至 QMT 的信号交付方案（2026-11-30，已批准收件演练）
 
-**建议先批准一条隔离 dry-run 的开发和验收。** 沿用执行机现有 SFTP 队列，由 Windows 收件后，通过只绑定本机的 HTTP 接口向一创 QMT 内置 Python 提供已接管的指令。先取得三端对同一条指令的证据，再依据分段耗时决定是否改造执行机的投递方式。适用基线为两台服务器的 main 提交 `de3ca6a`。以下 HTTP 取指令、收件回传和跨机 HTTPS 投递均为拟开发项。
+**已批准并完成单条隔离 dry-run 收件验收，结果见 §18.4。** 沿用执行机现有 SFTP 队列，由 Windows 收件后，通过只绑定本机的 HTTP 接口向一创 QMT 内置 Python 提供已接管的指令。先取得三端对同一条指令的证据，再依据分段耗时决定是否改造执行机的投递方式。适用基线为两台服务器的 main 提交 `de3ca6a`。下列设计为审核时的方案。HTTP 取指令和收件回传已验，跨机 HTTPS 仍为备选。
 
 ### 18.1 原方案、推荐方案与可选升级
 
@@ -691,7 +691,7 @@ Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_2026113
 | 接口 | 拟议行为 |
 |---|---|
 | `GET /v1/instructions/next` | 从已接管且属于当前作用域的指令中返回一份原始 UTF-8 报文，附摘要；无待收件时返回 204。控制消息优先。读取后等待模型确认，断线可按同一 ID 重读。读取动作不触发执行。[HTTP GET 语义](https://www.rfc-editor.org/rfc/rfc9110.html#name-get) |
-| `POST /v1/model-receipts` | QMT 从收到的报文提取 `client_order_id`、`side`、`target_shares`，连同自己计算的 SHA-256 和会话标识回传。Windows 核对作用域及原文并持久保存，再确认成功。收件证明经现有 SFTP 单独回存执行机，和订单状态回执分开；不会把 Windows 的 `ACKED` 或 HTTP 200 当作 QMT 已读或成交。重复回传可取回同一结果，同 ID 异内容隔离并告警。QMT 本机 POST 仍须实测。 |
+| `POST /v1/model-receipts` | QMT 从收到的报文提取 `client_order_id`、`side`、`target_shares`，连同自己计算的 SHA-256 和会话标识回传。Windows 核对作用域及原文并持久保存，再确认成功。收件证明经现有 SFTP 单独回存执行机，和订单状态回执分开；不会把 Windows 的 `ACKED` 或 HTTP 200 当作 QMT 已读或成交。重复回传可取回同一结果，同 ID 异内容隔离并告警。QMT 本机 POST 实测见 §18.4。 |
 | 模型活动与面板 | 单独记录模型在线时间。区分 Windows 已接管、QMT 已读、纸面委托、券商委托和成交。本机提供短时限 GET，模型定时回调每次至多保留一个在途请求。沿用“开启／暂停新开／停止”、失联回退、QQ 告警。暂停时拒绝新买，已有策略持仓的合规止损、止盈卖出仍走原风控；停止或失联后收件服务仍可归集回执和在途状态。 |
 
 若将来申请真实执行，Windows 要在持久记录每笔子委托意图后复核面板和风控；QMT 在实际提交前还要复核会话及这笔授权。须专门验证“领取后暂停／停止”的竞态和柜台回报，超时或结果不明先查原委托。此次审核范围只到模型收件，真实交易另行审批。
@@ -710,3 +710,35 @@ Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_2026113
 1. 操作者已批准第 18 节首轮。调测机从 de3ca6a 建立独立开发分支；核对实际 SFTP 身份、本机 HTTP 健康证据、执行机消息及纸面执行入口。仅收件程序独立运行，SQLite 保存原文、首次读取、确认及待回传状态。对照范围加入证券代码、QMT opType 与股数。
 
 2. 调测机新增仅收件入口 observation、模型模板 embedded_observation、服务端校验 observation_accept。5 项针对性回归通过。用独立 PostgreSQL 重放报告 octop-ffe1b1cc98f430d87ad2e7edc5eb。调测机独立 Python 进程解析后原文和回执相符，交易子委托、成交和终态预占均为零。初次核验时容器缺少受限 SFTP 目录的补充组；在本次一次性验收容器添加该组后复核通过。
+
+3. 在执行机独立工作树部署功能版本 `8614479`，建立空的受限 SFTP 子目录和独立 PostgreSQL；Windows 单独注册 SQLite。演练账户 `test/dry_run/observe-exec-92e09b2f`。按历史回放初始化使用隔离账户的 50,000 元期初快照。模型 `HERMESRECV1130` 在 QMT“模型研究 → 策略编辑器 → 运行”进入模拟模式，Windows 核到持续的鉴权请求及空队列后才发一条新指令。
+4. 执行机用 `dispatch-observed` 重放已发布报告 `octop-ffe1b1cc98f430d87ad2e7edc5eb` 和 2026-11-25 归档盘口，通过现有策略授权、PostgreSQL 事务及 SFTP 发布。此次传输发生在 11 月 30 日，时延按真实墙钟计。QMT 的源码中没有预设该指令的 ID、代码、方向、数量或摘要。
+5. QMT 解析 HTTP 原始字节后，将证券代码、字符串方向、QMT 的整数 opType、目标份数、映射股数及 SHA-256 逐项 POST。Windows 将模型回传值与首次读取时间持久化，再经现有 SFTP 上传到独立 `model_receipts`。执行机以数据库原文为基准，用 `verify-observed` 自动比对并归档。证券和 ETF 现货普通买卖沿用迅投的 23／24 枚举；本次客户机实测买入 23，卖出 24 在调测用例中验证。[迅投操作类型](https://dict.thinktrader.net/innerApi/enum_constants.html)
+
+| 实际字段 | 执行机授权、Windows 原文与 QMT 实读对照 |
+|---|---|
+| 父单 ID | 三端均为 `83c20a6ba0908654cb951b1f3ce9354d` |
+| 证券、方向、目标份数 | 三端均为 `159253.SZ`、`BUY`、`9000` 份 |
+| 模型实际映射 | QMT 打印并回传 `op_type=23`、`volume=9000`，执行机独立复核通过 |
+| 原始 UTF-8 字节的 SHA-256 | 三端均为 `fbad94ed16cd24b68bebc519845ab1e5994b4a843dd1919b3ce3cbca0f450d8e` |
+| 终态 | 服务端订单回执为 ACKED → REJECTED / OBSERVE_ONLY。两份状态回执、一份模型证明已归档，资金和份额预占归零，期末现金 50,000.00 元。模型无报撤单调用，纸面子委托、纸面成交与本轮实盘报撤单均为 0。 |
+
+6. **分段耗时，单笔。** 两端先后各取九组同时钟往返样本，各选最短往返。估计执行机比 Windows 快 773.671 毫秒，跨机单段估算误差约 ±35 毫秒。服务端回执到达取 SFTP 最终文件在执行机落盘的元数据时间。服务端首次显式核验结束比落盘晚 13.473 秒，单列为验收程序调度时间。
+
+| 环节 | 本次耗时 |
+|---|---:|
+| 执行机授权事务返回 → 完成发布 | 14.945 毫秒 |
+| 完成发布 → Windows 接管入库 | 约 1,443.710 毫秒 |
+| Windows 接管 → 首次向模型提供原文 | 721.696 毫秒 |
+| 首次提供原文 → QMT 完成解析和摘要 | 5.002 毫秒 |
+| QMT 完成解析 → Windows 保存 POST | 15.248 毫秒 |
+| Windows 保存 POST → 执行机回执文件到达 | 约 1,521.931 毫秒 |
+| **执行机完成发布 → QMT 完成解析** | **约 2.170 秒** |
+| **执行机完成发布 → 收到 SFTP 回执** | **3.708 秒** |
+
+7. **持久化与故障复核。** Windows 强制结束本次 HTTP 服务进程，执行机将已归档的同一原文重新放回待收目录。新进程打开原 SQLite，又从真实 SFTP 核到该文件。本机 GET 返回 204；SQLite 只有 1 笔已确认、已回传的记录，QMT 日志只有 1 次 READ 和 1 次 STORED。服务关闭期间 QMT 留下 17 次连接异常，恢复后没有重复收件。执行机重新归档原文，待收目录为空。调测用例另验“读取后尚未 POST 就重启”，此时按原 ID、原字节恢复，直到首份有效回执已持久化。ID 相同而原文不同或模型回传映射错误均隔离；错作用域、缺失原库、超期拒绝。
+8. **收尾与回归。** 模型已停止，QMT 主界面运行中策略为 0；模型内的临时地址、账户别名、会话和令牌已清空。Windows 验证端口关闭并删除本次临时凭据文件，保留 SQLite、客户端日志和脱敏核验数据。收尾发现目录列出与归档有竞争，原版曾做一次无害的 SFTP 重连；后续版本对列出后已归档的单个文件直接续扫，并在冻结业务时钟的到期检查中扣除实测钟差及误差上界。初版该项约有 0.77 秒钟差，此笔在原 30 秒有效期内完成。后续版本保持相同字段和原指令，追加 HTTP 鉴权、真实 GET/POST 及钟差边界回归，不增加执行机新单。
+
+**运行与复核入口。** 调测机和 Windows 执行 `python -B -m unittest discover -s tests -p test_qmt_observation.py -v`。Windows 用 `python -B -m qmt_bridge.observation enroll --config <隔离配置>` 首次注册空队列，再用 `python -B -m qmt_bridge.observation serve --config <同一配置>` 运行或恢复。配置包含 `environment=test`、`bridge_mode=dry_run`、新建的 `observe-` 账户别名、同名会话、专用 SQLite 路径、SFTP 参数、回环端口及随机令牌；`server_minus_windows_us` 与 `clock_uncertainty_us` 填本轮外部对时测得的有符号偏差和非负误差上界。只监听 127.0.0.1。部署侧提供账户专属 `observation_meta` 和 `model_receipts_archive` 只读目录，`model_receipts` 允许 Windows 写回；执行机核验进程须能读到该组上传的文件。服务端仅在专用回放数据库和独立队列使用 `python -B -m qmt_bridge.rehearse dispatch-observed --alias <演练别名> --root <队列目录>`，证明上传后使用相同参数的 `verify-observed`。两命令消费正常策略的归档输入并按原父单结算。模型模板在 `qmt_bridge/embedded_observation.py`，首次联调须等模型日志 READY 和持续的空队列请求后再发布。Windows 原始证据可检索 `XtClient_FormulaOutput_20261130.log` 的 `HOBS_READ` 和 `HOBS_STORED`。[本轮三端证据与时钟样本摘要](qmt-observation-92e09b2f.json)
+
+本轮只验单笔收件与回传。盘中多样本 P95、长期运行、面板与未来真实执行授权的竞态、券商委托与成交回报尚未验收。

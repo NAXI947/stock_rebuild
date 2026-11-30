@@ -36,6 +36,10 @@ class Inbox:
         self.key = scope(config)
         require(self.key[:2] == ("test","dry_run") and self.key[2].startswith("observe-"),
                 "isolated observation scope required")
+        # Convert the frozen server clock to a conservative Windows deadline.
+        self.clock_offset = config["server_minus_windows_us"]
+        require(type(self.clock_offset) is int, "signed clock offset required")
+        self.clock_uncertainty = integer(config["clock_uncertainty_us"])
         self.session = token(config["session"])
         self.path = Path(config["ledger"]).resolve()
         self.identity = dump([*self.key, self.session, config["sftp"]["host"], config["sftp"]["root"]])
@@ -80,7 +84,7 @@ class Inbox:
             require(queue == "pending" and scope(anchor)==self.key and anchor["session"]==self.session,
                     "invalid replay clock")
             remain = (clock(msg["expire_at"])-clock(anchor["business_at"])).total_seconds()
-            end = integer(anchor["wall_us"],1) + int(remain*1000000)
+            end = integer(anchor["wall_us"],1) + int(remain*1000000) - self.clock_offset - self.clock_uncertainty
             blocked = "CANCEL" if db.execute("select 1 from controls where parent=?",(parent,)).fetchone() else None
             db.execute("insert or ignore into inbox(id,raw,received,deadline,blocked) values(?,?,?,?,?)",
                        (parent,raw,micros(),end,blocked))
@@ -161,10 +165,12 @@ def serve(cfg, stop, ready=None):
         timeout=2
         def log_message(self,*args):
             pass
-        def reply(self,status,body=b""):
+        def reply(self,status,body=b"",original=False):
             self.send_response(status)
             self.send_header("Content-Type","application/json")
             self.send_header("Cache-Control","no-store")
+            if original:
+                self.send_header("X-Content-SHA256",digest(body))
             self.send_header("Content-Length",str(len(body)))
             self.end_headers()
             if body:
@@ -179,7 +185,9 @@ def serve(cfg, stop, ready=None):
             if self.path!="/v1/instructions/next":
                 return self.reply(404)
             body=box.next()
-            self.reply(200,body) if body else self.reply(204)
+            if body is None:
+                return self.reply(204)
+            self.reply(200,body,original=True)
 
         def do_POST(self):
             if not self.authorized():
@@ -204,12 +212,20 @@ def serve(cfg, stop, ready=None):
 
 def exchange(box,files):
     for name in files.list("control"):
-        box.ingest("control",name,files.read("control",name),None)
+        try:
+            raw=files.read("control",name)
+        except FileNotFoundError:  # Server archived the entry after the listing.
+            continue
+        box.ingest("control",name,raw,None)
     names=files.list("pending")
     if names:
         anchor=load(files.read("observation_meta","clock.json"))
         for name in names:
-            box.ingest("pending",name,files.read("pending",name),anchor)
+            try:
+                raw=files.read("pending",name)
+            except FileNotFoundError:
+                continue
+            box.ingest("pending",name,raw,anchor)
     box.flush(files)
 
 
@@ -227,6 +243,7 @@ def main():
                 box.enroll(files)
             return
         stop=threading.Event()
+        failures=[]
         def sync():
             while not stop.is_set():
                 try:
@@ -238,9 +255,10 @@ def main():
                 except (EOFError,OSError) as exc:
                     print("SFTP retry",type(exc).__name__,flush=True)
                     stop.wait(1)
-                except Exception:
+                except Exception as exc:
+                    failures.append(exc)
                     stop.set()
-                    raise
+                    return
         worker=threading.Thread(target=sync)
         worker.start()
         try:
@@ -248,6 +266,8 @@ def main():
         finally:
             stop.set()
             worker.join()
+        if failures:
+            raise RuntimeError("observation synchronization stopped") from failures[0]
 
 if __name__=="__main__":
     main()

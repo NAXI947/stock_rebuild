@@ -1,4 +1,3 @@
-import copy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
@@ -24,7 +23,7 @@ class ObservationTests(unittest.TestCase):
             spec=Path(__file__).resolve().parents[2]/"doc/hermes_qmt_sftp.md"
         self.msg=json.loads(re.findall(r"```json\n(.*?)\n```",spec.read_text("utf8"),re.S)[0])
         self.msg.update(account_alias="observe-test",bridge_mode="dry_run",environment="test")
-        self.cfg=dict(self.msg,session="session-1",ledger=str(root/"state.db"),sftp=dict(host="node",root="/isolated"))
+        self.cfg=dict(self.msg,server_minus_windows_us=0,clock_uncertainty_us=0,session="session-1",ledger=str(root/"state.db"),sftp=dict(host="node",root="/isolated"))
         self.anchor=dict(self.cfg,wall_us=micros(),business_at=self.msg["created_at"])
         self.box=Inbox(self.cfg)
         self.box.enroll(self.files)
@@ -88,3 +87,47 @@ class ObservationTests(unittest.TestCase):
             self.assertEqual(model.interpret(dump(dict(self.msg,side=side)))["op_type"],op)
         with self.assertRaises(ValueError):
             model.interpret(dump(dict(self.msg,target_shares=True)))
+
+    def test_loopback_actual_get_post_and_duplicate(self):
+        import threading
+        import urllib.request
+        import urllib.error
+        from queue import Queue
+        from qmt_bridge.observation import serve
+        from qmt_bridge.protocol import digest
+        stop=threading.Event()
+        port=Queue()
+        cred="x"*32
+        worker=threading.Thread(target=serve,args=(dict(self.cfg,token=cred,port=0),stop,port.put))
+        worker.start()
+        self.addCleanup(worker.join,3)
+        self.addCleanup(stop.set)
+        url="http://127.0.0.1:"+str(port.get(timeout=3))
+        def request(path, data=None, secret=cred):
+            req=urllib.request.Request(url+path,data=data,headers={"Authorization":"Bearer "+secret})
+            return urllib.request.urlopen(req,timeout=2)
+        with self.assertRaises(urllib.error.HTTPError) as failed:
+            request("/v1/instructions/next",secret="wrong")
+        self.assertEqual(failed.exception.code,403)
+        failed.exception.close()
+        self.ingest()
+        with request("/v1/instructions/next") as reply:
+            body=reply.read()
+            self.assertEqual(reply.headers["X-Content-SHA256"],digest(body))
+        receipt=dump(model.interpret(body))
+        for _ in range(2):
+            with request("/v1/model-receipts",receipt) as reply:
+                self.assertEqual((reply.status,load(reply.read())),(200,{"stored":True}))
+        with request("/v1/instructions/next") as reply:
+            self.assertEqual(reply.status,204)
+
+    def test_clock_bound_and_missing_original_database(self):
+        cfg=dict(self.cfg,server_minus_windows_us=31000000,clock_uncertainty_us=40000)
+        box=Inbox(cfg)
+        box.ingest("pending",self.name,self.raw,self.anchor)
+        self.assertIsNone(box.next())
+        missing=Inbox(dict(self.cfg,ledger=str(Path(self.tmp.name)/"absent.sqlite")))
+        import sqlite3
+        with self.assertRaises(sqlite3.OperationalError):
+            missing.next()
+        self.assertFalse(missing.path.exists())

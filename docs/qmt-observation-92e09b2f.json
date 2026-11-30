@@ -1,0 +1,90 @@
+{
+  "intent": {
+    "client_order_id": "83c20a6ba0908654cb951b1f3ce9354d",
+    "symbol": "159253.SZ",
+    "side": "BUY",
+    "op_type": 23,
+    "target_shares": 9000,
+    "volume": 9000,
+    "sha256": "fbad94ed16cd24b68bebc519845ab1e5994b4a843dd1919b3ce3cbca0f450d8e"
+  },
+  "proof": {
+    "first_read_us": 1796019477954336,
+    "kind": "QMT_MODEL_OBSERVED",
+    "model": {
+      "account_alias": "observe-exec-92e09b2f",
+      "bridge_mode": "dry_run",
+      "client_order_id": "83c20a6ba0908654cb951b1f3ce9354d",
+      "environment": "test",
+      "op_type": 23,
+      "read_us": 1796019477959338,
+      "session": "observe-exec-92e09b2f",
+      "sha256": "fbad94ed16cd24b68bebc519845ab1e5994b4a843dd1919b3ce3cbca0f450d8e",
+      "side": "BUY",
+      "symbol": "159253.SZ",
+      "target_shares": 9000,
+      "volume": 9000
+    },
+    "posted_us": 1796019477974586,
+    "received_us": 1796019477232640,
+    "windows": {
+      "client_order_id": "83c20a6ba0908654cb951b1f3ce9354d",
+      "op_type": 23,
+      "sha256": "fbad94ed16cd24b68bebc519845ab1e5994b4a843dd1919b3ce3cbca0f450d8e",
+      "side": "BUY",
+      "symbol": "159253.SZ",
+      "target_shares": 9000,
+      "volume": 9000
+    }
+  },
+  "report": "octop-ffe1b1cc98f430d87ad2e7edc5eb",
+  "committed_us": 1796019476547655,
+  "published_us": 1796019476562600,
+  "server_received_us": 1796019480270187,
+  "verified_us": 1796019493743511,
+  "terminal_reason": "OBSERVE_ONLY",
+  "reserved_cash": "0.00",
+  "reserved_shares": 0,
+  "child_orders": 0,
+  "fills": 0,
+  "cash": "50000.00",
+  "source_order_id": "octop-ffe1b1cc98f430d87ad2e7edc5eb:159253.SZ:BUY",
+  "timing_ms": {
+    "commit_publish": 14.945,
+    "publish_windows": 1443.71,
+    "windows_wait_get": 721.696,
+    "get_parse": 5.002,
+    "parse_post_db": 15.248,
+    "post_db_server_file": 1521.931,
+    "publish_parse": 2170.408,
+    "commit_parse": 2185.353,
+    "commit_return": 3722.532,
+    "publish_return": 3707.587,
+    "file_to_explicit_verify": 13473.324
+  },
+  "clock_samples": [
+    {
+      "rtt": 62108,
+      "offset": 770044
+    },
+    {
+      "rtt": 59684,
+      "offset": 777297
+    }
+  ],
+  "clock_offset_us_server_minus_windows": 773670,
+  "clock_estimated_uncertainty_ms": 34.68,
+  "restart_test": {
+    "restarted": true,
+    "http_get_after_restart": 204,
+    "refetched_sftp": "83c20a6ba0908654cb951b1f3ce9354d.json",
+    "durable_rows": 1,
+    "qmt_reads": 1,
+    "qmt_stored": 1,
+    "qmt_connection_errors_during_restart": 17
+  },
+  "qmt_log_verified": true,
+  "qmt_strategy": "HERMESRECV1130",
+  "observed_at_beijing": "2026-11-30T14:17:57.959338+08:00",
+  "execution_code": "8614479b7c4e33b4e0a94a701ea82cd606edd566"
+}

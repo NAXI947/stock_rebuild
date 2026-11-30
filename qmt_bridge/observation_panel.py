@@ -109,9 +109,12 @@ def heartbeat(box,files):
                 request_link_state=mode,state_source=source,cash_available="50000.00",cash_frozen="0.00",
                 total_asset=str(Decimal("50000.00")+mv),position_versions={code:version},
                 positions=[dict(symbol=code,total_shares=total,sellable_shares=sellable,market_value=str(mv))])
-        if mode=="EXIT_ONLY" and not db.execute("select 1 from inbox limit 1").fetchone():
+        hb["external_stop_active"]=Path(cfg["stop_file"]).exists()
+        settled=dict(db.execute("select id,2 from inbox where uploaded is not null"))
+        busy=db.execute("select 1 from inbox where uploaded is null limit 1").fetchone()
+        if not busy and (mode=="EXIT_ONLY" or (settled and mode=="STOPPED")):
             hb["reconciliation"]=dict(trade_date=clock(at).date().isoformat(),window="RECOVERY",as_of=at,
-                                      orders_query_ok=True,trades_query_ok=True,orders=[],trades=[],receipt_watermarks={})
+                                      orders_query_ok=True,trades_query_ok=True,orders=[],trades=[],receipt_watermarks=settled)
         hb["buy_enabled_after"]=business(cfg,db.execute("select buy_after from operator_link").fetchone()[0]).isoformat()
         db.execute("update panel_heartbeat set seq=?,last_wall=?,history_id=?",(seq+1,wall,transition))
     files.publish("heartbeat",validate("heartbeat",hb,box.key),dump(hb))

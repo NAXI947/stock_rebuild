@@ -589,6 +589,8 @@ A 通过后，操作者只需保持 MiniQMT 登录。联调人员采用已有的
 
 ### 17.3 本机 QMT 模拟运行实测（2026-11-30）
 
+后续执行机与 QMT 的单次 HTTPS 实测见 §17.4。
+
 本次使用已登录的一创 QMT 2.1.29.0，在“我的 → 策略列表”新建独立 Python 模型 `HERMESOBS1130`，两次均在策略编辑器中编译并点“运行”。代码只取行情、检查依赖并打印结果，未传入资金账户、未调用报单或撤单函数。当时处于午间休市，行情为上午最后一份快照。
 
 | 步骤 | 客户端或服务器侧实测结果（北京时间） |
@@ -606,3 +608,32 @@ A 通过后，操作者只需保持 MiniQMT 登录。联调人员采用已有的
 ```powershell
 Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_20261130.log' -Pattern 'HQ1130V[12]'
 ```
+
+### 17.4 执行机临时 HTTPS 与 QMT 取信实测（2026-11-30）
+
+**判定。** 执行机生成了新的隔离演练指令，QMT 在策略编辑器模拟模式下执行了一次 `requests` GET，结果为超时。执行机只有同机自检的四条访问记录，客户端无信号 ID、方向或数量可供比对。本次接收验收未通过。
+
+| 核对字段 | 执行机返回的演练数据 | QMT 策略日志 |
+|---|---|---|
+| 指令 ID | `e16109bb8515dcb3c317f2dd86d48c74` | 未收到 |
+| 方向 | `SELL` | 未收到 |
+| 数量 | `600` | 未收到 |
+
+| 步骤 | 操作与实际结果（北京时间） |
+|---|---|
+| 1. 搭建与出题 | 12:52:42.083，执行机在既有 OpenResty 443 上新增临时独立 HTTPS 站点，生成上述数据。用途为 `isolated_probe/dry_run/connectivity_test`，无账户或证券字段，未投递到生产及演练交易队列。客户端源码不含预期 ID、方向和数量。 |
+| 2. 执行机自检 | 12:52:44，按临时测试 CA 校验服务器身份。带只读凭据的 GET 分别读取健康状态及指令，均返回 200；匿名读取指令返回 403，带凭据 POST 返回 405。四条请求均由执行机本机发出。 |
+| 3. Windows 对照 | Windows 用同一测试 CA 请求健康页，默认 TLS 验证下约 5.05 秒握手超时，没有 HTTP 状态码。 |
+| 4. QMT 实测 | 客户端模型 `HERMESHTTPS1130` 编译后在策略编辑器点“运行”。12:54:20.114 开始，12:54:24.698 记录 `ReadTimeout`，客户端记录总耗时 4,594 毫秒，未打印 `HRO1130 READ`。模型只尝试一次 GET，无交易及撤单调用。 |
+| 5. 独立外网对照 | 调测服务器分别按执行机公网 IP、临时站点域名直连 443，两次均在 TCP 建连阶段超时。执行机回查专属访问日志无新增请求。优先排查执行机 443 的公网可达性；QMT 网络策略仍需在外网对照通过后单独验证。 |
+| 6. 清理 | 停止测试模型，清除其临时凭据并保存归档版本，返回主界面，运行中策略数为 0。移除执行机临时站点、证书与私钥，关闭自动清理定时器，复核 OpenResty 配置通过。原始演练报文和脱敏访问记录保存在执行机 `/var/tmp/qmtro3c2705c69a/`。 |
+
+**同轮核对的本地方案**
+
+| 方案 | 核对范围与结论 |
+|---|---|
+| SQLite／JSON | Windows 项目环境实际运行 `test_model_receipt_replay_and_scope`，1 项通过，覆盖纸面接收、作用域和重放处理。QMT 上次在读取本地绑定 JSON 时已返回 `PermissionError Foribdden FileIO`，本账户的本地读取限制已确认。未在 QMT 中改换目录探测。 |
+| 本地 HTTP／Tornado | 本机监听与当前项目硬约束第 3 条冲突。本轮未启动本地收信服务或让 QMT 对外监听，未作端到端验收。 |
+| 本地 Redis | Windows 未发现名为 Redis／Memurai 的服务，默认 6379 端口无监听；未安装 Redis，未进行 QMT 发布、订阅或消费测试。此项仅核查现有环境。 |
+
+**复核命令与证据。** Windows 项目目录运行 `.\.venv\Scripts\python.exe -B -m unittest discover -s tests -p test_qmt_bridge.py -k test_model_receipt_replay_and_scope -v`。客户端实际日志为 `D:\XTQMT\userdata\log\XtClient_FormulaOutput_20261130.log`，可用 `Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_20261130.log' -Pattern 'HRO1130'` 查看。执行机的 `message.json` 和 `access.log` 可逐条对照。公网入口具备后，先在执行机以外验证取信，再用一条全新指令复测 QMT。

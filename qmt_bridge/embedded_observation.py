@@ -53,6 +53,11 @@ def hermes_poll(C):
             print('HOBS_READ '+json.dumps(_pending,sort_keys=True))
         r = requests.post(BASE+'/v1/model-receipts',json=_pending,headers=headers,timeout=1,allow_redirects=False)
         if r.status_code == 200 and r.json().get('stored') is True:
+            decision=r.json().get('submit_check')
+            if decision == 'WAIT':
+                return
+            if decision:
+                print('HOBS_GATE '+decision+' '+_pending['client_order_id'])
             print('HOBS_STORED '+_pending['client_order_id'])
             _pending = None
         else:

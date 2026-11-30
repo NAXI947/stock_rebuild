@@ -10,6 +10,7 @@ import time
 
 from .protocol import clock, digest, dump, integer, load, require, scope, token, validate
 from .transport import SftpFiles
+from . import observation_panel, operator_link
 
 
 def micros():
@@ -33,6 +34,8 @@ def check_model(raw, receipt, key, session):
 
 class Inbox:
     def __init__(self, config):
+        self.cfg = config
+        self.panel = config.get("observation_panel") is True
         self.key = scope(config)
         require(self.key[:2] == ("test","dry_run") and self.key[2].startswith("observe-"),
                 "isolated observation scope required")
@@ -43,6 +46,16 @@ class Inbox:
         self.session = token(config["session"])
         self.path = Path(config["ledger"]).resolve()
         self.identity = dump([*self.key, self.session, config["sftp"]["host"], config["sftp"]["root"]])
+
+        if self.panel:
+            self.identity = dump([self.identity.hex(),"panel_v1",
+                config["opening_position"],config["windows_start_us"],config["business_start"],
+                str(Path(config["stop_file"]).resolve()),bool(config.get("hold_submit_check"))])
+
+    def progress(self, status):
+        if self.panel:
+            with closing(sqlite3.connect(self.path.as_uri()+"?mode=rw",uri=True)) as db:
+                operator_link.worker_event(db,status)
 
     def enroll(self, files):
         for queue in ("pending","control","model_receipts","model_receipts_archive","pending_archive"):
@@ -61,6 +74,8 @@ class Inbox:
                 create table faults(id text,reason text,raw blob, primary key(id,reason));
             """)
             db.execute("insert into identity values(?)", (self.identity,))
+            if self.panel:
+                observation_panel.enroll(db,self.cfg)
 
     @contextmanager
     def transaction(self):
@@ -97,9 +112,14 @@ class Inbox:
             now = micros()
             db.execute("insert or replace into health values(1,?)",(now,))
             db.execute("update inbox set blocked='EXPIRED' where receipt is null and blocked is null and deadline<=?",(now,))
-            row = db.execute("""select id,raw from inbox where receipt is null and blocked is null
+            row = db.execute("""select id,raw,deadline from inbox where receipt is null and blocked is null
                                 order by received,id limit 1""").fetchone()
             if row:
+                if self.panel:
+                    denied=observation_panel.claim(db,self.cfg,load(row[1]),row[2])
+                    if denied:
+                        db.execute("update inbox set blocked=? where id=?",(denied,row[0]))
+                        return None
                 db.execute("update inbox set first_read=coalesce(first_read,?) where id=?",(now,row[0]))
                 return row[1]
 
@@ -107,7 +127,7 @@ class Inbox:
         receipt = load(body)
         parent = token(receipt["client_order_id"])
         with self.transaction() as db:
-            row = db.execute("select raw,first_read,receipt,blocked from inbox where id=?",(parent,)).fetchone()
+            row = db.execute("select raw,first_read,receipt,blocked,deadline from inbox where id=?",(parent,)).fetchone()
             require(row and row[1] and not row[3],"no available delivery")
             try:
                 check_model(row[0],receipt,self.key,self.session)
@@ -118,7 +138,10 @@ class Inbox:
             else:
                 if row[2] is None:
                     db.execute("update inbox set receipt=?,posted=? where id=?",(dump(receipt),micros(),parent))
-                return
+                if self.panel:
+                    db.execute("insert or replace into health values(1,?)",(micros(),))
+                    return observation_panel.final_check(db,self.cfg,load(row[0]),row[4],self.path)
+                return None
         raise ValueError(error)
 
     def flush(self, files):
@@ -126,10 +149,21 @@ class Inbox:
             rows=db.execute("""select id,raw,receipt,received,first_read,posted from inbox
                                where receipt is not null and uploaded is null and blocked is null limit 16""").fetchall()
         for parent,raw,body,received,first_read,posted in rows:
-            proof=dump(dict(kind="QMT_MODEL_OBSERVED",model=load(body),windows=expected(raw),
-                            received_us=received,first_read_us=first_read,posted_us=posted))
+            record=dict(kind="QMT_MODEL_OBSERVED",model=load(body),windows=expected(raw),
+                        received_us=received,first_read_us=first_read,posted_us=posted)
+            terminal="OBSERVE_ONLY"
+            if self.panel:
+                with self.transaction() as db:
+                    gate=db.execute("select mode,first_check,final_mode,final_reason,final_us from claims where id=?",
+                                    (parent,)).fetchone()
+                if not gate or not gate[3]:
+                    continue
+                record["panel"]=dict(zip(("claim_mode","claim","final_mode","decision","final_us"),gate))
+                if gate[3]!="WOULD_ALLOW":
+                    terminal=gate[3]
+            proof=dump(record)
             order=load(raw)
-            for revision,status,reason in [(1,"ACKED",None),(2,"REJECTED","OBSERVE_ONLY")]:
+            for revision,status,reason in [(1,"ACKED",None),(2,"REJECTED",terminal)]:
                 report={k:order[k] for k in ("environment","bridge_mode","account_alias","schema_version",
                                             "client_order_id","trade_date","symbol","side")}
                 report.update(event_type="ORDER_STATE",revision=revision,status=status,is_final=revision==2,
@@ -197,10 +231,10 @@ def serve(cfg, stop, ready=None):
             try:
                 size=int(self.headers.get("Content-Length","0"))
                 require(0<size<=8192,"invalid receipt size")
-                box.confirm(self.rfile.read(size))
+                decision=box.confirm(self.rfile.read(size))
             except (KeyError,TypeError,ValueError):
                 return self.reply(409)
-            self.reply(200,b'{"stored":true}')
+            self.reply(200,dump(dict(stored=True,submit_check=decision)) if decision else b'{"stored":true}')
 
     with HTTPServer(("127.0.0.1",cfg["port"]),Handler) as http:
         http.timeout=.2
@@ -227,6 +261,8 @@ def exchange(box,files):
                 continue
             box.ingest("pending",name,raw,anchor)
     box.flush(files)
+    if box.panel:
+        observation_panel.heartbeat(box,files)
 
 
 def main():
@@ -250,9 +286,11 @@ def main():
                     with closing(SftpFiles(**cfg["sftp"])) as files:
                         while not stop.is_set():
                             start=time.monotonic()
+                            box.progress("ONLINE")
                             exchange(box,files)
                             stop.wait(max(0,1.25-(time.monotonic()-start)))
                 except (EOFError,OSError) as exc:
+                    box.progress("RECONNECTING")
                     print("SFTP retry",type(exc).__name__,flush=True)
                     stop.wait(1)
                 except Exception as exc:
@@ -266,6 +304,7 @@ def main():
         finally:
             stop.set()
             worker.join()
+            box.progress("OFFLINE")
         if failures:
             raise RuntimeError("observation synchronization stopped") from failures[0]
 

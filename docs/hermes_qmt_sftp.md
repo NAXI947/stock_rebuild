@@ -744,3 +744,9 @@ Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_2026113
 **运行与复核入口。** 调测机和 Windows 执行 `python -B -m unittest discover -s tests -p test_qmt_observation.py -v`。Windows 用 `python -B -m qmt_bridge.observation enroll --config <隔离配置>` 首次注册空队列，再用 `python -B -m qmt_bridge.observation serve --config <同一配置>` 运行或恢复。配置包含 `environment=test`、`bridge_mode=dry_run`、新建的 `observe-` 账户别名、同名会话、专用 SQLite 路径、SFTP 参数、回环端口及随机令牌；`server_minus_windows_us` 与 `clock_uncertainty_us` 填本轮外部对时测得的有符号偏差和非负误差上界。只监听 127.0.0.1。部署侧提供账户专属 `observation_meta` 和 `model_receipts_archive` 只读目录，`model_receipts` 允许 Windows 写回；执行机核验进程须能读到该组上传的文件。服务端仅在专用回放数据库和独立队列使用 `python -B -m qmt_bridge.rehearse dispatch-observed --alias <演练别名> --root <队列目录>`，证明上传后使用相同参数的 `verify-observed`。两命令消费正常策略的归档输入并按原父单结算。模型模板在 `qmt_bridge/embedded_observation.py`，首次联调须等模型日志 READY 和持续的空队列请求后再发布。Windows 原始证据可检索 `XtClient_FormulaOutput_20261130.log` 的 `HOBS_READ` 和 `HOBS_STORED`。[本轮三端证据与时钟样本摘要](qmt-observation-92e09b2f.json)
 
 本轮只验单笔收件与回传。盘中多样本 P95、长期运行、面板与未来真实执行授权的竞态、券商委托与成交回报尚未验收。
+
+### 18.5 保护卖出及面板提交前检查（2026-11-30）
+
+1. 核对 79415d2 基线：仅收件模型已能返回六项实际值；收件账本尚无面板领取和提交前检查。先在调测机开发。调测机验移动止盈；执行机只签发一条止损卖单，并在模型确认后切换停止。使用隔离期初持仓，验收程序不接入撮合器和柜台。
+
+2. 调测机通过 5 项独立门禁回归，涵盖暂停后新买、保护止盈、已领后停止、停止后恢复和持仓边界。两台服务器分别创建隔离队列与独立 PostgreSQL，用真实桌面面板心跳驱动后续签发。

@@ -110,7 +110,8 @@ class Panel:
                 return
             log=self.control.path.parent/"panel-runner.log"
             with log.open("ab") as stream:
-                self.process=subprocess.Popen([sys.executable,"-B","-m","qmt_bridge.runner","--config",str(self.path)],
+                entry=["qmt_bridge.observation","serve"] if getattr(self.control,"observation_only",False) else ["qmt_bridge.runner"]
+                self.process=subprocess.Popen([sys.executable,"-B","-m",*entry,"--config",str(self.path)],
                     cwd=Path(__file__).resolve().parents[1],stdin=subprocess.DEVNULL,stdout=stream,stderr=stream,
                     creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         except OSError as exc:

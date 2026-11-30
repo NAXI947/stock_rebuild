@@ -119,6 +119,13 @@ class Operator:
         require(self.key[:2]==("test","dry_run"),"当前执行器仅支持已注册的隔离演练账户")
         self.path = Path(config["ledger"]).resolve()
         self.stop_file = Path(config["stop_file"])
+        self.observation_only=config.get("observation_panel") is True
+        if self.observation_only:
+            from .observation import Inbox
+            self.uri=self.path.as_uri()+"?mode=rw"
+            with Inbox(config).transaction() as db:
+                require(managed(db),"未注册隔离收件面板")
+            return
         require(Path(str(self.path)+".paper.sqlite").is_file(),"缺少演练账本")
         require(json.loads(Path(str(self.path)+".enrolled").read_text("utf8"))==list(self.key),"注册账户不匹配")
         self.uri = self.path.as_uri()+"?mode=rw"

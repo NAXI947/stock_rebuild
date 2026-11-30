@@ -12,7 +12,7 @@ from unittest.mock import patch
 from qmt_bridge import embedded_native as model
 from qmt_bridge import operator_link
 from qmt_bridge.native import NativeLedger, EDITOR_ACCOUNT, poll, settle_snapshot
-from qmt_bridge.native_runner import enroll, business, editor_sample
+from qmt_bridge.native_runner import enroll, business, editor_sample, verify_broker_snapshot
 from qmt_bridge.protocol import dump,load
 from qmt_bridge.transport import LocalFiles, QUEUES
 
@@ -132,3 +132,37 @@ class ResidentModel(unittest.TestCase):
             with self.assertRaises(ValueError):
                 model.invoke(None,dict(action='SUBMIT',remark='a'*24,valid_until=time.time()+.6))
 
+
+    def test_reconciliation_detects_broker_omission_and_extra_rows(self):
+        day = self.msg['trade_date']
+        proof = dict(trade_date=day, orders_query_ok=True, trades_query_ok=True, trades=[], orders=[dict(
+            order_remark='r', order_sysid='S', symbol='159805.SZ', side='BUY', submitted_shares=100,
+            filled_shares=0, price='1.040', state='SUBMITTED')])
+        order = dict(day=day, remark='r', sysid='S', symbol='159805.SZ', side='BUY', quantity=100,
+                     filled=0, price='1.04', status=50)
+        sample = dict(orders=[order], deals=[])
+        verify_broker_snapshot(proof, sample)
+        self.assertTrue(proof['orders_query_ok'] and proof['trades_query_ok'])
+        sample['orders'] = []
+        sample['deals'] = [dict(day=day, symbol='159805.SZ', id='external', quantity=50,
+                                price='1.04', amount='52.00', at=self.msg['created_at'])]
+        verify_broker_snapshot(proof, sample)
+        self.assertFalse(proof['orders_query_ok'])
+        self.assertFalse(proof['trades_query_ok'])
+
+    def test_rejection_never_publishes_an_accepted_order(self):
+        self.stage()
+        cmd = self.request()
+        order = dict(remark=cmd['remark'], sysid='', ref='12', symbol=self.msg['symbol'], side='BUY',
+                     day=self.msg['trade_date'], quantity=100, filled=0, status=49, price='1.040')
+        db = self.ledger.db
+        with db:
+            settle_snapshot(db,self.cfg,dict(orders=[order],deals=[]))
+        self.assertIsNone(self.ledger.venue.lookup(cmd['remark']))
+        order.update(sysid='S1', status=57)
+        with db:
+            settle_snapshot(db,self.cfg,dict(orders=[order],deals=[]))
+        self.stage()
+        states = [load(r[0])['status'] for r in db.execute('select raw from events order by rev')]
+        self.assertEqual(states[-1], 'REJECTED')
+        self.assertNotIn('SUBMITTED', states)

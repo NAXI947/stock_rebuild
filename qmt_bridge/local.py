@@ -301,7 +301,7 @@ class DryLedger:
             return
         current=records[-1]
         if ((latest["status"] in {"ACKED","UNKNOWN"} or len(latest["children"])<len(records)) and
-                (not self.native or current.get("order_sysid"))):
+                (not self.native or (current.get("order_sysid") and current["state"]!="REJECTED"))):
             submitted=dict(current if self.native else last,state="SUBMITTED")
             submitted.pop("fills",None)
             self.emit(m,now,"SUBMITTED",qty=last["target"],children=latest["children"][:len(records)-1]+[submitted],

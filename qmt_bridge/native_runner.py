@@ -120,6 +120,23 @@ def transport(cfg):
     return nullcontext(LocalFiles(cfg['queue_root']))
 
 
+def verify_broker_snapshot(proof, sample):
+    from .native import STATES
+    day = proof['trade_date']
+    expected_orders = {(o['order_remark'], o['order_sysid'], o['symbol'], o['side'],
+                        o['submitted_shares'], o['filled_shares'], decimal(o['price']), o['state'])
+                       for o in proof['orders'] if o.get('order_sysid')}
+    broker_orders = {(o['remark'], o['sysid'], o['symbol'], o['side'], o['quantity'],
+                      o['filled'], decimal(o['price']), STATES.get(o['status']))
+                     for o in sample['orders'] if o['day'] == day}
+    expected_trades = {(f['market'], f['traded_id'], f['shares'], decimal(f['price']),
+                        decimal(f['amount_cny']), f['traded_at']) for f in proof['trades']}
+    broker_trades = {(d['symbol'][-2:], d['id'], d['quantity'], decimal(d['price']),
+                      decimal(d['amount']), d['at']) for d in sample['deals'] if d['day'] == day}
+    proof['orders_query_ok'] = proof['orders_query_ok'] and broker_orders == expected_orders
+    proof['trades_query_ok'] = proof['trades_query_ok'] and broker_trades == expected_trades
+
+
 def sync(cfg,stop):
     ledger=NativeLedger(cfg,business_clock=lambda:business(cfg))
     operator_link.worker_event(ledger.db,'STARTING')
@@ -158,10 +175,7 @@ def sync(cfg,stop):
                                       snapshot_at=(now-timedelta(seconds=max(0,time.time()-row[0]))).isoformat())
                             if window and cfg['native_mode']!='editor':
                                 # A dedicated account must disclose external activity as a discrepancy.
-                                known={x['order_remark'] for x in hb['reconciliation']['orders']}
-                                hb['reconciliation']['orders_query_ok']=all(o['remark'] in known for o in sample['orders'])
-                                sysids={x['order_sysid'] for x in hb['reconciliation']['orders']}
-                                hb['reconciliation']['trades_query_ok']=all(d['sysid'] in sysids for d in sample['deals'])
+                                verify_broker_snapshot(hb['reconciliation'], sample)
                             files.publish('heartbeat',validate('heartbeat',hb,ledger.scope),dump(hb))
                             with ledger.db:
                                 if hb.get('link_transitions'):

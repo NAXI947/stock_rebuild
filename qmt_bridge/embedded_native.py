@@ -176,7 +176,7 @@ def init(C):
             print('HNATIVE_BIND_DENIED')
             return
     else:
-        if MODE not in ('broker_sim','broker_live') or str(account)!=ACCOUNT or not ACCOUNT.isdigit():
+        if MODE != 'broker_live' or str(account)!=ACCOUNT or not ACCOUNT.isdigit():
             print('HNATIVE_BIND_DENIED')
             return
         C.set_account(ACCOUNT)

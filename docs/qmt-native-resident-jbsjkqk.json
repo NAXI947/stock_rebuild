@@ -1,0 +1,59 @@
+{
+  "rows": [
+    {
+      "fills": 0,
+      "parent": "3159fb064e09dc08f962ec09cba4601b",
+      "price": "1.04",
+      "reason": "EDITOR_CALL_RETURN",
+      "remark": "1687ff5f1829a50b1b8aedd2",
+      "shares": 100,
+      "side": "BUY",
+      "states": [
+        "ACKED",
+        "UNKNOWN",
+        "REJECTED"
+      ],
+      "symbol": "159805.SZ",
+      "parent_sha256": "ecd9daae66a1f4f152b53d22e52c9faeccb27aeb47021d7be9e8ab76b5a977f7",
+      "issued_business_at": "2026-11-25T13:08:03.077399+08:00",
+      "final_business_at": "2026-11-25T13:08:06.324348+08:00",
+      "qmt_call_at": "2026-11-30 17:12:16.113",
+      "qmt_call_count": 1,
+      "qmt_return": 0,
+      "qmt_op": 23,
+      "qmt_op_source": "side mapping in tested strategy",
+      "broker_order_id": null,
+      "intent_to_final_receipt_s": 3.247
+    },
+    {
+      "fills": 0,
+      "parent": "c7de630ea408ca39fb2ec21637f5cab6",
+      "price": "1.098",
+      "reason": "EDITOR_CALL_RETURN",
+      "remark": "ac1c6ff692e4ca51069b8e38",
+      "shares": 1200,
+      "side": "SELL",
+      "states": [
+        "ACKED",
+        "UNKNOWN",
+        "REJECTED"
+      ],
+      "symbol": "159253.SZ",
+      "parent_sha256": "f2d90d87bae1c6e14c606f630b47ba0bf2d9264c0c0e9aaecf60a2cf7d0e9b45",
+      "issued_business_at": "2026-11-25T13:08:06.778479+08:00",
+      "final_business_at": "2026-11-25T13:08:10.314044+08:00",
+      "qmt_call_at": "2026-11-30 17:12:20.199",
+      "qmt_call_count": 1,
+      "qmt_return": 0,
+      "qmt_op": 24,
+      "qmt_op_source": "side mapping in tested strategy",
+      "broker_order_id": null,
+      "intent_to_final_receipt_s": 3.536
+    }
+  ],
+  "scope": "resident-jbsjkqk",
+  "model_starts": 1,
+  "panel_activations": 1,
+  "model_environment": "QMT editor simulation / unrouted",
+  "paper_matcher": false
+}

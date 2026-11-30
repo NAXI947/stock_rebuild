@@ -822,3 +822,21 @@ Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_2026113
 4. **账户查询及撤单条件。** 16:38:21 调用 `get_trade_detail_data` 查询 ACCOUNT、POSITION、ORDER、DEAL，资金和持仓对象的账户标识与登录账户匹配。虚构账户对照返回空。QMT 环境中 `cancel` 可调用，`can_cancel_order` 对虚构账户和不存在的委托号返回 False。只有获得本次委托的柜台号、核对所属账户和指令后，才能查询该笔可撤状态并跟踪柜台终态。模型研究的调试运行仅验证函数调用；真实委托、逐笔成交和错误主推从模型交易运行模式取得。[迅投运行模式](https://dict.thinktrader.net/innerApi/variable_convention.html) · [交易函数](https://dict.thinktrader.net/innerApi/trading_function.html) · [回报主推](https://dict.thinktrader.net/innerApi/callback_function.html)
 5. **后置复核与收尾。** 16:41:01 再作一次只读查询，当前账户中两条测试备注对应委托和成交数均为 0。源码恢复为空账户、到期时间 0、信号关闭；16:41:49 实际运行输出 `HC_DISABLED`，随后点击“策略停止”返回主界面，运行中策略数为 0。本机专项证据文件 `etf_trader/审核记录/2026-11-30/qmt-editor-capability.json` 保存四次运行的时间和脱敏输出；原始日志为 `userdata/log/XtClient_FormulaOutput_20261130.log`。
 6. **真实执行尚缺的交付。** 当前收件回执 `WOULD_ALLOW` 只能结束演练。生产适配器还需要串联本地持久化子委托、发送前门禁、实盘模型提交、按账号与备注查委托及成交、撤单终态和执行机结算。实盘验收逐笔留存客户端指令 ID、柜台委托号、可撤状态及柜台最终回报。用户的本次盘后条件仅覆盖可撤委托，没有授权次日自动下单。
+
+### 18.8 常驻模型自动处理买卖（2026-11-30）
+
+**使用方式。** 一次启动 QMT 模型并开启 Windows 面板后，同一会话的买卖无需逐笔点击脚本。正式接入时，先登录一创 QMT，在「模型交易」中核对模型绑定的资金账号和运行状态，启动已验收的常驻模型，再打开 Windows「交易链路控制台」。看到接收程序在线、模型就绪后点一次「开启链路」。交易期间保持电脑唤醒、QMT 登录、模型和 Windows 桥接程序运行。面板可收进托盘。「暂停新开」保留持仓退出；「停止并撤余单」阻止尚未放行的提交，并跟踪已发出且可撤的余单。对已交给 QMT 的调用，以柜台回报决定最终状态。会话或模型重启、面板租约丢失后，核对账户、在途和最新心跳，再手动重新开启。本次未配置终端开机自动启动交易。[迅投策略运行说明](https://dict.thinktrader.net/innerApi/interface_operation.html)
+
+1. **调测机开发。** 在独立 QMT 功能分支接入 `qmt_bridge/embedded_native.py`、`native_runner.py`、`native.py` 和原有面板。执行机沿用事务出站与 SFTP。Windows 的 SQLite 保存父单、子单备注、发送授权和模型返回。模型主动轮询回环 HTTP，取到短时授权才调用内置函数。授权先落盘；响应遗失时按原备注查委托，避免重发。原生演练和原纸面模拟使用不同执行器、队列和账本。
+2. **执行机联调。** 独立作用域 `test/dry_run/resident-jbsjkqk` 绑定虚构调试账户。使用冻结报价和隔离持仓，经执行机风控发布一笔买入及一笔保护性卖出。在已登录的一创 QMT 2.1.29.0 的「模型研究」编辑器中启动一次调试模型。Windows 通过面板的控制接口开启一次并持续续租。QMT 日志只有一次本轮就绪，两笔之间没有客户端操作。测试未经过真实账户路由和纸面撮合。
+3. **三端复核。** 下表按执行机父单 ID 和 Windows 子单备注关联 QMT 日志。方向和限价来自已登记的子单及模型代码，QMT 日志独立记录备注、代码、份数和函数返回。两笔均按调试终态 `REJECTED / EDITOR_CALL_RETURN` 归档，券商委托编号为空，成交为零。此状态由调试适配器生成。
+
+| 方向 | 父单 ID | 代码 | 份数 | 限价 | QMT 本机调用时间 | 返回值 | 意图创建至 Windows 生成终态回执 |
+| --- | --- | --- | ---: | ---: | --- | ---: | ---: |
+| 买入 23 | `3159fb064e09dc08f962ec09cba4601b` | 159805.SZ | 100 | 1.040 | 17:12:16.113 | 0 | 3.247 秒 |
+| 卖出 24 | `c7de630ea408ca39fb2ec21637f5cab6` | 159253.SZ | 1,200 | 1.098 | 17:12:20.199 | 0 | 3.536 秒 |
+
+两段时长按隔离业务时钟的创建和报告时间相减。执行机另已逐笔核对归档内容。逐笔文件保存父单摘要、子单备注、回执序列和 QMT 实际调用次数。[本次证据](qmt-native-resident-jbsjkqk.json)
+
+4. **运行和测试入口。** Windows 独立空账户先执行 `python -B -m qmt_bridge.native_runner enroll --config <本地演练配置>`，已注册账户通过 `python -B -m qmt_bridge.panel --config <同一配置>` 启动；接收器入口为 `python -B -m qmt_bridge.native_runner serve --config <同一配置>`。模型模板默认空绑定。执行机用隔离 PostgreSQL 和专用 SFTP 目录执行 `python -B -m tools.rehearse_qmt_native --root /queue`，配置包和凭据仅留部署环境。调测机执行 `python3 -B -m unittest discover -s tests -p test_qmt_native.py`，7 项通过。重启、遗失响应、停止后重新开启、异步部分成交和撤单、账户错配、委托缺失和额外成交、直接废单的回归使用注入数据。原生成交结算仍待真实柜台样本。
+5. **收尾和下一步。** Windows 两项任务均已终结，面板为停止，本轮端口关闭，隔离配置撤去绑定。模型研究中保存了空操作模型并停止运行，临时执行机数据库已备份并停止。生产策略继续使用现有模拟后端。执行机策略适配器当前仅放行冻结演练，真实账户首次报单前须完成生产侧单笔放行接入、模型交易账户绑定及盘中只读核对。实盘验收按事先确认的证券、方向、数量与限价发一笔，核对柜台委托号、余量及真实终态回传。即时报撤有先成交或部分成交的可能，按实际回报入账。常态化自动实盘开启另行决定。

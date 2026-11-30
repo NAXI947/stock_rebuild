@@ -124,6 +124,8 @@ def settle_snapshot(db, cfg, sample):
         require(row['day']==day and row['side']==child['side'] and row['symbol']==child['symbol'] and
                 integer(row['quantity'],1)==child['submitted_shares'] and decimal(row['price'],True)==decimal(child['price']),
                 'broker order identity mismatch')
+        if not row['sysid'] and not old_raw:
+            continue  # Broker may expose a local reference before assigning an exchange ID.
         sysid = token(row['sysid'])
         state = STATES[row['status']]
         fills = {}
@@ -240,9 +242,13 @@ def poll(ledger,request,now):
             operator_link.change(db,'PAUSED','MODEL_RESTART')
         db.execute('insert or replace into native_status values(1,?,?,?)',(boot,time.time(),dump(sample)))
         db.execute("insert or replace into model_health values(1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))")
+        db.execute('savepoint broker_snapshot')
         try:
             settle_snapshot(db,cfg,sample)
-        except (ValueError,KeyError,TypeError,ArithmeticError) as exc:
+            db.execute('release broker_snapshot')
+        except (ValueError,KeyError,TypeError,ArithmeticError):
+            db.execute('rollback to broker_snapshot')
+            db.execute('release broker_snapshot')
             db.execute("insert or ignore into native_fault values('BROKER_QUERY_CONFLICT')")
             operator_link.change(db,'STOPPED','BROKER_QUERY_CONFLICT')
             return {}
@@ -255,6 +261,11 @@ def poll(ledger,request,now):
         if ack:
             row=db.execute('select phase,source,response from native_task where remark=?',(ack['remark'],)).fetchone()
             require(row and row[0] in ('ISSUED','DONE') and ack['action'] in ('SUBMIT','CANCEL'),'unknown API return')
+            if ack['action']=='CANCEL' and (not ack.get('ok') or ack.get('api_return') is False):
+                # Cancellation may have reached the broker even when the client raised.
+                # Keep querying this order and require an operator to resolve an unresolved cancel.
+                db.execute("insert or ignore into native_fault values('CANCEL_REQUIRES_REVIEW')")
+                operator_link.change(db,'STOPPED','CANCEL_REQUIRES_REVIEW')
             if ack['action']=='SUBMIT':
                 db.execute('update native_task set response=coalesce(response,?) where remark=?',(dump(ack),ack['remark']))
                 if cfg['native_mode']=='editor' and row[0]=='ISSUED':

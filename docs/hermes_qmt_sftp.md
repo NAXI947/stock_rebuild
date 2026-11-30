@@ -553,7 +553,7 @@ A 通过后，操作者只需保持 MiniQMT 登录。联调人员采用已有的
 
 ## 17 一创 QMT 内置 Python 的收信与回传（2026-11-30）
 
-一创反馈本账户目前只提供 QMT 内置 Python 下单，未提供 MiniQMT，便捷交易此前也未开通。§16 的 MiniQMT 操作单保留备查。方案 1 优先验证内置模型能否读到 Windows 交付的一份证券篮子，再核对执行机能否收到同一次读取的记录。本节为资料核查和待验设计。
+一创反馈本账户目前只提供 QMT 内置 Python 下单，未提供 MiniQMT，便捷交易此前也未开通。§16 的 MiniQMT 操作单保留备查。操作者于同日进一步确认，账户禁止内置策略读取本地目录或文件。因此本账户排除通过 TXT/CSV 篮子、JSON 或 SQLite 向模型投递信号，原定单笔篮子 dry-run 取消。Windows 桥接自身仍可通过 SFTP 收件。
 
 ### 17.1 本机手册、安装包与迅投资料的核对结果
 
@@ -561,25 +561,23 @@ A 通过后，操作者只需保持 MiniQMT 登录。联调人员采用已有的
 
 | 方向 | 已查到的正式能力 | 对 Hermes 的用途及边界 |
 |---|---|---|
-| Windows → 内置模型 | Python 手册第 62–63 页列出 `ContextInfo.load_stk_list(filePath, fileName)` 和 `ContextInfo.load_stk_vol_list(filePath, fileName)`，分别从 TXT/CSV 读证券代码、代码与数量。安装包 `python/_PyContextInfo.py` 第 262–265 行有对应封装。系统手册第 368 页另列前一个函数的可选文件重命名设置。 | 两个函数均由模型主动调用，读取本身不发出委托。可先用后一个函数验证一笔证券与数量的传递。手册给出的字段不含父单 ID、方向、作用域、有效期或原报文摘要。当前一创会话可用目录、运行模式和读取行为尚待验证。 |
-| 内置模型 → Windows → 执行机 | 迅投说明策略输出保存在客户端 FormulaOutput 日志。§13.1 已从本机日志读回模型实际打印的权限错误。 | 单笔 dry-run 可让模型打印实际读取值，Windows 读取新增日志并经既有 SFTP 返回，记录为“模型读到篮子”。该回传尚未开发和验收。日志轮转、重复行与同批次匹配需由桥接端处理。 [迅投日志说明](https://dict.thinktrader.net/innerApi/question_answer.html) |
-| 柜台 → QMT 模型 | Python 手册第 120–121 页和迅投文档列出 `order_callback`、`deal_callback` 和 `orderError_callback`。在支持的实盘策略模式下配置对应账户后，客户端向模型主推变化。交易函数的 `userOrderId` 对应委托和成交对象里的 `m_strRemark`。 | 后续可用委托备注关联 Hermes 子单，再按委托号、成交号核对账户委托与成交。本次只读模型不调用交易函数，验收目标是“模型已读”。 [实时主推](https://dict.thinktrader.net/innerApi/callback_function.html) · [交易函数与备注](https://knowledge.thinktrader.net/docs/python/trading_function.html) |
+| Windows → 内置模型 | Python 手册第 62–63 页列出 `ContextInfo.load_stk_list(filePath, fileName)` 和 `ContextInfo.load_stk_vol_list(filePath, fileName)`，分别从 TXT/CSV 读证券代码、代码与数量。安装包 `python/_PyContextInfo.py` 第 262–265 行有对应封装。系统手册第 368 页另列前一个函数的可选文件重命名设置。 | 两个函数均由模型主动调用，读取本身不发出委托。本账户的文件读取限制已确认，此入口不纳入联调。手册给出的字段不含父单 ID、方向、作用域、有效期或原报文摘要。 |
+| 内置模型 → Windows → 执行机 | 迅投说明策略输出保存在客户端 FormulaOutput 日志。§13.1 已从本机日志读回模型实际打印的权限错误。 | 将来若获得正式信号入口，模型可打印同一条信号的标识与实读值，由 Windows 采集新增日志作为 dry-run 观察证据。该回传尚未开发和验收。日志轮转、重复行与同批次匹配需由桥接端处理。 [迅投日志说明](https://dict.thinktrader.net/innerApi/question_answer.html) |
+| 柜台 → QMT 模型 | Python 手册第 120–121 页和迅投文档列出 `order_callback`、`deal_callback` 和 `orderError_callback`。在支持的实盘策略模式下配置对应账户后，客户端向模型主推变化。交易函数的 `userOrderId` 对应委托和成交对象里的 `m_strRemark`。 | 后续可用委托备注关联 Hermes 子单，再按委托号、成交号核对账户委托与成交。模型已读、委托状态及成交明细分别记录。 [实时主推](https://dict.thinktrader.net/innerApi/callback_function.html) · [交易函数与备注](https://knowledge.thinktrader.net/docs/python/trading_function.html) |
 | QMT 终端 → Windows | 系统手册第 337–338 页的“数据导出”支持定时输出资产、持仓、委托和成交，可选 DBF、TXT 或 CSV。 | 若本账户开放相应导出，Windows 可读取结果并通过 SFTP 回传。接入前核对导出字段、订单备注、委托及成交编号、增量行为。该功能只导出终端交易数据。 |
 
 另核对了三类容易误用的入口。
 
 - Python 手册第 123–124 页的 `ext_data` 按品种和 K 线偏移读取一个数值。迅投的写入示例在投研模型中执行。系统手册第 47–49 页说明扩展数据的界面导入导出。资料中未找到供外部 Windows 程序向当前运行模型可靠投递完整 Hermes 报文、并逐笔回传的规范。[迅投引用函数](https://dict.thinktrader.net/innerApi/quote_function.html) · [迅投扩展数据示例](https://dict.thinktrader.net/innerApi/code_examples.html)
-- 系统手册第 346 页将 `read_file`、`write_file` 列在 Jupyter 投研环境。§13.1 的旧模型使用普通 `open()` 读取绑定 JSON，遭到 `PermissionError Foribdden FileIO`，未进入 SQLite 观察环节。上述专用篮子函数尚未在本账户运行。库白名单由券商管理。[迅投常见问题](https://dict.thinktrader.net/innerApi/question_answer.html)
-- 系统手册第 323、327、332 页的便捷交易、批量预埋单及 CSV 预埋单是外部文件委托通道。终端监控开启后可以产生真实委托，部分通道另有 DBF 结果文件。系统手册第 34–35 页的功能扩展模块也需要券商管理端审核加入白名单。读取测试使用独立目录，与各类扫单目录隔离。
+- 系统手册第 346 页将 `read_file`、`write_file` 列在 Jupyter 投研环境。§13.1 的旧模型使用普通 `open()` 读取绑定 JSON，遭到 `PermissionError Foribdden FileIO`，未进入 SQLite 观察环节。账户禁止读取本地文件，篮子函数仅保留为产品能力记录。库白名单由券商管理。[迅投常见问题](https://dict.thinktrader.net/innerApi/question_answer.html)
+- 系统手册第 323、327、332 页的便捷交易、批量预埋单及 CSV 预埋单是外部文件委托通道。终端监控开启后可以产生真实委托，部分通道另有 DBF 结果文件。系统手册第 34–35 页的功能扩展模块也需要券商管理端审核加入白名单。本账户的便捷交易未开通。
 
-### 17.2 自建接口的范围与下一次单笔验收
+### 17.2 当前账户的接入决策与延迟依据
 
-Hermes 可以自建 Windows 适配器。沿用 Windows 主动拉取 SFTP、核验作用域、摘要与有效期，去重、记录父单和回传证据的方向，按项目硬约束不开本地回调监听端口。当前最小候选是在一创支持的目录交付专用篮子文件，由 QMT 内置模型主动读取。若需要模型接收任意完整报文，向一创确认该账户可用的正式接口或扩展模块及其字段、目录和授权。接一创智富通 App 则需要券商面向该账户提供交易 API/SDK；已查的一创产品页列出 App 和量化交易产品，未给出供个人自写程序调用 App 委托的协议。[一创软件下载](https://www.firstcapital.com.cn/main/khzj/rjxz/index.html) · [一创量化交易服务](https://www.firstcapital.com.cn/main/ycyw/zqjj/jgjjzyjyfw/lhjyfw/index.html)
+**保留执行服务器的实时决策。** 下一项待一创确认的是，本账户是否有正式支持的非文件信号入口，例如内置策略通过获批的出站通道接收指定服务的信号并回传请求 ID，或通过一创提供的交易 API/SDK 接收委托与成交回报。需取得具体接口名、适用账户、频率限制、回报和断线补查说明。自建适配器可以实现协议衔接与去重，交易权限和接收入口由券商提供。项目硬约束禁止 Windows 开放本地回调监听端口。向 QMT 或智富通 App 进程注入代码、调用私有协议不列入实施方案。
 
-建议向一创核实：“我的一创 QMT 2.1.29.0 仅开通内置 Python。普通模拟运行的策略可以用 `ContextInfo.load_stk_vol_list` 读取本机程序生成的券商规定格式的 TXT/CSV 吗？允许哪个目录，读取后文件是否会被重命名或移走？策略输出日志、委托和成交导出是否开放，导出中是否包含投资备注、委托号和成交号？”
+**若一创没有上述入口。** Hermes 可继续生成信号供人工在客户端确认。若优先缩短止损、止盈的触发时间，可以评估将可独立计算的规则放进 QMT 内置策略，由盘中行情触发。需要实时服务器研判才能生成的新开信号仍需人工处理或改用有正式接口的交易服务。迁移前须明确策略归属、可卖数量与在途委托，由一个执行方管理同一持仓的退出，并重新验证面板的“暂停新开”和“停止”能作用到实际执行方。[迅投内置策略运行机制](https://knowledge.thinktrader.net/docs/python/start_now.html)
 
-**待确认后执行的 dry-run。** 使用只含读取和日志输出的模型，独立演练目录避开所有扫单路径。先约定本次唯一文件名，确认模型启动后才由执行机发布一条全新 dry-run。Windows 校验、保存父单 ID 和原报文摘要，原子发布篮子并保存实际篮子字节的摘要。模型从文件里读出本轮新选的证券与数量后，输出文件名及实读值。Windows 从本次新增的客户端日志取证，经 SFTP 回传，执行机逐项对照父单、文件名、实读值和时间。收到旧日志、只有预设文件名、解析失败或超时，均不登记模型已读。记录源报文与派生文件各自的摘要，不将篮子观察结果写入现有“模型已核对原报文 SHA-256”的字段。
+**现有延迟数据。** Windows 接收端 `qmt_bridge/runner.py` 的轮询目标周期为 1.25 秒。前文的链路复测记录了真实 SFTP 空队列的 20 个稳态扫描间隔，P95 为 1.250 秒。该数值衡量 Windows 扫描节奏；服务器发布至 QMT 收信、柜台委托回报的耗时仍无实测。本规范中买单从创建到过期最多 30 秒并受交易时段截止约束。后续若获得正式入口，先分段计时核对“服务器发布 → 模型已读”；券商模拟通道就绪后，单独测量“触发 → 柜台委托回报”。成交时间单独记录。
 
-**生产仍待解决。** 篮子格式只表达代码或代码加数量。上线前须有模型可核验的订单身份、买卖方向、有效期、账户与环境，以及重复/过期文件、重启恢复和“暂停新开仍可保护性退出”的处理；真实委托、成交及对账还要按独立的券商验收流程留证。若一创只开放上述窄格式且无法满足这些要求，完整自动执行改走券商允许的其他接口，或将交易判断放入内置策略。
-
-本轮操作限于文档、随附代码与历史证据核对。未向执行机派发信号，未运行 QMT 模型或进行账户查询、报单、撤单。当前最后一条客户端接收证据仍是 §13.1 的文件权限错误。
+本次按操作者反馈更新路线，原篮子演练设计可在历史版本 `33df100` 查阅。§13.1 中 Windows 的已收证据及客户端读取绑定文件失败的记录保留。此次没有运行模型、连接券商、发演练指令或报撤单。

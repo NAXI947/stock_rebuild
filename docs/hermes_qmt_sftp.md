@@ -1,10 +1,10 @@
 # Hermes ETF 策略 QMT 接入开发文档
 
-**版本 2.4 · 账户范围更新于 2026-11-30**
+**版本 2.5 · 保护性卖出与面板演练更新于 2026-11-30**
 
 本文是 Hermes 服务端、Windows 桥接端和联调人员共同使用的开发主文档。服务端产生订单意图，Windows 通过 SFTP 主动领取，原设计以券商委托和成交回报驱动桥接账本。项目级约束见[QMT 接入硬约束](../AGENTS.md)。[v1.0 审查记录](qmt_access_review_20261128.md)中的行号对应送审时的原稿。
 
-**当前目标是由一创 QMT 内置 Python 自动执行 Hermes 信号。** 券商建议使用内置脚本。QMT 已在模拟模式读到本机 HTTP 健康页，见 §17.6。执行机经 SFTP、Windows 本机 HTTP 向模型发送一条新指令并取得实读回执，见 §18.4。生产策略继续使用 `sim`，现有 SFTP、面板和 QQ 告警用于隔离演练。§16 的 MiniQMT 操作单已归档。[分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
+**当前目标是由一创 QMT 内置 Python 自动执行 Hermes 信号。** 券商建议使用内置脚本。QMT 已在模拟模式读到本机 HTTP 健康页，见 §17.6。执行机经 SFTP、Windows 本机 HTTP 向模型发送一条新指令并取得实读回执，见 §18.4。保护性卖出、暂停新开及领单后停止的端到端演练结果见 §18.5。生产策略继续使用 `sim`，现有 SFTP、面板和 QQ 告警用于隔离演练。§16 的 MiniQMT 操作单已归档。[分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)
 
 
 ## 1 项目入口与改造边界
@@ -754,3 +754,29 @@ Select-String -LiteralPath 'D:\XTQMT\userdata\log\XtClient_FormulaOutput_2026113
 3. 调测首次止盈 c62fc407153c417072181d8a8ecc679d 签发与 QMT 领单成功，新买在签发前被拒。提交前返回 LOCAL_INTERLOCK，保留失败记录。修正模型健康度检查中毫秒舍入与微秒采样混用的问题，复验另用独立调测队列。
 
 4. 复验调测止盈通过。执行机首次也是唯一一次签发止损，真实 QMT 领取并 POST 后在执行机隔离面板点击停止，随后提交前返回 LINK_STOPPED。两台服务器都已记录 ACKED、REJECTED，持仓及资金未变。归档时发现乱序处理的旧心跳对账差异；保留原记录，追加终态水位对账，不重新发单。
+
+5. **新买和已有持仓。** 调测与执行两组各使用独立账户，期初均持有 `159253.SZ` 1,200 份，可卖 1,200 份，现金 50,000.00 元。期初持仓来自隔离夹具，保护原因由演练指定，报价取自 2026-11-25 的归档盘口。真实 QMT 2.1.29.0 在模型研究页运行仅收件模型。分别在两个 Windows 面板点击“暂停新开”，服务器读取带 `EXIT_ONLY / OPERATOR` 的心跳。两次 `159805.SZ` 新买均在正常策略签发入口返回 `LOCAL_PAUSED_NEW_BUY`，数据库买入父单数为 0，Windows 和 QMT 各仅收到一笔卖单。
+
+| 发出端与原因 | 三端一致的指令 ID | 三端一致的原文 SHA-256 | 三端一致的实际字段 | 领取与提交前结果 |
+|---|---|---|---|---|
+| 调测机 · 移动止盈 | `513080c468cc0e9704d499106e3f1fb1` | `4fd070f49295237f09e9057a0d99fdd7dc41e9b01ad7f2433b212ecb58438aa4` | `159253.SZ / SELL / 24`，目标和映射数量均为 1,200 | 暂停新开时允许领取；提交前返回 `WOULD_ALLOW`，以 `OBSERVE_ONLY` 结束 |
+| 执行机 · 止损 | `796685a78b25779693fb4c2b2b088cea` | `8b0d4edabf92fa4cc7d374de2ede342817438046feb84ae904c1fc97f083b662` | `159253.SZ / SELL / 24`，目标和映射数量均为 1,200 | 暂停新开时允许领取；点击停止后，提交前返回 `LINK_STOPPED` |
+
+6. **领单后停止。** 执行机作用域启用仅供演练的等待点。按 Windows 北京时间，14:51:58.426 QMT 解析止损单，14:51:58.440 Windows 将 QMT 实际回传值写入 SQLite。检查此时已领单、最终判定为空、尚未上传终态回执。14:52:23.212 在该作用域的 Windows 面板点击“停止并撤余单”，操作历史落盘为 `STOPPED / OPERATOR`。14:52:39.446 解除等待点；14:52:39.676 提交前重新读取面板状态，拒绝同一笔指令。QMT 日志记录 `HOBS_GATE LINK_STOPPED`、`HOBS_STORED` 和同一 ID。执行机收妥后应用 `ACKED → REJECTED / LINK_STOPPED`，释放全部预占。每笔正向复验在客户端日志中各有一次 READ、GATE 和 STORED。
+
+| 单笔观测耗时 | 调测机止盈 | 执行机止损 |
+|---|---:|---:|
+| SFTP 发布文件写入时间至 Windows SQLite 入账（已校正钟差） | 1.693 秒 | 0.924 秒 |
+| Windows 入账至 QMT 解析 | 0.915 秒 | 0.114 秒 |
+| QMT 解析至 Windows 持久化实际回传值 | 0.015 秒 | 0.015 秒 |
+| 发布至 QMT 解析 | 2.609 秒 | 1.038 秒 |
+| 提交前判定至 Windows 收到 SFTP 上传成功确认 | 1.159 秒 | 1.421 秒 |
+| 发布至 Windows 收到 SFTP 上传成功确认 | 3.783 秒 | 43.709 秒 |
+
+止损样本中，首次 POST 到点击停止为 24.771 秒，停止到解除等待为 16.234 秒，解除等待到最终检查为 0.230 秒。上述 43.709 秒包含人为留出的验收窗口。文件发布起点取服务器落盘 mtime，回传终点取 Windows 成功上传标记。调测、执行跨机时间估计的不确定度分别约 25、34 毫秒。这两笔样本用于复核顺序和单笔耗时。
+
+7. **账本与故障记录。** 两组正常复验都只有一个父单，终态修订 2、子委托 0、成交 0、份额预占 0、持仓 1,200、现金 50,000.00 元。批量验收将几份签发前心跳延后检查，调测有 3 份落后于终态回执，执行机有 4 份超过新鲜度窗口。原始告警保留。补上停止态已回传的回执水位后，重新启动原 SQLite 与实际 QMT 做空队列 GET，两组都返回 204。用同一原单核对新的停止态快照，调测序号 144、执行序号 214，回执水位均为 2，持仓、现金及订单成交对账差异均为空。终态检查未解除账户停止状态，也未签发第二条执行机指令。连续运行时对旧快照的消费顺序仍需专门验证。
+
+8. **复核入口与收尾。** Windows 本地收件、领取及门禁实现在 `qmt_bridge/observation.py`、`qmt_bridge/observation_panel.py`，桌面使用 `qmt_bridge.panel --config <本次专用配置>`。首次通过 `python -B -m qmt_bridge.observation enroll --config <配置>` 注册空账本。面板使用 `observation_panel=true`，只启动收件程序。执行侧使用 `python -B -m qmt_bridge.protect_rehearse dispatch --alias <新作用域> --root <隔离队列> --expect STOP_LOSS_HIT`，止盈使用 `TRAILING_TAKE_PROFIT`。回执上传后用同一模块 `verify` 检查对应 `--expect LINK_STOPPED` 或 `WOULD_ALLOW`，停止态完整快照用 `closing` 核账。执行机停止测试要求先看到客户端 READ、SQLite 的 POST 和空最终判定，再点击真实面板停止，核对操作历史后才能解除演练等待点。模型退出并恢复空凭据模板，临时 HTTP 监听已关闭，SQLite、QMT 日志与服务器归档保留。三份 PostgreSQL 备份均在独立库实际还原并核对，然后回收本次专用容器。
+
+回归命令为 `python -B -m unittest discover -s tests -p test_qmt_protect_panel.py -q` 与 `python -B -m unittest discover -s tests -p test_qmt_observation.py -q`。本轮验证到 dry-run 提交前门禁。券商委托、撤单、成交回报和真实提交的最后一步竞态留待独立验收。[三端逐字段证据、QMT 日志、历史告警及数据库备份摘要](qmt-protection-c6032549.json)

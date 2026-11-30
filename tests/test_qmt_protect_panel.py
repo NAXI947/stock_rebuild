@@ -1,12 +1,8 @@
 from pathlib import Path
-from datetime import timedelta
-from tempfile import TemporaryDirectory
-import time
 import unittest
-from qmt_bridge import operator_link
+from qmt_bridge import operator_link,observation_panel
 from qmt_bridge.observation import Inbox,micros,expected
-from qmt_bridge.protocol import clock,dump
-from qmt_bridge.transport import LocalFiles,QUEUES
+from qmt_bridge.protocol import dump,load
 import test_qmt_observation as observation_tests
 
 
@@ -71,3 +67,28 @@ class ProtectiveChecks(unittest.TestCase):
             msg["client_order_id"]+=str(len(changes))+str(list(changes)[0])
             self.box.ingest("pending",msg["client_order_id"]+".json",dump(msg),self.anchor)
             self.assertIsNone(self.box.next())
+
+    def test_owned_stop_loss_would_pass_while_exit_only(self):
+        body=self.receipt(self.get(self.sell))
+        self.box.path.with_suffix(".release").touch()
+        self.assertEqual(self.box.confirm(body),"WOULD_ALLOW")
+        self.box.flush(self.files)
+        self.ui.set("STOPPED")
+        observation_panel.heartbeat(self.box,self.files)
+        hb=load(self.files.read("heartbeat",self.files.list("heartbeat")[-1]))
+        self.assertEqual(hb["reconciliation"]["receipt_watermarks"],{self.sell["client_order_id"]:2})
+        self.assertEqual(hb["request_link_state"],"STOPPED")
+        self.assertFalse(hb["external_stop_active"])
+
+    def test_final_gate_uses_fresh_microsecond_model_clock(self):
+        import time
+        from unittest.mock import patch
+        raw=self.get(self.sell)
+        self.assertIsNotNone(raw)
+        stamp=(time.time_ns()//1_000_000)*1000+999
+        with self.box.transaction() as db:
+            db.execute("update health set last_get=?",(stamp,))
+            with patch("qmt_bridge.observation_panel.time.time_ns",return_value=stamp*1000):
+                self.assertIsNone(observation_panel.reason(db,self.cfg,self.sell,stamp+60_000_000))
+            with patch("qmt_bridge.observation_panel.time.time_ns",return_value=(stamp+30_000_001)*1000):
+                self.assertEqual(observation_panel.reason(db,self.cfg,self.sell,stamp+60_000_000),"LOCAL_INTERLOCK")

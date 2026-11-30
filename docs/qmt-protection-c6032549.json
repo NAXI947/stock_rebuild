@@ -1,0 +1,535 @@
+{
+  "scope": "test/dry_run",
+  "qmt_version": "2.1.29.0",
+  "model": "HERMESRECV1130",
+  "date": "2026-11-30",
+  "qmt_log": "XtClient_FormulaOutput_20261130.log",
+  "runs": {
+    "stage": {
+      "dispatch": {
+        "intent": {
+          "client_order_id": "c62fc407153c417072181d8a8ecc679d",
+          "symbol": "159253.SZ",
+          "side": "SELL",
+          "op_type": 24,
+          "target_shares": 1200,
+          "volume": 1200,
+          "sha256": "a15712fce63682bb01e1e89d3b3c8b493adcfae6683c0270d8ac17d483765c5c"
+        },
+        "reason": "TRAILING_TAKE_PROFIT",
+        "published_us": 1796021149077442,
+        "rejected_buy": "entry-observe-stage-c6032549",
+        "buy_reason": "LOCAL_PAUSED_NEW_BUY",
+        "heartbeat": 43,
+        "mode": "EXIT_ONLY",
+        "position": {
+          "symbol": "159253.SZ",
+          "total": 1200,
+          "sellable": 1200,
+          "cycle": "cycle-observe-stage-c6032549",
+          "version": 1,
+          "mark": "1.098"
+        },
+        "quote_source_at": "2026-11-25T14:06:39+08:00"
+      },
+      "verify": {
+        "intent": {
+          "client_order_id": "c62fc407153c417072181d8a8ecc679d",
+          "symbol": "159253.SZ",
+          "side": "SELL",
+          "op_type": 24,
+          "target_shares": 1200,
+          "volume": 1200,
+          "sha256": "a15712fce63682bb01e1e89d3b3c8b493adcfae6683c0270d8ac17d483765c5c"
+        },
+        "model": {
+          "account_alias": "observe-stage-c6032549",
+          "bridge_mode": "dry_run",
+          "client_order_id": "c62fc407153c417072181d8a8ecc679d",
+          "environment": "test",
+          "op_type": 24,
+          "read_us": 1796021150717784,
+          "session": "observe-stage-c6032549",
+          "sha256": "a15712fce63682bb01e1e89d3b3c8b493adcfae6683c0270d8ac17d483765c5c",
+          "side": "SELL",
+          "symbol": "159253.SZ",
+          "target_shares": 1200,
+          "volume": 1200
+        },
+        "windows": {
+          "client_order_id": "c62fc407153c417072181d8a8ecc679d",
+          "op_type": 24,
+          "sha256": "a15712fce63682bb01e1e89d3b3c8b493adcfae6683c0270d8ac17d483765c5c",
+          "side": "SELL",
+          "symbol": "159253.SZ",
+          "target_shares": 1200,
+          "volume": 1200
+        },
+        "panel": {
+          "claim": "ALLOW_READ",
+          "claim_mode": "EXIT_ONLY",
+          "decision": "LOCAL_INTERLOCK",
+          "final_mode": "EXIT_ONLY",
+          "final_us": 1796021150744746
+        },
+        "read_us": 1796021150713270,
+        "post_us": 1796021150744746,
+        "terminal_reason": "LOCAL_INTERLOCK",
+        "reason": "TRAILING_TAKE_PROFIT",
+        "ending_shares": 1200,
+        "shares_reserved": 0,
+        "child_orders": 0,
+        "fills": 0,
+        "archive": "c62fc407153c417072181d8a8ecc679d.json"
+      },
+      "audit": {
+        "parent_count": 1,
+        "buy_parent_count": 0,
+        "cash": "50000.00",
+        "opening_cash": "50000.00",
+        "quarantined": 0,
+        "faults": 0,
+        "failed_recon": 7,
+        "events": "ACKED,REJECTED",
+        "pending": 0
+      },
+      "received_us": 1796021149836747,
+      "verify_complete_server_us": 1796021212215226,
+      "database_archive": "/var/tmp/observe-stage-c6032549/accepted.pgdump",
+      "archive_sha256": "9d5478c463c0f7f3b1e04269dada095e4973b3804c89501fef26279d42661f50",
+      "windows_history": [
+        {
+          "at_us": 1796020986265662,
+          "mode": "STOPPED",
+          "source": "ENROLLED"
+        },
+        {
+          "at_us": 1796021119918294,
+          "mode": "EXIT_ONLY",
+          "source": "OPERATOR"
+        },
+        {
+          "at_us": 1796021224093794,
+          "mode": "STOPPED",
+          "source": "OPERATOR"
+        }
+      ],
+      "qmt_log_lines": [
+        "READ {\"account_alias\": \"observe-stage-c6032549\", \"bridge_mode\": \"dry_run\", \"client_order_id\": \"c62fc407153c417072181d8a8ecc679d\", \"environment\": \"test\", \"op_type\": 24, \"read_us\": 1796021150717784, \"session\": \"observe-stage-c6032549\", \"sha256\": \"a15712fce63682bb01e1e89d3b3c8b493adcfae6683c0270d8ac17d483765c5c\", \"side\": \"SELL\", \"symbol\": \"159253.SZ\", \"target_shares\": 1200, \"volume\": 1200}",
+        "GATE LOCAL_INTERLOCK c62fc407153c417072181d8a8ecc679d",
+        "STORED c62fc407153c417072181d8a8ecc679d"
+      ],
+      "markers": {
+        "published_server_us": 1796021149077442,
+        "windows_received_us": 1796021149836747,
+        "http_first_read_us": 1796021150713270,
+        "qmt_parsed_us": 1796021150717784,
+        "posted_us": 1796021150744746,
+        "final_check_us": 1796021150744746,
+        "sftp_upload_ack_windows_us": 1796021152153327,
+        "verify_complete_server_us": 1796021212215226
+      },
+      "elapsed_ms": {
+        "publish_to_windows_ms": 1579.233,
+        "windows_to_qmt_parse_ms": 881.037,
+        "qmt_parse_to_http_store_ms": 26.962,
+        "publish_to_qmt_parse_ms": 2460.27,
+        "final_check_to_sftp_upload_ack_ms": 1408.581,
+        "publish_to_sftp_upload_ack_ms": 3895.813
+      },
+      "server_minus_windows_us": 819928,
+      "clock_uncertainty_us": 26542
+    },
+    "stage2": {
+      "closing": {
+        "sequence": 144,
+        "reported_at": "2026-11-25T13:16:28.058539+08:00",
+        "mode": "STOPPED",
+        "watermarks": {
+          "513080c468cc0e9704d499106e3f1fb1": 2
+        },
+        "cash": "50000.00",
+        "positions": [
+          {
+            "market_value": "1317.600",
+            "sellable_shares": 1200,
+            "symbol": "159253.SZ",
+            "total_shares": 1200
+          }
+        ],
+        "differences": [],
+        "passed": true,
+        "model_online": true
+      },
+      "historical_reconciliation": [
+        {
+          "seq": 30,
+          "differences": [
+            {
+              "code": "RECEIPT_WATERMARK_BEHIND",
+              "parent": "513080c468cc0e9704d499106e3f1fb1",
+              "revision": 2
+            }
+          ]
+        },
+        {
+          "seq": 31,
+          "differences": [
+            {
+              "code": "RECEIPT_WATERMARK_BEHIND",
+              "parent": "513080c468cc0e9704d499106e3f1fb1",
+              "revision": 2
+            }
+          ]
+        },
+        {
+          "seq": 32,
+          "differences": [
+            {
+              "code": "RECEIPT_WATERMARK_BEHIND",
+              "parent": "513080c468cc0e9704d499106e3f1fb1",
+              "revision": 2
+            }
+          ]
+        }
+      ],
+      "dispatch": {
+        "intent": {
+          "client_order_id": "513080c468cc0e9704d499106e3f1fb1",
+          "symbol": "159253.SZ",
+          "side": "SELL",
+          "op_type": 24,
+          "target_shares": 1200,
+          "volume": 1200,
+          "sha256": "4fd070f49295237f09e9057a0d99fdd7dc41e9b01ad7f2433b212ecb58438aa4"
+        },
+        "reason": "TRAILING_TAKE_PROFIT",
+        "published_us": 1796021399254550,
+        "rejected_buy": "entry-observe-stage-c6032549r2",
+        "buy_reason": "LOCAL_PAUSED_NEW_BUY",
+        "heartbeat": 33,
+        "mode": "EXIT_ONLY",
+        "position": {
+          "symbol": "159253.SZ",
+          "total": 1200,
+          "sellable": 1200,
+          "cycle": "cycle-observe-stage-c6032549r2",
+          "version": 1,
+          "mark": "1.098"
+        },
+        "quote_source_at": "2026-11-25T14:06:39+08:00"
+      },
+      "verify": {
+        "intent": {
+          "client_order_id": "513080c468cc0e9704d499106e3f1fb1",
+          "symbol": "159253.SZ",
+          "side": "SELL",
+          "op_type": 24,
+          "target_shares": 1200,
+          "volume": 1200,
+          "sha256": "4fd070f49295237f09e9057a0d99fdd7dc41e9b01ad7f2433b212ecb58438aa4"
+        },
+        "model": {
+          "account_alias": "observe-stage-c6032549r2",
+          "bridge_mode": "dry_run",
+          "client_order_id": "513080c468cc0e9704d499106e3f1fb1",
+          "environment": "test",
+          "op_type": 24,
+          "read_us": 1796021401036565,
+          "session": "observe-stage-c6032549r2",
+          "sha256": "4fd070f49295237f09e9057a0d99fdd7dc41e9b01ad7f2433b212ecb58438aa4",
+          "side": "SELL",
+          "symbol": "159253.SZ",
+          "target_shares": 1200,
+          "volume": 1200
+        },
+        "windows": {
+          "client_order_id": "513080c468cc0e9704d499106e3f1fb1",
+          "op_type": 24,
+          "sha256": "4fd070f49295237f09e9057a0d99fdd7dc41e9b01ad7f2433b212ecb58438aa4",
+          "side": "SELL",
+          "symbol": "159253.SZ",
+          "target_shares": 1200,
+          "volume": 1200
+        },
+        "panel": {
+          "claim": "ALLOW_READ",
+          "claim_mode": "EXIT_ONLY",
+          "decision": "WOULD_ALLOW",
+          "final_mode": "EXIT_ONLY",
+          "final_us": 1796021401051786
+        },
+        "read_us": 1796021401032566,
+        "post_us": 1796021401051257,
+        "terminal_reason": "OBSERVE_ONLY",
+        "reason": "TRAILING_TAKE_PROFIT",
+        "ending_shares": 1200,
+        "shares_reserved": 0,
+        "child_orders": 0,
+        "fills": 0,
+        "archive": "513080c468cc0e9704d499106e3f1fb1.json"
+      },
+      "audit": {
+        "parent_count": 1,
+        "buy_parent_count": 0,
+        "cash": "50000.00",
+        "opening_cash": "50000.00",
+        "quarantined": 0,
+        "faults": 0,
+        "failed_recon": 3,
+        "events": "ACKED,REJECTED",
+        "pending": 0
+      },
+      "received_us": 1796021400121143,
+      "verify_complete_server_us": 1796021414361737,
+      "database_archive": "/var/tmp/observe-stage-c6032549r2/closing.pgdump",
+      "archive_sha256": "0a516676917875ae93d7a5fe842874c35588f5eefc82354959976f339cec283e",
+      "windows_history": [
+        {
+          "at_us": 1796021275171115,
+          "mode": "STOPPED",
+          "source": "ENROLLED"
+        },
+        {
+          "at_us": 1796021385261218,
+          "mode": "EXIT_ONLY",
+          "source": "OPERATOR"
+        },
+        {
+          "at_us": 1796021426404168,
+          "mode": "STOPPED",
+          "source": "OPERATOR"
+        }
+      ],
+      "qmt_log_lines": [
+        "READ {\"account_alias\": \"observe-stage-c6032549r2\", \"bridge_mode\": \"dry_run\", \"client_order_id\": \"513080c468cc0e9704d499106e3f1fb1\", \"environment\": \"test\", \"op_type\": 24, \"read_us\": 1796021401036565, \"session\": \"observe-stage-c6032549r2\", \"sha256\": \"4fd070f49295237f09e9057a0d99fdd7dc41e9b01ad7f2433b212ecb58438aa4\", \"side\": \"SELL\", \"symbol\": \"159253.SZ\", \"target_shares\": 1200, \"volume\": 1200}",
+        "GATE WOULD_ALLOW 513080c468cc0e9704d499106e3f1fb1",
+        "STORED 513080c468cc0e9704d499106e3f1fb1"
+      ],
+      "markers": {
+        "published_server_us": 1796021399254550,
+        "windows_received_us": 1796021400121143,
+        "http_first_read_us": 1796021401032566,
+        "qmt_parsed_us": 1796021401036565,
+        "posted_us": 1796021401051257,
+        "final_check_us": 1796021401051786,
+        "sftp_upload_ack_windows_us": 1796021402210598,
+        "verify_complete_server_us": 1796021414361737
+      },
+      "elapsed_ms": {
+        "publish_to_windows_ms": 1693.433,
+        "windows_to_qmt_parse_ms": 915.422,
+        "qmt_parse_to_http_store_ms": 14.692,
+        "publish_to_qmt_parse_ms": 2608.855,
+        "final_check_to_sftp_upload_ack_ms": 1158.812,
+        "publish_to_sftp_upload_ack_ms": 3782.888
+      },
+      "server_minus_windows_us": 826840,
+      "clock_uncertainty_us": 24805,
+      "qmt_closing_http_status": 204
+    },
+    "exec": {
+      "closing": {
+        "sequence": 214,
+        "reported_at": "2026-11-25T13:21:13.559128+08:00",
+        "mode": "STOPPED",
+        "watermarks": {
+          "796685a78b25779693fb4c2b2b088cea": 2
+        },
+        "cash": "50000.00",
+        "positions": [
+          {
+            "market_value": "1317.600",
+            "sellable_shares": 1200,
+            "symbol": "159253.SZ",
+            "total_shares": 1200
+          }
+        ],
+        "differences": [],
+        "passed": true,
+        "model_online": true
+      },
+      "historical_reconciliation": [
+        {
+          "seq": 130,
+          "differences": [
+            {
+              "code": "SNAPSHOT_UNHEALTHY"
+            }
+          ]
+        },
+        {
+          "seq": 131,
+          "differences": [
+            {
+              "code": "SNAPSHOT_UNHEALTHY"
+            }
+          ]
+        },
+        {
+          "seq": 132,
+          "differences": [
+            {
+              "code": "SNAPSHOT_UNHEALTHY"
+            }
+          ]
+        },
+        {
+          "seq": 134,
+          "differences": [
+            {
+              "code": "SNAPSHOT_UNHEALTHY"
+            }
+          ]
+        }
+      ],
+      "dispatch": {
+        "intent": {
+          "client_order_id": "796685a78b25779693fb4c2b2b088cea",
+          "symbol": "159253.SZ",
+          "side": "SELL",
+          "op_type": 24,
+          "target_shares": 1200,
+          "volume": 1200,
+          "sha256": "8b0d4edabf92fa4cc7d374de2ede342817438046feb84ae904c1fc97f083b662"
+        },
+        "reason": "STOP_LOSS_HIT",
+        "published_us": 1796021518206262,
+        "rejected_buy": "entry-observe-exec-c6032549",
+        "buy_reason": "LOCAL_PAUSED_NEW_BUY",
+        "heartbeat": 133,
+        "mode": "EXIT_ONLY",
+        "position": {
+          "symbol": "159253.SZ",
+          "total": 1200,
+          "sellable": 1200,
+          "cycle": "cycle-observe-exec-c6032549",
+          "version": 1,
+          "mark": "1.098"
+        },
+        "quote_source_at": "2026-11-25T14:06:39+08:00"
+      },
+      "verify": {
+        "intent": {
+          "client_order_id": "796685a78b25779693fb4c2b2b088cea",
+          "symbol": "159253.SZ",
+          "side": "SELL",
+          "op_type": 24,
+          "target_shares": 1200,
+          "volume": 1200,
+          "sha256": "8b0d4edabf92fa4cc7d374de2ede342817438046feb84ae904c1fc97f083b662"
+        },
+        "model": {
+          "account_alias": "observe-exec-c6032549",
+          "bridge_mode": "dry_run",
+          "client_order_id": "796685a78b25779693fb4c2b2b088cea",
+          "environment": "test",
+          "op_type": 24,
+          "read_us": 1796021518426139,
+          "session": "observe-exec-c6032549",
+          "sha256": "8b0d4edabf92fa4cc7d374de2ede342817438046feb84ae904c1fc97f083b662",
+          "side": "SELL",
+          "symbol": "159253.SZ",
+          "target_shares": 1200,
+          "volume": 1200
+        },
+        "windows": {
+          "client_order_id": "796685a78b25779693fb4c2b2b088cea",
+          "op_type": 24,
+          "sha256": "8b0d4edabf92fa4cc7d374de2ede342817438046feb84ae904c1fc97f083b662",
+          "side": "SELL",
+          "symbol": "159253.SZ",
+          "target_shares": 1200,
+          "volume": 1200
+        },
+        "panel": {
+          "claim": "ALLOW_READ",
+          "claim_mode": "EXIT_ONLY",
+          "decision": "LINK_STOPPED",
+          "final_mode": "STOPPED",
+          "final_us": 1796021559676054
+        },
+        "read_us": 1796021518421845,
+        "post_us": 1796021518440954,
+        "terminal_reason": "LINK_STOPPED",
+        "reason": "STOP_LOSS_HIT",
+        "ending_shares": 1200,
+        "shares_reserved": 0,
+        "child_orders": 0,
+        "fills": 0,
+        "archive": "796685a78b25779693fb4c2b2b088cea.json"
+      },
+      "audit": {
+        "parent_count": 1,
+        "buy_parent_count": 0,
+        "cash": "50000.00",
+        "opening_cash": "50000.00",
+        "quarantined": 0,
+        "faults": 0,
+        "failed_recon": 4,
+        "events": "ACKED,REJECTED",
+        "pending": 0
+      },
+      "received_us": 1796021518312118,
+      "verify_complete_server_us": 1796021565771462,
+      "database_archive": "/var/tmp/observe-exec-c6032549/closing.pgdump",
+      "archive_sha256": "a09997a32566f078779d304b36212e1f714dcd90c079b4320bc68064f295b5ae",
+      "windows_history": [
+        {
+          "at_us": 1796020992233598,
+          "mode": "STOPPED",
+          "source": "ENROLLED"
+        },
+        {
+          "at_us": 1796021498946919,
+          "mode": "EXIT_ONLY",
+          "source": "OPERATOR"
+        },
+        {
+          "at_us": 1796021543212430,
+          "mode": "STOPPED",
+          "source": "OPERATOR"
+        }
+      ],
+      "qmt_log_lines": [
+        "READ {\"account_alias\": \"observe-exec-c6032549\", \"bridge_mode\": \"dry_run\", \"client_order_id\": \"796685a78b25779693fb4c2b2b088cea\", \"environment\": \"test\", \"op_type\": 24, \"read_us\": 1796021518426139, \"session\": \"observe-exec-c6032549\", \"sha256\": \"8b0d4edabf92fa4cc7d374de2ede342817438046feb84ae904c1fc97f083b662\", \"side\": \"SELL\", \"symbol\": \"159253.SZ\", \"target_shares\": 1200, \"volume\": 1200}",
+        "GATE LINK_STOPPED 796685a78b25779693fb4c2b2b088cea",
+        "STORED 796685a78b25779693fb4c2b2b088cea"
+      ],
+      "markers": {
+        "published_server_us": 1796021518206262,
+        "windows_received_us": 1796021518312118,
+        "http_first_read_us": 1796021518421845,
+        "qmt_parsed_us": 1796021518426139,
+        "posted_us": 1796021518440954,
+        "final_check_us": 1796021559676054,
+        "sftp_upload_ack_windows_us": 1796021561096565,
+        "verify_complete_server_us": 1796021565771462,
+        "before_stop": {
+          "id": "796685a78b25779693fb4c2b2b088cea",
+          "qmt_posted_us": 1796021518440954,
+          "first_read_us": 1796021518421845,
+          "final_us": null,
+          "mode": "EXIT_ONLY",
+          "observed_us": 1796021531139445
+        },
+        "operator_stop_us": 1796021543212430,
+        "release_us": 1796021559446255
+      },
+      "elapsed_ms": {
+        "publish_to_windows_ms": 924.14,
+        "windows_to_qmt_parse_ms": 114.021,
+        "qmt_parse_to_http_store_ms": 14.815,
+        "publish_to_qmt_parse_ms": 1038.161,
+        "final_check_to_sftp_upload_ack_ms": 1420.511,
+        "publish_to_sftp_upload_ack_ms": 43708.587,
+        "model_post_to_operator_stop_ms": 24771.476,
+        "operator_stop_to_release_ms": 16233.825,
+        "release_to_final_check_ms": 229.799
+      },
+      "server_minus_windows_us": 818284,
+      "clock_uncertainty_us": 33954,
+      "qmt_closing_http_status": 204
+    }
+  }
+}

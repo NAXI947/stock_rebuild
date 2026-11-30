@@ -879,3 +879,5 @@ qmt-first-trial cancel
 `release` 只解除已核对账户的签发限制。`issue` 是唯一新增该笔委托的验收命令，应在用户确认实际条款后运行。`cancel` 仅处理已登记的父单。状态由实际回执推进，`UNKNOWN`、已发撤单请求、未收到最终成交明细均继续跟踪。执行机使用独立的 `qmt_bridge.first_trial`、已验证的 `Account.authorize`、SFTP 文件泵和实际回执结算；Windows 使用持久化原生执行器。两端共同核对同一份验收摘要。
 
 **验证记录。** 在调测机首先建立独立数据库，以冻结时钟和注入的柜台委托状态运行 `python -B -m unittest discover -s tests -p test_qmt_first_trial.py -v`。已复核买卖两方向、并发和重试单次签发、独立撤单控制、终态归档、金额及持仓归属门禁、只读 HTTP 鉴权以及 QMT 时间字段。当前收盘后已验证 Windows 到执行机的实盘专用 SFTP 认证、回执与心跳目录写入、签发目录拒写。只读查询也已从运行中的生产系统读到发布的产品准入和交易单位。禁止把注入的状态计为券商成交。真实账户绑定、当日只读快照、首笔柜台受理及撤成或成交回报应于交易时段逐项记录。[迅投行情字段](https://dict.thinktrader.net/innerApi/data_function.html) · [迅投账户和委托字段](https://dict.thinktrader.net/innerApi/data_structure.html)
+
+**交付复核。** 代码版本 `2c406f82` 在调测机隔离 PostgreSQL、Redis 上运行 QMT 85 项，其中 84 项通过，Windows 原生窗体项在本机通过；v2.2 两组 28 和 24 项全部通过。Windows 另通过 4 项首笔配置和只读 HTTP、7 项常驻模型及 7 项保护面板回归。两项需要 PostgreSQL 的首笔买卖并发测试已在调测机执行。执行机实际安装 `/usr/local/bin/qmt-first-trial`，从专用数据库读回 `UNREGISTERED`，无登记情况下发出无效摘要的签发请求被拒，待发目录为零。原 backend、worker、Web 和月度复核容器继续健康运行。专用账本和受限传输已经就位，尚无实盘委托或成交记录。

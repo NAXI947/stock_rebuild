@@ -70,12 +70,20 @@ def market(C):
                 fmt='%Y%m%d %H:%M:%S.%f' if '.' in tag else '%Y%m%d %H:%M:%S'
                 stamp=datetime.datetime.strptime(tag,fmt)
             ask,bid=tick['askPrice'][0],tick['bidPrice'][0]
+            # For domestic ETFs QMT can leave IsTrading unset. openInt=13 is continuous trading.
+            flag = detail['IsTrading']
+            phase = tick.get('openInt')
+            status = detail.get('InstrumentStatus')
+            if flag is None:
+                active = code.endswith(('.SZ', '.SH')) and type(status) is int and status in (-1, 0) and phase == 13
+            else:
+                active = flag in (True, 1) and phase in (None, 13) and (status is None or status in (-1, 0))
             result[code]=dict(at=stamp.isoformat()+'+08:00',ask=textnum(ask),bid=textnum(bid),
                               bid2=textnum(tick['bidPrice'][1]) if len(tick['bidPrice'])>1 and tick['bidPrice'][1]>0 else None,
                               ask_depth_cny=textnum(ask*tick['askVol'][0]*100),
                               tick_size=textnum(detail['PriceTick']),upper=textnum(detail['UpStopPrice']),
                               lower=textnum(detail['DownStopPrice']),
-                              tradeable=bool(detail['IsTrading'] and ask>0 and bid>0))
+                              tradeable=bool(active and ask>0 and bid>0 and bid<=ask))
         except (KeyError,ValueError,TypeError,IndexError,OverflowError,AttributeError,RuntimeError):
             continue  # Keep observing broker orders even if this instrument has no usable book.
     return result

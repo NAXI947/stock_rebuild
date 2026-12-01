@@ -64,6 +64,25 @@ class TrialContract(unittest.TestCase):
             ticks[SYMBOL]['timetag']='invalid'
             self.assertEqual(model.market(quotes),{})
 
+    def test_etf_realtime_phase_when_static_trading_flag_is_null(self):
+        from unittest.mock import patch
+        from qmt_bridge import embedded_native as model
+        tick=dict(timetag='20261201 10:12:00',askPrice=[1.04],bidPrice=[1.039],askVol=[2000])
+        detail=dict(PriceTick=.001,UpStopPrice=1.1,DownStopPrice=.9)
+        ctx=SimpleNamespace(get_full_tick=lambda codes:{SYMBOL:tick},get_instrumentdetail=lambda code:detail)
+        cases=[(None,0,13,True),(None,-1,13,True),(False,0,13,False),(None,1,13,False),
+               (None,None,13,False),(None,0,None,False),(True,0,17,False),(True,0,None,True)]
+        with patch.object(model,'SYMBOLS',(SYMBOL,)):
+            for flag,status,phase,expected in cases:
+                with self.subTest(flag=flag,status=status,phase=phase):
+                    detail.update(IsTrading=flag,InstrumentStatus=status)
+                    tick['openInt']=phase
+                    self.assertEqual(model.market(ctx)[SYMBOL]['tradeable'],expected)
+            for phase in (0,1,10,11,12,14,15,16,17,18,19,20,21,22,23):
+                detail.update(IsTrading=None,InstrumentStatus=0)
+                tick['openInt']=phase
+                self.assertFalse(model.market(ctx)[SYMBOL]['tradeable'])
+
     def test_unowned_opening_position(self):
         m,_=fixture('SELL')
         with self.assertRaises(ValueError):approved(dict(m,owned_exit=None))

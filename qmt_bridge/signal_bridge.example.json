@@ -17,6 +17,10 @@
   "trade_unit": 100,
   "snapshot_ttl_seconds": 30,
   "validity_seconds": 30,
+  "enforce_trading_hours": true,
+  "max_daily_attempts": 3,
+  "heartbeat_keep": 5,
+  "heartbeat_archive_keep": 200,
   "reason_code": "HERMES_AUTO",
   "operator_approve": false
 }

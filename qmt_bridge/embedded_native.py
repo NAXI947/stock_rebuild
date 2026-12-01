@@ -180,7 +180,7 @@ def snapshot(C):
                 sellable={symbol(p):p.m_nCanUseVolume for p in positions},quotes=market(C))
 
 
-def invoke(C,cmd):
+def invoke(C,cmd,quotes=None):
     remark=cmd['remark']
     if not re.fullmatch('[0-9a-f]{24}',remark) or not (0 < cmd['valid_until']-time.time() <= 1):
         raise ValueError('invalid or expired dispatch')
@@ -201,7 +201,7 @@ def invoke(C,cmd):
     if cmd['action']!='SUBMIT' or cmd['symbol'] not in codes:
         raise ValueError('unsupported dispatch')
     if MODE=='broker_live':
-        book=market(C).get(cmd['symbol'])
+        book=(quotes if quotes is not None else market(C)).get(cmd['symbol'])
         if not book or not book.get('tradeable'):
             raise ValueError('symbol has no tradeable book')
     op={'BUY':23,'SELL':24}[cmd['side']]
@@ -221,8 +221,9 @@ def poll_native(C):
     try:
         import requests
         _sequence+=1
+        snap=snapshot(C)
         msg=dict(seq=_sequence,session=SESSION,mode=MODE,account_hash=hashlib.sha256(ACCOUNT.encode()).hexdigest(),
-                 boot=_boot,snapshot=snapshot(C),wall=time.time())
+                 boot=_boot,snapshot=snap,wall=time.time())
         msg['return']=_result
         body=json.dumps(msg,separators=(',',':'),allow_nan=False).encode('utf8')
         secret=TOKEN.encode()
@@ -240,7 +241,7 @@ def poll_native(C):
             remark=cmd['remark']
             _result=dict(remark=remark,action=cmd['action'],ok=False)
             try:
-                rc=invoke(C,cmd)
+                rc=invoke(C,cmd,snap.get('quotes'))
                 _result.update(ok=True,api_return=rc if type(rc) in (bool,int) else None)
             finally:
                 print('HNATIVE_CALL',cmd['action'],remark,cmd.get('symbol'),cmd.get('quantity'),_result)

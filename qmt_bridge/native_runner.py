@@ -13,7 +13,7 @@ import time
 from . import operator_link
 from .local import DDL
 from .native import SCHEMA, NativeLedger, binding, is_auto, poll
-from .protocol import clock, decimal, dump, integer, load, require, scope, token, validate
+from .protocol import VERSION, clock, decimal, dump, integer, load, require, scope, token, validate
 from .runner import SHANGHAI, heartbeat, owner, scheduled_window
 from .transport import LocalFiles, SftpFiles
 
@@ -157,9 +157,13 @@ def verify_broker_snapshot(proof, sample):
     proof['trades_query_ok'] = proof['trades_query_ok'] and broker_trades == expected_trades
 
 
-def build_auto_snapshot(ledger, hb):
+def build_auto_snapshot(ledger, hb, *, quotes=None):
     versions = dict(ledger.db.execute('select symbol,version from holdings'))
     cycles = dict(ledger.db.execute('select symbol,cycle from holdings where total>0 and cycle is not null'))
+    compact_quotes = {
+        sym: {k: q[k] for k in ('ask', 'bid', 'at', 'tradeable') if k in q}
+        for sym, q in (quotes or {}).items() if isinstance(q, dict)
+    }
     return dict(
         schema_version=hb['schema_version'],
         environment=hb['environment'],
@@ -174,6 +178,7 @@ def build_auto_snapshot(ledger, hb):
         positions=hb['positions'],
         position_versions=versions,
         position_cycles=cycles,
+        quotes=compact_quotes,
     )
 
 
@@ -181,7 +186,12 @@ def sync(cfg,stop):
     ledger=NativeLedger(cfg,business_clock=lambda:business(cfg))
     operator_link.worker_event(ledger.db,'STARTING')
     ledger.db.execute('create table if not exists windows_sent(day text,window text,primary key(day,window))')
+    auto_mode=is_auto(cfg)
+    hb_interval=5.0 if auto_mode else 3.0
     last_hb=0
+    last_snap=0.0
+    last_snap_sig=None
+    last_seq=0
     try:
         while not stop.is_set():
             try:
@@ -198,7 +208,8 @@ def sync(cfg,stop):
                         else:
                             operator_link.worker_event(ledger.db,'ONLINE')
                         ledger.run_once(files,now,cfg,sample['quotes'] if fresh else {},bounded=True)
-                        if time.monotonic()-last_hb>=3 and fresh:
+                        hb_published=None
+                        if time.monotonic()-last_hb>=hb_interval and fresh:
                             window=scheduled_window(ledger.db,now,cfg['trading_days'])
                             if not window and not ledger.db.execute('select 1 from parents limit 1').fetchone():
                                 window='RECOVERY'
@@ -216,12 +227,12 @@ def sync(cfg,stop):
                             if window and cfg['native_mode']!='editor':
                                 # A dedicated account must disclose external activity as a discrepancy.
                                 verify_broker_snapshot(hb['reconciliation'], sample)
-                            if cfg['native_mode']=='broker_live' and not is_auto(cfg):
+                            if cfg['native_mode']=='broker_live' and not auto_mode:
                                 from .first_trial import fingerprint
                                 hb['trial_digest']=fingerprint(cfg['manifest'])
                             files.publish('heartbeat',validate('heartbeat',hb,ledger.scope),dump(hb))
-                            if is_auto(cfg):
-                                files.publish_snapshot(dump(build_auto_snapshot(ledger,hb)))
+                            hb_published=hb
+                            last_seq=hb['sequence']
                             with ledger.db:
                                 if hb.get('link_transitions'):
                                     ledger.db.execute('update operator_delivery set published=max(published,?)',
@@ -229,6 +240,19 @@ def sync(cfg,stop):
                                 if window:
                                     ledger.db.execute('insert or ignore into windows_sent values(?,?)',(now.date().isoformat(),window))
                             last_hb=time.monotonic()
+                        if auto_mode and fresh:
+                            max_ev=ledger.db.execute('select coalesce(max(rowid),0) from events').fetchone()[0]
+                            snap_sig=(tuple((p['symbol'],p['total_shares'],p['sellable_shares']) for p in sample['positions']),max_ev)
+                            if snap_sig!=last_snap_sig or time.monotonic()-last_snap>=2.0:
+                                snap_meta=hb_published or dict(
+                                    schema_version=VERSION,environment=ledger.scope[0],bridge_mode=ledger.scope[1],
+                                    account_alias=ledger.scope[2],sequence=last_seq,
+                                    snapshot_at=(now-timedelta(seconds=max(0,time.time()-row[0]))).isoformat(),
+                                    reported_at=now.isoformat(),cash_available=sample['available'],
+                                    cash_frozen=sample['frozen'],total_asset=sample['asset'],positions=sample['positions'])
+                                files.publish_snapshot(dump(build_auto_snapshot(ledger,snap_meta,quotes=sample['quotes'])))
+                                last_snap_sig=snap_sig
+                                last_snap=time.monotonic()
                         stop.wait(.35)
             except (OSError,EOFError):
                 operator_link.worker_event(ledger.db,'RECONNECTING')

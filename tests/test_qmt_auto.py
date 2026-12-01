@@ -470,26 +470,31 @@ class AutoIntegrationTests(unittest.TestCase):
         self.assertEqual((cmd1["action"], cmd1["parent"], cmd1["quantity"]), ("SUBMIT", id1, 1000))
 
     def test_acceptance_5_full_direction_lock_and_dual_condition_unlock(self):
-        opening = [dict(symbol="512480.SH", total=1000, sellable=1000, version=1,
-                        cycle="hermes-auto-cycle", basis="1050.00", market_value="1049.00")]
+        opening = [dict(symbol="512480.SH", total=1500, sellable=1500, version=1,
+                        cycle="hermes-auto-cycle", basis="1575.00", market_value="1573.50")]
         rcfg, ledger, sample = self._setup_runner(trigger_boundary=FULL_AUTO, opening_positions=opening)
         self._emit_snapshot(ledger, rcfg, sample)
-        # Held 1000, target 2000 -> emits OPEN_BUY 1000 and locks 512480.SH.
-        store = DictStore(cycle_doc([open_pos("512480.SH", 2000)]))
+        # Held 1500, target 1000 -> emits REDUCE_TO 500 and locks 512480.SH.
+        store = DictStore(cycle_doc([open_pos("512480.SH", 1000)]))
         bcfg = auto_bridge_cfg(self.qroot, self.root / "bridge.sqlite", trigger_boundary=FULL_AUTO)
         bl = BridgeLedger(self.root / "bridge.sqlite")
         self.addCleanup(bl.close)
         br = self._bridge(bcfg, store, bl)
 
-        # Emits buy -> 512480.SH is locked.
+        # Emits reduce -> 512480.SH is locked.
         self.assertEqual(len(br.run_pass()), 1)
         self.assertEqual(bl.locked_symbols(), ["512480.SH"])
 
-        # Even if target disappears (which would trigger CLOSE_ALL 1000), lock blocks all directions!
+        # Opposite direction (OPEN_BUY) and full exit (CLOSE_ALL) are both blocked by INFLIGHT_LOCK!
+        store._cycle = cycle_doc([open_pos("512480.SH", 3000)])
+        obs_locked_buy = br.observe()
+        self.assertEqual(obs_locked_buy["planned"], [])
+        self.assertIn("512480.SH: INFLIGHT_LOCK", obs_locked_buy["blocked"])
+
         store._cycle = cycle_doc([])
-        obs_locked = br.observe()
-        self.assertEqual(obs_locked["planned"], [])
-        self.assertIn("512480.SH: INFLIGHT_LOCK", obs_locked["blocked"])
+        obs_locked_exit = br.observe()
+        self.assertEqual(obs_locked_exit["planned"], [])
+        self.assertIn("512480.SH: INFLIGHT_LOCK", obs_locked_exit["blocked"])
 
         # Condition 2 alone (newer snapshot without terminal receipt) does NOT unlock.
         self.now = self.now + timedelta(seconds=1)
@@ -502,20 +507,21 @@ class AutoIntegrationTests(unittest.TestCase):
         rec = dict(
             schema_version="qmt_bridge_v2", environment="prod", bridge_mode="live", account_alias="hermes-auto",
             client_order_id="br-fake-lock-test", event_type="ORDER_STATE", revision=1, status="CANCELLED",
-            is_final=True, reason_code="TEST", trade_date="2026-12-01", symbol="512480.SH", side="BUY",
-            requested_shares=1000, filled_shares=0, filled_amount_cny="0.00", filled_avg_price=None,
+            is_final=True, reason_code="TEST", trade_date="2026-12-01", symbol="512480.SH", side="SELL",
+            requested_shares=500, filled_shares=0, filled_amount_cny="0.00", filled_avg_price=None,
             fee_cny="0.00", fee_source="ESTIMATED", children=[], fills=[], reported_at=t_receipt,
         )
         self.files.publish("receipts", validate("receipts", rec, AUTO_SCOPE), dump(rec))
         self.assertEqual(br.run_pass(), [])
         self.assertEqual(bl.locked_symbols(), ["512480.SH"])
 
-        # Now Condition 2 arrives AFTER terminal receipt -> unlocks!
+        # Now Condition 2 arrives AFTER terminal receipt -> unlocks and retries!
         self.now = self.now + timedelta(seconds=2)
         self._emit_snapshot(ledger, rcfg, sample)
-        store._cycle = cycle_doc([open_pos("512480.SH", 2000)])
+        store._cycle = cycle_doc([open_pos("512480.SH", 1000)])
         retried = br.run_pass()
         self.assertEqual(len(retried), 1)
+        self.assertEqual(retried[0]["action_type"], "REDUCE_TO")
 
     def test_multi_symbol_and_semi_auto_approval_gate(self):
         rcfg, ledger, sample = self._setup_runner(trigger_boundary=SEMI_AUTO, operator_approve=False)
@@ -738,6 +744,155 @@ class StageAWhitelistTests(unittest.TestCase):
                                  "2026-12-01", NOW, ref_price="1.050")
         self.assertEqual(exit_order["limit_price"], "1.0448")
         self.assertEqual(exit_order["min_sell_price"], "1.0448")
+
+    def test_expire_at_clipped_and_trading_hours_enforced(self):
+        qroot = self.root / "th_queue"
+        (qroot / "snapshot").mkdir(parents=True)
+        bcfg = auto_bridge_cfg(qroot, self.root / "th_bridge.sqlite")
+        bcfg["enforce_trading_hours"] = True
+        bcfg["trading_days"] = ["2026-12-01"]
+
+        buy_now = clock("2026-12-01T14:54:45+08:00")
+        buy_order = build_order(bcfg, "512480.SH", "OPEN_BUY", 100, cycle_doc([]),
+                                "2026-12-01", buy_now, ref_price="1.050")
+        self.assertEqual(buy_order["expire_at"], "2026-12-01T14:55:00+08:00")
+        validate("pending", buy_order, AUTO_SCOPE)
+
+        sell_now = clock("2026-12-01T14:56:15+08:00")
+        sell_order = build_order(bcfg, "512480.SH", "CLOSE_ALL", 100, cycle_doc([]),
+                                 "2026-12-01", sell_now, ref_price="1.050")
+        self.assertEqual(sell_order["expire_at"], "2026-12-01T14:56:30+08:00")
+        validate("pending", sell_order, AUTO_SCOPE)
+
+        after_close = clock("2026-12-01T15:05:00+08:00")
+        (qroot / "snapshot" / "latest_snapshot.json").write_bytes(
+            dump({"snapshot_at": after_close.isoformat(), "positions": []})
+        )
+        bl = BridgeLedger(self.root / "th_bridge.sqlite")
+        self.addCleanup(bl.close)
+        br = SignalBridge(bcfg, DictStore(cycle_doc([open_pos("512480.SH", 1000)])), bl, now_fn=lambda: after_close)
+        obs = br.observe()
+        self.assertEqual(obs["planned"], [])
+        self.assertIn("512480.SH: OUTSIDE_TRADING_SESSION", obs["blocked"])
+
+    def test_live_qmt_quotes_take_priority_over_stale_fills_price(self):
+        qroot = self.root / "q_queue"
+        (qroot / "snapshot").mkdir(parents=True)
+        now_t = NOW
+        snap = {
+            "snapshot_at": now_t.isoformat(),
+            "positions": [],
+            "quotes": {
+                "512480.SH": {
+                    "ask": "1.120", "bid": "1.118", "at": now_t.isoformat(), "tradeable": True,
+                },
+            },
+        }
+        (qroot / "snapshot" / "latest_snapshot.json").write_bytes(dump(snap))
+        bcfg = auto_bridge_cfg(qroot, self.root / "q_bridge.sqlite")
+        bl = BridgeLedger(self.root / "q_bridge.sqlite")
+        self.addCleanup(bl.close)
+        # Stale Redis fill says 1.050, but live QMT quote says ask=1.120.
+        br = SignalBridge(bcfg, DictStore(cycle_doc([open_pos("512480.SH", 1000, price="1.050")])),
+                          bl, now_fn=lambda: now_t)
+        obs = br.observe()
+        self.assertEqual(len(obs["planned"]), 1)
+        self.assertEqual(obs["planned"][0]["order"]["ref_price"], "1.120")
+
+        # For SELL (REDUCE_TO), bid takes priority.
+        snap["positions"] = [dict(symbol="512480.SH", total_shares=1500, sellable_shares=1500, market_value="1575.00")]
+        (qroot / "snapshot" / "latest_snapshot.json").write_bytes(dump(snap))
+        obs_sell = br.observe()
+        self.assertEqual(len(obs_sell["planned"]), 1)
+        self.assertEqual(obs_sell["planned"][0]["order"]["ref_price"], "1.118")
+
+    def test_wait_t1_already_holding_and_max_daily_attempts_guards(self):
+        qroot = self.root / "g_queue"
+        (qroot / "snapshot").mkdir(parents=True)
+        bcfg = auto_bridge_cfg(qroot, self.root / "g_bridge.sqlite")
+        bcfg["max_daily_attempts"] = 2
+        bl = BridgeLedger(self.root / "g_bridge.sqlite")
+        self.addCleanup(bl.close)
+
+        # 1) sellable_shares == 0 -> WAIT_T1 blocks sell.
+        (qroot / "snapshot" / "latest_snapshot.json").write_bytes(dump({
+            "snapshot_at": NOW.isoformat(),
+            "positions": [dict(symbol="512480.SH", total_shares=1000, sellable_shares=0, market_value="1050.00")],
+        }))
+        br_exit = SignalBridge(bcfg, DictStore(cycle_doc([])), bl, now_fn=lambda: NOW)
+        obs_t1 = br_exit.observe()
+        self.assertEqual(obs_t1["planned"], [])
+        self.assertIn("512480.SH: WAIT_T1", obs_t1["blocked"])
+
+        # 2) held > 0 and held < live_target -> ALREADY_HOLDING blocks scale-in BUY.
+        (qroot / "snapshot" / "latest_snapshot.json").write_bytes(dump({
+            "snapshot_at": NOW.isoformat(),
+            "positions": [dict(symbol="512480.SH", total_shares=500, sellable_shares=500, market_value="525.00")],
+        }))
+        br_hold = SignalBridge(bcfg, DictStore(cycle_doc([open_pos("512480.SH", 1000)])), bl, now_fn=lambda: NOW)
+        obs_hold = br_hold.observe()
+        self.assertEqual(obs_hold["planned"], [])
+        self.assertIn("512480.SH: ALREADY_HOLDING", obs_hold["blocked"])
+
+        # 3) max_daily_attempts reached -> MAX_DAILY_ATTEMPTS blocks.
+        (qroot / "snapshot" / "latest_snapshot.json").write_bytes(dump({
+            "snapshot_at": NOW.isoformat(),
+            "positions": [],
+        }))
+        bl.bump_attempt("2026-12-01", "512480.SH")
+        bl.bump_attempt("2026-12-01", "512480.SH")
+        obs_att = br_hold.observe()
+        self.assertEqual(obs_att["planned"], [])
+        self.assertIn("512480.SH: MAX_DAILY_ATTEMPTS", obs_att["blocked"])
+
+    def test_dynamic_real_account_quota_position_pct_of_asset(self):
+        qroot = self.root / "pct_queue"
+        (qroot / "snapshot").mkdir(parents=True)
+        (qroot / "snapshot" / "latest_snapshot.json").write_bytes(dump({
+            "snapshot_at": NOW.isoformat(),
+            "total_asset": "78339.09",
+            "positions": [],
+        }))
+        bcfg = auto_bridge_cfg(qroot, self.root / "pct_bridge.sqlite")
+        bcfg["position_pct_of_asset"] = 0.05
+        bcfg["max_position_cny"] = "5000"
+        bl = BridgeLedger(self.root / "pct_bridge.sqlite")
+        self.addCleanup(bl.close)
+        br = SignalBridge(bcfg, DictStore(cycle_doc([open_pos("512480.SH", 10700, price="1.050")])),
+                          bl, now_fn=lambda: NOW)
+        # 78339.09 * 0.05 = 3916.9545 CNY / 1.05 = 3730.43 -> floor 100 -> 3700 shares.
+        obs = br.observe()
+        self.assertEqual(obs["planned"][0]["shares"], 3700)
+
+        # Cap max_position_cny="3000" overrides 3916.95 -> 3000 / 1.05 = 2857 -> 2800 shares.
+        bcfg["max_position_cny"] = "3000"
+        obs_cap = br.observe()
+        self.assertEqual(obs_cap["planned"][0]["shares"], 2800)
+
+    def test_embedded_native_invoke_reuses_snapshot_quotes_without_extra_market_call(self):
+        from unittest.mock import patch
+        from qmt_bridge import embedded_native as model
+
+        wl_path = self.root / "wl_reuse.json"
+        wl_path.write_text(json.dumps({"allowed_etfs": ["512480.SH"]}), encoding="utf-8")
+        calls = []
+
+        def fake_passorder(*args):
+            calls.append(args)
+            return 101
+
+        passed_quotes = {"512480.SH": {"tradeable": True, "ask": "1.05", "bid": "1.049"}}
+        cmd = dict(
+            action="SUBMIT", remark="b" * 24, symbol="512480.SH", side="BUY",
+            quantity=100, price="1.05", valid_until=time.time() + 0.5,
+        )
+        with patch.multiple(
+            model, create=True,
+            MODE="broker_live", ACCOUNT=ACCOUNT, account=ACCOUNT,
+            WHITELIST_CONFIG=str(wl_path), SYMBOLS=(), passorder=fake_passorder,
+        ), patch.object(model, "market", side_effect=AssertionError("should not call market()")):
+            self.assertEqual(model.invoke(None, cmd, quotes=passed_quotes), 101)
+            self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

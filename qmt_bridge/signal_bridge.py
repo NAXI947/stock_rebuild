@@ -245,26 +245,41 @@ def _order_id(symbol, action, day, target_shares, attempt=0):
     return token("br-" + hashlib.sha256(seed).hexdigest()[:16])
 
 
-def _scaled_target(cfg, symbol, raw_target_shares, ref_price):
+def _session_boundary(now, side):
+    """Return the active trading session cutoff time for ``side``, or None if closed."""
+    t = now.time()
+    if wall_time(9, 30) <= t < wall_time(11, 30):
+        return wall_time(11, 30)
+    cutoff = wall_time(14, 55) if side == "BUY" else wall_time(14, 56, 30)
+    if wall_time(13, 0) <= t < cutoff:
+        return cutoff
+    return None
+
+
+def _scaled_target(cfg, symbol, raw_target_shares, ref_price, *, total_asset=None):
     """Clamp a Hermes simulated target down to a live-tradeable share count.
 
-    The Redis ``cycle_positions`` quantities are *strategy-simulated* positions
-    (e.g. 10700 lots) that are NOT directly tradeable live. We must never hand
-    them to Windows for a truncated fill, or the next diff would still see
-    ``held < target`` and re-buy forever, quietly bypassing the single-order and
-    single-symbol caps.
-
-    This applies, in order:
-      1. ``live_scale_ratio`` — optional linear scaling of the simulated position
-         (default 1.0). Lets the operator map a 10x leveraged sim to real money.
-      2. ``max_position_cny`` — per-symbol hard cap on the live position value.
-         The tradeable target is ``min(scaled_shares, cap / price)``.
-      3. Round DOWN to the ETF trading unit (100 shares) so the result is always
-         a legal order size.
-
-    Returns the final target in shares (>= 0). A result of 0 means "do not
-    trade this symbol" and the caller must skip it rather than emit an order.
+    When ``position_pct_of_asset`` is configured and a live ``total_asset`` is
+    available from QMT, the target value is ``total_asset * position_pct_of_asset``
+    (still bounded above by ``max_position_cny``). Otherwise falls back to
+    ``raw_target_shares * live_scale_ratio`` capped by ``max_position_cny``.
+    Always rounds DOWN to ``trade_unit`` (100 shares).
     """
+    pct = cfg.get("position_pct_of_asset")
+    if pct is not None and total_asset is not None and ref_price is not None:
+        pct_val = float(pct)
+        require(0 < pct_val <= 1.0, "position_pct_of_asset must be in (0, 1]")
+        asset_val = float(decimal(str(total_asset), True))
+        price = float(ref_price)
+        if price > 0:
+            target_cny = asset_val * pct_val
+            cap = cfg.get("max_position_cny")
+            if cap is not None:
+                cap_val = float(cap)
+                require(cap_val > 0, "max_position_cny must be positive")
+                target_cny = min(target_cny, cap_val)
+            unit = integer(cfg.get("trade_unit", 100), 1)
+            return int((target_cny / price) // unit) * unit
     scale = float(cfg.get("live_scale_ratio", 1.0))
     require(scale > 0, "live_scale_ratio must be positive")
     scaled = raw_target_shares * scale
@@ -294,8 +309,16 @@ def build_order(cfg, symbol, action_type, target_shares, cycle_doc, day, now, *,
     ver = integer(cfg.get("position_version", 0)) if position_version is None else integer(position_version)
     cyc = token(cfg["cycle_id"] if cycle_id is None else cycle_id)
     ref_dec = decimal(str(ref_price), True)
+    side = "BUY" if action_type == _BUY else "SELL"
     created = now.isoformat()
-    expire = (now + timedelta(seconds=cfg["validity_seconds"])).isoformat()
+    raw_expire = now + timedelta(seconds=cfg["validity_seconds"])
+    boundary = _session_boundary(now, side)
+    if boundary is not None:
+        cutoff_dt = datetime.combine(now.date(), boundary, tzinfo=now.tzinfo)
+        expire_dt = min(raw_expire, cutoff_dt)
+    else:
+        expire_dt = raw_expire
+    expire = expire_dt.isoformat()
     base = dict(
         schema_version="qmt_bridge_v2",
         environment=cfg["environment"],
@@ -311,7 +334,7 @@ def build_order(cfg, symbol, action_type, target_shares, cycle_doc, day, now, *,
         position_version=ver,
         symbol=symbol,
         reason_code=cfg.get("reason_code", "HERMES_AUTO"),
-        side="BUY" if action_type == _BUY else "SELL",
+        side=side,
         target_shares=integer(target_shares, 1),
         limit_price=str(ref_dec),
         ref_price=str(ref_dec),
@@ -439,11 +462,14 @@ class SignalBridge:
         emitted. This is the dry-run diagnostic surface: it exercises Redis read,
         position diff, lock and TTL checks, but never writes a queue or takes a lock.
         """
+        return self._observe(self.actual_snapshot())
+
+    def _observe(self, snap):
         now = self.now()
         day = now.date().isoformat()
         cycle_doc = self.store.target_positions()
         targets = parse_targets(cycle_doc) if cycle_doc else {}
-        actual, snapshot_at, snap_doc = self.actual_snapshot()
+        actual, snapshot_at, snap_doc = snap
 
         result = dict(
             at=now.isoformat(),
@@ -465,9 +491,13 @@ class SignalBridge:
         if not result["snapshot_fresh"]:
             result["blocked"].append("STALE_SNAPSHOT: position basis unknown")
             return result
+        if self.cfg.get("enforce_trading_hours") and self.cfg.get("trading_days") and day not in self.cfg["trading_days"]:
+            result["blocked"].append("NON_TRADING_DAY")
+            return result
 
         pos_versions = snap_doc.get("position_versions") if isinstance(snap_doc, dict) else None
         pos_cycles = snap_doc.get("position_cycles") if isinstance(snap_doc, dict) else None
+        total_asset = snap_doc.get("total_asset") if isinstance(snap_doc, dict) else None
         unit = integer(self.cfg.get("trade_unit", 100), 1)
         actual_map = actual or {}
         open_targets = {s: t for s, t in targets.items() if t["status"] == OPEN}
@@ -482,18 +512,22 @@ class SignalBridge:
             if symbol not in self.cfg["allowed_etfs"]:
                 result["blocked"].append(f"{symbol}: NOT_IN_WHITELIST")
                 continue
-            ref_price = self._ref_price(symbol, actual_map, cycle_doc)
+            held = actual_map.get(symbol, {}).get("total_shares", 0)
+            ref_price = self._ref_price(symbol, actual_map, cycle_doc, snap_doc=snap_doc, side="BUY")
             if ref_price is None:
                 result["blocked"].append(f"{symbol}: NO_REF_PRICE")
                 continue
-            live_target = _scaled_target(self.cfg, symbol, t["remaining"], ref_price)
-            held = actual_map.get(symbol, {}).get("total_shares", 0)
+            live_target = _scaled_target(self.cfg, symbol, t["remaining"], ref_price, total_asset=total_asset)
             if live_target <= 0:
                 if held <= 0:
                     result["blocked"].append(f"{symbol}: BELOW_LIVE_UNIT (scaled target 0)")
                     continue
-                candidates.append((symbol, _EXIT, held, ref_price))
+                sell_ref = self._ref_price(symbol, actual_map, cycle_doc, snap_doc=snap_doc, side="SELL") or ref_price
+                candidates.append((symbol, _EXIT, held, sell_ref))
             elif held < live_target:
+                if held > 0 and not self.cfg.get("allow_scale_in", False):
+                    result["blocked"].append(f"{symbol}: ALREADY_HOLDING")
+                    continue
                 delta = ((live_target - held) // unit) * unit
                 if delta <= 0:
                     result["blocked"].append(f"{symbol}: BELOW_LIVE_UNIT (delta < unit)")
@@ -504,7 +538,8 @@ class SignalBridge:
                 if delta <= 0:
                     result["blocked"].append(f"{symbol}: BELOW_LIVE_UNIT (delta < unit)")
                     continue
-                candidates.append((symbol, _REDUCE, delta, ref_price))
+                sell_ref = self._ref_price(symbol, actual_map, cycle_doc, snap_doc=snap_doc, side="SELL") or ref_price
+                candidates.append((symbol, _REDUCE, delta, sell_ref))
 
         for symbol, pos in actual_map.items():
             held = pos.get("total_shares", 0)
@@ -516,13 +551,30 @@ class SignalBridge:
             if symbol not in self.cfg["allowed_etfs"]:
                 result["blocked"].append(f"{symbol}: NOT_IN_WHITELIST")
                 continue
-            ref_price = self._ref_price(symbol, actual_map, cycle_doc)
+            ref_price = self._ref_price(symbol, actual_map, cycle_doc, snap_doc=snap_doc, side="SELL")
             if ref_price is None:
                 result["blocked"].append(f"{symbol}: NO_REF_PRICE")
                 continue
             candidates.append((symbol, _EXIT, held, ref_price))
 
+        expected_scope = proto_scope(self.cfg)
         for symbol, action, shares, ref_price in candidates:
+            side = "BUY" if action == _BUY else "SELL"
+            if side == "SELL":
+                pos = actual_map.get(symbol, {})
+                if "sellable_shares" in pos:
+                    sellable = integer(pos["sellable_shares"], 0)
+                    if sellable <= 0:
+                        result["blocked"].append(f"{symbol}: WAIT_T1")
+                        continue
+                    if action == _REDUCE:
+                        shares = (min(shares, sellable) // unit) * unit
+                        if shares <= 0:
+                            result["blocked"].append(f"{symbol}: WAIT_T1")
+                            continue
+            if self.cfg.get("enforce_trading_hours") and _session_boundary(now, side) is None:
+                result["blocked"].append(f"{symbol}: OUTSIDE_TRADING_SESSION")
+                continue
             attempt = max(integer(self.cfg.get("attempt", 0), 0), self.ledger.attempt(day, symbol))
             if self.cfg.get("max_daily_attempts") is not None and attempt >= integer(self.cfg["max_daily_attempts"], 1):
                 result["blocked"].append(f"{symbol}: MAX_DAILY_ATTEMPTS")
@@ -535,6 +587,12 @@ class SignalBridge:
                 self.cfg, symbol, action, shares, cycle_doc, day, now,
                 ref_price=ref_price, attempt=attempt, position_version=ver, cycle_id=cyc,
             )
+            if self.cfg.get("enforce_trading_hours"):
+                try:
+                    validate("pending", order, expected_scope)
+                except ValueError as exc:
+                    result["blocked"].append(f"{symbol}: INVALID_ORDER ({exc})")
+                    continue
             if self.cfg["trigger_boundary"] == SEMI_AUTO and not self.cfg.get("operator_approve"):
                 result["blocked"].append(f"{symbol}: SEMI_AUTO_WAITING_APPROVAL")
                 continue
@@ -632,17 +690,21 @@ class SignalBridge:
         """
         self.ingest_receipts()
         self.cleanup_heartbeats()
-        _, snapshot_at = self.actual_positions()
+        snap = self.actual_snapshot()
+        _, snapshot_at, _ = snap
         if self.snapshot_fresh(snapshot_at):
             for sym in self.ledger.locked_symbols():
                 self.ledger.record_snapshot(sym, snapshot_at)
             self.resolve_locks(snapshot_at)
-        obs = self.observe()
+        obs = self._observe(snap)
         if obs["trigger_boundary"] == DRY_RUN or not obs["snapshot_fresh"]:
             return []
+        expected_scope = proto_scope(self.cfg)
         emitted = []
         for plan in obs["planned"]:
             order = plan["order"]
+            if self.cfg.get("enforce_trading_hours"):
+                validate("pending", order, expected_scope)
             if not self.ledger.emitted(order["client_order_id"]):
                 self.ledger.mark_emitted(order["client_order_id"], plan["symbol"], plan["action"])
                 self.ledger.lock(plan["symbol"], "full")
@@ -683,12 +745,31 @@ class SignalBridge:
                 except OSError:
                     pass
 
-    def _ref_price(self, symbol, actual, cycle_doc):
-        """Best-effort reference price: actual market value -> price, else board ref.
+    def _ref_price(self, symbol, actual, cycle_doc, *, snap_doc=None, side=None):
+        """Best-effort reference price: live QMT quote -> actual MV -> cycle fill.
 
-        The downstream risk gates re-price against the live book, so this is only a
-        conservative seed for limit/max/min fields.
+        The downstream risk gates re-price against the live book, so this seeds
+        limit/max/min fields and live target sizing as accurately as possible.
         """
+        if isinstance(snap_doc, dict) and isinstance(snap_doc.get("quotes"), dict):
+            q = snap_doc["quotes"].get(symbol)
+            if isinstance(q, dict) and q.get("tradeable") is True:
+                fresh = True
+                if q.get("at"):
+                    try:
+                        age = (self.now() - clock(q["at"])).total_seconds()
+                        fresh = 0 <= age <= self.cfg["snapshot_ttl_seconds"]
+                    except (ValueError, TypeError):
+                        fresh = False
+                if fresh:
+                    primary = "ask" if side == "BUY" else "bid"
+                    fallback = "bid" if side == "BUY" else "ask"
+                    raw_px = q.get(primary) or q.get(fallback)
+                    if raw_px is not None:
+                        try:
+                            return str(decimal(str(raw_px), True))
+                        except (ValueError, ArithmeticError):
+                            pass
         pos = actual.get(symbol)
         if pos and pos.get("total_shares"):
             mv = pos.get("market_value")
@@ -714,6 +795,8 @@ def load_config(path):
     require(0 < float(cfg["validity_seconds"]) <= 30, "invalid validity window")
     if "live_scale_ratio" in cfg:
         require(float(cfg["live_scale_ratio"]) > 0, "live_scale_ratio must be positive")
+    if "position_pct_of_asset" in cfg:
+        require(0 < float(cfg["position_pct_of_asset"]) <= 1.0, "position_pct_of_asset must be in (0, 1]")
     if "max_position_cny" in cfg:
         require(float(cfg["max_position_cny"]) > 0, "max_position_cny must be positive")
     if "trade_unit" in cfg:

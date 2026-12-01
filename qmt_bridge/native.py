@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import operator_link
 from .local import DryLedger
-from .protocol import FINAL, clock, decimal, dump, integer, load, require, scope, token
+from .protocol import FINAL, clock, decimal, dump, estimated_order_fee, integer, load, require, scope, token
 
 SCHEMA = """
 create table native_identity(binding blob not null);
@@ -35,7 +35,7 @@ def binding(cfg):
     require(cfg.get('require_operator_panel') is True and cfg.get('require_qmt_model') is True,
             'native execution requires panel and model')
     require(set(cfg['trading_days']) and cfg['allowed_etfs'] and cfg['session'] and
-            0<float(cfg['max_quote_age_s'])<=30 and decimal(cfg['minimum_fee'])>=0 and
+            0<float(cfg['max_quote_age_s'])<=30 and estimated_order_fee(cfg, Decimal(0))>=0 and
             decimal(cfg['max_daily_buy_cny'],True) and 0<integer(cfg['max_daily_buy_count'])<=6,
             'native risk settings')
     if mode == 'broker_live':
@@ -45,7 +45,8 @@ def binding(cfg):
         m=cfg['manifest']
         approved(m)
         require(all(cfg[k]==m[k] for k in ('environment','bridge_mode','account_alias','live_trial','allowed_etfs',
-            'opening_cash','opening_positions','minimum_fee','fee_rate')) and
+            'opening_cash','opening_positions')) and
+            all(cfg.get(k)==m.get(k) for k in ('minimum_fee','fee_rate','pending_fee_reserve_cny')) and
             m['account_hash']==hashlib.sha256(account.encode()).hexdigest() and
             cfg['trading_days']==[m['opening_day']], 'live enrollment differs from reviewed manifest')
         approval = cfg['live_trial']
@@ -200,7 +201,14 @@ def deny_reason(db,cfg,msg,child,sample,seq,now):
         return 'OUTSIDE_AUTHORIZATION'
     if cfg['native_mode']=='broker_live':
         a=cfg['live_trial']
-        if (a['parent'],a['symbol'],a['side'],a['shares'],a['day'])!=(msg['client_order_id'],msg['symbol'],msg['side'],child['submitted_shares'],msg['trade_date']) or decimal(a['limit_price'])!=decimal(child['price']) or child['attempt_id']!='a1':
+        if (a['parent'],a['symbol'],a['side'],a['shares'],a['day'])!=(msg['client_order_id'],msg['symbol'],msg['side'],child['submitted_shares'],msg['trade_date']) or child['attempt_id']!='a1':
+            return 'OUTSIDE_APPROVED_TRIAL'
+        approved_price=decimal(a['limit_price'], True)
+        submission_price=decimal(child['price'], True)
+        if a.get('price_policy')=='BEST_ASK_WITHIN_LIMIT' and a['side']=='BUY':
+            if submission_price>approved_price:
+                return 'OUTSIDE_APPROVED_TRIAL'
+        elif submission_price!=approved_price:
             return 'OUTSIDE_APPROVED_TRIAL'
     if cfg['native_mode']=='broker_live':
         observed = {p['symbol']:p['total_shares'] for p in sample['positions']}
@@ -219,7 +227,7 @@ def deny_reason(db,cfg,msg,child,sample,seq,now):
     if msg['side']=='BUY':
         total=px*child['submitted_shares']
         if (msg['symbol'] not in cfg['allowed_etfs'] or ask!=px or (ask-bid)/((ask+bid)/2)>Decimal('.0025') or
-            decimal(q['ask_depth_cny'])<20000 or total+max(decimal(cfg['minimum_fee']),total*decimal(cfg['fee_rate']))>decimal(sample['available'])):
+            decimal(q['ask_depth_cny'])<20000 or total+estimated_order_fee(cfg, total)>decimal(sample['available'])):
             return 'LOCAL_BUY_RISK'
     else:
         positions=sample['sellable']

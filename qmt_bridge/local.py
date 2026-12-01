@@ -8,7 +8,7 @@ from datetime import time
 from decimal import Decimal as D, ROUND_HALF_UP
 from pathlib import Path
 
-from .protocol import FINAL, clock, decimal, digest, dump, load, require, validate
+from .protocol import FINAL, clock, decimal, digest, dump, estimated_order_fee, load, require, validate
 from .paper import PaperVenue
 
 DDL = """
@@ -197,7 +197,7 @@ class DryLedger:
                 return stop("INVALID_PRICE")
             cash = D(self.db.execute("select cash from balance").fetchone()[0])
             def commission(n):
-                return money(max(decimal(config["minimum_fee"]),n*px*decimal(config["fee_rate"])))
+                return money(estimated_order_fee(config, n*px))
             if sell:
                 if not total or cycle != m["cycle_id"]:
                     return stop("NOT_OWNED")
@@ -319,8 +319,8 @@ class DryLedger:
         children=[{k:v for k,v in row.items() if k not in {"fills","cancel_extra"}} for row in records]
         fills=[f for row in records for f in row["fills"]]
         qty=sum(f["shares"] for f in fills)
-        fee=sum((money(max(D(config["minimum_fee"]),D(config["fee_rate"])*
-                  sum(D(f["amount_cny"]) for f in row["fills"]))) for row in records if row["fills"]),D(0))
+        fee=sum((money(estimated_order_fee(config, sum(D(f["amount_cny"]) for f in row["fills"])))
+                 for row in records if row["fills"]), D(0))
         update=dict(requested_shares=last["target"],children=children,fills=fills,fee_cny=str(fee))
         if current["state"] not in FINAL:
             if qty and (qty!=latest["filled_shares"] or latest["status"]!="PARTIAL_FILLED"):

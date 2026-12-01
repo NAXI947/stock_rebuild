@@ -86,10 +86,19 @@ def manifest(cfg, opening, args, now):
                               cycle='opening-'+p['symbol'].replace('.','-'),basis=str(basis),market_value=p['market_value']))
     a=dict(approved=True,day=day,parent='trial-'+cfg['session'],side=args.side,symbol=cfg['symbol'],
            shares=args.shares,limit_price=args.limit_price)
+    if getattr(args, 'best_ask_within_limit', False):
+        a['price_policy']='BEST_ASK_WITHIN_LIMIT'
     m=dict(environment=KEY[0],bridge_mode=KEY[1],account_alias=KEY[2],live_trial=a,
            opening_day=day,account_hash=opening['account_hash'],opening_cash=s['available'],
-           opening_positions=positions,allowed_etfs=[a['symbol']],minimum_fee=args.minimum_fee,
-           fee_rate=args.fee_rate,owned_exit=a['symbol'] if args.confirm_owned_exit else None)
+           opening_positions=positions,allowed_etfs=[a['symbol']],
+           owned_exit=a['symbol'] if args.confirm_owned_exit else None)
+    reserve=getattr(args,'pending_fee_reserve_cny',None)
+    if reserve is None:
+        require(args.minimum_fee is not None and args.fee_rate is not None, 'fee schedule or pending reserve required')
+        m.update(minimum_fee=args.minimum_fee, fee_rate=args.fee_rate)
+    else:
+        require(args.minimum_fee is None and args.fee_rate is None, 'choose fee schedule or pending reserve')
+        m['pending_fee_reserve_cny']=reserve
     approved(m)
     return m
 
@@ -106,8 +115,10 @@ def main():
     terms.add_argument('--side',choices=('BUY','SELL'),required=True)
     terms.add_argument('--shares',type=int,required=True)
     terms.add_argument('--limit-price',required=True)
-    terms.add_argument('--minimum-fee',required=True)
-    terms.add_argument('--fee-rate',required=True)
+    terms.add_argument('--best-ask-within-limit',action='store_true',help='buy once at the best ask up to the approved limit')
+    terms.add_argument('--minimum-fee')
+    terms.add_argument('--fee-rate')
+    terms.add_argument('--pending-fee-reserve-cny',help='fixed provisional CNY estimate pending a broker voucher')
     terms.add_argument('--confirm-owned-exit',action='store_true')
     en=sub.add_parser('enroll')
     en.add_argument('--confirm',required=True)

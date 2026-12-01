@@ -8,7 +8,7 @@ from datetime import date, datetime, time as day_time, timedelta
 from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 
-from .protocol import SYMBOL, VERSION, decimal, dump, integer, load, require, token, validate
+from .protocol import SYMBOL, VERSION, decimal, dump, estimated_order_fee, integer, load, require, token, validate
 from .runner import SHANGHAI
 from .server import Account
 from .service import pump
@@ -27,6 +27,8 @@ def approved(m):
     require(a['approved'] is True and token(a['parent']) and a['side'] in ('BUY','SELL')
             and SYMBOL.fullmatch(a['symbol']) and qty % 100 == 0
             and day.isoformat()==a['day'] and day.weekday()<5, 'invalid single-order approval')
+    if 'price_policy' in a:
+        require(a['price_policy']=='BEST_ASK_WITHIN_LIMIT' and a['side']=='BUY', 'invalid trial price policy')
     require(tuple(m[k] for k in ('environment','bridge_mode','account_alias'))==KEY, 'wrong trial scope')
     require(m['allowed_etfs']==[a['symbol']] and len(m['account_hash'])==64
             and all(c in '0123456789abcdef' for c in m['account_hash']), 'wrong account or instrument scope')
@@ -40,7 +42,7 @@ def approved(m):
                 'opening position needs verified cost and availability')
         decimal(p['market_value'])
     held=next((p for p in positions if p['symbol']==a['symbol']),None)
-    fee=max(decimal(m['minimum_fee']),price*qty*decimal(m['fee_rate']))
+    fee=estimated_order_fee(m, price*qty)
     budget=(price*qty+fee).quantize(Decimal('.01'),rounding=ROUND_CEILING)
     require(budget<=5000,'first-trial cap including estimated costs')
     if a['side']=='BUY':

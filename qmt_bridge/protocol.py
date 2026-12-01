@@ -60,6 +60,18 @@ def decimal(value, positive=False):
     return result
 
 
+def estimated_order_fee(terms, amount):
+    """Estimate per filled child, or reserve a fixed amount pending a broker voucher."""
+    if 'pending_fee_reserve_cny' in terms:
+        require((terms['environment'], terms['bridge_mode'], terms['account_alias']) ==
+                ('prod', 'live', 'first-trial'), 'provisional fee is only for a single live trial')
+        require('minimum_fee' not in terms and 'fee_rate' not in terms, 'choose one fee basis')
+        reserve = decimal(terms['pending_fee_reserve_cny'], True)
+        require(reserve == reserve.quantize(Decimal('.01')), 'reserve must be in cents')
+        return reserve
+    return max(decimal(terms['minimum_fee']), amount * decimal(terms['fee_rate']))
+
+
 def clock(value):
     require(isinstance(value, str) and value.endswith("+08:00"), "Shanghai timestamp required")
     return datetime.fromisoformat(value)

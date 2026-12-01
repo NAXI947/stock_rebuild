@@ -53,6 +53,23 @@ class TrialContract(unittest.TestCase):
             with self.assertRaises(ValueError):approved(dict(m,bridge_mode='dry_run'))
             with self.assertRaises(ValueError):approved(dict(m,live_trial=dict(m['live_trial'],shares=100000)))
 
+    def test_pending_fee_review_and_price_policy(self):
+        m, sample = fixture()
+        cfg = dict(broker_account=ACCOUNT, symbol=SYMBOL, session='isolated')
+        opening = dict(snapshot=sample, at=NOW.isoformat(), session='isolated', account_hash=m['account_hash'])
+        args = SimpleNamespace(side='BUY', shares=100, limit_price='1.072', best_ask_within_limit=True,
+                               minimum_fee=None, fee_rate=None, pending_fee_reserve_cny='10.00', confirm_owned_exit=False)
+        terms = manifest(cfg, opening, args, NOW)
+        self.assertEqual(str(approved(terms)), '117.20')
+        self.assertNotIn('fee_rate', terms)
+        self.assertNotIn('minimum_fee', terms)
+        self.assertEqual(terms['live_trial']['price_policy'], 'BEST_ASK_WITHIN_LIMIT')
+        for changed in (dict(minimum_fee='5'), dict(pending_fee_reserve_cny='0'),
+                        dict(pending_fee_reserve_cny='0.015'), dict(opening_cash='117.19'),
+                        dict(live_trial=dict(terms['live_trial'], side='SELL'))):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                approved(dict(terms, **changed))
+
     def test_documented_tick_timestamp_and_missing_book(self):
         from unittest.mock import patch
         from qmt_bridge import embedded_native as model
@@ -155,9 +172,13 @@ class TrialFlow(unittest.TestCase):
         for q in QUEUES:(root/q).mkdir()
         self.root=root
 
-    def run_flow(self,side):
+    def run_flow(self,side,*,provisional_fill=False):
         import psycopg, time
         m,sample=fixture(side)
+        if provisional_fill:
+            del m['minimum_fee'],m['fee_rate']
+            m['pending_fee_reserve_cny']='10.00'
+            m['live_trial'].update(price_policy='BEST_ASK_WITHIN_LIMIT',limit_price='1.072')
         register(self.conn,m)
         register(self.conn,m)
         with self.assertRaises(ValueError):
@@ -203,6 +224,20 @@ class TrialFlow(unittest.TestCase):
                 self.assertCountEqual(list(pool.map(dispatch,range(2))),['RECORDED','ALREADY_RECORDED'])
             pump(a,self.files,NOW)
             w.run_once(self.files,NOW,cfg,sample['quotes'])
+            if provisional_fill:
+                from qmt_bridge.native import deny_reason
+                source,seq=w.db.execute('select source,decision_seq from native_task').fetchone()
+                child=load(source)
+                msg=order(m,NOW)
+                def denial(price,book=None,terms=None):
+                    test_cfg=dict(cfg,live_trial=terms or cfg['live_trial'])
+                    test_sample=dict(sample,quotes={SYMBOL:dict(QUOTE,**(book or {}))})
+                    return deny_reason(w.db,test_cfg,msg,dict(child,price=price),test_sample,seq,NOW)
+                self.assertEqual(denial('1.073'), 'OUTSIDE_APPROVED_TRIAL')
+                self.assertEqual(denial('1.039'), 'LOCAL_BUY_RISK')
+                self.assertEqual(denial('1.040',dict(at=(NOW-timedelta(seconds=10)).isoformat())), 'STALE_QUOTE')
+                exact=dict(cfg['live_trial']);del exact['price_policy']
+                self.assertEqual(denial('1.040',terms=exact), 'OUTSIDE_APPROVED_TRIAL')
             cmd=model()
             self.assertEqual((cmd['action'],cmd['side'],cmd['quantity']),('SUBMIT',side,100))
             self.assertFalse(model())
@@ -211,6 +246,23 @@ class TrialFlow(unittest.TestCase):
             self.assertFalse(model())
             w.run_once(self.files,NOW,cfg,sample['quotes'])
             pump(a,self.files,NOW)
+            if provisional_fill:
+                self.assertEqual(cmd['price'], QUOTE['ask'])
+                sample['orders'][0].update(filled=100,status=56)
+                sample['deals']=[dict(remark=cmd['remark'], sysid='TEST-123', symbol=SYMBOL, side=side,
+                                      day=m['opening_day'], id='FILL-1', quantity=100, price=cmd['price'],
+                                      amount='104.00', at=NOW.isoformat())]
+                self.assertFalse(model())
+                w.run_once(self.files,NOW,cfg,sample['quotes'])
+                pump(a,self.files,NOW)
+                row=self.conn.execute('select e.raw from qmt_event e join qmt_parent p '
+                                      'on e.scope=p.scope and e.parent=p.id and e.rev=p.terminal').fetchone()
+                receipt=load(bytes(row[0]))
+                self.assertEqual((receipt['status'],receipt['fee_cny'],receipt['fee_source']),
+                                 ('FILLED','10.00','ESTIMATED'))
+                self.assertEqual(cancel_order(a,m,NOW),'TERMINAL')
+                self.assertEqual(len(self.files.list('pending_archive')),1)
+                return
             self.assertEqual(cancel_order(a,m,NOW),'CANCEL_REQUESTED')
             self.assertEqual(cancel_order(a,m,NOW),'ALREADY_REQUESTED')
             pump(a,self.files,NOW)
@@ -230,6 +282,9 @@ class TrialFlow(unittest.TestCase):
 
     def test_buy_issue_to_cancel_through_real_ledgers(self):
         self.run_flow('BUY')
+
+    def test_best_ask_buy_provisional_fee_to_fill(self):
+        self.run_flow('BUY',provisional_fill=True)
 
     def test_sell_issue_to_cancel_through_real_ledgers(self):
         self.run_flow('SELL')

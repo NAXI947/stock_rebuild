@@ -201,7 +201,7 @@ Windows native_runner（binding_auto + serve 主循环）
 - 执行机桥接服务：`telestock` 上 `hermes-signal-bridge.service` 已 `enable --now` 并处于 `active (running)`（`dry_run` 零发单）。
 
 明日开盘前/开盘时操作步骤：
-1. **导入并激活模型**：在 QMT 策略编辑器导入 `%LOCALAPPDATA%\HermesQmtBridge\hermes-auto\QMT_HERMES_AUTO.py` 并运行（先确认 `127.0.0.1:51792` 控制台已开启，避免 `illegal IP` 弹窗）。
+1. **导入并激活模型**：在 QMT 策略编辑器导入 `%LOCALAPPDATA%\HermesQmtBridge\hermes-auto\QMT_HERMES_AUTO.py` 并运行（先确认 `127.0.0.1:51792` 控制台已开启；QMT 客户端约 30 秒一次的 `onIllegalIPFind` 巡检仍可能在运行中强停模型，见 §8.4）。
 2. **确认双端连通**：
    - `hermes-auto` 控制台显示「接收程序：已连通」「QMT 模型：已就绪」。
    - 执行机核对 `/srv/hermes-qmt-bridge/prod/live/auto/snapshot/latest_snapshot.json` 已由本机上传刷新；执行 `su -s /bin/bash hermes_bridge -c "cd /opt/hermes-signal-bridge && .venv/bin/python -m qmt_bridge.signal_bridge --config config.json --observe --once"` 确认 `snapshot_fresh: true`。
@@ -216,3 +216,14 @@ Windows native_runner（binding_auto + serve 主循环）
 
 - 完整仓库位于测试服务器（`106.53.186.201:/opt/workspace/stock-v4-source`）、GitHub（`NAXI947/stock_rebuild` `main`）与执行服务器（`36.134.112.19:/opt/stock-v4-source`），本机 Windows（`D:\XTQMT\python\etf_trader`）仅部署 QMT 桥接子集。
 - `qmt_bridge/`、`tests/` 与文档改动均已同步至测试服务器、GitHub `main` 与执行服务器 `/opt/stock-v4-source`，且 `/opt/hermes-signal-bridge/qmt_bridge/` 与主线 SHA-256 一致。
+
+### 8.4 实测阻塞记录：第一创业大 QMT `onIllegalIPFind` 30 秒巡检限制（2026-12-01）
+
+1. **现象**：模型 `HERMESAUTO1201` 运行中被强制停止，QMT 弹出「非法IP：127.0.0.1:51792」。`D:\XTQMT\userdata\log\XtClient_20261201.log` 记录 `TC::CStrategyTradeManager::onIllegalIPFind` 与 `try stop` 同毫秒出现，模型日志随后输出 `KeyboardInterrupt: 策略被手动停止`，堆栈停在 `poll_native` 的 HTTP 读取（`recv_into`）。
+2. **命中记录**：`HERMESFIRST1201`（`51791`）当日 7 次（10:15、11:45、13:32 两次、13:36、13:52、14:04）；`HERMESAUTO1201`（`51792`）4 次（18:48:29、19:08:50、19:12:50、19:13:20）。停止前存活 17 秒至约 19.5 分钟。最后两次间隔 30 秒，对应客户端约 30 秒一次的连接巡检。
+3. **服务端排除**：`127.0.0.1:51792` 持续监听，`/v1/native/config` 本机实测 12–18 ms；强停前模型已成功轮询（19:12:33 起 18 次、19:12:54 起 26 次），执行机 `snapshot/latest_snapshot.json` 持续刷新并带 4 只 ETF 实时盘口。强停来自 QMT 客户端，与桥接代码无关。
+4. **对状态机的影响**（`native.py`）：重启后 `boot` 变化或断连超 5 秒，记 `MODEL_RESTART` 并把开关切为 `PAUSED`，需在控制台恢复；`SUBMIT` 下发后、柜台回报前被停且超过 5 秒，记 `UNKNOWN_BROKER_SUBMISSION` 并切 `STOPPED`；撤单窗口内被停会错过自动撤单。
+5. **已排除**：① 把策略迁入 QMT 内置 Python——执行服务器策略依赖大体量数据与 AI 研判，不可行；② 关闭、规避或按巡检时间窗口绕过客户端检查——属于绕过客户端安全控制，不采用。
+6. **可行路径**：① 向第一创业确认能否开通 `127.0.0.1` 回环白名单、受控目录读写，或提供券商认可的外部信号接入方式；② 改用支持 MiniQMT（`xtquant`）的券商账户，仅替换 Windows 侧下单适配器。
+7. **可完全复用的部分**：`hermes-signal-bridge`（目标/实际持仓差分、在途锁、配额与交易时段守卫）、`prod/live/auto` SFTP 队列、`native.py` 账本与风控、回执对账、执行机 `systemd` 服务。
+8. **当前运行边界**：仅适合有人值守的短时小额实盘验证，强停后手动重启并在控制台恢复；全天无人值守自动交易待上述路径落地。

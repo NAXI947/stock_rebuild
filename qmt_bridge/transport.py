@@ -73,6 +73,27 @@ class LocalFiles:
         sync_dir(destination.parent)
         sync_dir(self.root/queue)
 
+    def publish_snapshot(self, raw, name="latest_snapshot.json", subdir="snapshot"):
+        if subdir not in (None, "snapshot") or not NAME.fullmatch(name):
+            raise ValueError("invalid snapshot name")
+        target_dir = (self.root / subdir) if subdir else self.root
+        if subdir:
+            target_dir.mkdir(parents=True, exist_ok=True)
+        path = target_dir / name
+        fd, temp = tempfile.mkstemp(prefix=".tmp.", dir=target_dir)
+        try:
+            with os.fdopen(fd, "wb") as fp:
+                fp.write(raw)
+                fp.flush()
+                if os.name == "posix":
+                    os.fchmod(fp.fileno(), 0o640)
+                os.fsync(fp.fileno())
+            os.replace(temp, path)
+            sync_dir(target_dir)
+        finally:
+            if os.path.exists(temp):
+                os.unlink(temp)
+
 
 class SftpFiles:
     """Windows client. Deployment pins host keys in a dedicated known_hosts file."""
@@ -115,6 +136,29 @@ class SftpFiles:
                 self.sftp.rename(temp,path)
             except OSError:
                 same(self.read(queue,name),raw)
+        finally:
+            try:
+                self.sftp.remove(temp)
+            except FileNotFoundError:
+                pass
+
+    def publish_snapshot(self, raw, name="latest_snapshot.json", subdir="snapshot"):
+        if subdir not in (None, "snapshot") or not NAME.fullmatch(name):
+            raise ValueError("invalid snapshot name")
+        target = posixpath.join(subdir, name) if subdir else name
+        temp = posixpath.join(subdir, ".tmp." + uuid4().hex) if subdir else ".tmp." + uuid4().hex
+        try:
+            with self.sftp.open(temp, "wx") as fp:
+                fp.write(raw)
+                fp.flush()
+            try:
+                self.sftp.posix_rename(temp, target)
+            except OSError:
+                try:
+                    self.sftp.remove(target)
+                except FileNotFoundError:
+                    pass
+                self.sftp.rename(temp, target)
         finally:
             try:
                 self.sftp.remove(temp)

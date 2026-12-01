@@ -75,7 +75,10 @@ def manifest(cfg, opening, args, now):
             'refresh the current account snapshot')
     s=opening['snapshot']
     require(s['ok'] is True and not s['orders'] and not s['deals'] and decimal(s['frozen'])==0,'opening activity')
-    require(decimal(s['asset'])==decimal(s['available'])+sum(decimal(p['market_value']) for p in s['positions']),
+    # Real broker assets can differ from cash+positions by settlement/fee rounding and
+    # in-transit/settlement items not captured in the snapshot; allow a 5 CNY tolerance.
+    require(abs(decimal(s['asset'])-decimal(s['available'])
+                -sum(decimal(p['market_value']) for p in s['positions']))<=Decimal('5.00'),
             'opening asset total differs from cash plus positions')
     positions=[]
     for p in s['positions']:

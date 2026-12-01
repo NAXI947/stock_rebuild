@@ -8,7 +8,15 @@ from pathlib import Path
 
 from . import operator_link
 from .local import DryLedger
-from .protocol import FINAL, clock, decimal, dump, estimated_order_fee, integer, load, require, scope, token
+from .protocol import FINAL, SYMBOL, clock, decimal, dump, estimated_order_fee, integer, load, require, scope, token
+
+AUTO_ALIAS = 'hermes-auto'
+AUTO_SCOPE = ('prod', 'live', AUTO_ALIAS)
+TRIGGER_BOUNDARIES = ('dry_run', 'semi_auto', 'full_auto')
+
+
+def is_auto(cfg):
+    return (cfg.get('environment'), cfg.get('bridge_mode'), cfg.get('account_alias')) == AUTO_SCOPE
 
 SCHEMA = """
 create table native_identity(binding blob not null);
@@ -24,8 +32,37 @@ STATES = {49:'SUBMITTED',50:'SUBMITTED',51:'CANCEL_PENDING',52:'CANCEL_PENDING',
           53:'PARTIAL_CANCELLED',54:'CANCELLED',55:'PARTIAL_FILLED',56:'FILLED',57:'REJECTED'}
 
 
+def binding_auto(cfg):
+    """Independent enrollment binding for prod/live/hermes-auto (never touches first-trial)."""
+    key = scope(cfg)
+    require(key == AUTO_SCOPE, 'auto scope mismatch')
+    require(cfg['native_mode'] == 'broker_live', 'auto native_mode mismatch')
+    account = cfg['broker_account']
+    require(account.isascii() and account.isdigit(), 'native account binding')
+    require(cfg.get('require_operator_panel') is True and cfg.get('require_qmt_model') is True,
+            'native execution requires panel and model')
+    require('sftp' in cfg and 'editor_quotes' not in cfg and 'windows_start' not in cfg,
+            'live transport and clock')
+    require('live_trial' not in cfg and 'manifest' not in cfg,
+            'auto enrollment cannot bind first-trial terms')
+    require(set(cfg['trading_days']) and cfg['allowed_etfs'] and all(SYMBOL.fullmatch(s) for s in cfg['allowed_etfs'])
+            and token(cfg['session']) and 0 < float(cfg['max_quote_age_s']) <= 30
+            and estimated_order_fee(cfg, Decimal(0)) >= 0
+            and decimal(cfg['max_single_buy_cny'], True) <= 5000
+            and decimal(cfg['max_daily_buy_cny'], True)
+            and 0 < integer(cfg['max_daily_buy_count']) <= 6,
+            'auto risk settings')
+    decimal(cfg['opening_cash'])
+    require(isinstance(cfg['opening_positions'], list), 'invalid opening positions')
+    require(cfg.get('trigger_boundary', 'dry_run') in TRIGGER_BOUNDARIES, 'invalid trigger_boundary')
+    require(isinstance(cfg['token'], str) and len(cfg['token']) >= 32, 'native session credential')
+    return dump(dict(cfg, token=hashlib.sha256(cfg['token'].encode()).hexdigest()))
+
+
 def binding(cfg):
     key = scope(cfg)
+    if key == AUTO_SCOPE:
+        return binding_auto(cfg)
     mode = cfg['native_mode']
     require((key[:2],mode) in {(('test','dry_run'),'editor'),
                                  (('prod','live'),'broker_live')}, 'native scope/mode mismatch')
@@ -194,12 +231,18 @@ def deny_reason(db,cfg,msg,child,sample,seq,now):
         return 'REVOKED'
     if Path(cfg['stop_file']).exists() or db.execute('select 1 from native_fault').fetchone():
         return 'INTERLOCK'
+    if is_auto(cfg):
+        boundary = cfg.get('trigger_boundary', 'dry_run')
+        if boundary == 'dry_run' or msg.get('bridge_emit', {}).get('trigger_boundary') == 'dry_run':
+            return 'DRY_RUN'
+        if boundary == 'semi_auto' and not cfg.get('operator_approve'):
+            return 'SEMI_AUTO_WAITING_APPROVAL'
     cutoff=wall_time(14,55) if msg['side']=='BUY' else wall_time(14,56,30)
     if (now.date().isoformat()!=msg['trade_date'] or msg['trade_date'] not in cfg['trading_days'] or
         not clock(msg['created_at'])<=now<clock(msg['expire_at']) or
         not (wall_time(9,30)<=now.time()<wall_time(11,30) or wall_time(13)<=now.time()<cutoff)):
         return 'OUTSIDE_AUTHORIZATION'
-    if cfg['native_mode']=='broker_live':
+    if cfg['native_mode']=='broker_live' and not is_auto(cfg):
         a=cfg['live_trial']
         if (a['parent'],a['symbol'],a['side'],a['shares'],a['day'])!=(msg['client_order_id'],msg['symbol'],msg['side'],child['submitted_shares'],msg['trade_date']) or child['attempt_id']!='a1':
             return 'OUTSIDE_APPROVED_TRIAL'
@@ -210,7 +253,7 @@ def deny_reason(db,cfg,msg,child,sample,seq,now):
                 return 'OUTSIDE_APPROVED_TRIAL'
         elif submission_price!=approved_price:
             return 'OUTSIDE_APPROVED_TRIAL'
-    if cfg['native_mode']=='broker_live':
+    if cfg['native_mode']=='broker_live' and not is_auto(cfg):
         observed = {p['symbol']:p['total_shares'] for p in sample['positions']}
         owned = dict(db.execute('select symbol,total from holdings where total>0'))
         if observed!=owned or sample['orders'] or sample['deals']:
@@ -227,7 +270,8 @@ def deny_reason(db,cfg,msg,child,sample,seq,now):
     if msg['side']=='BUY':
         total=px*child['submitted_shares']
         if (msg['symbol'] not in cfg['allowed_etfs'] or ask!=px or (ask-bid)/((ask+bid)/2)>Decimal('.0025') or
-            decimal(q['ask_depth_cny'])<20000 or total+estimated_order_fee(cfg, total)>decimal(sample['available'])):
+            decimal(q['ask_depth_cny'])<20000 or total+estimated_order_fee(cfg, total)>decimal(sample['available']) or
+            (is_auto(cfg) and total+estimated_order_fee(cfg, total)>decimal(cfg['max_single_buy_cny'], True))):
             return 'LOCAL_BUY_RISK'
     else:
         positions=sample['sellable']

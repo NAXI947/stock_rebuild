@@ -12,7 +12,7 @@ import time
 
 from . import operator_link
 from .local import DDL
-from .native import SCHEMA, NativeLedger, binding, poll
+from .native import SCHEMA, NativeLedger, binding, is_auto, poll
 from .protocol import clock, decimal, dump, integer, load, require, scope, token, validate
 from .runner import SHANGHAI, heartbeat, owner, scheduled_window
 from .transport import LocalFiles, SftpFiles
@@ -148,6 +148,26 @@ def verify_broker_snapshot(proof, sample):
     proof['trades_query_ok'] = proof['trades_query_ok'] and broker_trades == expected_trades
 
 
+def build_auto_snapshot(ledger, hb):
+    versions = dict(ledger.db.execute('select symbol,version from holdings'))
+    cycles = dict(ledger.db.execute('select symbol,cycle from holdings where total>0 and cycle is not null'))
+    return dict(
+        schema_version=hb['schema_version'],
+        environment=hb['environment'],
+        bridge_mode=hb['bridge_mode'],
+        account_alias=hb['account_alias'],
+        sequence=hb['sequence'],
+        snapshot_at=hb['snapshot_at'],
+        reported_at=hb['reported_at'],
+        cash_available=hb['cash_available'],
+        cash_frozen=hb['cash_frozen'],
+        total_asset=hb['total_asset'],
+        positions=hb['positions'],
+        position_versions=versions,
+        position_cycles=cycles,
+    )
+
+
 def sync(cfg,stop):
     ledger=NativeLedger(cfg,business_clock=lambda:business(cfg))
     operator_link.worker_event(ledger.db,'STARTING')
@@ -187,10 +207,12 @@ def sync(cfg,stop):
                             if window and cfg['native_mode']!='editor':
                                 # A dedicated account must disclose external activity as a discrepancy.
                                 verify_broker_snapshot(hb['reconciliation'], sample)
-                            if cfg['native_mode']=='broker_live':
+                            if cfg['native_mode']=='broker_live' and not is_auto(cfg):
                                 from .first_trial import fingerprint
                                 hb['trial_digest']=fingerprint(cfg['manifest'])
                             files.publish('heartbeat',validate('heartbeat',hb,ledger.scope),dump(hb))
+                            if is_auto(cfg):
+                                files.publish_snapshot(dump(build_auto_snapshot(ledger,hb)))
                             with ledger.db:
                                 if hb.get('link_transitions'):
                                     ledger.db.execute('update operator_delivery set published=max(published,?)',

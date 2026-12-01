@@ -106,7 +106,12 @@ def order(m):
         decimal(m["max_buy_price"],True)
         decimal(m["target_amount_cny"],True)
     else:
-        ratios = {"REDUCE_HALF":"0.5", "CLOSE_ALL":"1.0"}
+        # Sell actions. ``sell_ratio`` is a legacy signal retained for schema
+        # compatibility; the authoritative quantity is always ``target_shares``
+        # (post-sale target for REDUCE_TO, 0 for CLOSE_ALL). REDUCE_HALF is the
+        # legacy dry-run enum (a 50% haircut); REDUCE_TO is the unambiguous
+        # auto-bridge enum (sell down TO a target). Both carry explicit shares.
+        ratios = {"REDUCE_HALF": "0.5", "REDUCE_TO": "0.5", "CLOSE_ALL": "1.0"}
         require(m["action_type"] in ratios and m["sell_ratio"] == ratios[m["action_type"]]
                 and m["side"] == "SELL" and m["max_buy_price"] is None and m["target_amount_cny"] is None,
                 "invalid sell fields")

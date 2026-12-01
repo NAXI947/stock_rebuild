@@ -1,0 +1,22 @@
+{
+  "environment": "prod",
+  "bridge_mode": "live",
+  "account_alias": "hermes-auto",
+  "redis_url": "redis://:redis_3sKzia@127.0.0.1:63794/0",
+  "redis_prefix": "stock-v4:prod:",
+  "bridge_ledger": "/var/lib/hermes-signal-bridge/bridge.sqlite",
+  "queue_root": "/srv/hermes-qmt-bridge/prod/live/auto",
+  "actual_snapshot_path": "/srv/hermes-qmt-bridge/prod/live/auto/snapshot/latest_snapshot.json",
+  "trigger_boundary": "dry_run",
+  "allowed_etfs": ["159253.SZ", "515220.SH", "512480.SH", "512800.SH"],
+  "cycle_id": "hermes-auto-cycle",
+  "position_version": 0,
+  "budget_cny": "5000",
+  "live_scale_ratio": 0.01,
+  "max_position_cny": "5000",
+  "trade_unit": 100,
+  "snapshot_ttl_seconds": 30,
+  "validity_seconds": 30,
+  "reason_code": "HERMES_AUTO",
+  "operator_approve": false
+}

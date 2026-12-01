@@ -43,7 +43,10 @@ class Panel:
         header = tk.Frame(content,bg=BG)
         header.pack(fill="x")
         self.label(header,"交易链路",23,INK,BG,bold=True).pack(side="left")
-        scope_label="实盘单笔验收" if getattr(control,"native_mode",None)=="broker_live" else "隔离演练"
+        if getattr(control,"native_mode",None)=="broker_live":
+            scope_label="自动交易" if control.key[2]=="hermes-auto" else "实盘单笔验收"
+        else:
+            scope_label="隔离演练"
         self.label(header,scope_label+"  /  "+control.key[2],10,MUTED,BG).pack(side="right")
         card = tk.Frame(content,bg=WHITE,padx=22,pady=16,highlightthickness=1,highlightbackground="#D8E2DF")
         card.pack(fill="x",pady=(13,12))

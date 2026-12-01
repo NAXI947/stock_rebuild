@@ -15,7 +15,9 @@ SESSION = ''
 MODE = ''
 ACCOUNT = ''
 SYMBOLS = ()
+WHITELIST_CONFIG = ''
 EDITOR_ACCOUNT = 'HERMES_EDITOR_UNROUTED_91A2'
+_ETF_RE = re.compile(r'[0-9]{6}\.(SH|SZ)')
 _boot = ''
 _sequence = 0
 _last_tick = 0
@@ -49,13 +51,32 @@ def account_rows(kind):
     return rows
 
 
+def allowed_symbols():
+    if WHITELIST_CONFIG:
+        try:
+            with open(WHITELIST_CONFIG, 'r', encoding='utf8') as fp:
+                data = json.load(fp)
+            codes = data.get('allowed_etfs')
+            if not isinstance(codes, list) or not codes:
+                return ()
+            if not all(isinstance(c, str) and _ETF_RE.fullmatch(c) for c in codes):
+                return ()
+            return tuple(sorted(set(codes)))
+        except (OSError, ValueError, TypeError, KeyError):
+            return ()
+    return tuple(SYMBOLS)
+
+
 def market(C):
+    codes = allowed_symbols()
+    if not codes:
+        return {}
     try:
-        ticks = C.get_full_tick(list(SYMBOLS)) or {}
+        ticks = C.get_full_tick(list(codes)) or {}
     except (RuntimeError,ValueError):
         return {}
     result = {}
-    for code in SYMBOLS:
+    for code in codes:
         tick = ticks.get(code)
         if not tick:
             continue
@@ -134,8 +155,13 @@ def invoke(C,cmd):
         if MODE=='editor' or not can_cancel_order(cmd['sysid'],ACCOUNT,'STOCK'):
             raise ValueError('order not cancellable')
         return cancel(cmd['sysid'],ACCOUNT,'STOCK',C)
-    if cmd['action']!='SUBMIT' or cmd['symbol'] not in SYMBOLS:
+    codes = allowed_symbols()
+    if cmd['action']!='SUBMIT' or cmd['symbol'] not in codes:
         raise ValueError('unsupported dispatch')
+    if MODE=='broker_live':
+        book=market(C).get(cmd['symbol'])
+        if not book or not book.get('tradeable'):
+            raise ValueError('symbol has no tradeable book')
     op={'BUY':23,'SELL':24}[cmd['side']]
     quantity=cmd['quantity']
     price=float(cmd['price'])
@@ -185,7 +211,7 @@ def poll_native(C):
 def init(C):
     global _boot
     if (C.do_back_test or not re.fullmatch(r'http://127[.]0[.]0[.]1:[0-9]+',BASE)
-            or len(TOKEN)<32 or not SESSION or not SYMBOLS):
+            or len(TOKEN)<32 or not SESSION or not allowed_symbols()):
         print('HNATIVE_DISABLED')
         return
     if MODE=='editor':

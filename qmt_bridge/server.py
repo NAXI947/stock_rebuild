@@ -267,7 +267,7 @@ class Account:
                                               (self.key,now.date())).fetchall()
                     if sorted(dump(load(bytes(r[0]))) for r in stored) != sorted(dump(f) for f in proof["trades"]):
                         differences.append(dict(code="TRADE_MISMATCH"))
-                if D(snap["total_asset"]) != cash + sum(D(p["market_value"]) for p in snap["positions"]):
+                if abs(D(snap["total_asset"]) - (cash + sum(D(p["market_value"]) for p in snap["positions"]))) > D("5.00"):
                     differences.append(dict(code="TOTAL_ASSET_MISMATCH"))
                 positions = self.conn.execute("select symbol,shares,bought_on from qmt_position where scope=%s and shares>0",
                                               (self.key,)).fetchall()

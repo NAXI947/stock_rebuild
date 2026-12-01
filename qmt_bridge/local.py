@@ -203,7 +203,12 @@ class DryLedger:
                     return stop("NOT_OWNED")
                 if px < max(D(m["min_sell_price"]),D(m["limit_price"])):
                     return stop("PRICE_FLOOR")
-                owned = total if m["action_type"]=="CLOSE_ALL" else (total//200)*100
+                # ``owned`` is the max sellable quantity for THIS order. CLOSE_ALL
+                # and REDUCE_TO both carry an explicit target_shares and may sell
+                # down to it; only the legacy REDUCE_HALF implies a 50% haircut of
+                # the whole position. This keeps native_runner strictly executing
+                # the explicit quantity and never a hidden percentage.
+                owned = total if m["action_type"] in ("CLOSE_ALL", "REDUCE_TO") else (total//200)*100
                 if target>owned:
                     return stop("EXCEEDS_OWNERSHIP")
                 previous=latest["filled_shares"]

@@ -926,3 +926,4 @@ qmt-first-trial cancel
 3. **修正与回归。** 调测机独立分支 `fix/qmt-etf-quote-1201` 修改 `qmt_bridge/embedded_native.py` 的 market。境内 ETF 的静态 IsTrading 为空时，要求合约状态正常或复牌、且实时 openInt 为 13（连续交易），同时检查双边正报价和价序。明确的不可交易标记继续拒收。时效、签名、账号和委托权限规则沿用原实现。调测机与 Windows 均运行 `python -B -m unittest discover -s tests -p test_qmt_first_trial.py`，各 5 项通过；各 2 项 PostgreSQL 实盘账本隔离测试按环境跳过。本次未发布至 GitHub 或执行机 main。
 4. **标准入口复验。** 本机重新生成并保存 HERMESFIRST1201，操作者确认运行修改后的策略，保持「模拟」模式。在同一 51791 端口运行原 `qmt_bridge.trial_windows.capture`，取得本机私有 `live-trial/opening.json`。159805.SZ 行情时间 10:26:21，买一 1.071 元、卖一 1.072 元；Windows 在 10:26:22.057238 保存快照，报价年龄 1.057238 秒。标准快照中 tradeable 为真，委托 0、成交 0、冻结 0。该时间差包含报价时钟差与采样等待，不计作实盘下单时延。
 5. **收尾。** 停止专用模型，执行机 `qmt-first-trial status` 返回 UNREGISTERED。买入 100 份的限价待操作者确认，签发前重新采集。当前已通过只读验收。
+6. 交付前重复运行标准采集器。10:28:36 的 159805.SZ 买一 1.070 元、卖一 1.072 元，Windows 于 10:28:36.202948 接收。账户委托、成交及冻结均为零；采集后模型已停止。

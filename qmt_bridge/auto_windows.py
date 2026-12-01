@@ -34,7 +34,7 @@ def render_auto_model(base, account, port, whitelist_config, *, session=None, to
     source = Path(__file__).with_name('embedded_native.py').read_text('ascii')
     replacements = [
         ('ACCOUNT', "''", account),
-        ('WHITELIST_CONFIG', "''", whitelist_path),
+        ('WHITELIST_MODE', "''", 'http'),
         ('BASE', "''", f'http://127.0.0.1:{port}'),
         ('TOKEN', "''", cfg['token']),
         ('SESSION', "''", cfg['session']),

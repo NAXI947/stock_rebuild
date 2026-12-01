@@ -81,30 +81,39 @@ def serve_http(cfg,stop,ready=None,*,capture=None):
             self.wfile.write(body)
 
         def do_POST(self):
-            if self.path!='/v1/native/poll':
+            if self.path not in ('/v1/native/poll', '/v1/native/config'):
                 return self.reply(404)
             try:
+                import hashlib
                 n=int(self.headers.get('Content-Length','0'))
-                require(0<n<=1048576,'snapshot size')
+                limit=65536 if self.path=='/v1/native/config' else 1048576
+                require(0<n<=limit,'snapshot size')
                 raw=self.rfile.read(n)
                 secret=cfg['token'].encode()
-                mac=hmac.new(secret,b'poll\0'+raw,'sha256').hexdigest()
+                tag=b'config\0' if self.path=='/v1/native/config' else b'poll\0'
+                mac=hmac.new(secret,tag+raw,'sha256').hexdigest()
                 if not hmac.compare_digest(self.headers.get('X-Hermes-MAC',''),mac):
                     return self.reply(403)
                 request=load(raw)
-                if cfg['native_mode']=='editor':
-                    require(request['snapshot'].get('editor') is True,'editor handshake')
-                    request['snapshot']=editor_sample(cfg)
-                if capture is None:
-                    cmd=poll(ledger,request,business(cfg))
+                if self.path=='/v1/native/config':
+                    require(request['session']==cfg['session'] and request['mode']==cfg['native_mode'] and
+                            abs(time.time()-request['wall'])<=3 and
+                            request['account_hash']==hashlib.sha256(cfg['broker_account'].encode()).hexdigest(),
+                            'invalid config identity')
+                    cmd=dict(allowed_etfs=list(cfg.get('allowed_etfs',())))
                 else:
-                    import hashlib
-                    require(cfg['native_mode']=='broker_live' and request['mode']=='broker_live' and
-                            request['session']==cfg['session'] and abs(time.time()-request['wall'])<=3 and
-                            request['account_hash']==hashlib.sha256(cfg['broker_account'].encode()).hexdigest()
-                            and request['snapshot'].get('ok') is True,'invalid read-only identity')
-                    capture(request['snapshot'])
-                    cmd={}
+                    if cfg['native_mode']=='editor':
+                        require(request['snapshot'].get('editor') is True,'editor handshake')
+                        request['snapshot']=editor_sample(cfg)
+                    if capture is None:
+                        cmd=poll(ledger,request,business(cfg))
+                    else:
+                        require(cfg['native_mode']=='broker_live' and request['mode']=='broker_live' and
+                                request['session']==cfg['session'] and abs(time.time()-request['wall'])<=3 and
+                                request['account_hash']==hashlib.sha256(cfg['broker_account'].encode()).hexdigest()
+                                and request['snapshot'].get('ok') is True,'invalid read-only identity')
+                        capture(request['snapshot'])
+                        cmd={}
             except (KeyError,TypeError,ValueError,ArithmeticError) as exc:
                 print('QMT poll denied:',type(exc).__name__,flush=True)
                 return self.reply(409)

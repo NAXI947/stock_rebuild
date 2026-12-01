@@ -623,7 +623,7 @@ class StageAWhitelistTests(unittest.TestCase):
             self.assertEqual(model.invoke(ctx, cmd_ok), 99)
             self.assertEqual(len(calls), 1)
 
-    def test_render_auto_model_sets_whitelist_config_and_leaves_symbols_empty(self):
+    def test_render_auto_model_sets_whitelist_mode_http_and_leaves_symbols_empty(self):
         from qmt_bridge.auto_windows import render_auto_model
 
         wl_path = self.root / "panel_auto.json"
@@ -631,9 +631,74 @@ class StageAWhitelistTests(unittest.TestCase):
         out = render_auto_model(self.root / "model_out", ACCOUNT, 51792, wl_path)
         text = out.read_text("gbk")
         self.assertIn("SYMBOLS = ()", text)
-        self.assertIn(f"WHITELIST_CONFIG = {str(wl_path.resolve())!r}", text)
+        self.assertIn("WHITELIST_CONFIG = ''", text)
+        self.assertIn("WHITELIST_MODE = 'http'", text)
         self.assertIn(f"ACCOUNT = {ACCOUNT!r}", text)
         compile(text, str(out), "exec")
+
+    def test_http_whitelist_config_endpoint_and_fetch(self):
+        import hmac
+        import urllib.error
+        import urllib.request
+        from threading import Event, Thread
+        from unittest.mock import patch
+        from qmt_bridge import embedded_native as model
+        from qmt_bridge.native_runner import serve_http
+
+        token_val = "T" * 48
+        cfg = dict(
+            port=0, token=token_val, session="auto-s1", broker_account=ACCOUNT,
+            native_mode="broker_live", allowed_etfs=["512800.SH", "512480.SH"],
+        )
+        ready, stop = Event(), Event()
+        ports = []
+        worker = Thread(target=serve_http, args=(cfg, stop, lambda p: (ports.append(p), ready.set())),
+                        kwargs=dict(capture=lambda _: None))
+        worker.start()
+        try:
+            self.assertTrue(ready.wait(3))
+            base = f"http://127.0.0.1:{ports[0]}"
+
+            def call_raw(account_val, bad_mac=False):
+                raw = dump(dict(
+                    session="auto-s1", mode="broker_live", wall=time.time(),
+                    account_hash=hashlib.sha256(account_val.encode()).hexdigest(),
+                ))
+                mac = "0" * 64 if bad_mac else hmac.new(token_val.encode(), b"config\0" + raw, "sha256").hexdigest()
+                req = urllib.request.Request(base + "/v1/native/config", data=raw, headers={"X-Hermes-MAC": mac})
+                with urllib.request.urlopen(req, timeout=2) as resp:
+                    body = resp.read()
+                    expected = hmac.new(token_val.encode(), b"reply\0" + mac.encode() + body, "sha256").hexdigest()
+                    self.assertEqual(resp.headers["X-Hermes-MAC"], expected)
+                    return load(body)
+
+            self.assertEqual(call_raw(ACCOUNT), {"allowed_etfs": ["512800.SH", "512480.SH"]})
+            with self.assertRaises(urllib.error.HTTPError) as err:
+                call_raw("999999999")
+            self.assertEqual(err.exception.code, 409)
+            with self.assertRaises(urllib.error.HTTPError) as err2:
+                call_raw(ACCOUNT, bad_mac=True)
+            self.assertEqual(err2.exception.code, 403)
+
+            # Also verify embedded_native.fetch_whitelist() when requests is installed (or via urllib shim).
+            try:
+                import requests  # noqa: F401
+                has_requests = True
+            except ImportError:
+                has_requests = False
+
+            if has_requests:
+                with patch.multiple(
+                    model, BASE=base, TOKEN=token_val, SESSION="auto-s1",
+                    MODE="broker_live", ACCOUNT=ACCOUNT, WHITELIST_MODE="http",
+                    WHITELIST_CONFIG="", SYMBOLS=(), _dynamic_symbols=(),
+                ):
+                    self.assertEqual(model.fetch_whitelist(), ("512480.SH", "512800.SH"))
+                    self.assertEqual(model.allowed_symbols(), ("512480.SH", "512800.SH"))
+        finally:
+            stop.set()
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
 
 
 if __name__ == "__main__":

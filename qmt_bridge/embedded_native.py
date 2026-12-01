@@ -16,8 +16,10 @@ MODE = ''
 ACCOUNT = ''
 SYMBOLS = ()
 WHITELIST_CONFIG = ''
+WHITELIST_MODE = ''
 EDITOR_ACCOUNT = 'HERMES_EDITOR_UNROUTED_91A2'
 _ETF_RE = re.compile(r'[0-9]{6}\.(SH|SZ)')
+_dynamic_symbols = ()
 _boot = ''
 _sequence = 0
 _last_tick = 0
@@ -51,7 +53,47 @@ def account_rows(kind):
     return rows
 
 
+def fetch_whitelist():
+    global _dynamic_symbols
+    try:
+        import requests
+        msg = dict(
+            session=SESSION,
+            mode=MODE,
+            account_hash=hashlib.sha256(ACCOUNT.encode()).hexdigest(),
+            wall=time.time(),
+        )
+        body = json.dumps(msg, separators=(',', ':'), allow_nan=False).encode('utf8')
+        secret = TOKEN.encode()
+        mac = hmac.new(secret, b'config\0' + body, hashlib.sha256).hexdigest()
+        reply = requests.post(
+            BASE + '/v1/native/config',
+            headers={'X-Hermes-MAC': mac},
+            data=body,
+            timeout=0.8,
+            allow_redirects=False,
+        )
+        if reply.status_code != 200:
+            raise ValueError('native config http ' + str(reply.status_code))
+        signed = hmac.new(secret, b'reply\0' + mac.encode() + reply.content, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signed, reply.headers.get('X-Hermes-MAC', '')):
+            raise ValueError('native config authentication')
+        data = reply.json()
+        codes = data.get('allowed_etfs')
+        if not isinstance(codes, list) or not codes:
+            return ()
+        if not all(isinstance(c, str) and _ETF_RE.fullmatch(c) for c in codes):
+            return ()
+        _dynamic_symbols = tuple(sorted(set(codes)))
+        return _dynamic_symbols
+    except Exception as exc:
+        print('HNATIVE_WHITELIST_ERROR', type(exc).__name__)
+        return ()
+
+
 def allowed_symbols():
+    if WHITELIST_MODE == 'http':
+        return _dynamic_symbols or fetch_whitelist()
     if WHITELIST_CONFIG:
         try:
             with open(WHITELIST_CONFIG, 'r', encoding='utf8') as fp:
@@ -211,7 +253,12 @@ def poll_native(C):
 def init(C):
     global _boot
     if (C.do_back_test or not re.fullmatch(r'http://127[.]0[.]0[.]1:[0-9]+',BASE)
-            or len(TOKEN)<32 or not SESSION or not allowed_symbols()):
+            or len(TOKEN)<32 or not SESSION):
+        print('HNATIVE_DISABLED')
+        return
+    if WHITELIST_MODE == 'http':
+        fetch_whitelist()
+    if not allowed_symbols():
         print('HNATIVE_DISABLED')
         return
     if MODE=='editor':

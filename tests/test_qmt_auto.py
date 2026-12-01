@@ -700,6 +700,45 @@ class StageAWhitelistTests(unittest.TestCase):
             worker.join(3)
             self.assertFalse(worker.is_alive())
 
+    def test_heartbeat_cleanup_bounds_active_and_archive_files(self):
+        qroot = self.root / "hb_queue"
+        for q in QUEUES:
+            (qroot / q).mkdir(parents=True)
+        for i in range(1, 13):
+            (qroot / "heartbeat" / f"hb_{i}.json").write_text(json.dumps({"seq": i}), encoding="utf-8")
+        bcfg = auto_bridge_cfg(qroot, self.root / "hb_bridge.sqlite", trigger_boundary=DRY_RUN)
+        bcfg["heartbeat_keep"] = 3
+        bcfg["heartbeat_archive_keep"] = 4
+        bl = BridgeLedger(self.root / "hb_bridge.sqlite")
+        self.addCleanup(bl.close)
+        br = SignalBridge(bcfg, DictStore(), bl, now_fn=lambda: NOW)
+
+        moved = br.cleanup_heartbeats()
+        self.assertEqual(moved, 9)
+        self.assertEqual(sorted((p.name for p in (qroot / "heartbeat").iterdir()),
+                                key=lambda n: int(n[3:-5])),
+                         ["hb_10.json", "hb_11.json", "hb_12.json"])
+        self.assertEqual(sorted((p.name for p in (qroot / "heartbeat_archive").iterdir()),
+                                key=lambda n: int(n[3:-5])),
+                         ["hb_6.json", "hb_7.json", "hb_8.json", "hb_9.json"])
+
+    def test_build_order_limit_price_uses_slippage_band(self):
+        bcfg = auto_bridge_cfg(self.root, self.root / "lp_bridge.sqlite")
+        buy_order = build_order(bcfg, "512480.SH", "OPEN_BUY", 100, cycle_doc([]),
+                                "2026-12-01", NOW, ref_price="1.050")
+        self.assertEqual(buy_order["limit_price"], "1.0552")
+        self.assertEqual(buy_order["max_buy_price"], "1.0552")
+
+        reduce_order = build_order(bcfg, "512480.SH", "REDUCE_TO", 100, cycle_doc([]),
+                                   "2026-12-01", NOW, ref_price="1.050")
+        self.assertEqual(reduce_order["limit_price"], "1.0448")
+        self.assertEqual(reduce_order["min_sell_price"], "1.0448")
+
+        exit_order = build_order(bcfg, "512480.SH", "CLOSE_ALL", 100, cycle_doc([]),
+                                 "2026-12-01", NOW, ref_price="1.050")
+        self.assertEqual(exit_order["limit_price"], "1.0448")
+        self.assertEqual(exit_order["min_sell_price"], "1.0448")
+
 
 if __name__ == "__main__":
     unittest.main()

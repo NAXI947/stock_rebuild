@@ -16,6 +16,7 @@ basis is stale or a symbol is locked, the bridge emits nothing for that symbol.
 """
 import argparse
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime, timedelta, time as wall_time
@@ -53,6 +54,8 @@ _LEGACY_REDUCE_HALF = "REDUCE_HALF"
 DRY_RUN = "dry_run"
 SEMI_AUTO = "semi_auto"
 FULL_AUTO = "full_auto"
+
+_HB_RE = re.compile(r"hb_([0-9]+)\.json$", re.ASCII)
 
 
 class RedisSnapshotStore:
@@ -317,12 +320,14 @@ def build_order(cfg, symbol, action_type, target_shares, cycle_doc, day, now, *,
         budget = decimal(str(cfg["budget_cny"]), True)
         if cfg.get("max_position_cny") is not None:
             budget = min(budget, decimal(str(cfg["max_position_cny"]), True))
+        max_buy = str((ref_dec * Decimal("1.005")).quantize(Decimal("0.0001")))
         base.update(
             action_type=_BUY,
             urgency="NORMAL",
             sell_ratio=None,
             min_sell_price=None,
-            max_buy_price=str((ref_dec * Decimal("1.005")).quantize(Decimal("0.0001"))),
+            limit_price=max_buy,
+            max_buy_price=max_buy,
             target_amount_cny=str(budget),
         )
     else:
@@ -333,11 +338,13 @@ def build_order(cfg, symbol, action_type, target_shares, cycle_doc, day, now, *,
         # REDUCE_TO, or 0 for CLOSE_ALL) — native_runner must act on the explicit
         # quantity, never on a percentage.
         ratio = "0.5" if action_type == _REDUCE else "1.0"
+        min_sell = str((ref_dec * Decimal("0.995")).quantize(Decimal("0.0001")))
         base.update(
             action_type=action_type,
             urgency="NORMAL" if action_type == _REDUCE else "FORCE_EXIT",
             sell_ratio=ratio,
-            min_sell_price=str((ref_dec * Decimal("0.995")).quantize(Decimal("0.0001"))),
+            limit_price=min_sell,
+            min_sell_price=min_sell,
             max_buy_price=None,
             target_amount_cny=None,
         )
@@ -578,12 +585,53 @@ class SignalBridge:
             processed.append(msg)
         return processed
 
+    def cleanup_heartbeats(self):
+        """Archive older heartbeat files and bound heartbeat_archive growth."""
+        qroot_raw = self.cfg.get("queue_root")
+        if not qroot_raw:
+            return 0
+        qroot = Path(qroot_raw)
+        hb_dir = qroot / "heartbeat"
+        if not hb_dir.is_dir():
+            return 0
+        keep_active = integer(self.cfg.get("heartbeat_keep", 5), 1)
+        keep_archive = integer(self.cfg.get("heartbeat_archive_keep", 200), 0)
+        archive_dir = qroot / "heartbeat_archive"
+        files = LocalFiles(qroot)
+
+        def _hb_seq(name):
+            m = _HB_RE.fullmatch(name)
+            return int(m.group(1)) if m else -1
+
+        active = sorted((n for n in files.list("heartbeat") if _HB_RE.fullmatch(n)), key=_hb_seq)
+        moved = 0
+        if len(active) > keep_active:
+            archive_dir.mkdir(parents=True, exist_ok=True)
+            for name in active[:-keep_active]:
+                try:
+                    raw = files.read("heartbeat", name)
+                    files.archive("heartbeat", name, raw)
+                    moved += 1
+                except FileNotFoundError:
+                    pass
+        if archive_dir.is_dir():
+            archived = sorted((n for n in files.list("heartbeat_archive") if _HB_RE.fullmatch(n)), key=_hb_seq)
+            if len(archived) > keep_archive:
+                excess = archived if keep_archive == 0 else archived[:-keep_archive]
+                for name in excess:
+                    try:
+                        (archive_dir / name).unlink()
+                    except FileNotFoundError:
+                        pass
+        return moved
+
     def run_pass(self):
         """One full pass with side effects: ingest receipts, unlock, emit orders, lock symbols.
 
         Returns list of emitted orders. dry_run returns [] (no side effects).
         """
         self.ingest_receipts()
+        self.cleanup_heartbeats()
         _, snapshot_at = self.actual_positions()
         if self.snapshot_fresh(snapshot_at):
             for sym in self.ledger.locked_symbols():

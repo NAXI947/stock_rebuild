@@ -233,3 +233,48 @@ test("trading chain keeps the entry signal and marks cancelled buys as not fille
   assert.ok(rows[1].textContent.includes("未成交 · 已取消"));
   assert.ok(!rows[1].textContent.includes("等待成交"));
 });
+
+
+test("live accounting overview and trades view round QMT display numbers to 2 decimal places",async()=>{
+  const nodes=new Map();
+  const document={createElement(tag){return new Element(tag,this);},
+    createTextNode(text){const node=this.createElement("#text");node.textContent=text;return node;},
+    getElementById(id){if(!nodes.has(id))nodes.set(id,this.createElement("div"));return nodes.get(id);},
+    querySelectorAll(){return [];}};
+  const tradesResp={
+    fee_rules:{etf_commission_rate:"0.00025",etf_min_fee_cny:"0",transfer_fee_rate:"0",stamp_duty_sell_rate:"0",updated_at:"2026-12-02T19:36:30+08:00"},
+    summary:{open_cost_cny:"44.81",realized_pnl_cny:"-0.26",total_fees_cny:"0.07",unconfirmed_fee_count:0,incomplete_count:0},
+    closed_summary:[{etf:"159805.SZ",name:"鹏华中证传媒ETF",buy_quantity:100,buy_amount_cny:"105.5",sell_quantity:100,sell_amount_cny:"105.3",total_fees_cny:"0.06",realized_pnl_cny:"-0.26"}],
+    positions:[],
+    fills:[{request_id:"qmt-1",etf:"515880.SH",side:"BUY",executed_at:"2026-12-02T11:15:17+08:00",price_cny:"0.448",quantity:100,amount_cny:"44.8",fees_cny:"0.01",source:"QMT_SYNC",fee_source:"MANUAL_CONFIRMED"}],
+  };
+  const qmtResp={
+    sync_state:"LIVE_ONLINE",age_seconds:4.7,
+    snapshot:{account_alias:"hermes-auto",account_tail:"9072",snapshot_at:"2026-12-02T14:00:00+08:00",cash_frozen:"0"},
+    portfolio_summary:{total_asset:"78330.88",strategy_asset_base:"76839.88",strategy_market_value:"45.2",strategy_position_ratio_pct:"0.06",cash_available:"76793.68",cash_ratio_pct:"99.94",non_strategy_market_value:"1491",qmt_float_profit_cny:"0.4"},
+    reconciliation:[{etf:"515880.SH",name:"通信ETF",target_shares:25700,qmt_shares:100,qmt_sellable:0,qmt_current_price:"0.452",qmt_unit_cost:"0.4480001",qmt_market_value:"45.2",weight_pct:"0.06",qmt_float_profit:"0.4",qmt_return_pct:"0.89",ledger_shares:100,ledger_basis_cny:"44.81",ledger_realized_pnl_cny:"0",qmt_minus_ledger:0,status:"TARGET_DIFF"}],
+    non_strategy_positions:[{symbol:"000833.SZ",total_shares:100,sellable_shares:100,market_value:"1491",total_asset_weight_pct:"1.9",unit_cost:"38.9250001"}],
+    closed_summary:tradesResp.closed_summary,
+  };
+  const fetch=async(url)=>({ok:true,json:async()=>url.endsWith("/trades")?tradesResp:url.endsWith("/qmt-sync")?qmtResp:{reference:null}});
+  const context=vm.createContext({window:{},document,Node:Element,Intl,Date,URLSearchParams,fetch});
+  vm.runInContext(readFileSync(new URL("../web/app.js",import.meta.url),"utf8"),context);
+  const ov=context.qmtOverviewCard({
+    sync_state:"MARKET_CLOSED",snapshot_at:"2026-12-02T16:22:36+08:00",account_alias:"hermes-auto",account_tail:"9072",
+    strategy_asset_base:"76839.88",strategy_market_value:"45.2",strategy_position_ratio_pct:"0.06",
+    cash_available:"76793.68",cash_ratio_pct:"99.94",qmt_float_profit_cny:"0.4",ledger_realized_pnl_cny:"-0.26",total_fees_cny:"0.07",
+    top_positions:[{etf:"515880.SH",name:"通信ETF",qmt_shares:100,qmt_market_value:"45.2",weight_pct:"0.06",qmt_float_profit:"0.4",status:"TARGET_DIFF"}],
+  });
+  for (const val of ["45.20","0.40","-0.26","0.07","0.06%"]) assert.ok(ov.textContent.includes(val),val);
+
+  vm.runInContext('state.token="tok";state.page="trades";',context);
+  await context.renderTrades();
+  const screenText=nodes.get("screen").textContent;
+  for (const val of ["0.45","38.93","45.20","1491.00","0.40","105.50","105.30","1.90%","5 秒前"]) {
+    assert.ok(screenText.includes(val),val);
+  }
+  assert.ok(!screenText.includes("0.4480001"));
+  assert.ok(!screenText.includes("38.9250001"));
+  const commInput=walk(nodes.get("screen"),n=>n.tagName==="input"&&n.name==="etf_commission_rate")[0];
+  assert.equal(commInput.value,"0.00025");
+});

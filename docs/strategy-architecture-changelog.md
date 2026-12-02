@@ -1,5 +1,9 @@
 # 策略与架构变更记录
 
+## 2026-12-02 · Web 实盘展示数值统一保留两位小数
+
+更新 `web/app.js` 中概览实盘摘要与“实盘记账”页对总资产、可用资金、市值、浮盈、已实现盈亏、费用、现价及 QMT 浮点成本价（如 `0.4480001`、`38.9250001`）的渲染格式，统一使用 `decimalText` / `pct` 保留两位小数展示；底层 `actual_trades` 精度及“实盘费率设置”输入精度（如 `0.00025`）保持不变。
+
 ## 2026-12-02 · 实盘持仓同步、费率核销与对账台账前端打通
 
 基于仅增不删原则新增数据库迁移 `0023.sql`（`actual_fee_rules` 表，不影响 `v22_accounts`、`events`、`runs`、`outbox` 等模拟数据），并升级 `actual_trades.py`、`qmt_position_sync.py`、`workspace_web.py` 与 `web/app.js`：默认按实盘 ETF 费率（万 2.5、无 5 元最低、无印花税）为同步成交计算费用并支持网页保存/逐笔核销（`MANUAL_CONFIRMED`）；提供仓位占比、成本/现价/收益率、历史买入缺失定位（`MISSING_PRIOR_BUY`）与一键补录预填、盘中/休市状态区分（`LIVE_ONLINE`/`LIVE_STALE`/`MARKET_CLOSED`），以及概览页实盘持仓摘要跳转卡片。`stock-v4-worker` 与 `hermes-signal-bridge` 仍保持 `sim`/`dry_run` 只读零下单。

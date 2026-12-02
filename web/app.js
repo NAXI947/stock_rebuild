@@ -43,8 +43,8 @@ const $ = id => document.getElementById(id);
 const display = x => x ?? "—";
 const statusName = s => statuses[s] || display(s);
 const time = x => x ? String(x).replace("T"," ").replace("+08:00","") : "—";
-const pct = (x, scale = 1) => x === null || x === undefined || !Number.isFinite(Number(x)) ? "—" : (Number(x)*scale).toFixed(2)+"%";
-const decimalText = (x, digits = 2) => x === null || x === undefined || !Number.isFinite(Number(x)) ? "—" : Number(x).toFixed(digits);
+const pct = (x, scale = 1) => x === null || x === undefined || x === "" || !Number.isFinite(Number(x)) ? "—" : (Number(x)*scale).toFixed(2)+"%";
+const decimalText = (x, digits = 2) => x === null || x === undefined || x === "" || !Number.isFinite(Number(x)) ? "—" : Number(x).toFixed(digits);
 
 function elt(tag,text,cls) {
   const node = document.createElement(tag);
@@ -454,8 +454,9 @@ function renderOverview() {
 }
 function syncStateText(info) {
   const state=info?.sync_state;
-  if (state==="LIVE_ONLINE") return "在线（"+display(info.age_seconds)+" 秒前）";
-  if (state==="LIVE_STALE") return "盘中延时（"+display(info.age_seconds)+" 秒前）";
+  const ageText = info?.age_seconds != null && Number.isFinite(Number(info.age_seconds)) ? Math.round(Number(info.age_seconds)) : "—";
+  if (state==="LIVE_ONLINE") return "在线（"+ageText+" 秒前）";
+  if (state==="LIVE_STALE") return "盘中延时（"+ageText+" 秒前）";
   if (state==="MARKET_CLOSED") return "休市 · 已留存最近快照（"+time(info.snapshot_at || info.snapshot?.snapshot_at)+"）";
   return "未同步";
 }
@@ -475,10 +476,10 @@ function qmtOverviewCard(qs) {
     return box;
   }
   box.append(metrics([
-    ["策略可用基数（元）",qs.strategy_asset_base],
-    ["策略持仓 / 仓位%",qs.strategy_market_value!=null?(qs.strategy_market_value+(qs.strategy_position_ratio_pct!=null?"（"+qs.strategy_position_ratio_pct+"%）":"")):"—"],
-    ["可用资金 / 占比",qs.cash_available!=null?(qs.cash_available+(qs.cash_ratio_pct!=null?"（"+qs.cash_ratio_pct+"%）":"")):"—"],
-    ["实盘浮盈 / 已实现 / 费用（元）",[qs.qmt_float_profit_cny??"—",qs.ledger_realized_pnl_cny??"—",qs.total_fees_cny??"—"].join(" / ")],
+    ["策略可用基数（元）",decimalText(qs.strategy_asset_base)],
+    ["策略持仓 / 仓位%",qs.strategy_market_value!=null && qs.strategy_market_value!==""?(decimalText(qs.strategy_market_value)+(qs.strategy_position_ratio_pct!=null?"（"+pct(qs.strategy_position_ratio_pct)+"）":"")):"—"],
+    ["可用资金 / 占比",qs.cash_available!=null && qs.cash_available!==""?(decimalText(qs.cash_available)+(qs.cash_ratio_pct!=null?"（"+pct(qs.cash_ratio_pct)+"）":"")):"—"],
+    ["实盘浮盈 / 已实现 / 费用（元）",[decimalText(qs.qmt_float_profit_cny),decimalText(qs.ledger_realized_pnl_cny),decimalText(qs.total_fees_cny)].join(" / ")],
   ]));
   const alerts=[];
   if (qs.incomplete_count) alerts.push("有 "+qs.incomplete_count+" 个标的缺少历史买入成本，请前往实盘记账补录");
@@ -487,8 +488,8 @@ function qmtOverviewCard(qs) {
   if (qs.top_positions?.length) {
     const reconLabels={MATCHED:"一致",TARGET_DIFF:"目标偏差",LEDGER_DIFF:"账本偏差",T1_LOCKED:"T+1 锁定",NO_SNAPSHOT:"无快照"};
     box.append(table(["ETF","名称","QMT 实盘份额","市值（元）","仓位占比","浮盈（元）","状态"],qs.top_positions.map(p=>[
-      p.etf,p.name ?? "—",p.qmt_shares,p.qmt_market_value,p.weight_pct!=null?p.weight_pct+"%":"—",
-      p.qmt_float_profit ?? "—",reconLabels[p.status] ?? p.status,
+      p.etf,p.name ?? "—",p.qmt_shares,decimalText(p.qmt_market_value),pct(p.weight_pct),
+      decimalText(p.qmt_float_profit),reconLabels[p.status] ?? p.status,
     ]),"暂无策略实盘持仓"));
   }
   return box;
@@ -2309,25 +2310,25 @@ async function renderTrades() {
 
   // 1. Account overview card
   const qmtCard=card("实盘账户总览");
-  const mvText=ps.strategy_market_value!=null
-    ? ps.strategy_market_value+(ps.strategy_position_ratio_pct!=null?"（"+ps.strategy_position_ratio_pct+"%）":"")
+  const mvText=ps.strategy_market_value!=null && ps.strategy_market_value!==""
+    ? decimalText(ps.strategy_market_value)+(ps.strategy_position_ratio_pct!=null?"（"+pct(ps.strategy_position_ratio_pct)+"）":"")
     : "—";
-  const cashText=ps.cash_available!=null
-    ? ps.cash_available+(ps.cash_ratio_pct!=null?"（"+ps.cash_ratio_pct+"%）":"")
+  const cashText=ps.cash_available!=null && ps.cash_available!==""
+    ? decimalText(ps.cash_available)+(ps.cash_ratio_pct!=null?"（"+pct(ps.cash_ratio_pct)+"）":"")
     : "—";
   qmtCard.append(metrics([
-    ["总资产（元）",ps.total_asset ?? snap?.total_asset],
-    ["策略可用仓位基数（元）",ps.strategy_asset_base ?? snap?.strategy_asset_base],
+    ["总资产（元）",decimalText(ps.total_asset ?? snap?.total_asset)],
+    ["策略可用仓位基数（元）",decimalText(ps.strategy_asset_base ?? snap?.strategy_asset_base)],
     ["策略持仓市值 / 仓位%",mvText],
     ["可用资金 / 占比",cashText],
-    ["非策略隔离市值（元）",ps.non_strategy_market_value ?? snap?.non_strategy_market_value ?? "0"],
-    ["实盘浮盈 / 已实现 / 费用（元）",[ps.qmt_float_profit_cny ?? "—",data.summary?.realized_pnl_cny ?? "—",data.summary?.total_fees_cny ?? "0"].join(" / ")],
+    ["非策略隔离市值（元）",decimalText(ps.non_strategy_market_value ?? snap?.non_strategy_market_value ?? "0")],
+    ["实盘浮盈 / 已实现 / 费用（元）",[decimalText(ps.qmt_float_profit_cny),decimalText(data.summary?.realized_pnl_cny),decimalText(data.summary?.total_fees_cny ?? "0")].join(" / ")],
   ]));
   qmtCard.append(table(["同步项目","当前值"],[
     ["同步状态",syncStateText(qmtSync)],
     ["账户标识",snap ? (snap.account_alias+(snap.account_tail?"（尾号 "+snap.account_tail+"）":"")) : "—"],
     ["快照时间",snap ? time(snap.snapshot_at) : "—"],
-    ["冻结资金 / 未核实费用笔数",(snap?.cash_frozen ?? "0")+" 元 / "+String(data.summary?.unconfirmed_fee_count ?? 0)+" 笔"],
+    ["冻结资金 / 未核实费用笔数",decimalText(snap?.cash_frozen ?? "0")+" 元 / "+String(data.summary?.unconfirmed_fee_count ?? 0)+" 笔"],
   ]));
 
   // 2. Manual trade entry form (defined early so backfill button can populate it)
@@ -2413,10 +2414,10 @@ async function renderTrades() {
       nameNode.append(elt("strong",r.etf));
       if (r.name) nameNode.append(elt("div",r.name,"muted"));
       const qmtSharesText=String(r.qmt_shares)+" / "+String(r.qmt_sellable);
-      const priceCostText=(r.qmt_current_price ?? "—")+" / "+(r.qmt_unit_cost ?? "—");
-      const mvWeightText=(r.qmt_market_value ?? "0")+"（"+(r.weight_pct != null ? r.weight_pct+"%" : "—")+"）";
-      const pnlText=r.qmt_float_profit != null
-        ? r.qmt_float_profit+(r.qmt_return_pct != null ? "（"+r.qmt_return_pct+"%）" : "")
+      const priceCostText=decimalText(r.qmt_current_price)+" / "+decimalText(r.qmt_unit_cost);
+      const mvWeightText=decimalText(r.qmt_market_value ?? "0")+"（"+pct(r.weight_pct)+"）";
+      const pnlText=r.qmt_float_profit != null && r.qmt_float_profit !== ""
+        ? decimalText(r.qmt_float_profit)+(r.qmt_return_pct != null ? "（"+pct(r.qmt_return_pct)+"）" : "")
         : "—";
       const ledgerCell=elt("div");
       if (r.ledger_issue) {
@@ -2426,8 +2427,8 @@ async function renderTrades() {
       } else {
         ledgerCell.textContent=[
           r.ledger_shares ?? "—",
-          r.ledger_basis_cny ?? "—",
-          r.ledger_realized_pnl_cny ?? "—",
+          decimalText(r.ledger_basis_cny),
+          decimalText(r.ledger_realized_pnl_cny),
         ].join(" / ");
       }
       return [
@@ -2448,10 +2449,10 @@ async function renderTrades() {
       ["ETF","名称","累计买入（份 / 元）","累计卖出（份 / 元）","累计费用（元）","已实现净盈亏（元）"],
       closedList.map(c=>[
         c.etf,c.name ?? "—",
-        String(c.buy_quantity)+" / "+c.buy_amount_cny,
-        String(c.sell_quantity)+" / "+c.sell_amount_cny,
-        c.total_fees_cny ?? "—",
-        c.realized_pnl_cny ?? "—",
+        String(c.buy_quantity)+" / "+decimalText(c.buy_amount_cny),
+        String(c.sell_quantity)+" / "+decimalText(c.sell_amount_cny),
+        decimalText(c.total_fees_cny),
+        decimalText(c.realized_pnl_cny),
       ]),
       "暂无已清仓标的",
     ));
@@ -2463,9 +2464,9 @@ async function renderTrades() {
     elt("p","以下持仓不在策略白名单内：仅只读展示，不参与策略差分化，不计入策略可用仓位基数。","muted"),
     table(["代码","名称","总份额","可卖","市值（元）","占总资产%","成本"],
       (qmtSync?.non_strategy_positions ?? []).map(p=>[
-        p.symbol,p.name ?? "—",p.total_shares,p.sellable_shares,p.market_value,
-        p.total_asset_weight_pct != null ? p.total_asset_weight_pct+"%" : "—",
-        p.unit_cost ?? "—",
+        p.symbol,p.name ?? "—",p.total_shares,p.sellable_shares,decimalText(p.market_value),
+        pct(p.total_asset_weight_pct),
+        decimalText(p.unit_cost),
       ]),"暂无非策略持仓"),
   );
 
@@ -2522,7 +2523,7 @@ async function renderTrades() {
   adjustBox.append(adjTitle,field("实扣费用（元）",adjFee),field("备注（可选）",adjNote),adjSave,adjCancel);
   const openAdjust=(row)=>{
     activeAdjustId=row.request_id;
-    adjTitle.textContent="核销 "+time(row.executed_at)+" · "+row.etf+"（"+actions[row.side]+" "+display(row.quantity)+" 份 @ "+row.price_cny+"）";
+    adjTitle.textContent="核销 "+time(row.executed_at)+" · "+row.etf+"（"+actions[row.side]+" "+display(row.quantity)+" 份 @ "+decimalText(row.price_cny)+"）";
     adjFee.value=row.fees_cny ?? estimateFeePreview(row.side,row.price_cny,row.quantity,rules) ?? "0";
     adjNote.value=row.fee_note ?? "";
     adjustBox.hidden=false;
@@ -2538,10 +2539,10 @@ async function renderTrades() {
         time(r.executed_at),
         r.etf,
         actions[r.side],
-        r.price_cny,
+        decimalText(r.price_cny),
         r.quantity ?? "—",
-        r.amount_cny ?? "—",
-        r.fees_cny ?? "—",
+        decimalText(r.amount_cny),
+        decimalText(r.fees_cny),
         srcCell,
         button(r.fee_source==="MANUAL_CONFIRMED"?"修改费用":"核销费用",()=>openAdjust(r)),
       ];

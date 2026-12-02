@@ -2,7 +2,8 @@
 
 const apiRoot = "/api/v2/workspace";
 const backtests = "/api/v2/backtests";
-const state = {token: "", page: "overview", view: null, draft: null, editor: null, parent: null, mode: "auto", timer: null, compareDraftIds: [], autoPeriod: "recent"};
+const OVERVIEW_REUSE_MS = 15000;
+const state = {token: "", page: "overview", view: null, viewFetchedAt: 0, draft: null, editor: null, parent: null, mode: "auto", timer: null, compareDraftIds: [], autoPeriod: "recent"};
 const panoramaUI = {reload:null, token:"", data:null, slot:null};
 const sectorEtfUI = {request:0, timer:null, reload:null, kind:"sectors", q:"", sort:"return_desc", page:1};
 const lrDefaults = () => ({min_left:70,min_right_gain:3,max_ma20_distance:0.10});
@@ -162,7 +163,7 @@ function logout() {
   clearTimeout(lrUI.timer);clearTimeout(hotUI.timer);
   Object.assign(lrUI,{request:lrUI.request+1,timer:null,family:"RIGHT",trade_date:"",q:"",page:1,structure_mode:"ALL",parameters:lrDefaults()});
   Object.assign(hotUI,{request:hotUI.request+1,timer:null,days:"5",limit:"10",q:"",selected:"",selectedDay:"",metric:"strength_raw",data:null,reload:null});
-  Object.assign(state,{token:"",page:"overview",view:null,draft:null,editor:null,parent:null,mode:"auto",compareDraftIds:[]});
+  Object.assign(state,{token:"",page:"overview",view:null,viewFetchedAt:0,draft:null,editor:null,parent:null,mode:"auto",compareDraftIds:[]});
   $("workspace").hidden=true; $("screen").replaceChildren(); $("login").hidden=false; $("logout").hidden=true;
   $("login-form").reset(); $("freshness").textContent=""; $("login-status").textContent="";
 }
@@ -170,11 +171,12 @@ async function refresh() {
   const token = state.token, page = state.page, view = await api(apiRoot+"/overview");
   if (!token || token !== state.token || page !== state.page) return false;
   state.view = view;
+  state.viewFetchedAt = Date.now();
   $("environment").textContent=view.environment==="test"?"冻结调测":view.environment==="development"?"开发调测":"当前环境";
   $("freshness").textContent=view.market?.observed_at ? "行情观测 "+time(view.market.observed_at) : "行情待更新";
   return true;
 }
-async function navigate(page) {
+async function navigate(page, {reuseView = false} = {}) {
   if (!state.token) return;
   stopPoll(); note();
   if (page!=="market") panoramaUI.reload=null;
@@ -186,7 +188,10 @@ async function navigate(page) {
     if (node.dataset.page===page) node.setAttribute("aria-current","page"); else node.removeAttribute("aria-current");
   }
   if (page==="trades") await renderTrades();
-  else if (page==="backtest") await renderBacktests();
+  else if (page==="backtest") {
+    const freshEnough = Boolean(state.view) && (reuseView || (Date.now() - state.viewFetchedAt < OVERVIEW_REUSE_MS));
+    await renderBacktests({forceRefresh: !freshEnough});
+  }
   else if (page==="status") await renderRuntimeStatus();
   else if (page==="data-updates" || page==="collections") {
     const token=state.token;
@@ -196,6 +201,7 @@ async function navigate(page) {
   else if (page==="left-right") await renderLeftRight();
   else if (page==="hot-sectors") await renderHotSectors();
   else if (page==="market") await renderMarket();
+  else if (reuseView && state.view) renderOverview();
   else if (await refresh() && state.page===page) renderOverview();
 }
 const roundMarks = {NEW:["＋","新增"],STRENGTHEN:["▲","加强"],MAINTAIN:["—","维持"],WEAKEN:["▼","减弱"],
@@ -1621,15 +1627,17 @@ function backtestRulesNotice(rule) {
   return wrapBacktestRules(notice,rule);
 }
 
-async function renderBacktests() {
-  if (!await refresh() || state.page!=="backtest") return;
+async function renderBacktests({forceRefresh = true} = {}) {
+  if (forceRefresh || !state.view) {
+    if (!await refresh() || state.page!=="backtest") return;
+  }
   const tabs=elt("div",undefined,"toolbar tabs");
   for (const [mode,name] of [["auto","自动周期"],["manual","手动组合"]]) {
-    const b=button(name,()=>{state.mode=mode;return renderBacktests();});
+    const b=button(name,()=>{state.mode=mode;return renderBacktests({forceRefresh:false});});
     b.setAttribute("aria-pressed",String(state.mode===mode)); tabs.append(b);
   }
   const screen=$("screen");
-  const reload=state.mode==="auto"?button("刷新账本",renderBacktests):null;
+  const reload=state.mode==="auto"?button("刷新账本",()=>renderBacktests({forceRefresh:true})):null;
   const account=state.view.v22_account;
   const rule={...state.view.new_cycle_rule,...(account?{exit_table:account.exit_table,allocation:account.allocation}:null)};
   screen.replaceChildren(title("回测工作台","先看自动周期交易链；手动组合用于独立重放",reload),tabs,backtestRulesNotice(rule));
@@ -1650,7 +1658,7 @@ async function renderBacktests() {
     if(bundle.schema_version!=="stock-v4-manual-v1" || !Array.isArray(bundle.nodes) || !bundle.instruments || !Array.isArray(bundle.quotes)) {
       throw new Error("请选择 stock-v4-manual-v1 证据包");
     }
-    state.editor=bundle; state.draft=null; state.parent=null; await renderBacktests();
+    state.editor=bundle; state.draft=null; state.parent=null; await renderBacktests({forceRefresh:false});
   }));
   editor.append(field("导入本地历史证据包",pick));
   const history=elt("details");
@@ -1678,7 +1686,7 @@ async function renderBacktests() {
     } else {
       state.editor=bundle; state.draft=null; state.parent=null;
     }
-    await renderBacktests();
+    await renderBacktests({forceRefresh:false});
   });});
   history.append(historyForm); editor.append(history);
   const nodePreview=state.editor?renderEditor(editor):null;
@@ -1993,7 +2001,7 @@ function renderSavedDrafts(drafts) {
 async function openDraft(id) {
   const data=await api(backtests+"/"+encodeURIComponent(id));
   state.draft=data; state.editor=structuredClone(data.bundle); state.parent=id;
-  await renderBacktests();
+  await renderBacktests({forceRefresh:false});
 }
 function archiveSearch(kind,open) {
   const panel=card(kind==="reports"?"历史报告检索":kind==="cycles"?"历史周期检索":"历史场景检索");
@@ -2096,7 +2104,7 @@ function renderEditor(section) {
     const node={id:original?.id??"node-"+newRequestId(),
       etf:code.value,at:atValue,action:act.value,size_mode:mode.value,size:value};
     if (editing===null) bundle.nodes.push(node); else bundle.nodes[editing]=node;
-    await renderBacktests();
+    await renderBacktests({forceRefresh:false});
   });});
   section.append(form);
   section.append(table(["时间","ETF","动作","数量",""],bundle.nodes.map((n,index)=>{
@@ -2106,7 +2114,7 @@ function renderEditor(section) {
       act.value=n.action; update(); mode.value=n.size_mode; size.value=n.size??"";
       size.required=mode.value!=="ALL"; size.disabled=!size.required;
       submit.textContent="更新节点"; at.focus();
-    }),button("移除",async()=>{bundle.nodes.splice(index,1);await renderBacktests();}));
+    }),button("移除",async()=>{bundle.nodes.splice(index,1);await renderBacktests({forceRefresh:false});}));
     return [time(n.at),n.etf,actions[n.action],sizes[n.size_mode]+" "+(n.size ?? ""),controls];
   }),"暂无节点"));
   const costs=card("费用与滑点");
@@ -2673,8 +2681,11 @@ async function connectMarketStream(generation = marketStream.generation) {
       try { value=JSON.parse(event.data); } catch { return; }
       if (!["snapshot","heartbeat","update"].includes(value?.type)) return;
       marketStream.retry=2000;
+      const prevCursor = marketStream.cursor;
       if (typeof value.cursor==="string") marketStream.cursor=value.cursor;
-      if (value.type==="update" || value.type==="snapshot") refreshFromStream();
+      const shouldRefresh = value.type==="update"
+        || (value.type==="snapshot" && (Boolean(value.reset) || (prevCursor!=="0-0" && value.cursor!==prevCursor)));
+      if (shouldRefresh) refreshFromStream();
     });
     socket.addEventListener("close",()=>{
       if (marketStream.socket!==socket) return;
@@ -2693,7 +2704,7 @@ $("login-form").addEventListener("submit",async e=>{
   try {
     if(!await refresh())return;
     form.reset(); $("login").hidden=true; $("workspace").hidden=false; $("logout").hidden=false;
-    await navigate("overview");
+    await navigate("overview", {reuseView: true});
     connectMarketStream();
   } catch(error) {
     state.token=""; $("login-status").textContent=error.message;

@@ -73,3 +73,14 @@
 - **阶段与范围**：测试服务器全链路只读持仓同步验收；不改动生产 `sim` 模拟策略，不启用自动交易（`signal_bridge` 保持 `dry_run`）。
 - **变更内容**：新增迁移 `0022.sql`（`qmt_live_snapshots`）、`modules/strategy_hermes/qmt_position_sync.py`、`qmt_bridge/signal_bridge.py` 非策略持仓市值剔除（`strategy_asset_base`）、`workspace_web.py` 的 `GET/POST /api/v1/workspace/qmt-sync` 接口以及 `web/app.js`「实盘记账」页三方对账与非策略只读持仓展示。
 - **代码与文档入口**：`modules/strategy_hermes/qmt_position_sync.py`、`qmt_bridge/signal_bridge.py`、`modules/strategy_hermes/workspace_web.py`、`web/app.js`、`tests/test_qmt_position_sync.py`；说明见[现行策略与系统架构](strategy-and-architecture.md#2026-12-02-qmt-只读实盘持仓同步与三方对账)。
+
+
+### 2026-12-02 · 优化工作台概览接口与前端登录/回测工作台加载耗时
+
+- **阶段与范围**：后端数据库读取路径、Web 工作台 API 与前端页面调度优化；不改变策略算法、交易周期计算或报告原始归档（`events.payload` 保持原样）。
+- **变更前后差异与原因**：
+  - 原先 `workspace_web._report_rows` 在 `events`（TOAST 469 MB）上直接投影 `payload - 'input_meta'` 并做 `ORDER BY at DESC, id DESC LIMIT 8`，PostgreSQL 因主表行数少而走 `Seq Scan + Sort`，在截断前对全部历史报告解压解析，导致 `/api/v2/workspace/overview` 单次耗时 ~18.6s；加之登录提交串行触发 2 次 `/overview`（再加 WS 首包触发第 3 次）、切入回测工作台和切换子标签每次均重拉 `/overview`，造成登录卡顿 ~37s、切回测卡顿 ~18.6s。
+  - 新增迁移 `0024.sql` 建立 `report_summaries` 摘要表与 `events_sync_report_summary` 触发器，`_report_rows` 改查轻量索引表；`workspace_archive.snapshot` 复用只读事务连接；`qmt_position_sync` 复用 `_overview` 已生成的 `snapshot_view`；前端 `web/app.js` 去除登录、回测工作台子标签及初始 WS snapshot 的重复 `/overview` 请求。
+- **代码与配置入口**：`modules/strategy_hermes/stage2/migrations/0024.sql`、`modules/strategy_hermes/workspace_web.py`、`modules/strategy_hermes/workspace_archive.py`、`modules/strategy_hermes/qmt_position_sync.py`、`web/app.js`、`tests/test_workspace_web.py`、`tests/test_migration_upgrade.py`、`tests/test_data_coverage_ui.mjs`。
+- **迁移与回退兼容性**：`0024.sql` 仅新增只读投影表与同步触发器，不修改 `events` 表结构，旧版本如需回退可继续直接读写 `events`。
+- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md#2026-12-02-首页与回测工作台读取路径优化)。

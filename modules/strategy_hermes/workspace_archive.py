@@ -8,6 +8,7 @@ from .signal_cycle import view
 from .simulator import CHINA, moment
 from .v22_views import account_summary, cycle_index, project_cycle, project_cycles, project_totals, read_etf_names, read_live_account
 from .rotation_chain import describe
+from .stage2.postgres import BoundConnection
 
 
 def totals(conn, ns, first=None, last=None):
@@ -50,9 +51,9 @@ def snapshot(ledger, calendar):
             return {}
         now = moment(watermark) if watermark else datetime.now(CHINA)
         rotation={}
-        for sid,body in conn.execute("SELECT sector_id,body FROM rotation WHERE ns=%s",(ledger.ns,)):
-            with ledger.connection() as adapter:
-                state=ledger._rotation_state(adapter,ledger.ns,sid,body)
+        adapter = BoundConnection(conn)
+        for sid,body in conn.execute("SELECT sector_id,body FROM rotation WHERE ns=%s",(ledger.ns,)).fetchall():
+            state=ledger._rotation_state(adapter,ledger.ns,sid,body)
             state.pop("seen")
             if state["member"]:
                 rotation[sid]=dict(state,**describe(state["phase"],state["streak"]))

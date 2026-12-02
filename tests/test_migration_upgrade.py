@@ -200,6 +200,9 @@ class MigrationUpgrade(unittest.TestCase):
             self.assertEqual(old_job[:2], (800,17))
             self.assertEqual(json.loads(old_job[2]), {"ready_items":2})
             self.assertEqual(json.loads(old_job[3]), {"codes":["000001.SZ"]})
+            summary = conn.execute("SELECT body FROM report_summaries WHERE ns=%s AND id='entry'", (ledger.ns,)).fetchone()
+            self.assertIsNotNone(summary)
+            self.assertEqual(json.loads(json.loads(summary[0])["raw"])["research_context"]["evidence_key"], "entry")
             self.assertEqual(old_job[4], "PARTIAL")
             conn.execute("UPDATE left_right_backfill_jobs SET request_budget=12000 WHERE ns=%s", (ledger.ns,))
             for table in ("left_right_backfill_requests", "left_right_assessments", "left_right_assessment_sectors",

@@ -269,14 +269,17 @@ def ingest_snapshot(ledger, doc, *, allowed_etfs, account_alias=None, sync_actua
     )
 
 
-def _strategy_open_targets(ledger, calendar):
-    from .workspace_archive import snapshot as archive_snapshot
-    try:
-        view = archive_snapshot(ledger, calendar)
-    except ValueError as exc:
-        if str(exc) != "unknown replay namespace":
-            raise
-        return {}
+def _strategy_open_targets(ledger, calendar, *, snapshot_view=None):
+    if snapshot_view is not None:
+        view = snapshot_view
+    else:
+        from .workspace_archive import snapshot as archive_snapshot
+        try:
+            view = archive_snapshot(ledger, calendar)
+        except ValueError as exc:
+            if str(exc) != "unknown replay namespace":
+                raise
+            return {}
     targets = {}
     for cycle in view.get("cycles", []):
         if cycle.get("status") != "OPEN":
@@ -343,12 +346,12 @@ def _load_snapshot_and_names(ledger, now, account_alias=None):
     return snap, names
 
 
-def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60):
+def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60, snapshot_view=None):
     """Pure read-only DB view combining QMT snapshot, strategy targets, and actual_trades."""
     snap, names = _load_snapshot_and_names(ledger, now, account_alias=account_alias)
     sync_state, fresh, age_seconds = _classify_sync_state(snap, calendar, now, ttl_seconds)
 
-    targets = _strategy_open_targets(ledger, calendar)
+    targets = _strategy_open_targets(ledger, calendar, snapshot_view=snapshot_view)
     actual_view = actual_trades.read(ledger, calendar, now)
     ledger_map = {p["etf"]: p for p in actual_view.get("positions", [])}
     closed_map = {c["etf"]: c for c in actual_view.get("closed_summary", [])}
@@ -464,9 +467,16 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60)
     )
 
 
-def read_sync_summary(ledger, calendar, now, *, account_alias=None, ttl_seconds=60):
+def read_sync_summary(ledger, calendar, now, *, account_alias=None, ttl_seconds=60, snapshot_view=None):
     """Lightweight read-only live position summary for the Overview page."""
-    view = read_sync_view(ledger, calendar, now, account_alias=account_alias, ttl_seconds=ttl_seconds)
+    view = read_sync_view(
+        ledger,
+        calendar,
+        now,
+        account_alias=account_alias,
+        ttl_seconds=ttl_seconds,
+        snapshot_view=snapshot_view,
+    )
     snap = view.get("snapshot")
     ps = view.get("portfolio_summary", {})
     top_positions = [

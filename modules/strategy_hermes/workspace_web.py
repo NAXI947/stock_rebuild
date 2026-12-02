@@ -70,12 +70,30 @@ def _background(market):
                 leaders=[item[1] for item in leaders[:8]])
 
 
+def _has_report_summaries(conn):
+    if not hasattr(conn, "pgconn"):
+        return False
+    row = conn.execute("SELECT to_regclass('report_summaries')").fetchone()
+    return bool(row and row[0])
+
+
 def _report_rows(conn, where, params):
     """Read stored reports without input_meta, which holds tens of megabytes of ETF evaluation per report."""
-    rows = conn.execute(
-        f"""SELECT id,at,payload-'input_meta'::text,payload#>'{{input_meta,rotation_window}}'
-            FROM events WHERE ns=%s AND kind='report' AND {where}""", params,
-    ).fetchall()
+    if _has_report_summaries(conn):
+        rows = conn.execute(
+            f"""SELECT id,at,body,rotation_window
+                FROM report_summaries WHERE ns=%s AND {where}""", params,
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            f"""WITH picked AS MATERIALIZED (
+                    SELECT ctid, row_number() OVER () AS ord
+                    FROM events WHERE ns=%s AND kind='report' AND {where}
+                )
+                SELECT e.id,e.at,e.payload-'input_meta'::text,e.payload#>'{{input_meta,rotation_window}}'
+                FROM picked p JOIN events e ON e.ctid = p.ctid
+                ORDER BY p.ord""", params,
+        ).fetchall()
     for rid, at, raw, window in rows:
         row = json.loads(raw)
         if window is not None:
@@ -201,7 +219,7 @@ def _overview(ledger, fallback, calendar):
                 evaluation=view.get("evaluation",{}), evaluation_recent=view.get("evaluation_recent"),
                 new_cycle_rule=ledger._rules().snapshot(),
                 v22_account=view.get("v22_account"),
-                qmt_summary=qmt_position_sync.read_sync_summary(ledger,calendar,datetime.now(CHINA)),
+                qmt_summary=qmt_position_sync.read_sync_summary(ledger,calendar,datetime.now(CHINA),snapshot_view=view),
                 market=_background(read_market(ledger,fallback)))
 
 

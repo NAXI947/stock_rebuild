@@ -683,6 +683,54 @@ class WorkspaceWebTest(unittest.TestCase):
         self.assertEqual(result["quotes"][0]["observed_at"],"2026-11-10T10:02:00+08:00")
         self.assertEqual(result["quotes"][0]["price_kind"],"ASSUMED")
 
+    def test_report_summaries_trigger_and_qmt_snapshot_reuse(self):
+        from datetime import datetime
+        from unittest.mock import patch
+        from modules.strategy_hermes import qmt_position_sync
+        from modules.strategy_hermes.simulator import CHINA
+        from modules.strategy_hermes.workspace_archive import snapshot as archive_snapshot
+        from modules.strategy_hermes.workspace_web import _report_rows
+
+        sid, at = "kaipanla:801001", "2026-11-10T14:05:31+08:00"
+        window = [dict(trade_date="2026-11-10", slot="14:05", status="PARTIAL", report_id="trig-1")]
+        payload = dict(
+            status="PARTIAL", data_as_of=at, round_slot="14:05", candidates=[],
+            sectors={sid: dict(row=0, phase="NEW", state="UP")},
+            raw=json.dumps(dict(summary="摘要1", sectors=[dict(sector_name="芯片")])),
+            input_meta=dict(rotation_window=window, penetration=dict(big=["x" * 1024] * 8)),
+        )
+        with self.ledger._connect() as conn:
+            conn.execute("INSERT INTO runs(ns,config,origin) VALUES (%s,'{}','FROZEN')", (self.ns,))
+            conn.execute(
+                "INSERT INTO events(ns,kind,id,at,fingerprint,payload) VALUES (%s,'report','trig-1',%s,'h1',%s)",
+                (self.ns, at, encode(payload)),
+            )
+            summary_row = conn.execute(
+                "SELECT id, at, body, rotation_window FROM report_summaries WHERE ns=%s AND id='trig-1'",
+                (self.ns,),
+            ).fetchone()
+            self.assertIsNotNone(summary_row)
+            self.assertNotIn("input_meta", json.loads(summary_row[2]))
+            self.assertEqual(json.loads(summary_row[3]), window)
+            updated = dict(payload, raw=json.dumps(dict(summary="摘要2", sectors=[dict(sector_name="军工")])))
+            conn.execute(
+                "UPDATE events SET payload=%s WHERE ns=%s AND kind='report' AND id='trig-1'",
+                (encode(updated), self.ns),
+            )
+            rows = list(_report_rows(conn, "id='trig-1'", (self.ns,)))
+            self.assertEqual(rows[0][3]["summary"], "摘要2")
+            conn.execute("DELETE FROM events WHERE ns=%s AND kind='report' AND id='trig-1'", (self.ns,))
+            self.assertIsNone(
+                conn.execute("SELECT 1 FROM report_summaries WHERE ns=%s AND id='trig-1'", (self.ns,)).fetchone()
+            )
+
+        now = datetime.now(CHINA)
+        expected = qmt_position_sync.read_sync_summary(self.ledger, [], now)
+        view = archive_snapshot(self.ledger, [])
+        with patch("modules.strategy_hermes.workspace_archive.snapshot", side_effect=AssertionError("should reuse")):
+            reused = qmt_position_sync.read_sync_summary(self.ledger, [], now, snapshot_view=view)
+        self.assertEqual(reused, expected)
+
 
 class RoundSectorsTest(unittest.TestCase):
     """The five-round matrix reads the committed rotation chain; it does not recount it."""

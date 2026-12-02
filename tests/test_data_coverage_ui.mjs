@@ -22,6 +22,7 @@ class Element {
   get textContent(){return this._text+this.children.map(child=>child.textContent).join("");}
   get childElementCount(){return this.children.length;}
   get firstElementChild(){return this.children[0];}
+  get rows(){return this.children;}
   get isConnected(){return this===this.ownerDocument.body||Boolean(this.parent?.isConnected);}
   setAttribute(name,value){this.attributes[name]=String(value);if(name==="class")this.className=String(value);}
   addEventListener(name,listener){(this.events[name]??=[]).push(listener);}
@@ -277,4 +278,89 @@ test("live accounting overview and trades view round QMT display numbers to 2 de
   assert.ok(!screenText.includes("38.9250001"));
   const commInput=walk(nodes.get("screen"),n=>n.tagName==="input"&&n.name==="etf_commission_rate")[0];
   assert.equal(commInput.value,"0.00025");
+});
+
+test("login, backtest navigation, and initial WS snapshot deduplicate /overview requests",async()=>{
+  const nodes=new Map();
+  const makeNode=(tag,id)=>{
+    const el=new Element(tag,document);
+    if (id==="login-form") {
+      const btn=new Element("button",document);
+      const tokenInput=new Element("input",document);
+      tokenInput.name="token"; tokenInput.value="secret-tok";
+      el.elements={token:tokenInput};
+      el.querySelector=()=>btn;
+      el.reset=()=>{};
+    }
+    return el;
+  };
+  const document={
+    createElement(tag){return new Element(tag,this);},
+    createTextNode(text){const node=this.createElement("#text");node.textContent=text;return node;},
+    getElementById(id){if(!nodes.has(id))nodes.set(id,makeNode("div",id));return nodes.get(id);},
+    querySelectorAll(){return [];},
+    querySelector(){return null;},
+  };
+  let overviewCalls=0, draftsCalls=0;
+  const overviewPayload={
+    environment:"production",slots:["09:35","10:35","13:05","14:05","14:30"],
+    reports:[],round_sectors:[],rotation_window:[],rotation:{},cycles:[],
+    evaluation:{entered:0,closed:0,open_or_pending:0,cancelled_before_entry:0,GROSS:{closed:0,wins:0},NET:{closed:0,wins:0},profit_statistics:{}},
+    evaluation_recent:null,new_cycle_rule:{},v22_account:null,qmt_summary:null,
+    market:{observed_at:"2026-12-02T15:00:00+08:00",quality:{etf_quote_count:0,sector_count:0,missing_sectors:0},counts:{up:0,down:0,flat:0,unknown:0},leaders:[]},
+  };
+  const fetch=async(url)=>{
+    if (url==="/api/v2/workspace/overview") { overviewCalls++; return {ok:true,json:async()=>overviewPayload}; }
+    if (url==="/api/v2/workspace/drafts") { draftsCalls++; return {ok:true,json:async()=>({drafts:[]})}; }
+    if (url==="/api/v2/workspace/touch") return {ok:true,json:async()=>({result:null})};
+    if (url==="/api/v2/market/ws-ticket") return {ok:true,json:async()=>({ticket:"t1"})};
+    if (url.startsWith("/api/v2/workspace/archive")) return {ok:true,json:async()=>({items:[],next_cursor:null})};
+    return {ok:true,json:async()=>({})};
+  };
+  const sockets=[];
+  class FakeWebSocket {
+    constructor(url){this.url=url;this.listeners={};sockets.push(this);}
+    addEventListener(name,fn){(this.listeners[name]??=[]).push(fn);}
+    send(){}
+    close(){}
+    emit(name,ev){for (const fn of this.listeners[name]||[]) fn(ev);}
+  }
+  const scheduled=[];
+  const context=vm.createContext({
+    window:{},document,Node:Element,Intl,Date,URL,URLSearchParams,fetch,WebSocket:FakeWebSocket,
+    setTimeout:(fn)=>scheduled.push(fn),clearTimeout:()=>{},
+    location:{href:"http://127.0.0.1/",protocol:"http:"},
+  });
+  vm.runInContext(readFileSync(new URL("../web/app.js",import.meta.url),"utf8"),context);
+
+  await nodes.get("login-form").dispatch("submit",{currentTarget:nodes.get("login-form")});
+  await settle();
+  assert.equal(overviewCalls,1);
+
+  // Initial WS snapshot with prevCursor 0-0 and reset=false must not re-fetch /overview.
+  assert.equal(sockets.length,1);
+  sockets[0].emit("message",{data:JSON.stringify({type:"snapshot",cursor:"10-0",reset:false})});
+  assert.equal(scheduled.length,0);
+
+  // Navigating to backtest right after login reuses fresh state.view.
+  await context.navigate("backtest");
+  assert.equal(overviewCalls,1);
+
+  // Switching to manual and back to auto does not re-fetch /overview.
+  await button(nodes.get("screen"),"手动组合").dispatch("click");
+  assert.equal(overviewCalls,1);
+  assert.equal(draftsCalls,1);
+  await button(nodes.get("screen"),"自动周期").dispatch("click");
+  assert.equal(overviewCalls,1);
+
+  // Explicit reload button refreshes /overview once.
+  await button(nodes.get("screen"),"刷新账本").dispatch("click");
+  assert.equal(overviewCalls,2);
+
+  // An actual update or reset=true snapshot triggers refreshFromStream on overview.
+  await context.navigate("overview",{reuseView:true});
+  sockets[0].emit("message",{data:JSON.stringify({type:"update",cursor:"11-0"})});
+  assert.equal(scheduled.length,1);
+  await scheduled.shift()();
+  assert.equal(overviewCalls,3);
 });

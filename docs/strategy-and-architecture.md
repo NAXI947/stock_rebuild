@@ -292,3 +292,10 @@ Windows 操作员通过本机控制台开启、暂停或停止请求，当前 dr
 - **非策略持仓口径**：不在 `allowed_etfs` 白名单内的实盘持仓（如手工股票持仓）在 `qmt_position_sync.py` 与 `signal_bridge.py` 中统一归入 `non_strategy_positions`：仅只读展示、不参与策略差分化、不写入 `actual_trades`，且其市值从 `total_asset` 中扣除得到策略可用仓位基数 `strategy_asset_base = max(0, total_asset - non_strategy_market_value)`。
 - **接口与只读约束**：`workspace_web.py` 提供 `GET/POST /api/v2/workspace/qmt-sync`、`GET/POST /api/v2/workspace/trades/fee-rules`、`POST /api/v2/workspace/trades/fee-adjust`，并在 `/api/v2/workspace/overview` 返回轻量 `qmt_summary`（仅读数据库持久化的 `qmt_live_snapshots`、`actual_trades`、`actual_fee_rules` 与策略周期快照，不直连外部，受暂停保护且单调时间戳写入）；同步 CLI 入口为 `python -m modules.strategy_hermes.qmt_position_sync`。
 - **费率与对账核销（迁移 `0023.sql`）**：新增独立表 `actual_fee_rules` 存储各命名空间实盘 ETF 费率规则（默认佣金 `0.00025`、最低佣金 `0`、过户费率 `0`、ETF 卖出印花税率 `0`）。`qmt_position_sync` 通过 `actual_trades.record_from_sync` 对 `QMT_SYNC` 成交优先采信券商实扣佣金（`BROKER_ACTUAL`），否则按 `actual_fee_rules` 自动估算（`ESTIMATED`）；人工通过 `fee-adjust` 核销的费用标记为 `MANUAL_CONFIRMED`，后续同成交重复同步不会覆盖已核实费用。缺失历史买入导致的 FIFO 断链会标明 `MISSING_PRIOR_BUY` 并提供一键预填补录；休市时段按交易日历识别为 `MARKET_CLOSED`（而非“已过期”）。
+
+
+## 2026-12-02 首页与回测工作台读取路径优化
+
+- **报告轻量摘要投影（迁移 `0024.sql`）**：`events` 表存储的单条 `kind='report'` 完整载荷中，`input_meta`（约 90 MB）占 99.9% 以上，而工作台 `/api/v2/workspace/overview` 仅展示报告正文与 `rotation_window`（约 60 kB）。新增 `report_summaries` 独立表及 `events` 行级触发器 `sync_report_summary()`，在写入/更新/删除报告时自动同步剥离 `input_meta` 后的轻量 `body` 与 `rotation_window`，并按 `(ns, at DESC, id DESC)` 建索引；`workspace_web._report_rows` 优先读取 `report_summaries`，完全避开大字段 TOAST 解压和全表排序。
+- **同事务连接与快照复用**：`workspace_archive.snapshot()` 在遍历活跃轮动方向时改为复用当前只读事务的 `BoundConnection(conn)`，消除 29 次额外数据库连接建立开销；`workspace_web._overview()` 将已生成的 `snapshot` 视图透传给 `qmt_position_sync.read_sync_summary(..., snapshot_view=view)`，避免在同一请求内重复计算一遍策略持仓投影。
+- **前端请求去重**：`web/app.js` 在登录表单验证通过后调用 `navigate("overview", {reuseView: true})` 直接渲染已有视图；在 `OVERVIEW_REUSE_MS`（15 秒）窗口内切换至「回测工作台」及在「自动周期 / 手动组合」子标签和草稿编辑间切换时复用已获取的 `state.view`，仅保留「刷新账本」按钮强制拉取最新数据；WebSocket 连接建链收到的首个初始 `snapshot`（非 `reset` 且未跳过游标）不再额外重复触发 `/overview`。

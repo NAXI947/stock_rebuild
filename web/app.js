@@ -143,6 +143,7 @@ async function api(path, method="GET", body) {
     const errors={AUTH_REQUIRED:"访问令牌无效",QUEUE_FULL:"回测队列已满",FILL_REQUEST_CONFLICT:"此请求编号对应另一笔成交",
       INVALID_REQUEST:"请核对字段、时间与数值格式",WORKSPACE_UNAVAILABLE:"调测数据库暂不可用",
       NO_LOCAL_HISTORY:"所选区间暂无已保存的可用报价",HISTORY_RANGE_TOO_LARGE:"请缩短查询区间",
+      FILL_NOT_FOUND:"未找到对应的成交记录",
       TEMP_STORAGE_LIMIT:"临时空间已达上限，请稍后下载"};
     throw new Error(errors[data.error] || data.error || "服务请求失败");
   }
@@ -445,7 +446,52 @@ function renderOverview() {
     .map(c=>[c.etf,view.rotation[c.primary_sector]?.name || sectorNames.get(c.primary_sector) || c.primary_sector,
       statusName(c.status),executionLabel(c.pending_reason)]),"暂无活动周期"));
   const tradeChain=tradingChainCard(view,{activeOnly:true,limit:4});
-  screen.replaceChildren(header,strip,tradeChain,overviewColumns(rounds,timeline,holding,review,directions),archiveSearch("reports"));
+  const liveCard=qmtOverviewCard(view.qmt_summary);
+  const blocks=[header,strip];
+  if (liveCard) blocks.push(liveCard);
+  blocks.push(tradeChain,overviewColumns(rounds,timeline,holding,review,directions),archiveSearch("reports"));
+  screen.replaceChildren(...blocks);
+}
+function syncStateText(info) {
+  const state=info?.sync_state;
+  if (state==="LIVE_ONLINE") return "在线（"+display(info.age_seconds)+" 秒前）";
+  if (state==="LIVE_STALE") return "盘中延时（"+display(info.age_seconds)+" 秒前）";
+  if (state==="MARKET_CLOSED") return "休市 · 已留存最近快照（"+time(info.snapshot_at || info.snapshot?.snapshot_at)+"）";
+  return "未同步";
+}
+function qmtOverviewCard(qs) {
+  if (!qs) return null;
+  const box=elt("section",undefined,"card");
+  const head=elt("div",undefined,"head");
+  const copy=elt("div");
+  copy.append(elt("h2","实盘账户与持仓摘要"),elt("p",
+    qs.snapshot_at
+      ? (qs.account_alias || "hermes-auto")+(qs.account_tail?"（尾号 "+qs.account_tail+"）":"")+" · "+syncStateText(qs)
+      : "尚未接入 QMT 实盘只读快照","muted"));
+  head.append(copy,button("进入实盘记账",()=>navigate("trades"),"primary"));
+  box.append(head);
+  if (!qs.snapshot_at && !qs.incomplete_count) {
+    box.append(empty("暂无 QMT 实盘快照"));
+    return box;
+  }
+  box.append(metrics([
+    ["策略可用基数（元）",qs.strategy_asset_base],
+    ["策略持仓 / 仓位%",qs.strategy_market_value!=null?(qs.strategy_market_value+(qs.strategy_position_ratio_pct!=null?"（"+qs.strategy_position_ratio_pct+"%）":"")):"—"],
+    ["可用资金 / 占比",qs.cash_available!=null?(qs.cash_available+(qs.cash_ratio_pct!=null?"（"+qs.cash_ratio_pct+"%）":"")):"—"],
+    ["实盘浮盈 / 已实现 / 费用（元）",[qs.qmt_float_profit_cny??"—",qs.ledger_realized_pnl_cny??"—",qs.total_fees_cny??"—"].join(" / ")],
+  ]));
+  const alerts=[];
+  if (qs.incomplete_count) alerts.push("有 "+qs.incomplete_count+" 个标的缺少历史买入成本，请前往实盘记账补录");
+  if (qs.unconfirmed_fee_count) alerts.push("有 "+qs.unconfirmed_fee_count+" 笔成交费用为规则估算或未填，可核销确认");
+  if (alerts.length) box.append(elt("p",alerts.join("；"),"muted"));
+  if (qs.top_positions?.length) {
+    const reconLabels={MATCHED:"一致",TARGET_DIFF:"目标偏差",LEDGER_DIFF:"账本偏差",T1_LOCKED:"T+1 锁定",NO_SNAPSHOT:"无快照"};
+    box.append(table(["ETF","名称","QMT 实盘份额","市值（元）","仓位占比","浮盈（元）","状态"],qs.top_positions.map(p=>[
+      p.etf,p.name ?? "—",p.qmt_shares,p.qmt_market_value,p.weight_pct!=null?p.weight_pct+"%":"—",
+      p.qmt_float_profit ?? "—",reconLabels[p.status] ?? p.status,
+    ]),"暂无策略实盘持仓"));
+  }
+  return box;
 }
 function qqDeliveryLabel(brief) {
   if (brief.format_state==="FAILED") return "尚未发送";
@@ -2221,38 +2267,287 @@ async function poll() {
   state.draft=next; renderResult(next.job);
   if (["QUEUED","RUNNING"].includes(next.job?.status)) state.timer=setTimeout(()=>action(poll),1250);
 }
+const fillSourceLabels = {QMT_SYNC:"QMT 同步",MANUAL:"人工录入"};
+const feeSourceLabels = {MANUAL_CONFIRMED:"已核实",BROKER_ACTUAL:"券商回报",ESTIMATED:"规则估算",NONE:"未填"};
+const ledgerIssueLabels = {
+  MISSING_PRIOR_BUY:"缺历史买入",
+  INSUFFICIENT_SELLABLE:"可卖不足 / T+1 冲突",
+  MISSING_QUANTITY:"份额缺失",
+  NON_TRADING_DAY:"非交易日",
+  CALENDAR_END:"日历边界",
+};
+
+function estimateFeePreview(side, priceText, qtyValue, rules) {
+  const p = Number(priceText), q = Number(qtyValue);
+  if (!Number.isFinite(p) || p <= 0 || !Number.isInteger(q) || q <= 0 || !rules) return null;
+  const gross = p * q;
+  const commRate = Number(rules.etf_commission_rate ?? 0.00025);
+  const minFee = Number(rules.etf_min_fee_cny ?? 0);
+  const transferRate = Number(rules.transfer_fee_rate ?? 0);
+  const stampRate = side === "SELL" ? Number(rules.stamp_duty_sell_rate ?? 0) : 0;
+  let comm = Math.round((gross * commRate + 1e-12) * 100) / 100;
+  if (minFee > 0 && gross > 0) comm = Math.max(comm, Math.round((minFee + 1e-12) * 100) / 100);
+  const transfer = Math.round((gross * transferRate + 1e-12) * 100) / 100;
+  const stamp = Math.round((gross * stampRate + 1e-12) * 100) / 100;
+  const total = Math.round((comm + transfer + stamp + 1e-12) * 100) / 100;
+  return total.toFixed(2);
+}
+
 async function renderTrades() {
   const screen=$("screen");
-  const [data, eod, qmtSync] = await Promise.all([api(apiRoot+"/trades"), api(apiRoot+"/left-right").catch(()=>null), api(apiRoot+"/qmt-sync").catch(()=>null)]);
+  const [data, eod, qmtSync] = await Promise.all([
+    api(apiRoot+"/trades"),
+    api(apiRoot+"/left-right").catch(()=>null),
+    api(apiRoot+"/qmt-sync").catch(()=>null),
+  ]);
   if (state.page!=="trades") return;
-  const entry=card("录入真实成交"), form=elt("form",undefined,"fields");
+
+  const snap=qmtSync?.snapshot;
+  const ps=qmtSync?.portfolio_summary || {};
+  const rules=data.fee_rules || {etf_commission_rate:"0.00025",etf_min_fee_cny:"0",transfer_fee_rate:"0",stamp_duty_sell_rate:"0"};
+  const pageHeader=title("实盘记账","QMT 实盘持仓同步、仓位占比、费率配置与人工对账补录",button("刷新",()=>renderTrades()));
+
+  // 1. Account overview card
+  const qmtCard=card("实盘账户总览");
+  const mvText=ps.strategy_market_value!=null
+    ? ps.strategy_market_value+(ps.strategy_position_ratio_pct!=null?"（"+ps.strategy_position_ratio_pct+"%）":"")
+    : "—";
+  const cashText=ps.cash_available!=null
+    ? ps.cash_available+(ps.cash_ratio_pct!=null?"（"+ps.cash_ratio_pct+"%）":"")
+    : "—";
+  qmtCard.append(metrics([
+    ["总资产（元）",ps.total_asset ?? snap?.total_asset],
+    ["策略可用仓位基数（元）",ps.strategy_asset_base ?? snap?.strategy_asset_base],
+    ["策略持仓市值 / 仓位%",mvText],
+    ["可用资金 / 占比",cashText],
+    ["非策略隔离市值（元）",ps.non_strategy_market_value ?? snap?.non_strategy_market_value ?? "0"],
+    ["实盘浮盈 / 已实现 / 费用（元）",[ps.qmt_float_profit_cny ?? "—",data.summary?.realized_pnl_cny ?? "—",data.summary?.total_fees_cny ?? "0"].join(" / ")],
+  ]));
+  qmtCard.append(table(["同步项目","当前值"],[
+    ["同步状态",syncStateText(qmtSync)],
+    ["账户标识",snap ? (snap.account_alias+(snap.account_tail?"（尾号 "+snap.account_tail+"）":"")) : "—"],
+    ["快照时间",snap ? time(snap.snapshot_at) : "—"],
+    ["冻结资金 / 未核实费用笔数",(snap?.cash_frozen ?? "0")+" 元 / "+String(data.summary?.unconfirmed_fee_count ?? 0)+" 笔"],
+  ]));
+
+  // 2. Manual trade entry form (defined early so backfill button can populate it)
+  const entry=card("录入真实成交（支持补录历史买入）"), form=elt("form",undefined,"fields");
   const code=input("text","etf",true); code.placeholder="512480.SH";
   const side=select("side",[["BUY","买入"],["SELL","卖出"]]);
   const at=input("datetime-local","executed_at",true); at.value=chinaInput();
   const price=input("text","price_cny",true); price.inputMode="decimal";
   const qty=input("number","quantity"); qty.min="1"; qty.step="1";
-  const fees=input("text","fees_cny"); fees.inputMode="decimal";
+  const fees=input("text","fees_cny"); fees.inputMode="decimal"; fees.placeholder="留空自动按规则估算";
+  const feeNote=input("text","fee_note"); feeNote.placeholder="如：补录 2026-12-01 历史买入";
   const submit=elt("button","保存成交","primary"); submit.type="submit";
-  form.append(field("ETF 代码",code),field("方向",side),field("成交时间（北京时间）",at),field("价格（元）",price),field("份额（可留空）",qty),field("费用（可留空）",fees),submit);
-  let requestId=null;
-  form.addEventListener("input",()=>{requestId=null;});
+  let requestId=null, feesTouched=false;
+  const syncFeeEstimate=()=>{
+    if (feesTouched) return;
+    const est=estimateFeePreview(side.value, price.value.trim(), qty.value, rules);
+    if (est !== null) fees.value=est;
+  };
+  const calcBtn=button("按费率估算",()=>{
+    const est=estimateFeePreview(side.value, price.value.trim(), qty.value, rules);
+    if (est === null) { note("请先填写有效的价格与整数份额",true); return; }
+    fees.value=est; feesTouched=false;
+    note("已按当前规则估算费用 "+est+" 元");
+  });
+  form.append(
+    field("ETF 代码",code),
+    field("方向",side),
+    field("成交时间（北京时间）",at),
+    field("价格（元）",price),
+    field("份额（可留空）",qty),
+    field("费用（元）",fees),
+    field("备注（可选）",feeNote),
+    calcBtn,
+    submit,
+  );
+  fees.addEventListener("input",()=>{feesTouched=Boolean(fees.value.trim()); requestId=null;});
+  [code,side,at,price,qty,feeNote].forEach(el=>el.addEventListener("input",()=>{requestId=null; syncFeeEstimate();}));
+  side.addEventListener("change",()=>{requestId=null; syncFeeEstimate();});
   form.addEventListener("submit",e=>{e.preventDefault();action(async()=>{
     if(submit.disabled)return; submit.disabled=true;
     try {
       requestId ||= newRequestId();
-      await api(apiRoot+"/trades","POST",{request_id:requestId,etf:code.value.trim().toUpperCase(),side:side.value,
-        executed_at:chinaTimestamp(at.value),price_cny:price.value.trim(),quantity:qty.value?Number(qty.value):null,fees_cny:fees.value.trim()||null});
+      await api(apiRoot+"/trades","POST",{
+        request_id:requestId,
+        etf:code.value.trim().toUpperCase(),
+        side:side.value,
+        executed_at:chinaTimestamp(at.value),
+        price_cny:price.value.trim(),
+        quantity:qty.value?Number(qty.value):null,
+        fees_cny:fees.value.trim()||null,
+        fee_note:feeNote.value.trim()||null,
+      });
       await renderTrades(); note("成交已保存");
     } finally { submit.disabled=false; }
   });});
   entry.append(form);
-  const positions=card("持仓与可卖份额"), fills=card("已录入成交");
-  positions.append(table(["ETF","持仓","可卖","锁定","成本"],data.positions.map(p=>[
-    p.etf,p.quantity??"未知",p.sellable??"未知",p.locked??"未知",p.basis_cny??"未知"
-  ]),"暂无已录入持仓"));
-  fills.append(table(["时间","ETF","方向","价格","份额","费用"],data.fills.map(r=>[
-    time(r.executed_at),r.etf,actions[r.side],r.price_cny,r.quantity??"未知",r.fees_cny??"未知"
-  ]),"暂无成交记录"));
+
+  const jumpToBackfill=(bf)=>{
+    code.value=bf.etf || "";
+    side.value=bf.side || "BUY";
+    qty.value=bf.quantity != null ? String(bf.quantity) : "";
+    if (bf.suggested_before) {
+      const prevDate=new Date(Date.parse(bf.suggested_before)-86400000);
+      const dayStr=new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Shanghai"}).format(prevDate);
+      at.value=dayStr+"T13:57";
+    }
+    feeNote.value="补录历史买入以闭合 "+bf.etf+" FIFO 成本";
+    feesTouched=false;
+    syncFeeEstimate();
+    requestId=null;
+    entry.scrollIntoView({behavior:"smooth",block:"center"});
+    price.focus();
+    note("已预填 "+bf.etf+" 补录参数，请核对成交时间、价格与费用后点击保存");
+  };
+
+  // 3. Unified strategy positions & reconciliation card
+  const reconCard=card("策略实盘持仓与三方对账");
+  const reconLabels={MATCHED:"一致",TARGET_DIFF:"目标偏差",LEDGER_DIFF:"账本偏差",T1_LOCKED:"T+1 锁定",NO_SNAPSHOT:"无快照"};
+  reconCard.append(table(
+    ["ETF / 名称","策略目标","QMT 实盘 / 可卖","现价 / 成本价","市值 / 占比","浮盈（收益率）","实盘账本 / 成本 / 已实现","差异（QMT-账本）","状态"],
+    (qmtSync?.reconciliation ?? []).map(r=>{
+      const nameNode=elt("div");
+      nameNode.append(elt("strong",r.etf));
+      if (r.name) nameNode.append(elt("div",r.name,"muted"));
+      const qmtSharesText=String(r.qmt_shares)+" / "+String(r.qmt_sellable);
+      const priceCostText=(r.qmt_current_price ?? "—")+" / "+(r.qmt_unit_cost ?? "—");
+      const mvWeightText=(r.qmt_market_value ?? "0")+"（"+(r.weight_pct != null ? r.weight_pct+"%" : "—")+"）";
+      const pnlText=r.qmt_float_profit != null
+        ? r.qmt_float_profit+(r.qmt_return_pct != null ? "（"+r.qmt_return_pct+"%）" : "")
+        : "—";
+      const ledgerCell=elt("div");
+      if (r.ledger_issue) {
+        ledgerCell.append(tag(ledgerIssueLabels[r.ledger_issue] || r.ledger_issue));
+        if (r.ledger_issue_detail) ledgerCell.append(elt("div",r.ledger_issue_detail,"muted"));
+        if (r.suggested_backfill) ledgerCell.append(button("补录历史买入",()=>jumpToBackfill(r.suggested_backfill)));
+      } else {
+        ledgerCell.textContent=[
+          r.ledger_shares ?? "—",
+          r.ledger_basis_cny ?? "—",
+          r.ledger_realized_pnl_cny ?? "—",
+        ].join(" / ");
+      }
+      return [
+        nameNode,
+        r.target_shares,
+        qmtSharesText,
+        priceCostText,
+        mvWeightText,
+        pnlText,
+        ledgerCell,
+        r.qmt_minus_ledger ?? (r.ledger_issue ? "缺历史记录" : "—"),
+        reconLabels[r.status] ?? r.status,
+      ];
+    }),"暂无策略持仓对账记录"));
+  const closedList=qmtSync?.closed_summary ?? data.closed_summary ?? [];
+  if (closedList.length) {
+    reconCard.append(elt("h3","已清仓标的实盘统计"),table(
+      ["ETF","名称","累计买入（份 / 元）","累计卖出（份 / 元）","累计费用（元）","已实现净盈亏（元）"],
+      closedList.map(c=>[
+        c.etf,c.name ?? "—",
+        String(c.buy_quantity)+" / "+c.buy_amount_cny,
+        String(c.sell_quantity)+" / "+c.sell_amount_cny,
+        c.total_fees_cny ?? "—",
+        c.realized_pnl_cny ?? "—",
+      ]),
+      "暂无已清仓标的",
+    ));
+  }
+
+  // 4. Non-strategy positions card
+  const nonStratCard=card("非策略持仓（仅只读展示）");
+  nonStratCard.append(
+    elt("p","以下持仓不在策略白名单内：仅只读展示，不参与策略差分化，不计入策略可用仓位基数。","muted"),
+    table(["代码","名称","总份额","可卖","市值（元）","占总资产%","成本"],
+      (qmtSync?.non_strategy_positions ?? []).map(p=>[
+        p.symbol,p.name ?? "—",p.total_shares,p.sellable_shares,p.market_value,
+        p.total_asset_weight_pct != null ? p.total_asset_weight_pct+"%" : "—",
+        p.unit_cost ?? "—",
+      ]),"暂无非策略持仓"),
+  );
+
+  // 5. Fee rules card
+  const feeCard=card("实盘费率设置"), feeForm=elt("form",undefined,"fields");
+  const fComm=input("text","etf_commission_rate",true); fComm.value=rules.etf_commission_rate; fComm.inputMode="decimal";
+  const fMin=input("text","etf_min_fee_cny",true); fMin.value=rules.etf_min_fee_cny; fMin.inputMode="decimal";
+  const fTrans=input("text","transfer_fee_rate",true); fTrans.value=rules.transfer_fee_rate; fTrans.inputMode="decimal";
+  const fStamp=input("text","stamp_duty_sell_rate",true); fStamp.value=rules.stamp_duty_sell_rate; fStamp.inputMode="decimal";
+  const fSubmit=elt("button","保存费率规则","primary"); fSubmit.type="submit";
+  feeForm.append(
+    field("ETF 佣金费率（如 0.00025）",fComm),
+    field("最低佣金（元，0 表示无最低）",fMin),
+    field("过户费率",fTrans),
+    field("卖出印花税率（ETF 为 0）",fStamp),
+    fSubmit,
+  );
+  feeForm.addEventListener("submit",e=>{e.preventDefault();action(async()=>{
+    if(fSubmit.disabled)return; fSubmit.disabled=true;
+    try {
+      await api(apiRoot+"/trades/fee-rules","POST",{
+        etf_commission_rate:fComm.value.trim(),
+        etf_min_fee_cny:fMin.value.trim(),
+        transfer_fee_rate:fTrans.value.trim(),
+        stamp_duty_sell_rate:fStamp.value.trim(),
+      });
+      await renderTrades(); note("实盘费率规则已保存");
+    } finally { fSubmit.disabled=false; }
+  });});
+  feeCard.append(
+    elt("p","规则更新时间："+(rules.updated_at ? time(rules.updated_at) : "默认实盘口径（万分之 2.5，无最低 5 元）")+"；只用于同步自动记账估算与录入预填，已核实成交与历史模拟不受影响。","muted"),
+    feeForm,
+  );
+
+  // 6. Fills & fee confirmation card
+  const fillsCard=card("实盘成交明细与费用核销");
+  const adjustBox=elt("section",undefined,"fields");
+  adjustBox.hidden=true;
+  let activeAdjustId=null;
+  const adjTitle=elt("p","","muted");
+  const adjFee=input("text","adj_fees_cny",true); adjFee.inputMode="decimal";
+  const adjNote=input("text","adj_fee_note"); adjNote.placeholder="如：交割单实扣 0.03 元";
+  const adjSave=button("确认核销费用",async()=>{
+    if (!activeAdjustId) return;
+    await api(apiRoot+"/trades/fee-adjust","POST",{
+      request_id:activeAdjustId,
+      fees_cny:adjFee.value.trim(),
+      fee_note:adjNote.value.trim()||null,
+    });
+    await renderTrades();
+    note("实盘费用已核销确认");
+  },"primary");
+  const adjCancel=button("取消",()=>{adjustBox.hidden=true; activeAdjustId=null;});
+  adjustBox.append(adjTitle,field("实扣费用（元）",adjFee),field("备注（可选）",adjNote),adjSave,adjCancel);
+  const openAdjust=(row)=>{
+    activeAdjustId=row.request_id;
+    adjTitle.textContent="核销 "+time(row.executed_at)+" · "+row.etf+"（"+actions[row.side]+" "+display(row.quantity)+" 份 @ "+row.price_cny+"）";
+    adjFee.value=row.fees_cny ?? estimateFeePreview(row.side,row.price_cny,row.quantity,rules) ?? "0";
+    adjNote.value=row.fee_note ?? "";
+    adjustBox.hidden=false;
+    adjFee.focus();
+  };
+  fillsCard.append(adjustBox,table(
+    ["时间","ETF","方向","价格","份额","成交额（元）","费用（元）","来源 / 费用状态","操作"],
+    data.fills.map(r=>{
+      const srcCell=elt("div");
+      srcCell.append(tag((fillSourceLabels[r.source] || r.source)+" · "+(feeSourceLabels[r.fee_source] || r.fee_source)));
+      if (r.fee_note) srcCell.append(elt("div",r.fee_note,"muted"));
+      return [
+        time(r.executed_at),
+        r.etf,
+        actions[r.side],
+        r.price_cny,
+        r.quantity ?? "—",
+        r.amount_cny ?? "—",
+        r.fees_cny ?? "—",
+        srcCell,
+        button(r.fee_source==="MANUAL_CONFIRMED"?"修改费用":"核销费用",()=>openAdjust(r)),
+      ];
+    }),"暂无成交记录"));
+
+  // 7. Collapsible reference
   const reference = elt("details",undefined,"card");
   const archive = eod?.reference;
   reference.append(elt("summary","LEFT/RIGHT 盘后参考"));
@@ -2260,34 +2555,9 @@ async function renderTrades() {
     reference.append(elt("p",archive.trade_date+" · "+archive.source,"muted"),
       table(["标的","方向","记录"],archive.items.map(row=>[row.code,row.side,row.note]),"该交易日暂无记录"));
   } else reference.append(empty("暂无已保存的盘后档案"));
-  const qmtCard=card("QMT 实盘持仓同步"), reconCard=card("策略 ETF 三方对账"), nonStratCard=card("非策略持仓（仅只读展示）");
-  const snap=qmtSync?.snapshot;
-  const syncStatus=!snap ? "未同步" : qmtSync.fresh ? "在线（"+qmtSync.age_seconds+"秒前）" : "已过期（"+qmtSync.age_seconds+"秒前）";
-  qmtCard.append(table(["项目","当前值"],[
-    ["同步状态",syncStatus],
-    ["账户标识",snap ? (snap.account_alias+(snap.account_tail?"（尾号 "+snap.account_tail+"）":"")) : "—"],
-    ["快照时间",snap ? time(snap.snapshot_at) : "—"],
-    ["总资产（元）",snap?.total_asset ?? "—"],
-    ["策略可用仓位基数（元）",snap?.strategy_asset_base ?? "—"],
-    ["已剔除非策略市值（元）",snap?.non_strategy_market_value ?? "0"],
-    ["可用资金 / 冻结资金（元）",snap ? ((snap.cash_available ?? "—")+" / "+(snap.cash_frozen ?? "0")) : "—"],
-  ]));
-  const reconLabels={MATCHED:"一致",TARGET_DIFF:"目标偏差",LEDGER_DIFF:"账本偏差",T1_LOCKED:"T+1 锁定",NO_SNAPSHOT:"无快照"};
-  reconCard.append(table(["ETF","策略目标","QMT 实盘","QMT 可卖","实盘账本","QMT-账本差","状态"],
-    (qmtSync?.reconciliation ?? []).map(r=>[
-      r.etf,r.target_shares,r.qmt_shares,r.qmt_sellable,r.ledger_shares ?? "未知",
-      r.qmt_minus_ledger ?? "未知",reconLabels[r.status] ?? r.status,
-    ]),"暂无策略持仓对账记录"));
-  nonStratCard.append(
-    elt("p","以下持仓不在策略白名单内：仅只读展示，不参与策略差分化，不计入策略可用仓位基数。","muted"),
-    table(["代码","总份额","可卖","市值（元）","成本"],
-      (qmtSync?.non_strategy_positions ?? []).map(p=>[
-        p.symbol,p.total_shares,p.sellable_shares,p.market_value,p.unit_cost ?? "—",
-      ]),"暂无非策略持仓"),
-  );
-  screen.replaceChildren(title("实盘记账","QMT 实盘持仓同步、策略三方对账与人工成交记账"),qmtCard,reconCard,nonStratCard,entry,positions,fills,reference);
-}
 
+  screen.replaceChildren(pageHeader,qmtCard,reconCard,nonStratCard,entry,feeCard,fillsCard,reference);
+}
 async function renderRuntimeStatus() {
   const data = await api(apiRoot+"/status");
   if (!state.token || state.page!=="status") return;

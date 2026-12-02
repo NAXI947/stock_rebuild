@@ -1,5 +1,9 @@
 # 策略与架构变更记录
 
+## 2026-12-02 · 实盘持仓同步、费率核销与对账台账前端打通
+
+基于仅增不删原则新增数据库迁移 `0023.sql`（`actual_fee_rules` 表，不影响 `v22_accounts`、`events`、`runs`、`outbox` 等模拟数据），并升级 `actual_trades.py`、`qmt_position_sync.py`、`workspace_web.py` 与 `web/app.js`：默认按实盘 ETF 费率（万 2.5、无 5 元最低、无印花税）为同步成交计算费用并支持网页保存/逐笔核销（`MANUAL_CONFIRMED`）；提供仓位占比、成本/现价/收益率、历史买入缺失定位（`MISSING_PRIOR_BUY`）与一键补录预填、盘中/休市状态区分（`LIVE_ONLINE`/`LIVE_STALE`/`MARKET_CLOSED`），以及概览页实盘持仓摘要跳转卡片。`stock-v4-worker` 与 `hermes-signal-bridge` 仍保持 `sim`/`dry_run` 只读零下单。
+
 ## 2026-11-30 首次实盘单笔验收入口
 
 新增独立、默认未登记的首笔验收账本和执行机入口，Windows 在模型交易会话中先做鉴权只读采集。人工审核的同一份单笔条款绑定到两端，沿用原 SFTP、面板门禁、成交核对与本地持久化。本次只开通独立传输权限。12 月 1 日操作清单、运行命令和实测范围见[第 18.9 节](hermes_qmt_sftp.md#189-首笔实盘验证准备2026-11-30)。

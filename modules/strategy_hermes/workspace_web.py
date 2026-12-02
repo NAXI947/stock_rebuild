@@ -201,6 +201,7 @@ def _overview(ledger, fallback, calendar):
                 evaluation=view.get("evaluation",{}), evaluation_recent=view.get("evaluation_recent"),
                 new_cycle_rule=ledger._rules().snapshot(),
                 v22_account=view.get("v22_account"),
+                qmt_summary=qmt_position_sync.read_sync_summary(ledger,calendar,datetime.now(CHINA)),
                 market=_background(read_market(ledger,fallback)))
 
 
@@ -420,9 +421,19 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
         if method=="GET":
             return 200,actual_trades.read(ledger,calendar,datetime.now(CHINA))
         if method=="POST":
-            body=_body(env,allowed={"request_id","etf","side","price_cny","quantity","fees_cny","executed_at"})
+            body=_body(env,allowed={"request_id","etf","side","price_cny","quantity","fees_cny","executed_at","fee_note"})
             record,created=actual_trades.record(ledger,body)
             return (201 if created else 200),{"record":record}
+    if path==API+"/trades/fee-rules":
+        if method=="GET":
+            return 200,actual_trades.read_fee_rules(ledger)
+        if method=="POST":
+            body=_body(env,allowed={"etf_commission_rate","etf_min_fee_cny","transfer_fee_rate","stamp_duty_sell_rate"})
+            return 200,actual_trades.save_fee_rules(ledger,body)
+    if path==API+"/trades/fee-adjust" and method=="POST":
+        body=_body(env,allowed={"request_id","fees_cny","fee_note"})
+        updated=actual_trades.adjust_fee(ledger,body)
+        return 200,{"record":updated}
     if path==API+"/qmt-sync":
         if method=="GET":
             return 200,qmt_position_sync.read_sync_view(ledger,calendar,datetime.now(CHINA))
@@ -480,6 +491,8 @@ def application(ledger,token,*,calendar=(),fallback=None,touch_file=None,eod_fil
                 raw=encode(data).encode()
         except APIError as exc:
             status,raw=exc.status,encode({"error":exc.code}).encode()
+        except actual_trades.FillNotFound:
+            status,raw=404,b'{"error":"FILL_NOT_FOUND"}'
         except actual_trades.FillConflict:
             status,raw=409,b'{"error":"FILL_REQUEST_CONFLICT"}'
         except (ValueError,KeyError,TypeError,ArithmeticError,RecursionError):

@@ -10,7 +10,7 @@ excluded from ``strategy_asset_base``, and never auto-recorded into
 import argparse
 from dataclasses import replace
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import json
 from pathlib import Path
 import re
@@ -18,11 +18,12 @@ import time
 
 from . import actual_trades
 from .ledger import encode
-from .simulator import CHINA, CODE, decimal, integer, moment
+from .simulator import CHINA, CODE, Calendar, decimal, integer, moment, money
+from .v22_views import read_etf_names
 
 ALIAS_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 CLEAN_ID_RE = re.compile(r"[^A-Za-z0-9_-]")
-
+PRICE_QUANT = Decimal("0.0001")
 
 
 def _nonneg_int(value):
@@ -139,6 +140,7 @@ def classify_snapshot(doc, allowed_etfs, *, account_alias=None):
         cost_str = _opt_dec_str(item.get("unit_cost"))
         pnl_raw = item.get("float_profit")
         pnl_str = _fmt_dec(decimal(str(pnl_raw))) if pnl_raw not in (None, "") else None
+        raw_name = item.get("name")
 
         norm = dict(
             symbol=sym,
@@ -149,6 +151,8 @@ def classify_snapshot(doc, allowed_etfs, *, account_alias=None):
             unit_cost=cost_str,
             float_profit=pnl_str,
         )
+        if raw_name not in (None, ""):
+            norm["name"] = str(raw_name).strip()[:64]
         if sym in allowed_set:
             strategy_mv += Decimal(mv_str)
             strategy_positions.append(norm)
@@ -215,6 +219,7 @@ def ingest_snapshot(ledger, doc, *, allowed_etfs, account_alias=None, sync_actua
     allowed_set = set(body["allowed_etfs"])
 
     if sync_actual_trades and isinstance(doc.get("deals"), list):
+        fee_rules = actual_trades.read_fee_rules(ledger)
         for deal in doc["deals"]:
             if not isinstance(deal, dict):
                 continue
@@ -240,7 +245,7 @@ def ingest_snapshot(ledger, doc, *, allowed_etfs, account_alias=None, sync_actua
                 fees_cny=deal.get("fees_cny"),
             )
             try:
-                _, created = actual_trades.record(ledger, trade_row)
+                _, created = actual_trades.record_from_sync(ledger, trade_row, rules=fee_rules)
                 if created:
                     deals_recorded += 1
                 else:
@@ -286,9 +291,39 @@ def _strategy_open_targets(ledger, calendar):
     return targets
 
 
-def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60):
-    """Pure read-only DB view combining QMT snapshot, strategy targets, and actual_trades."""
+def _classify_sync_state(snap, calendar, now, ttl_seconds):
+    if snap is None:
+        return "NO_SNAPSHOT", False, None
+    snap_dt = moment(snap["snapshot_at"])
+    age_sec = max(0.0, (now - snap_dt).total_seconds())
+    age_rounded = round(age_sec, 1)
+    fresh = 0.0 <= age_sec <= float(ttl_seconds)
+    if fresh:
+        return "LIVE_ONLINE", True, age_rounded
+    in_session = False
+    if calendar:
+        try:
+            in_session = Calendar(calendar).legal(now)
+        except ValueError:
+            in_session = False
+    if in_session:
+        return "LIVE_STALE", False, age_rounded
+    return "MARKET_CLOSED", False, age_rounded
+
+
+def _pct_str(part, whole):
+    if whole is None or part is None:
+        return None
+    if whole <= 0:
+        return "0.00" if part == 0 else None
+    return str(money(part * Decimal("100") / whole))
+
+
+def _load_snapshot_and_names(ledger, now, account_alias=None):
     with ledger._connect() as conn:
+        exists = conn.execute("SELECT to_regclass('qmt_live_snapshots')").fetchone()
+        if not exists or not exists[0]:
+            return None, {}
         if account_alias:
             row = conn.execute(
                 """SELECT account_alias, snapshot_at, reported_at, updated_at, body
@@ -303,22 +338,30 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60)
                    WHERE ns=%s ORDER BY snapshot_at DESC LIMIT 1""",
                 (ledger.ns,),
             ).fetchone()
-
+        names = read_etf_names(conn, ledger.ns, now)
     snap = json.loads(row[4]) if row else None
-    age_seconds = None
-    fresh = False
-    if snap is not None:
-        snap_dt = moment(snap["snapshot_at"])
-        age_seconds = round(max(0.0, (now - snap_dt).total_seconds()), 1)
-        fresh = 0.0 <= (now - snap_dt).total_seconds() <= float(ttl_seconds)
+    return snap, names
+
+
+def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60):
+    """Pure read-only DB view combining QMT snapshot, strategy targets, and actual_trades."""
+    snap, names = _load_snapshot_and_names(ledger, now, account_alias=account_alias)
+    sync_state, fresh, age_seconds = _classify_sync_state(snap, calendar, now, ttl_seconds)
 
     targets = _strategy_open_targets(ledger, calendar)
     actual_view = actual_trades.read(ledger, calendar, now)
     ledger_map = {p["etf"]: p for p in actual_view.get("positions", [])}
+    closed_map = {c["etf"]: c for c in actual_view.get("closed_summary", [])}
     qmt_map = {p["symbol"]: p for p in (snap or {}).get("strategy_positions", [])}
+
+    base_dec = decimal(snap["strategy_asset_base"]) if snap and snap.get("strategy_asset_base") is not None else None
+    total_asset_dec = decimal(snap["total_asset"]) if snap and snap.get("total_asset") is not None else None
+    strategy_mv_dec = decimal(snap.get("strategy_market_value") or "0") if snap else Decimal("0")
+    cash_avail_dec = decimal(snap["cash_available"]) if snap and snap.get("cash_available") is not None else None
 
     symbols = sorted(set(targets) | set(qmt_map) | set(ledger_map))
     reconciliation = []
+    qmt_float_total = Decimal("0.00")
     for sym in symbols:
         target_shares = targets.get(sym, 0)
         qpos = qmt_map.get(sym)
@@ -341,28 +384,126 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60)
         else:
             status = "MATCHED"
 
+        mv_dec = decimal(qpos["market_value"]) if qpos else Decimal("0")
+        weight_pct = _pct_str(mv_dec, base_dec)
+        current_price = None
+        if qpos and qpos["total_shares"] > 0:
+            current_price = _fmt_dec((mv_dec / qpos["total_shares"]).quantize(PRICE_QUANT, rounding=ROUND_HALF_UP))
+        float_profit = qpos.get("float_profit") if qpos else None
+        if float_profit is not None:
+            qmt_float_total += decimal(float_profit)
+        return_pct = None
+        if qpos and qpos.get("unit_cost") and float_profit is not None:
+            cost_total = decimal(qpos["unit_cost"]) * qpos["total_shares"]
+            if cost_total > 0:
+                return_pct = str(money(decimal(float_profit) * Decimal("100") / cost_total))
+
+        cinfo = closed_map.get(sym)
         reconciliation.append(dict(
             etf=sym,
+            name=(qpos or {}).get("name") or names.get(sym),
             target_shares=target_shares,
             qmt_shares=qmt_shares,
             qmt_sellable=qmt_sellable,
             qmt_market_value=qpos["market_value"] if qpos else "0",
             qmt_unit_cost=qpos["unit_cost"] if qpos else None,
+            qmt_current_price=current_price,
+            qmt_float_profit=float_profit,
+            qmt_return_pct=return_pct,
+            weight_pct=weight_pct,
             ledger_shares=ledger_shares,
             ledger_sellable=ledger_sellable,
+            ledger_basis_cny=lpos.get("basis_cny") if lpos else None,
+            ledger_issue=lpos.get("issue") if lpos else None,
+            ledger_issue_detail=lpos.get("issue_detail") if lpos else None,
+            suggested_backfill=lpos.get("suggested_backfill") if lpos else None,
+            ledger_realized_pnl_cny=lpos.get("realized_pnl_cny") if lpos else (cinfo["realized_pnl_cny"] if cinfo else None),
+            ledger_fees_cny=lpos.get("total_fees_cny") if lpos else (cinfo["total_fees_cny"] if cinfo else None),
             qmt_minus_ledger=qmt_minus_ledger,
             target_minus_qmt=target_minus_qmt,
             status=status,
         ))
 
+    non_strategy_positions = []
+    for item in (snap or {}).get("non_strategy_positions", []):
+        copy_item = dict(item)
+        copy_item["name"] = copy_item.get("name") or names.get(copy_item["symbol"])
+        copy_item["total_asset_weight_pct"] = _pct_str(decimal(copy_item["market_value"]), total_asset_dec)
+        non_strategy_positions.append(copy_item)
+
+    closed_summary = [dict(c, name=names.get(c["etf"])) for c in actual_view.get("closed_summary", [])]
+    actual_summary = actual_view.get("summary", {})
+    portfolio_summary = dict(
+        total_asset=snap.get("total_asset") if snap else None,
+        strategy_asset_base=snap.get("strategy_asset_base") if snap else None,
+        strategy_market_value=snap.get("strategy_market_value") if snap else None,
+        non_strategy_market_value=snap.get("non_strategy_market_value") if snap else None,
+        cash_available=snap.get("cash_available") if snap else None,
+        cash_frozen=snap.get("cash_frozen") if snap else None,
+        strategy_position_ratio_pct=_pct_str(strategy_mv_dec, base_dec) if snap else None,
+        cash_ratio_pct=_pct_str(cash_avail_dec, base_dec) if snap else None,
+        qmt_float_profit_cny=str(money(qmt_float_total)) if snap else None,
+        ledger_realized_pnl_cny=actual_summary.get("realized_pnl_cny"),
+        total_fees_cny=actual_summary.get("total_fees_cny"),
+        incomplete_count=actual_summary.get("incomplete_count", 0),
+        unconfirmed_fee_count=actual_summary.get("unconfirmed_fee_count", 0),
+        closed_etfs_count=actual_summary.get("closed_etfs_count", 0),
+    )
+
     return dict(
         observed_at=now.isoformat(),
         snapshot=snap,
+        sync_state=sync_state,
         fresh=fresh,
         age_seconds=age_seconds,
         ttl_seconds=ttl_seconds,
+        portfolio_summary=portfolio_summary,
         reconciliation=reconciliation,
-        non_strategy_positions=(snap or {}).get("non_strategy_positions", []),
+        non_strategy_positions=non_strategy_positions,
+        closed_summary=closed_summary,
+    )
+
+
+def read_sync_summary(ledger, calendar, now, *, account_alias=None, ttl_seconds=60):
+    """Lightweight read-only live position summary for the Overview page."""
+    view = read_sync_view(ledger, calendar, now, account_alias=account_alias, ttl_seconds=ttl_seconds)
+    snap = view.get("snapshot")
+    ps = view.get("portfolio_summary", {})
+    top_positions = [
+        dict(
+            etf=r["etf"],
+            name=r.get("name"),
+            qmt_shares=r["qmt_shares"],
+            qmt_market_value=r["qmt_market_value"],
+            weight_pct=r.get("weight_pct"),
+            qmt_float_profit=r.get("qmt_float_profit"),
+            status=r["status"],
+        )
+        for r in view.get("reconciliation", [])
+        if r["qmt_shares"] > 0 or r.get("ledger_issue")
+    ][:4]
+    return dict(
+        sync_state=view["sync_state"],
+        fresh=view["fresh"],
+        age_seconds=view["age_seconds"],
+        snapshot_at=snap.get("snapshot_at") if snap else None,
+        account_alias=snap.get("account_alias") if snap else None,
+        account_tail=snap.get("account_tail") if snap else None,
+        total_asset=ps.get("total_asset"),
+        strategy_asset_base=ps.get("strategy_asset_base"),
+        strategy_market_value=ps.get("strategy_market_value"),
+        non_strategy_market_value=ps.get("non_strategy_market_value"),
+        cash_available=ps.get("cash_available"),
+        strategy_position_ratio_pct=ps.get("strategy_position_ratio_pct"),
+        cash_ratio_pct=ps.get("cash_ratio_pct"),
+        qmt_float_profit_cny=ps.get("qmt_float_profit_cny"),
+        ledger_realized_pnl_cny=ps.get("ledger_realized_pnl_cny"),
+        total_fees_cny=ps.get("total_fees_cny"),
+        strategy_positions_count=len((snap or {}).get("strategy_positions", [])),
+        non_strategy_positions_count=len(view.get("non_strategy_positions", [])),
+        incomplete_count=ps.get("incomplete_count", 0),
+        unconfirmed_fee_count=ps.get("unconfirmed_fee_count", 0),
+        top_positions=top_positions,
     )
 
 

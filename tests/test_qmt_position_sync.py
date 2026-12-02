@@ -83,6 +83,7 @@ class QmtPositionSyncIntegrationTests(unittest.TestCase):
         with self.ledger._connect() as conn, conn.transaction():
             conn.execute("DELETE FROM qmt_live_snapshots WHERE ns=%s", (self.ns,))
             conn.execute("DELETE FROM actual_trades WHERE ns=%s", (self.ns,))
+            conn.execute("DELETE FROM actual_fee_rules WHERE ns=%s", (self.ns,))
 
     def request(self, method, path, body=None, auth=True):
         raw = json.dumps(body).encode() if body is not None else b""
@@ -156,3 +157,102 @@ class QmtPositionSyncIntegrationTests(unittest.TestCase):
         trades = actual_trades.read(self.ledger, DAYS, moment("2026-12-02T16:00:00+08:00"))
         self.assertEqual(len(trades["fills"]), 2)
         self.assertNotIn("000833.SZ", {f["etf"] for f in trades["fills"]})
+
+    def test_fee_rules_adjust_backfill_and_closed_pnl(self):
+        # 1. Default fee rules & estimation
+        s, raw = self.request("GET", API + "/trades/fee-rules")
+        self.assertEqual(s, 200)
+        rules = json.loads(raw)
+        self.assertEqual(rules["etf_commission_rate"], "0.00025")
+        self.assertEqual(rules["etf_min_fee_cny"], "0")
+        self.assertEqual(actual_trades.estimate_fee("SELL", "1.053", 100, rules), "0.03")
+        self.assertEqual(actual_trades.estimate_fee("BUY", "0.448", 100, rules), "0.01")
+
+        # 2. Save custom rules then restore real defaults
+        s, raw = self.request("POST", API + "/trades/fee-rules", {
+            "etf_commission_rate": "0.00025",
+            "etf_min_fee_cny": "5",
+            "transfer_fee_rate": "0",
+            "stamp_duty_sell_rate": "0",
+        })
+        self.assertEqual(s, 200)
+        self.assertEqual(actual_trades.estimate_fee("BUY", "0.448", 100, json.loads(raw)), "5")
+        s, _ = self.request("POST", API + "/trades/fee-rules", {
+            "etf_commission_rate": "0.00025",
+            "etf_min_fee_cny": "0",
+            "transfer_fee_rate": "0",
+            "stamp_duty_sell_rate": "0",
+        })
+        self.assertEqual(s, 200)
+
+        # 3. Sync snapshot with 1 broker fee + 1 omitted fee (estimated)
+        snap = _sample_snapshot("2026-12-02T15:15:40+08:00")
+        snap["deals"][0]["fees_cny"] = "0.02"  # BROKER_ACTUAL override
+        s, raw = self.request("POST", API + "/qmt-sync", dict(snap, allowed_etfs=ALLOWED))
+        self.assertEqual(s, 200, raw)
+        res = json.loads(raw)
+        self.assertEqual(res["deals_recorded"], 2)
+
+        trades = json.loads(self.request("GET", API + "/trades")[1])
+        by_etf_fill = {f["etf"]: f for f in trades["fills"]}
+        self.assertEqual(by_etf_fill["515880.SH"]["fee_source"], "BROKER_ACTUAL")
+        self.assertEqual(by_etf_fill["515880.SH"]["fees_cny"], "0.02")
+        self.assertEqual(by_etf_fill["159805.SZ"]["fee_source"], "ESTIMATED")
+        self.assertEqual(by_etf_fill["159805.SZ"]["fees_cny"], "0.03")
+
+        # Missing prior buy detected for 159805.SZ
+        pos_by_etf = {p["etf"]: p for p in trades["positions"]}
+        self.assertEqual(pos_by_etf["159805.SZ"]["issue"], "MISSING_PRIOR_BUY")
+        self.assertEqual(pos_by_etf["159805.SZ"]["suggested_backfill"]["quantity"], 100)
+
+        # 4. Fee adjust on missing request_id -> 404; on real fill -> MANUAL_CONFIRMED
+        self.assertEqual(self.request("POST", API + "/trades/fee-adjust", {
+            "request_id": "missing_fill_0001", "fees_cny": "0.01",
+        })[0], 404)
+        req_buy = by_etf_fill["515880.SH"]["request_id"]
+        s, raw = self.request("POST", API + "/trades/fee-adjust", {
+            "request_id": req_buy, "fees_cny": "0.01", "fee_note": "实盘交割单核销",
+        })
+        self.assertEqual(s, 200, raw)
+        self.assertEqual(json.loads(raw)["record"]["fee_source"], "MANUAL_CONFIRMED")
+
+        # Re-posting original QMT snapshot does NOT overwrite MANUAL_CONFIRMED or conflict
+        s, raw = self.request("POST", API + "/qmt-sync", dict(snap, allowed_etfs=ALLOWED))
+        self.assertEqual(s, 200)
+        res_again = json.loads(raw)
+        self.assertEqual(res_again["deals_conflicts"], 0)
+        self.assertEqual(res_again["deals_skipped"], 2)
+
+        # 5. Backfill 2026-12-01 BUY 100 @ 1.055 fee 0.03 -> FIFO closes cleanly
+        s, raw = self.request("POST", API + "/trades", {
+            "request_id": "backfill-159805-20261201",
+            "etf": "159805.SZ",
+            "side": "BUY",
+            "executed_at": "2026-12-01T13:57:05+08:00",
+            "price_cny": "1.055",
+            "quantity": 100,
+            "fees_cny": "0.03",
+            "fee_note": "补录前一日买入",
+        })
+        self.assertEqual(s, 201, raw)
+
+        # Confirm view + reconciliation + overview qmt_summary
+        sync_view = json.loads(self.request("GET", API + "/qmt-sync")[1])
+        self.assertIn(sync_view["sync_state"], ("LIVE_ONLINE", "LIVE_STALE", "MARKET_CLOSED"))
+        closed = {c["etf"]: c for c in sync_view["closed_summary"]}
+        self.assertEqual(closed["159805.SZ"]["realized_pnl_cny"], "-0.26")
+        self.assertEqual(closed["159805.SZ"]["total_fees_cny"], "0.06")
+        recon = {r["etf"]: r for r in sync_view["reconciliation"]}
+        self.assertEqual(recon["515880.SH"]["ledger_basis_cny"], "44.81")
+        self.assertEqual(recon["515880.SH"]["weight_pct"], "0.06")
+        self.assertEqual(recon["515880.SH"]["qmt_current_price"], "0.452")
+        self.assertEqual(recon["515880.SH"]["qmt_return_pct"], "0.89")
+        self.assertEqual(sync_view["portfolio_summary"]["ledger_realized_pnl_cny"], "-0.26")
+        self.assertEqual(sync_view["portfolio_summary"]["total_fees_cny"], "0.07")
+        self.assertEqual(sync_view["non_strategy_positions"][0]["total_asset_weight_pct"], "1.90")
+
+        ov = qmt_position_sync.read_sync_summary(self.ledger, DAYS, moment("2026-12-02T19:00:00+08:00"))
+        self.assertEqual(ov["sync_state"], "MARKET_CLOSED")
+        self.assertEqual(ov["ledger_realized_pnl_cny"], "-0.26")
+        stale = qmt_position_sync.read_sync_summary(self.ledger, DAYS, moment("2026-12-03T10:00:00+08:00"))
+        self.assertEqual(stale["sync_state"], "LIVE_STALE")

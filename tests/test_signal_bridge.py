@@ -379,3 +379,46 @@ class IdempotencyRetryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NonStrategyIsolationTests(unittest.TestCase):
+    def test_non_strategy_holding_excluded_from_asset_base_and_diff(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            snap_path = td / "latest_snapshot.json"
+            from datetime import timezone, timedelta
+            now = datetime(2026, 12, 2, 10, 30, tzinfo=timezone(timedelta(hours=8)))
+            snap_doc = {
+                "snapshot_at": now.isoformat(),
+                "total_asset": "100000",
+                "positions": [
+                    {"symbol": "000833.SZ", "total_shares": 1000, "sellable_shares": 1000, "market_value": "50000"},
+                ],
+                "quotes": {
+                    "512480.SH": {"ask": "1.00", "bid": "0.999", "at": now.isoformat(), "tradeable": True},
+                },
+            }
+            snap_path.write_bytes(json.dumps(snap_doc).encode())
+            cfg = base_cfg(td)
+            cfg["actual_snapshot_path"] = str(snap_path)
+            cfg["trigger_boundary"] = FULL_AUTO
+            cfg["allowed_etfs"] = ["512480.SH"]
+            cfg["position_pct_of_asset"] = 0.10
+            cfg["max_position_cny"] = "10000"
+            cfg["budget_cny"] = "10000"
+            store = DictStore(cycle={
+                "positions": [{"etf": "512480.SH", "status": "OPEN", "book": {"lots": [{"remaining": 20000}]}}],
+            })
+            ledger = BridgeLedger(td / "bridge.sqlite")
+            try:
+                br = SignalBridge(cfg, store, ledger, now_fn=lambda: now)
+                obs = br.observe()
+                # strategy_asset_base = 100000 - 50000 = 50000 -> 10% = 5000 CNY -> 5000 shares (not 10000)
+                self.assertEqual(obs["strategy_asset_base"], "50000")
+                self.assertEqual(obs["non_strategy_market_value"], "50000")
+                self.assertEqual(obs["non_strategy_actual"], {"000833.SZ": 1000})
+                planned_syms = [x["symbol"] for x in obs["planned"]]
+                self.assertEqual(planned_syms, ["512480.SH"])
+                self.assertEqual(obs["planned"][0]["shares"], 5000)
+            finally:
+                ledger.close()

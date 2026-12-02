@@ -256,6 +256,37 @@ def _session_boundary(now, side):
     return None
 
 
+
+def split_actual_positions(actual_map, allowed_etfs, total_asset=None):
+    """Isolate non-strategy holdings (read-only) from strategy holdings and asset base.
+
+    Non-strategy holdings (symbols outside ``allowed_etfs``) never participate in
+    strategy diffing and their market value is subtracted from ``total_asset`` so
+    ``position_pct_of_asset`` sizing only sees the strategy-available asset base.
+    """
+    allowed = set(allowed_etfs)
+    strategy_actual = {}
+    non_strategy_actual = {}
+    non_strategy_mv = Decimal("0")
+    for sym, pos in (actual_map or {}).items():
+        if sym in allowed:
+            strategy_actual[sym] = pos
+        else:
+            if pos.get("total_shares", 0) > 0:
+                non_strategy_actual[sym] = pos
+                mv = pos.get("market_value")
+                if mv not in (None, ""):
+                    non_strategy_mv += decimal(str(mv))
+    strategy_asset_base = None
+    if total_asset not in (None, ""):
+        base = max(Decimal("0"), decimal(str(total_asset)) - non_strategy_mv)
+        s = format(base, "f")
+        strategy_asset_base = "0" if base == 0 else (s.rstrip("0").rstrip(".") if "." in s else s)
+    non_mv_s = format(non_strategy_mv, "f")
+    non_mv_str = "0" if non_strategy_mv == 0 else (non_mv_s.rstrip("0").rstrip(".") if "." in non_mv_s else non_mv_s)
+    return strategy_actual, non_strategy_actual, non_mv_str, strategy_asset_base
+
+
 def _scaled_target(cfg, symbol, raw_target_shares, ref_price, *, total_asset=None):
     """Clamp a Hermes simulated target down to a live-tradeable share count.
 
@@ -470,6 +501,10 @@ class SignalBridge:
         cycle_doc = self.store.target_positions()
         targets = parse_targets(cycle_doc) if cycle_doc else {}
         actual, snapshot_at, snap_doc = snap
+        raw_total_asset = snap_doc.get("total_asset") if isinstance(snap_doc, dict) else None
+        _, non_strategy_actual, non_strategy_mv, strategy_asset_base = split_actual_positions(
+            actual or {}, self.cfg["allowed_etfs"], raw_total_asset
+        )
 
         result = dict(
             at=now.isoformat(),
@@ -478,6 +513,9 @@ class SignalBridge:
             revision=self.store.revision(),
             targets={s: t["remaining"] for s, t in targets.items()},
             actual={s: p.get("total_shares", 0) for s, p in (actual or {}).items()},
+            non_strategy_actual={s: p.get("total_shares", 0) for s, p in non_strategy_actual.items()},
+            strategy_asset_base=strategy_asset_base,
+            non_strategy_market_value=non_strategy_mv,
             snapshot_at=snapshot_at,
             snapshot_fresh=self.snapshot_fresh(snapshot_at),
             locks={s: r[0] for s, r in self._lock_map().items()},
@@ -497,7 +535,7 @@ class SignalBridge:
 
         pos_versions = snap_doc.get("position_versions") if isinstance(snap_doc, dict) else None
         pos_cycles = snap_doc.get("position_cycles") if isinstance(snap_doc, dict) else None
-        total_asset = snap_doc.get("total_asset") if isinstance(snap_doc, dict) else None
+        total_asset = strategy_asset_base
         unit = integer(self.cfg.get("trade_unit", 100), 1)
         actual_map = actual or {}
         open_targets = {s: t for s, t in targets.items() if t["status"] == OPEN}

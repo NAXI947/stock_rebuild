@@ -11,7 +11,7 @@ from urllib.parse import parse_qs
 import psycopg
 from shared_kernel.diagnostics import record as record_error
 
-from . import actual_trades
+from . import actual_trades, qmt_position_sync
 from .ledger import encode
 from .manual_api import (
     APIError, BASE, TOKEN, _body, application as manual_application,
@@ -423,6 +423,27 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
             body=_body(env,allowed={"request_id","etf","side","price_cny","quantity","fees_cny","executed_at"})
             record,created=actual_trades.record(ledger,body)
             return (201 if created else 200),{"record":record}
+    if path==API+"/qmt-sync":
+        if method=="GET":
+            return 200,qmt_position_sync.read_sync_view(ledger,calendar,datetime.now(CHINA))
+        if method=="POST":
+            body=_body(env,allowed={
+                "account_alias","account_tail","snapshot_at","at","reported_at",
+                "cash_available","cash_frozen","total_asset","positions","deals",
+                "orders_count","deals_count","statuses","allowed_etfs","sync_actual_trades",
+            })
+            allowed_etfs=body.get("allowed_etfs")
+            if not isinstance(allowed_etfs,list) or not allowed_etfs:
+                raise ValueError("allowed_etfs list required")
+            sync_trades=body.get("sync_actual_trades",True)
+            if not isinstance(sync_trades,bool):
+                raise ValueError("sync_actual_trades must be bool")
+            result=qmt_position_sync.ingest_snapshot(
+                ledger,body,allowed_etfs=allowed_etfs,
+                account_alias=body.get("account_alias"),
+                sync_actual_trades=sync_trades,
+            )
+            return 200,result
     raise APIError(404,"NOT_FOUND")
 
 

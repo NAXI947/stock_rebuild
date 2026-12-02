@@ -284,3 +284,10 @@ Windows 操作员通过本机控制台开启、暂停或停止请求，当前 dr
 新增独立、默认未登记的首笔验收账本和执行机入口，Windows 在模型交易会话中先做鉴权只读采集。人工审核的同一份单笔条款绑定到两端，沿用原 SFTP、面板门禁、成交核对与本地持久化。本次只开通独立传输权限。12 月 1 日操作清单、运行命令和实测范围见[第 18.9 节](hermes_qmt_sftp.md#189-首笔实盘验证准备2026-11-30)。
 
 首单可显式登记为按实时卖一限价买入，并绑定人工批准的价格上限、整手数量与单笔次数。若佣金待交割，登记独立的费用缓冲，成交回执标注估算，执行机按交割凭证校正。[首单约定与验收](hermes_qmt_sftp.md#1814-限价内按实时卖一验收费用待交割单2026-12-01北京时间)
+
+
+## 2026-12-02 QMT 只读实盘持仓同步与三方对账
+
+- **职责与隔离**：新增服务端只读持仓同步模块 `modules/strategy_hermes/qmt_position_sync.py` 与迁移 `modules/strategy_hermes/stage2/migrations/0022.sql`（表 `qmt_live_snapshots`），用于持久化标准格式实盘持仓快照、幂等回写策略白名单 ETF 实盘成交至 `actual_trades`，并在 Web「实盘记账」页提供「策略目标持仓 vs QMT 实盘持仓 vs 实盘账本」三方只读对账。生产自动策略继续使用 `sim` 模拟账户，`qmt_bridge/signal_bridge.py` 保持 `dry_run`（零自动下单）。
+- **非策略持仓口径**：不在 `allowed_etfs` 白名单内的实盘持仓（如手工股票持仓）在 `qmt_position_sync.py` 与 `signal_bridge.py` 中统一归入 `non_strategy_positions`：仅只读展示、不参与策略差分化、不写入 `actual_trades`，且其市值从 `total_asset` 中扣除得到策略可用仓位基数 `strategy_asset_base = max(0, total_asset - non_strategy_market_value)`。
+- **接口与只读约束**：`workspace_web.py` 新增 `GET /api/v1/workspace/qmt-sync`（仅读数据库持久化的 `qmt_live_snapshots`、`actual_trades` 与策略周期快照，不直连外部）和鉴权 `POST /api/v1/workspace/qmt-sync`（受暂停保护，单调时间戳写入）；同步 CLI 入口为 `python -m modules.strategy_hermes.qmt_position_sync`。

@@ -58,3 +58,10 @@
 ### 2026-12-01 单笔验收支持限价内实时卖一和费用暂估
 
 `trial_windows review` 新增显式单笔买入选项及费用预留。首单清单绑定价格上限，Windows 在发送前复核实时卖一，成交费用在交割核对前标记 `ESTIMATED`。已登记的单笔沿用原定价模式。调测机隔离账本覆盖成交和撤回，实盘进度见[第 18.14 节](hermes_qmt_sftp.md#1814-限价内按实时卖一验收费用待交割单2026-12-01北京时间)。
+
+
+### 2026-12-02 · QMT 只读实盘持仓同步与非策略持仓隔离
+
+- **阶段与范围**：测试服务器全链路只读持仓同步验收；不改动生产 `sim` 模拟策略，不启用自动交易（`signal_bridge` 保持 `dry_run`）。
+- **变更内容**：新增迁移 `0022.sql`（`qmt_live_snapshots`）、`modules/strategy_hermes/qmt_position_sync.py`、`qmt_bridge/signal_bridge.py` 非策略持仓市值剔除（`strategy_asset_base`）、`workspace_web.py` 的 `GET/POST /api/v1/workspace/qmt-sync` 接口以及 `web/app.js`「实盘记账」页三方对账与非策略只读持仓展示。
+- **代码与文档入口**：`modules/strategy_hermes/qmt_position_sync.py`、`qmt_bridge/signal_bridge.py`、`modules/strategy_hermes/workspace_web.py`、`web/app.js`、`tests/test_qmt_position_sync.py`；说明见[现行策略与系统架构](strategy-and-architecture.md#2026-12-02-qmt-只读实盘持仓同步与三方对账)。

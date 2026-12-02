@@ -2223,7 +2223,7 @@ async function poll() {
 }
 async function renderTrades() {
   const screen=$("screen");
-  const [data, eod] = await Promise.all([api(apiRoot+"/trades"), api(apiRoot+"/left-right").catch(()=>null)]);
+  const [data, eod, qmtSync] = await Promise.all([api(apiRoot+"/trades"), api(apiRoot+"/left-right").catch(()=>null), api(apiRoot+"/qmt-sync").catch(()=>null)]);
   if (state.page!=="trades") return;
   const entry=card("录入真实成交"), form=elt("form",undefined,"fields");
   const code=input("text","etf",true); code.placeholder="512480.SH";
@@ -2260,7 +2260,32 @@ async function renderTrades() {
     reference.append(elt("p",archive.trade_date+" · "+archive.source,"muted"),
       table(["标的","方向","记录"],archive.items.map(row=>[row.code,row.side,row.note]),"该交易日暂无记录"));
   } else reference.append(empty("暂无已保存的盘后档案"));
-  screen.replaceChildren(title("实盘记账","录入已实际发生的 ETF 成交"),entry,positions,fills,reference);
+  const qmtCard=card("QMT 实盘持仓同步"), reconCard=card("策略 ETF 三方对账"), nonStratCard=card("非策略持仓（仅只读展示）");
+  const snap=qmtSync?.snapshot;
+  const syncStatus=!snap ? "未同步" : qmtSync.fresh ? "在线（"+qmtSync.age_seconds+"秒前）" : "已过期（"+qmtSync.age_seconds+"秒前）";
+  qmtCard.append(table(["项目","当前值"],[
+    ["同步状态",syncStatus],
+    ["账户标识",snap ? (snap.account_alias+(snap.account_tail?"（尾号 "+snap.account_tail+"）":"")) : "—"],
+    ["快照时间",snap ? time(snap.snapshot_at) : "—"],
+    ["总资产（元）",snap?.total_asset ?? "—"],
+    ["策略可用仓位基数（元）",snap?.strategy_asset_base ?? "—"],
+    ["已剔除非策略市值（元）",snap?.non_strategy_market_value ?? "0"],
+    ["可用资金 / 冻结资金（元）",snap ? ((snap.cash_available ?? "—")+" / "+(snap.cash_frozen ?? "0")) : "—"],
+  ]));
+  const reconLabels={MATCHED:"一致",TARGET_DIFF:"目标偏差",LEDGER_DIFF:"账本偏差",T1_LOCKED:"T+1 锁定",NO_SNAPSHOT:"无快照"};
+  reconCard.append(table(["ETF","策略目标","QMT 实盘","QMT 可卖","实盘账本","QMT-账本差","状态"],
+    (qmtSync?.reconciliation ?? []).map(r=>[
+      r.etf,r.target_shares,r.qmt_shares,r.qmt_sellable,r.ledger_shares ?? "未知",
+      r.qmt_minus_ledger ?? "未知",reconLabels[r.status] ?? r.status,
+    ]),"暂无策略持仓对账记录"));
+  nonStratCard.append(
+    elt("p","以下持仓不在策略白名单内：仅只读展示，不参与策略差分化，不计入策略可用仓位基数。","muted"),
+    table(["代码","总份额","可卖","市值（元）","成本"],
+      (qmtSync?.non_strategy_positions ?? []).map(p=>[
+        p.symbol,p.total_shares,p.sellable_shares,p.market_value,p.unit_cost ?? "—",
+      ]),"暂无非策略持仓"),
+  );
+  screen.replaceChildren(title("实盘记账","QMT 实盘持仓同步、策略三方对账与人工成交记账"),qmtCard,reconCard,nonStratCard,entry,positions,fills,reference);
 }
 
 async function renderRuntimeStatus() {

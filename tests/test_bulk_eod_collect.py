@@ -115,7 +115,8 @@ class BulkEodPlanTest(unittest.TestCase):
         with patch(module+".BulkTushare", return_value=object()), \
              patch(module+"._collect_calendar", return_value=calendar), \
              patch(module+".collect_day", return_value=dict(cached_pages=1)) as collect, \
-             patch("modules.strategy_hermes.left_right_backfill_collectors.collect_boards"):
+             patch("modules.strategy_hermes.left_right_backfill_collectors.collect_boards"), \
+             patch("modules.strategy_hermes.left_right_backfill_collectors.collect_sectors"):
             result = collect_all(object(), dict(date_from=str(first), date_to=str(last)), object(), object(),
                                  Mock(), checkpoints, lambda **fields: progress.append(fields))
         self.assertEqual(result, [])
@@ -326,6 +327,7 @@ class BulkEodStorageTest(unittest.TestCase):
         with patch("modules.strategy_hermes.bulk_eod_collect.BulkTushare", return_value=self.client), \
                 patch("modules.strategy_hermes.left_right_backfill_collectors.WARMUP_DAYS", 7), \
                 patch("modules.strategy_hermes.left_right_backfill_collectors.collect_boards") as boards, \
+                patch("modules.strategy_hermes.left_right_backfill_collectors.collect_sectors") as sectors, \
                 patch(HTTP, side_effect=post):
             result = collect_all(self.store, dict(scope="ALL", date_from=first.isoformat(), date_to=last.isoformat()),
                                  "mock-config", "mock-captures", self.request, lambda: None,

@@ -1,4 +1,4 @@
-"""Stored stock names supplement 046 names without changing sector evidence."""
+"""Stored Tushare stock names; name-only industry snapshots never supply sector evidence."""
 from dataclasses import replace
 from datetime import date, timedelta
 import os
@@ -66,16 +66,8 @@ class ReferenceNames(unittest.TestCase):
         self.assertEqual(listed["name"],"基础资料名称")
         self.assertEqual(_database_input(self.store,DAY,(CODE,),AS_OF)["symbols"][CODE]["name"],listed["name"])
 
-    def test_existing_046_name_keeps_precedence_and_does_not_claim_unused_source(self):
-        batch = self.save(CODE,"基础资料名称",AS_OF-timedelta(days=1),DAY)
-        with patch("modules.strategy_hermes.stage2.left_right_eod._membership_links",
-                   return_value=({}, {CODE:"历史046名称"})):
-            evidence = _database_input(self.store,DAY,[CODE],AS_OF)
-        self.assertEqual(evidence["symbols"][CODE]["name"],"历史046名称")
-        self.assertNotIn("name_source",evidence["symbols"][CODE])
-        self.assertNotIn(batch,evidence["source_batches"])
-
-    def test_reference_metadata_does_not_supply_sector_membership_or_relative_strength(self):
+    def test_legacy_name_only_industry_snapshot_does_not_supply_sector_membership(self):
+        # Snapshots saved before SW industry codes were collected carry names only.
         self.save(CODE,"基础资料名称",AS_OF-timedelta(days=1),DAY,industry="银行")
         self.save(CODE,"行业名单名称",AS_OF-timedelta(hours=1),DAY,"index_member_all",l1_name="金融",l2_name="银行")
         context = _database_context(self.store,DAY,[CODE],AS_OF)

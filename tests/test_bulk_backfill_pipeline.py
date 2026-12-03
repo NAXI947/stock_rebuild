@@ -48,8 +48,11 @@ class BulkBackfillPipelineTest(unittest.TestCase):
             with ledger._connect() as conn, conn.transaction():
                 batches = [row[0] for row in conn.execute("SELECT batch_id FROM supplier_tushare_eod_runs WHERE source_key=ANY(%s)", (source_keys,))]
                 refs = [row[0] for row in conn.execute("SELECT batch_id FROM supplier_batches WHERE requested_scope->>'source_key'=ANY(%s)", (source_keys,))]
-                market = [row[0] for row in conn.execute("SELECT batch_id FROM supplier_market_batches WHERE provider='kaipanla'")
+                market = [row[0] for row in conn.execute("""SELECT batch_id FROM supplier_market_batches
+                    WHERE provider='kaipanla' OR provider='tushare' AND endpoint IN ('sw_daily','index_member_all')""")
                           if row[0] not in previous_market]
+                conn.execute("DELETE FROM supplier_reference_rows WHERE batch_id=ANY(%s)", (market,))
+                conn.execute("DELETE FROM kaipanla_board_member_sets WHERE plate_id='899997'")
                 conn.execute("DELETE FROM left_right_backfill_requests WHERE ns=%s", (ns,))
                 conn.execute("DELETE FROM left_right_backfill_jobs WHERE ns=%s", (ns,))
                 conn.execute("DELETE FROM left_right_assessments WHERE ns=%s", (ns,))
@@ -93,6 +96,20 @@ class BulkBackfillPipelineTest(unittest.TestCase):
                              for field in payload["fields"].split(",")])
             return dict(code=0, data=dict(fields=payload["fields"].split(","), items=rows))
 
+        def sw_post(_url, payload, **_kwargs):
+            # Tushare SW2021 membership and industry returns for LEFT relative strength.
+            api, scope = payload["api_name"], payload["params"]
+            calls.append((api, scope))
+            fields = payload["fields"].split(",")
+            if api == "index_member_all":
+                rows = [dict(ts_code=code, name="批量历史股", l1_code="801780.SI", l1_name="银行", l2_code="801783.SI",
+                             l2_name="股份制银行Ⅱ", in_date="20000101", out_date=None)] if scope["is_new"] == "Y" else []
+            else:
+                self.assertEqual(api, "sw_daily")
+                rows = [dict(ts_code="801783.SI", trade_date=scope["trade_date"], name="股份制银行Ⅱ", close="1000",
+                             pct_change="0.5")]
+            return dict(code=0, data=dict(fields=fields, items=[[row[field] for field in fields] for row in rows]))
+
         def get(url, **_kwargs):
             args = parse_qs(urlsplit(url).query)
             action = args["a"][0]
@@ -113,6 +130,7 @@ class BulkBackfillPipelineTest(unittest.TestCase):
             body = dict(scope="ALL", mode="collect", date_from=day.isoformat(), date_to=day.isoformat())
             executor = BackfillExecutor(queue, config=config, captures=root, external_enabled=lambda: True)
             with patch("modules.strategy_hermes.bulk_eod_collect.post_json", side_effect=post), \
+                    patch("modules.strategy_hermes.data_updates_collect.post_json", side_effect=sw_post), \
                     patch("modules.strategy_hermes.left_right_backfill_collectors.get_json", side_effect=get):
                 job = queue.submit(dict(body, request_id="bulk-first"))
                 state = executor.execute(queue.claim())
@@ -123,7 +141,8 @@ class BulkBackfillPipelineTest(unittest.TestCase):
             self.assertEqual(saved["result"]["collect_issues"], [], saved)
             # The original 280-day scope includes 201 exchange sessions here.
             # Suspended stocks need earlier sessions to retain 80 actual bars.
-            self.assertEqual(saved["requests_used"], 1 + 201*4 + 40 + 5 + 1)
+            # calendar, four daily APIs, weekly, five SW daily days, two SW member scopes, five 042 days, one 046 page
+            self.assertEqual(saved["requests_used"], 1 + 201*4 + 40 + 5 + 2 + 5 + 1)
             self.assertEqual(saved["requests_used"], len(calls))
             for api in ("daily", "adj_factor", "daily_basic", "cyq_perf"):
                 requested = [date.fromisoformat(scope["trade_date"]) for name, scope in calls if name == api]
@@ -154,6 +173,7 @@ class BulkBackfillPipelineTest(unittest.TestCase):
                 self.assertEqual((view["total"], view["pages"], view["items"][0]["ts_code"]), (1, 1, code))
                 self.assertEqual(read_info(ledger, f"family={family}&trade_date={day.isoformat()}&page=2&page_size=1")["items"], [])
             with patch("modules.strategy_hermes.bulk_eod_collect.post_json", side_effect=AssertionError("complete bulk days must be reused")), \
+                    patch("modules.strategy_hermes.data_updates_collect.post_json", side_effect=AssertionError("saved SW days must be reused")), \
                     patch("modules.strategy_hermes.left_right_backfill_collectors.get_json", side_effect=AssertionError("board pages must be reused")):
                 second = queue.submit(dict(body, request_id="bulk-cached"))
                 self.assertEqual(executor.execute(queue.claim()), "SUCCEEDED")

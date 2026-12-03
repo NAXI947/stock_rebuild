@@ -206,7 +206,7 @@ effective_drawdown = drawdown × 0.75 if peak ≥ cost × (1 + high) else drawdo
 | --- | --- |
 | 手动节点回测 | `stock-v4-manual-v1` 私有场景导入或已保存报价。独立资金、策略节点、交易日历、手数、T+1、费用和版本，历史修订可以重放。通用模块及节点算法见 [manual_portfolio](../modules/strategy_hermes/manual_portfolio.py) 和 [CLI](../modules/strategy_hermes/manual_backtest.py)。 |
 | 三日触达 | `R=报告后第一个交易日开盘价`，用三个交易日非复权最高价。任一日 `high>R` 计触达（严格大于），百分比为 `100×触达/有效样本`。窗口未完成、缺交易日和缺价另计。实现 [three_day_touch.evaluate](../modules/strategy_hermes/three_day_touch.py)。 |
-| LEFT/RIGHT | `left_v3.1.2_adj` / `right_v3.1.2_adj` 的特征使用复权价格。映射 `R(x,a,b)=100×clamp((x−a)/(b−a),0,1)`，条件项为 0 或 100，缺值沿链路保留空。LEFT 权重按洗盘、收敛、安全、阻力、均线状态、周线、相对强度为 `20/15/15/15/10/10/15%`。RIGHT 权重按趋势、斜率、阻力、安全、记忆、效率为 `20/15/20/15/15/15%`。结构筛选 `structure_watch_v2` 按自身条件和结构分排序。两侧评分只用于盘后参考。细项公式见 [v3.1.2 特征输入](../modules/strategy_hermes/stage2/left_right_features/model_inputs_v312.py)、[评分合成](../modules/strategy_hermes/stage2/left_right_features/scores.py) 与 [结构筛选](../modules/strategy_hermes/structure_screen.py)。 |
+| LEFT/RIGHT | `left_v3.1.3_adj` / `right_v3.1.2_adj` 的特征使用复权价格。映射 `R(x,a,b)=100×clamp((x−a)/(b−a),0,1)`，条件项为 0 或 100，缺值沿链路保留空。LEFT 权重按洗盘、收敛、安全、阻力、均线状态、周线、相对强度为 `20/15/15/15/10/10/15%`。相对强度 `RS=R(ret5_stock−ret5_sector,−0.02,0.04)`，`ret5_sector` 为评分日前一交易日所属 Tushare 申万2021二级行业最近五个交易日 `sw_daily` 涨跌幅连乘减一；该二级指数未发布时用其一级行业，缺任一日即为空。评分不使用开盘啦数据。RIGHT 权重按趋势、斜率、阻力、安全、记忆、效率为 `20/15/20/15/15/15%`。结构筛选 `structure_watch_v2` 按自身条件和结构分排序。两侧评分只用于盘后参考。细项公式见 [v3.1.2 特征输入](../modules/strategy_hermes/stage2/left_right_features/model_inputs_v312.py)、[评分合成](../modules/strategy_hermes/stage2/left_right_features/scores.py) 与 [结构筛选](../modules/strategy_hermes/structure_screen.py)。 |
 | 人工真实成交 | 已发生的人工登记与对账，使用独立账本和鉴权入口。[actual_trades](../modules/strategy_hermes/actual_trades.py) |
 
 `structure_watch_v2` 两类观察共用以下门禁：六日双分均可用且质量 `≥0.60`，最新 RIGHT 趋势分 `≥80`、双侧安全分 `≥60`，RIGHT 两日净增默认 `≥3` 分且当日上升，趋势与斜率的两日加权贡献净改善。价格用完整的 20 日日线，20 日成交额中位 `≥2,000` 万元、当日 `≥3,000` 万元，最近 10 日复权因子相同，当日复权收盘上涨且在 MA20 上方、默认偏离最多 10%。整理后刚转强另需前 5 日高低比减一 `≤12%`、当日收盘处于前 5 日高价的 `98%–105%`。回踩后再转强另需前段 6 日高点至随后 4 日低点回撤 `2%–12%`，最近 5 日低点 `≥MA20×95%`。LEFT 参考分默认 70，用于软确认，其他软项包括成交量和波幅收敛。[结构筛选实现](../modules/strategy_hermes/structure_screen.py) · [评分特征公式](../modules/strategy_hermes/stage2/left_right_features/model_inputs.py)
@@ -233,7 +233,7 @@ flowchart LR
 | Stock worker | `python -m modules.strategy_hermes.runtime worker`。负责行情、调度、研判发布、自动模拟、维护和队列。正式 ETF 行情在交易时段按 5 秒节拍，深度计划只覆盖当时需要撮合的订单并冻结订单 ID，盘口单批最多 100 只。夜间、盘后、回测及供应商请求使用各自的任务容量和预算。 |
 | PostgreSQL | 正式使用 `stock_v4_stage2` schema。`round_tasks` 管理轮次、任务状态与租约；`v22_accounts` 保存账户配置和账本，`v22_receipts` 保存事件 ID 和摘要，`v22_quotes` 保存有价证据。报告与关联账户变更、回执及待投递事件事务提交；市场快照和对应 Outbox 也事务保存。 |
 | Outbox / Redis / QQ | Redis 投影由专门子进程消费已提交 Outbox，多次投递按幂等键及版本处理，保留投递/积压状态。QQ 通过受控 OCTOP 桥接投递，重试使用原通知。全市场行情读取和长维护任务与前台查询容量分离。 |
-| 供应商 | TickFlow 提供 ETF 行情与盘口，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供盘后和 ETF 日线、成分权重等资料，Findesk 补 IOPV。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。 |
+| 供应商 | TickFlow 提供 ETF 行情与盘口，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供盘后和 ETF 日线、成分权重、申万2021行业成分与行业日线等资料，Findesk 补 IOPV。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。 |
 | 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0021`。 |
 
 一次轮次按 `round_tasks` 的日期、slot 和 `report_id` 定位，查报告中的映射版本、快照 ID、事实截点和候选，沿同 ID 的账户事件和接续订单核对盘口时钟、成交、FIFO 与等待原因。Redis 与 QQ 回执通过 `outbox.event_key` 及投影修订复核。事件同 ID 同摘要可重试，冲突要回滚。实体状态以 PostgreSQL 为准，Redis 补投读取已经提交的回执。[调度](octop-native-automation.md) · [写入事务](../modules/strategy_hermes/stage2/postgres.py) · [账本与重放](../modules/strategy_hermes/stage2/v22_replay.py) · [Outbox](../modules/strategy_hermes/stage2/outbox.py) · [Compose](../deploy/docker-compose.prod.yml)
@@ -304,3 +304,13 @@ Windows 操作员通过本机控制台开启、暂停或停止请求，当前 dr
 
 - **扩展 `report_summaries` 摘要表（迁移 `0025.sql`）**：`OctopAnalyst._prior()`、`entry_observation.read()` 与 `etf_statistics` 此前仍直接读取 `events.payload`；随着单条已发布报告的 `input_meta` 膨胀至约 90 MB（TOAST 压缩约 30 MB），`_prior()` 拉取最近 8 条报告在 PostgreSQL 20 秒 `statement_timeout` 下触发 `QueryCanceled`。迁移 `0025.sql` 在 `report_summaries` 新增 `market_evidence`、`market_scope`、`source_observed_at`、`recommended_etfs` 四个轻量投影字段，并同步更新 `sync_report_summary()` 触发器及历史回填；上述读取路径与 `outbox.py` 回退查询优先读取 `report_summaries`，彻底避开 `events` 大字段 TOAST 解压。
 - **报告 `input_meta` 去重与观察类产品精简**：`worker.publish_round()` 不再将同一份 `etf_recommendations` 重复写入 `penetration` 键（`outbox.py` 与 `execution_units.py` 保留对历史 `penetration` 字段的兼容兜底）；同时通过 `compact_recommendations_for_storage()` 对 `entry_allowed=False` 且未入选、非 `CONFIRMED/PENDING/REJECTED` 的 `OBSERVE` 关联观察 ETF 剥离冗余的 `checks`、`execution_checks`、`matched`、`quality`、`reference_reasons`、`coverage` 等大字段，保留准入/已选/非观察项的完整逐项核验数据与回放必需字段。`web/app.js` 在 `product.checks` 为空时跳过空 `<details>` 节点渲染。
+
+## 2026-12-03 LEFT/RIGHT 板块收益改用 Tushare 申万行业
+
+- **生效版本**：`left_v3.1.3_adj`（公式、权重与 `left_v3.1.2_adj` 相同，仅相对强度的板块收益来源变化）；`right_v3.1.2_adj` 不变（RIGHT 不使用板块数据）。历史档案保留原版本号，不改写。
+- **板块收益**：评分日 D 取最近五个开市日 `D-4…D`。所属行业按前一交易日 `D-1` 判定：申万成分快照同时保存现行（`is_new=Y`）与已剔除（`is_new=N`）期间，选 `in_date ≤ D-1 < out_date` 的那一段。`ret5_sector=∏(1+pct_change/100)−1`，`pct_change` 来自 `sw_daily`。Tushare 不发布少数二级行业指数（实测 134 个二级中 10 个未发布，涉及约 29 只股票），这些股票改用所属一级行业；二级与一级都缺任一日时相对强度为空，LEFT 标“缺板块五日收益”。来源标记 `tushare.sw_daily.sw2021_l2_or_l1.previous_day_membership.v1`。
+- **采集**：日更任务（06:00）、全市场补采与指定股票补采在评分前调用 `collect_sw_sectors`：缺哪天补哪天的 `sw_daily`（每日 1 次请求），申万成分快照超过 7 天或缺行业代码时刷新（现行与已剔除两组分页，约 5 次请求）。数据存 `supplier_reference_rows`（`sw_daily`、`index_member_all`），计入同一任务请求预算。
+- **开盘啦的唯一用途**：042 榜单和 046 成员只服务热门板块页。完整的 046 成员批次投影到 `kaipanla_board_member_sets` / `kaipanla_board_members`（迁移 `0026.sql` 按成员日期逐日回填，生产数据演练约 81 秒；之后每次采集 046 后按成员日期刷新，约 3 秒）。热门板块按“评分日及之前最近的完整成员批次”关联当日已存评分，卡片显示 `board_membership_date`。LEFT/RIGHT 评分不再读取 046 整页行情，原先每次扫描最多 3000 页、在 15:35 与 06:00 反复超时的查询已移除。
+- **记录字段**：评分行 `sectors` 改为申万二级行业（`sw2021:` 前缀，含一级行业、进入日期和快照日期），股票名称统一取 Tushare `stock_basic`。
+- **迁移与回退**：`0026.sql` 只新增两张投影表、一个 046 局部表达式索引和投影函数，不改已有表；回退到旧镜像时新表闲置，旧代码仍按开盘啦计算（不建议混用版本）。
+

@@ -96,3 +96,17 @@
 - **迁移与回退兼容性**：`0025.sql` 仅向 `report_summaries` 追加可空列并更新触发器，不破坏已有列与 `events` 历史数据；读侧均保留 `events` 回退分支，支持平滑回退。
 - **说明文档**：[现行策略与系统架构](strategy-and-architecture.md#2026-12-03-盘中研判前序读取优化与报告载荷去重瘦身)。
 - **验证结果**：调测机隔离容器验证 `test_migration_upgrade.py`（1/1 OK）、`unittest discover -s tests -q`（1242 ran, OK, skipped=8）、`tools.etf_v32_acceptance`（42/42 OK）与前端 `node --check`/`node --test`（32/32 pass）。
+
+### 2026-12-03 · LEFT/RIGHT 板块收益改用 Tushare 申万2021行业（`left_v3.1.3_adj`）
+
+- **阶段与范围**：LEFT/RIGHT 盘后评分的相对强度输入、日更与补采任务、热门板块页关联方式；不改变五轮研判、ETF 准入、模拟账户、RIGHT 评分及各项公式与权重。
+- **变更前后差异与原因**：
+  - 原 LEFT 相对强度的板块收益取开盘啦 041/042 板块涨跌和 046 成员（按前一日强度选主板块）。读取 046 成员的查询每次扫描最多 3000 页整页行情（约 11 个交易日），11-30 至 12-02 在 15:35 与 06:00 连续超过 20 秒查询上限，12-01、12-02 的全市场 LR 档案未生成。
+  - 现改为 Tushare 申万2021：前一交易日所属二级行业（二级指数未发布时用一级），`ret5_sector=∏(1+pct_change/100)−1`。公式 `RS=R(ret5_stock−ret5_sector,−0.02,0.04)` 与权重 15% 不变。LEFT 版本号升为 `left_v3.1.3_adj`，RIGHT 保持 `right_v3.1.2_adj`。
+  - 开盘啦只保留在热门板块页：完整 046 成员批次投影为代码清单，按评分日及之前最近批次关联已存评分。
+- **参数与单位**：五日窗口为评分日及之前 5 个开市日；成员期间 `in_date ≤ D-1 < out_date`；申万成分快照最长 7 天刷新；`pct_change` 为百分数，存储时另记 `return_ratio=pct_change/100`。
+- **对已有订单、持仓与历史回放的影响**：无订单或持仓影响（LR 仅盘后参考）。历史档案保留原版本与开盘啦行业链接；新版本自生效日起逐日生成，需要连续对比时可按日期重算并以版本号区分。
+- **代码与配置入口**：`modules/strategy_hermes/stage2/left_right_eod.py`、`modules/strategy_hermes/data_updates_collect.py`、`modules/strategy_hermes/data_updates.py`、`modules/strategy_hermes/left_right_backfill_collectors.py`、`modules/strategy_hermes/bulk_eod_collect.py`、`modules/strategy_hermes/hot_sectors_info.py`、`modules/strategy_hermes/left_right_info.py`、`modules/strategy_hermes/stage2/migrations/0026.sql`、`web/app.js`、`tests/test_lr_tushare_sectors.py` 及相关测试。
+- **迁移与回退兼容性**：`0026.sql` 新增 `kaipanla_board_member_sets`、`kaipanla_board_members`、046 局部表达式索引与 `project_kaipanla_board_members()`，并按成员日期逐日回填已存批次，回填后再加外键。执行机生产数据演练（临时表、事务回滚）：5,198 个完整成员批次、1,256,965 条成员关系，回填约 76 秒、外键校验约 5 秒，发布暂停期间需预留约 2 分钟；之后单个成员日期刷新约 3 秒。不修改既有表；回退旧镜像时新表闲置。
+- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md#2026-12-03-leftright-板块收益改用-tushare-申万行业)、[LEFT/RIGHT 与热门板块](left-right-hot-sectors.md)、[数据更新与补采](data-updates.md)。
+

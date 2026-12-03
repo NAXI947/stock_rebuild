@@ -43,7 +43,8 @@ class OriginalUpdateContracts(unittest.TestCase):
         rows,details,raw=normalize_reference("stock_basic",stocks,DAY,body("basic"),STAMP)
         self.assertEqual([r["entity_key"] for r in rows],[r["ts_code"] for r in stocks])
         self.assertEqual(raw,stocks)
-        member=dict(ts_code="T00018.SH",name="上港集箱(退市)",in_date="20000719",out_date=None)
+        member=dict(ts_code="T00018.SH",name="上港集箱(退市)",l1_code="801170.SI",l1_name="交通运输",
+                    l2_code="801179.SI",l2_name="航运港口",in_date="20000719",out_date=None)
         rows,_,_=normalize_reference("index_member_all",[member],DAY,body("basic"),STAMP)
         self.assertEqual(rows[0]["body"]["ts_code"],"T00018.SH")
         for invalid in (None,"", "600018", "600018.XX", "600018.SH "):
@@ -137,19 +138,26 @@ class OriginalUpdateStorage(unittest.TestCase):
                 self.assertEqual((scope["start_date"],scope["end_date"]),("20250101","20271231"))
                 rows=[dict(exchange=scope["exchange"],cal_date="20260105",is_open=1)]
             else:
-                self.assertEqual((scope["is_new"],scope["limit"]),("Y",2000))
-                rows=[dict(ts_code="995001.SZ",name="原模板股票",l1_name="一级",l2_name="二级",in_date="20200101",out_date=None)]
+                # Current (Y) and retired (N) SW2021 periods make one snapshot.
+                self.assertEqual(scope["limit"],2000)
+                rows=[dict(ts_code="995001.SZ",name="原模板股票",l1_code="801010.SI",l1_name="一级",l2_code="801016.SI",
+                           l2_name="二级",in_date="20200101",out_date=None)] if scope["is_new"]=="Y" else [
+                      dict(ts_code="995001.SZ",name=None,l1_code="801010.SI",l1_name="一级",l2_code="801015.SI",
+                           l2_name="旧二级",in_date="20100101",out_date="20200101")]
             fields=payload["fields"].split(",")
             return dict(code=0,data=dict(fields=fields,items=[[r.get(f) for f in fields] for r in rows]))
         with patch("modules.strategy_hermes.data_updates_collect.post_json",side_effect=post):
             result=execute_update(self.store,body("basic"),self.config,None,self.request,lambda:None,self.record)
         self.assertEqual((result["completed"],result["failed"]),(3,0),self.records)
-        self.assertEqual(len(self.calls),6)
+        self.assertEqual(len(self.calls),7)
+        self.assertEqual([call[1]["is_new"] for call in self.calls if "is_new" in call[1]],["Y","N"])
         with self.store._connect() as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM supplier_stock_catalog WHERE batch_id=ANY(%s)",(list(self.batches),)).fetchone()[0],3)
             self.assertEqual(conn.execute("SELECT count(*) FROM supplier_trade_calendar WHERE batch_id=ANY(%s)",(list(self.batches),)).fetchone()[0],2)
-            row=conn.execute("SELECT body FROM supplier_reference_rows WHERE dataset='index_member_all' AND batch_id=ANY(%s)",(list(self.batches),)).fetchone()
-            self.assertEqual(json.loads(row[0])["l2_name"],"二级")
+            rows=conn.execute("""SELECT entity_key,body FROM supplier_reference_rows WHERE dataset='index_member_all'
+                AND batch_id=ANY(%s) ORDER BY entity_key""",(list(self.batches),)).fetchall()
+            self.assertEqual([key for key,_ in rows],["995001.SZ|801015.SI|2010-01-01","995001.SZ|801016.SI|2020-01-01"])
+            self.assertEqual([(json.loads(raw)["l2_name"],json.loads(raw)["out_date"]) for _,raw in rows],[("旧二级","2020-01-01"),("二级",None)])
 
     def test_stock_market_publication_updates_known_value_and_retains_it_when_missing(self):
         original=dict(ts_code="995099.SH",symbol="995099",name="分类资料",market="主板",
@@ -192,12 +200,13 @@ class OriginalUpdateStorage(unittest.TestCase):
         receipt=self.reference("stock_basic",DAY,"basic",stocks)
         self.assertEqual((receipt["status"],receipt["row_count"]),("OK",3))
         member=self.reference("index_member_all",DAY,"basic",[
-            dict(ts_code="T00018.SH",name="退市资料",l1_name="交通运输",l2_name="航运港口",in_date="20000719",out_date=None)])
+            dict(ts_code="T00018.SH",name="退市资料",l1_code="801170.SI",l1_name="交通运输",l2_code="801179.SI",
+                 l2_name="航运港口",in_date="20000719",out_date=None)])
         with self.store._connect() as conn:
             saved=conn.execute("SELECT code FROM supplier_stock_catalog WHERE batch_id=%s ORDER BY code",(receipt["batch_id"],)).fetchall()
             self.assertEqual([r[0] for r in saved],sorted(codes))
             row=conn.execute("SELECT entity_key FROM supplier_reference_rows WHERE batch_id=%s",(member["batch_id"],)).fetchone()
-            self.assertEqual(row[0],"T00018.SH")
+            self.assertEqual(row[0],"T00018.SH|801179.SI|2000-07-19")
 
     def test_monthly_concept_uses_selected_snapshot_and_requires_rows(self):
         receipt=self.reference("dc_member",DAY,"monthly",[dict(trade_date="20020104",ts_code="BK001",con_code="995001.SZ",name="概念")])

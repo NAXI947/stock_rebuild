@@ -23,8 +23,12 @@ from .settings import Settings
 
 INPUT_SCHEMA = "stock-v4-left-right-input-v1"
 OUTPUT_SCHEMA = "stock-v4-left-right-eod-v1"
-VERSIONS = {"LEFT": "left_v3.1.2_adj", "RIGHT": "right_v3.1.2_adj"}
+# left_v3.1.3_adj keeps the v3.1.2 formula; only the relative-strength sector
+# return now comes from Tushare SW2021 industries instead of Kaipanla boards.
+VERSIONS = {"LEFT": "left_v3.1.3_adj", "RIGHT": "right_v3.1.2_adj"}
 STOCK = re.compile(r"[0-9]{6}\.(?:SH|SZ|BJ)\Z")
+SW_CODE = re.compile(r"[0-9]{6}\.SI\Z")
+SECTOR_SOURCE = "tushare.sw_daily.sw2021_l2_or_l1.previous_day_membership.v1"
 BARS_WINDOW = 80
 WEEKLY_LIMIT = 40
 MAX_CODES = 50
@@ -204,124 +208,78 @@ def _weekly_inputs(daily, saved, calendar, day):
     return list(reversed(consecutive))
 
 
-def _membership_links(pages, codes, day):
-    """Latest complete 046 membership dated at/before the requested day.
+def _sw_memberships(rows, codes, day):
+    """SW2021 industry of each stock on ``day`` from one saved Tushare snapshot.
 
-    Legacy personal_discovery.py _memberships selected Date <= trade_date;
-    this preserves the actual membership date rather than relabeling it.
+    The snapshot keeps current and retired rows; ``in_date <= day < out_date``
+    selects the membership period that applied on that date.
     """
-    from ..left_right_backfill_collectors import MEMBER_PAGES, MEMBER_PAGE_SIZE
-    member_limit = MEMBER_PAGES * MEMBER_PAGE_SIZE
-    identities = defaultdict(list)
-    for code in codes:
-        identities[code.split(".")[0]].append(code)
-    groups = defaultdict(dict)
-    for raw_scope, raw_body, collected, batch in pages:
-        scope, body = _object(raw_scope), _object(raw_body)
-        member_day, plate = scope.get("Date"), scope.get("PlateID")
-        if (not isinstance(member_day, str) or member_day > day.isoformat()
-                or not isinstance(plate, str) or not re.fullmatch(r"[0-9]{6}", plate)
-                or body.get("trade_days") != [member_day]):
+    wanted, when, chosen = set(codes), day.isoformat(), {}
+    for raw, batch, observed, snapshot in rows:
+        body = _object(raw)
+        code, start, end = body.get("ts_code"), body.get("in_date"), body.get("out_date")
+        if (code not in wanted or not isinstance(start, str) or start > when
+                or end is not None and (not isinstance(end, str) or end <= when)
+                or not all(isinstance(body.get(key), str) and SW_CODE.fullmatch(body[key])
+                           for key in ("l1_code", "l2_code"))):
             continue
-        try:
-            date.fromisoformat(member_day)
-            offset = int(scope.get("Index", "0"))
-        except (ValueError, TypeError):
+        rank = (start, batch)
+        if code in chosen and chosen[code][0] >= rank:
             continue
-        if not 0 <= offset <= member_limit-MEMBER_PAGE_SIZE:
-            continue
-        key = (plate, member_day)
-        prior = groups[key].get(offset)
-        if prior is None or (collected, batch) > (prior[1], prior[2]):
-            groups[key][offset] = (body, collected, batch)
-    latest = {}
-    for (plate, member_day), parts in groups.items():
-        offset, total, seen, matches, batches, available = 0, None, set(), {}, [], []
-        for start, (body, collected, batch) in sorted(parts.items()):
-            raw_codes = body.get("codes", [])
-            reported = body.get("reported_total")
-            if (not isinstance(raw_codes, list) or len(raw_codes) > MEMBER_PAGE_SIZE
-                    or type(reported) is not int or not 0 < reported <= member_limit
-                    or len(raw_codes) != len(set(raw_codes)) or seen.intersection(raw_codes)
-                    or start != offset or total is not None and total != reported):
-                break
-            total = reported
-            seen.update(raw_codes)
-            offset += len(raw_codes)
-            batches.append(batch)
-            available.append(collected)
-            for raw_code, name in body.get("matches") or []:
-                if len(identities[raw_code]) == 1:
-                    matches[identities[raw_code][0]] = (name, batch)
-        else:
-            if total is not None and offset == total and (plate not in latest or member_day > latest[plate][0]):
-                latest[plate] = (member_day, matches, batches, max(available))
-    links, names = defaultdict(list), {}
-    for plate, (member_day, matches, batches, available) in latest.items():
-        for code, (name, batch) in matches.items():
-            names[code] = name
-            links[code].append(dict(id="kaipanla:"+plate, name=None, membership_date=member_day,
-                source="开盘啦 046 已保存板块成员", source_batch=batch, source_batches=batches,
-                available_at=available.astimezone(CHINA).isoformat()))
-    return links, names
+        chosen[code] = (rank, dict(
+            id="sw2021:"+body["l2_code"], name=body.get("l2_name"), level="L2",
+            parent_id="sw2021:"+body["l1_code"], parent_name=body.get("l1_name"),
+            membership_date=start, out_date=end, snapshot_date=snapshot.isoformat(),
+            source="Tushare 申万2021行业成分", source_batch=batch, source_batches=[batch],
+            available_at=observed.astimezone(CHINA).isoformat()))
+    return {code: [link] for code, (_, link) in chosen.items()}
 
 
-def _sector_inputs(rows, links, days, prior):
+def _sw_sector_inputs(rows, links, days, prior):
+    """Compound five saved SW2021 daily returns of the previous-day industry.
+
+    Level 2 is used when all five sessions are published; Tushare does not
+    publish a few level-2 indexes, whose members fall back to their level 1.
+    """
     facts, names = {}, {}
-    for endpoint, raw_scope, raw_body, collected, source_clock, batch in rows:
-        scope, body = _object(raw_scope), _object(raw_body)
-        dates = body.get("trade_days")
-        if not isinstance(dates, list) or len(dates) != 1 or dates[0] not in days:
+    for when, raw, batch, observed in rows:
+        body, day = _object(raw), when.isoformat()
+        code, ratio = body.get("ts_code"), _safe_decimal(body.get("return_ratio"))
+        if (not isinstance(code, str) or not SW_CODE.fullmatch(code) or body.get("trade_date") != day
+                or ratio is None or ratio <= -1):
             continue
-        day = dates[0]
-        if endpoint == "042":
-            if (scope.get("Date") != day or scope.get("RStart") != "0925"
-                    or scope.get("REnd") != "1500"):
-                continue
-        elif endpoint == "041":
-            if (source_clock is None or source_clock.astimezone(CHINA).date().isoformat() != day
-                    or source_clock.astimezone(CHINA).time() < time(15)):
-                continue
-        else:
-            continue
-        for row in body.get("rows", []):
-            if not isinstance(row, list) or len(row) < 4 or not re.fullmatch(r"[0-9]{6}", str(row[0])):
-                continue
-            sector = "kaipanla:"+str(row[0])
-            change, strength = _safe_decimal(row[3]), _safe_decimal(row[2])
-            if change is None or change < -100:
-                continue
-            key, rank = (sector, day), (endpoint == "042", collected, batch)
-            if key not in facts or rank > facts[key][0]:
-                facts[key] = (rank, change/100, strength, batch, collected)
-                names[sector] = str(row[1])
+        sid = "sw2021:"+code
+        saved = facts.get((sid, day))
+        if saved is None or (observed, batch) > (saved[2], saved[1]):  # newest observation wins
+            facts[(sid, day)] = (ratio, batch, observed)
+        if isinstance(body.get("name"), str) and body["name"].strip():
+            names[sid] = body["name"].strip()
     result = {}
     if len(days) != 5 or prior is None:
         return result, names
     for code, memberships in links.items():
-        candidates = []
         for link in memberships:
-            sid = link["id"]
-            previous = facts.get((sid, prior))
-            values = [facts.get((sid, day)) for day in days]
-            if previous and previous[2] is not None and all(values):
-                candidates.append((sid, previous[2], values, link))
-        if not candidates:
-            continue
-        sid, _, values, link = min(candidates, key=lambda row: (-row[1], row[0]))
-        value = Decimal(1)
-        for fact in values:
-            value *= 1+fact[1]
-        available = max([fact[4] for fact in values] + [moment(link["available_at"])])
-        result[code] = dict(trade_date=days[-1], value=str(value-1), sector_id=sid,
-            available_at=available.astimezone(CHINA).isoformat(), source="kaipanla.041_close_or_042_history.main_sector_previous_day.v1",
-            source_batches=sorted({fact[3] for fact in values} | set(link["source_batches"])),
-            trading_days=days, membership_date=link["membership_date"])
+            for sid, level, label in ((link["id"], "L2", link.get("name")), (link["parent_id"], "L1", link.get("parent_name"))):
+                values = [facts.get((sid, day)) for day in days]
+                if all(values):
+                    break
+            else:
+                continue
+            value = Decimal(1)
+            for ratio, _, _ in values:
+                value *= 1+ratio
+            available = max([observed for _, _, observed in values] + [moment(link["available_at"])])
+            result[code] = dict(trade_date=days[-1], value=str(value-1), sector_id=sid, sector_level=level,
+                sector_name=names.get(sid) or label, available_at=available.astimezone(CHINA).isoformat(),
+                source=SECTOR_SOURCE,
+                source_batches=sorted({batch for _, batch, _ in values} | set(link["source_batches"])),
+                trading_days=days, membership_date=link["membership_date"])
+            break
     return result, names
 
 
 def _database_context(ledger, day, codes, as_of, *, checkpoint=None):
-    """Read shared dated calendar/sector evidence once for a whole market day."""
+    """Read shared dated calendar and Tushare SW2021 evidence once for a market day."""
     codes = list(codes)  # psycopg binds a tuple as a record, not an array
     if checkpoint:
         checkpoint()
@@ -334,41 +292,16 @@ def _database_context(ledger, day, codes, as_of, *, checkpoint=None):
         days, prior = opened[-5:], opened[-2] if len(opened) > 1 else None
         if checkpoint:
             checkpoint()
-        board_rows = conn.execute("""SELECT endpoint,scope,body,collected_at,source_clock,batch_id
-            FROM supplier_market_batches WHERE provider='kaipanla' AND endpoint IN ('041','042')
-            AND collected_at<=%s AND body->'trade_days'->>0=ANY(%s)
-            ORDER BY collected_at DESC,batch_id DESC LIMIT 1500""", (as_of, days)).fetchall()
+        snapshot = conn.execute("""SELECT max(business_date) FROM supplier_reference_rows
+            WHERE dataset='index_member_all' AND observed_at<=%s AND body ? 'l2_code'""", (as_of,)).fetchone()[0]
+        member_rows = conn.execute("""SELECT body,batch_id,observed_at,business_date FROM supplier_reference_rows
+            WHERE dataset='index_member_all' AND business_date=%s AND observed_at<=%s
+            AND body->>'ts_code'=ANY(%s)""", (snapshot, as_of, codes)).fetchall() if snapshot else []
         if checkpoint:
             checkpoint()
-        # Keep the same bounded pages and their complete member-code lists. A
-        # distinct lookup avoids comparing every member with the whole universe;
-        # ordinality preserves duplicate source rows and their original order.
-        membership_rows = conn.execute("""WITH requested AS MATERIALIZED (
-                SELECT coalesce(jsonb_object_agg(code,true),'{}'::jsonb) AS codes
-                FROM (SELECT DISTINCT code FROM unnest(%s::text[]) AS wanted(code) WHERE code IS NOT NULL) unique_codes
-            ), pages AS MATERIALIZED (
-                SELECT scope,body,collected_at,batch_id FROM supplier_market_batches
-                WHERE provider='kaipanla' AND endpoint='046'
-                  AND collected_at<=%s AND scope->>'Date'<=%s
-                ORDER BY scope->>'Date' DESC,collected_at DESC,batch_id DESC LIMIT 3000
-            )
-            SELECT page.scope,jsonb_build_object(
-                'trade_days',fields.trade_days,'reported_total',fields.reported_total,
-                'codes',members.codes,'matches',members.matches),page.collected_at,page.batch_id
-            FROM pages page
-            CROSS JOIN LATERAL jsonb_to_record(jsonb_path_query_first(
-                page.body,'strict $ ? (@.type() == "object")'
-            )) AS fields(trade_days jsonb,reported_total jsonb,rows jsonb)
-            CROSS JOIN LATERAL (
-                SELECT jsonb_agg(member.value->0 ORDER BY member.position) AS codes,
-                    jsonb_agg(jsonb_build_array(member.value->>0,member.value->>1)
-                        ORDER BY member.position) FILTER (
-                            WHERE (SELECT codes FROM requested) ? (member.value->>0)) AS matches
-                FROM jsonb_array_elements(coalesce(fields.rows,page.body->'rows'))
-                    WITH ORDINALITY AS member(value,position)
-            ) members
-            ORDER BY page.scope->>'Date' DESC,page.collected_at DESC,page.batch_id DESC""",
-            ([code.split('.')[0] for code in codes], as_of, day.isoformat())).fetchall()
+        sector_rows = conn.execute("""SELECT business_date,body,batch_id,observed_at FROM supplier_reference_rows
+            WHERE dataset='sw_daily' AND business_date=ANY(%s) AND observed_at<=%s""",
+            ([date.fromisoformat(value) for value in days], as_of)).fetchall()
         if checkpoint:
             checkpoint()
         reference_names = conn.execute("""SELECT DISTINCT ON(entity_key)
@@ -380,15 +313,24 @@ def _database_context(ledger, day, codes, as_of, *, checkpoint=None):
             (codes, as_of)).fetchall()
     if checkpoint:
         checkpoint()
-    links, names = _membership_links(membership_rows, codes, day)
-    name_sources = {}
+    links = _sw_memberships(member_rows, codes, day)
+    names, name_sources = {}, {}
     for code, name, batch, observed in reference_names:
-        if not names.get(code):
-            names[code] = name.strip()
-            name_sources[code] = dict(source="Tushare stock_basic 已保存股票资料",
-                source_batch=batch, available_at=observed.astimezone(CHINA).isoformat())
-    prior_links, _ = _membership_links(membership_rows, codes, date.fromisoformat(prior)) if prior else ({}, {})
-    sector_values, sector_names = _sector_inputs(board_rows, prior_links, days, prior)
+        names[code] = name.strip()
+        name_sources[code] = dict(source="Tushare stock_basic 已保存股票资料",
+            source_batch=batch, available_at=observed.astimezone(CHINA).isoformat())
+    # Without a saved stock_basic name, the current SW2021 row's Tushare name is used.
+    for raw, batch, observed, _ in member_rows:
+        body = _object(raw)
+        code, name = body.get("ts_code"), body.get("name")
+        if (code in names or body.get("out_date") is not None
+                or not isinstance(name, str) or not name.strip()):
+            continue
+        names[code] = name.strip()
+        name_sources[code] = dict(source="Tushare 申万2021行业成分",
+            source_batch=batch, available_at=observed.astimezone(CHINA).isoformat())
+    prior_links = _sw_memberships(member_rows, codes, date.fromisoformat(prior)) if prior else {}
+    sector_values, sector_names = _sw_sector_inputs(sector_rows, prior_links, days, prior)
     return dict(calendar={when: opened for when, opened, _ in calendar_rows},
                 calendar_batches={batch for _, _, batch in calendar_rows}, links=links, names=names,
                 name_sources=name_sources,
@@ -486,7 +428,7 @@ def _database_input(ledger, day, codes, as_of, *, checkpoint=None, context=None)
         completed = _weekly_inputs(symbols[code], list(weekly[code].values()), calendar, day)
         memberships = links.get(code, [])
         for link in memberships:
-            link["name"] = sector_names.get(link["id"])
+            link["name"] = sector_names.get(link["id"]) or link.get("name")
             batches.update(link["source_batches"])
         evidence[code] = dict(daily=symbols[code], weekly=completed, name=names.get(code), sectors=memberships)
         name_source = context.get("name_sources", {}).get(code)
@@ -504,7 +446,7 @@ def _database_input(ledger, day, codes, as_of, *, checkpoint=None, context=None)
                                            available_at=available.astimezone(CHINA).isoformat())
             batches.add(batch)
     batches.update(context["calendar_batches"])
-    return dict(schema_version=INPUT_SCHEMA, source="Tushare / 开盘啦已保存盘后资料",
+    return dict(schema_version=INPUT_SCHEMA, source="Tushare 已保存盘后资料",
                 symbols=evidence, source_batches=sorted(batches))
 
 

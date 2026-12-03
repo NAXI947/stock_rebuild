@@ -21,10 +21,16 @@ SCHEMA = "tushare-reference-restored-v1"
 # Reference archives include retired alphanumeric identifiers (e.g. T600018.SH).
 # Keep those identities verbatim; price collection still uses STOCK_CODE.
 REFERENCE_CODE = re.compile(r"[A-Z0-9]{1,12}\.(?:SH|SZ|BJ)\Z")
+# Shenwan 2021 industry indexes published by Tushare (e.g. 801783.SI).
+SW_INDEX = re.compile(r"[0-9]{6}\.SI\Z")
+# A membership snapshot keeps current (Y) and retired (N) rows, so a recent
+# snapshot answers any historical membership date by in_date/out_date.
+SW_MEMBER_MAX_AGE = timedelta(days=7)
 FIELDS = {
     "stock_basic": ("ts_code", "symbol", "name", "industry", "market", "list_date", "delist_date", "list_status"),
     "trade_cal": ("exchange", "cal_date", "is_open"),
-    "index_member_all": ("l1_name", "l2_name", "ts_code", "name", "in_date", "out_date"),
+    "index_member_all": ("l1_code", "l1_name", "l2_code", "l2_name", "ts_code", "name", "in_date", "out_date"),
+    "sw_daily": ("ts_code", "trade_date", "name", "close", "pct_change"),
     "dc_member": ("trade_date", "ts_code", "con_code", "name"),
     "share_float": ("ts_code", "ann_date", "float_date", "float_share", "float_ratio", "holder_name", "share_type"),
     "fina_indicator_vip": ("ts_code", "ann_date", "end_date", "roe", "debt_to_assets"),
@@ -126,7 +132,9 @@ def reference_scopes(dataset, business_date, body):
         return [(dataset, dict(exchange=exchange, start_date=f"{year-1}0101", end_date=f"{year+1}1231"))
                 for exchange in ("SSE", "SZSE")]
     if dataset == "index_member_all":
-        return [(dataset, dict(is_new="Y"))]
+        return [(dataset, dict(is_new="Y")), (dataset, dict(is_new="N"))]
+    if dataset == "sw_daily":
+        return [(dataset, dict(trade_date=business_date.strftime("%Y%m%d")))]
     if dataset == "dc_member":
         return [(dataset, dict(trade_date=business_date.strftime("%Y%m%d")))]
     if dataset == "share_float":
@@ -143,7 +151,7 @@ def normalize_reference(dataset, raw, business_date, body, observed):
         row = dict(original)
         # Retained providers can return rows beyond their requested period.
         # Apply the original scope filter before validating or storing a row.
-        if dataset == "dc_member" and day_value(row["trade_date"]) != business_date:
+        if dataset in ("dc_member", "sw_daily") and day_value(row["trade_date"]) != business_date:
             continue
         if dataset == "fina_indicator" and day_value(row["end_date"]) != business_date:
             continue
@@ -160,7 +168,8 @@ def normalize_reference(dataset, raw, business_date, body, observed):
             entity = exchange+"|"+when.isoformat()
         else:
             code = row.get("con_code") if dataset == "dc_member" else row.get("ts_code")
-            code_rule = REFERENCE_CODE if dataset in ("stock_basic", "index_member_all") else STOCK_CODE
+            code_rule = (REFERENCE_CODE if dataset in ("stock_basic", "index_member_all")
+                         else SW_INDEX if dataset == "sw_daily" else STOCK_CODE)
             if not isinstance(code, str) or not code_rule.fullmatch(code):
                 raise ValueError("SOURCE_STOCK_CODE_MISSING")
             entity = code
@@ -180,9 +189,19 @@ def normalize_reference(dataset, raw, business_date, body, observed):
                 row["trade_date"] = business_date.isoformat()
                 entity = str(row["ts_code"])+"|"+code
             elif dataset == "index_member_all":
+                if not all(isinstance(row.get(key), str) and SW_INDEX.fullmatch(row[key]) for key in ("l1_code", "l2_code")):
+                    raise ValueError("SOURCE_SECTOR_CODE_MISSING")
                 for key in ("in_date", "out_date"):
                     value = day_value(row.get(key), optional=True)
                     row[key] = value.isoformat() if value else None
+                if row["in_date"] is None or row["out_date"] is not None and row["out_date"] <= row["in_date"]:
+                    raise ValueError("SOURCE_SECTOR_PERIOD_INVALID")
+                # Retired rows repeat the stock; each membership period is its own entity.
+                entity = "|".join((code, row["l2_code"], row["in_date"]))
+            elif dataset == "sw_daily":
+                row["trade_date"] = business_date.isoformat()
+                change = row.get("pct_change")
+                row["return_ratio"] = str(decimal(change)/100) if change is not None else None
             elif dataset == "share_float":
                 when = day_value(row["float_date"])
                 row["float_date"] = when.isoformat()
@@ -202,7 +221,7 @@ def normalize_reference(dataset, raw, business_date, body, observed):
     if dataset == "trade_cal":
         dates = [row["body"]["cal_date"] for row in selected]
         details.update(coverage_start=min(dates), coverage_end=max(dates))
-    if dataset in ("index_member_all", "dc_member"):
+    if dataset in ("index_member_all", "dc_member", "sw_daily"):
         details["snapshot_date"] = business_date.isoformat()
     if dataset == "share_float":
         scope = reference_scopes(dataset, business_date, body)[0][1]
@@ -346,3 +365,39 @@ def execute_update(store, body, config, captures, request, checkpoint, record, p
         with store._connect() as conn:
             latest = conn.execute("SELECT max(trade_date) FROM supplier_daily_bars").fetchone()[0]
     return dict(completed=completed,failed=failed,recompute_date=latest.isoformat() if latest else None)
+
+
+def collect_sw_sectors(store, config, days, request, checkpoint, issues, *, now=None):
+    """Collect the Tushare SW2021 inputs of the LEFT relative-strength factor.
+
+    One ``sw_daily`` page per missing trading day plus, when the saved snapshot
+    lacks industry codes or is older than a week, one ``index_member_all``
+    snapshot (current and retired rows). Failures stay visible as issues; the
+    LEFT score then reports the sector return as missing instead of guessing.
+    """
+    days = sorted({value if isinstance(value, date) else date.fromisoformat(value) for value in days})
+    if not days:
+        return
+    now = (now or datetime.now(CHINA)).astimezone(CHINA)
+    if not config:
+        issues.append(dict(source="tushare:sw_daily", reason="CONFIG_UNAVAILABLE"))
+        return
+    checkpoint()
+    with store._connect() as conn:
+        member_at = conn.execute("""SELECT max(observed_at) FROM supplier_reference_rows
+            WHERE dataset='index_member_all' AND body ? 'l2_code'""").fetchone()[0]
+        saved = {row[0] for row in conn.execute("""SELECT DISTINCT business_date FROM supplier_reference_rows
+            WHERE dataset='sw_daily' AND business_date=ANY(%s)""", (days,)).fetchall()}
+    client = UpdateTushare(config, store=store)
+    body = dict(submitted_at=now.isoformat())
+    units = [("sw_daily", day) for day in days if day not in saved]
+    if member_at is None or member_at < now - SW_MEMBER_MAX_AGE:
+        units.insert(0, ("index_member_all", max(days)))
+    for dataset, day in units:
+        checkpoint()
+        try:
+            collect_reference(store, client, dataset, day, body, request, checkpoint)
+        except (ValueError, TypeError, KeyError, OSError, psycopg.Error) as exc:
+            known = str(exc) if isinstance(exc, ValueError) and str(exc).startswith("SOURCE_") else type(exc).__name__
+            issues.append(dict(source="tushare:"+dataset, trade_date=day.isoformat(), reason=known))
+

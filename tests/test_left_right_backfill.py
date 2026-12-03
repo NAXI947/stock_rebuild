@@ -452,12 +452,23 @@ class BackfillQueueTest(unittest.TestCase):
                 conn.execute("DELETE FROM supplier_trade_calendar WHERE batch_id=ANY(%s)", (refs,))
                 conn.execute("DELETE FROM supplier_batches WHERE batch_id=ANY(%s)", (refs,))
                 conn.execute("DELETE FROM supplier_lr_features WHERE batch_id=ANY(%s)", (market,))
+                conn.execute("DELETE FROM supplier_reference_rows WHERE batch_id=ANY(%s)", (market,))
+                conn.execute("DELETE FROM kaipanla_board_member_sets WHERE plate_id='899999'")
                 conn.execute("DELETE FROM supplier_market_batches WHERE batch_id=ANY(%s)", (market,))
         self.addCleanup(clean_sources)
         calls = []
         def post(_url, data, **kwargs):
             api, scope = data["api_name"], data["params"]
             calls.append(api)
+            fields = data["fields"].split(",")
+            if api in ("index_member_all", "sw_daily"):
+                # Tushare SW2021 membership and daily industry returns for LEFT relative strength.
+                rows = ([dict(ts_code=code, name="历史测试股", l1_code="801780.SI", l1_name="银行", l2_code="801783.SI",
+                              l2_name="股份制银行Ⅱ", in_date="20000101", out_date=None)] if api == "index_member_all"
+                        and scope["is_new"] == "Y" else [] if api == "index_member_all" else
+                        [dict(ts_code="801783.SI", trade_date=scope["trade_date"], name="股份制银行Ⅱ", close="1000.0",
+                              pct_change="0.5")])
+                return dict(code=0, data=dict(fields=fields, items=[[row[field] for field in fields] for row in rows]))
             start, end = date.fromisoformat(scope["start_date"]), date.fromisoformat(scope["end_date"])
             rows = []
             for i in range((end - start).days + 1):
@@ -488,13 +499,15 @@ class BackfillQueueTest(unittest.TestCase):
         with TemporaryDirectory(dir=os.environ.get("STAGE1_TEST_ROOT")) as directory:
             root = Path(directory)
             config = root / "private.json"
-            config.write_text(json.dumps({"token": "frozen-test-token"}))
+            # A per-run credential keeps the shared six-hour page cache from leaking across runs.
+            config.write_text(json.dumps({"token": "frozen-test-token-" + uuid4().hex}))
             config.chmod(0o600)
             for endpoint, action in (("042", "RealRankingInfo"), ("046", "ZhiShuStockList_W8")):
                 (root / (endpoint + "_frozen.json")).write_text(json.dumps({"专属接口链接":
                     "https://apphis.longhuvip.com/w1/api/index.php?a=" + action + "&c=ZhiShuRanking"}), encoding="utf-8")
             with patch("modules.strategy_hermes.left_right_backfill_collectors.post_json", side_effect=post), \
                  patch("modules.strategy_hermes.stage2.tushare_bootstrap.post_json", side_effect=post), \
+                 patch("modules.strategy_hermes.data_updates_collect.post_json", side_effect=post), \
                  patch("modules.strategy_hermes.left_right_backfill_collectors.get_json", side_effect=get):
                 job = self.submit("full", mode="collect", date_from="2026-11-13", codes=[code])
                 state = self.executor(config=config, captures=root, external_enabled=lambda: True).execute(self.queue.claim())
@@ -504,7 +517,9 @@ class BackfillQueueTest(unittest.TestCase):
                 self.assertEqual(saved["result"]["archives_saved"], 1, saved)
                 self.assertEqual(saved["result"]["collect_issues"], [], saved)
                 self.assertTrue(all(item["status"] == "SAVED" for item in saved["result"]["requests"]), saved)
-                self.assertEqual(saved["requests_used"], 12)  # six Tushare, five history days, one member page
+                # Six Tushare EOD, two SW2021 member scopes, five SW daily days, five 042 history days, one 046 page.
+                self.assertEqual(saved["requests_used"], 19)
+                self.assertEqual(calls.count("sw_daily"), 5)
                 with self.ledger._connect() as conn:
                     archive = json.loads(conn.execute("SELECT body FROM snapshot_state WHERE ns=%s AND dataset='left_right_eod:2026-11-13'", (self.ns,)).fetchone()[0])
                     projected = conn.execute("SELECT api,body FROM supplier_lr_features WHERE code=%s AND trade_date='2026-11-13' ORDER BY api",(code,)).fetchall()
@@ -518,6 +533,12 @@ class BackfillQueueTest(unittest.TestCase):
                         conn.execute("SELECT api,count(*) FROM supplier_lr_features WHERE trade_date='2026-11-13' GROUP BY api ORDER BY api").fetchall())
                 self.assertEqual({item["code"] for item in archive["items"]}, {code})
                 self.assertEqual({item["status"] for item in archive["items"]}, {"READY"})
+                left = next(item for item in archive["items"] if item["side"] == "LEFT")
+                self.assertEqual(left["version_id"], "left_v3.1.3_adj")
+                self.assertEqual([link["id"] for link in left["sectors"]], ["sw2021:801783.SI"])
+                with self.ledger._connect() as conn:
+                    self.assertEqual(conn.execute("""SELECT symbol FROM kaipanla_board_members
+                        WHERE plate_id='899999'""").fetchall(), [(code[:6],)])
                 before = len(calls)
                 second = self.submit("cached", mode="collect", date_from="2026-11-13", codes=[code])
                 self.executor(config=config, captures=root, external_enabled=lambda: True).execute(self.queue.claim())

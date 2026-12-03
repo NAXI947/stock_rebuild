@@ -343,7 +343,7 @@ class UpdateQueueTest(unittest.TestCase):
             dict(archives_saved=1, expected_items=4, ready_items=0, missing_count=4),
             dict(archives_saved=1, expected_items=4, ready_items=3, missing_count=1)])
         self.assertEqual(execute_job(self.executor(), self.queue.claim(), collector=collector,
-                                    builder=builder, board_collector=Mock()), "PARTIAL")
+                                    builder=builder, board_collector=Mock(), sector_collector=Mock()), "PARTIAL")
         self.assertEqual([call.args[1] for call in builder.call_args_list],
                          [["2026-11-12"], ["2026-11-13"]])
         rows = jobs(self.ledger)["items"]
@@ -364,7 +364,7 @@ class UpdateQueueTest(unittest.TestCase):
         self.assertTrue(all(row["status"] == "SUCCEEDED" for row in rows
                             if row["task"] != "daily_assessment"))
 
-    def test_daily_actual_board_helper_runs_between_sources_and_builder_with_shared_budget(self):
+    def test_daily_sw_sector_and_board_helpers_run_between_sources_and_builder_with_shared_budget(self):
         self.enqueue("daily")
         claim, order = self.queue.claim(), []
         def collector(ledger, body, config, captures, request, checkpoint, record, progress):
@@ -373,6 +373,8 @@ class UpdateQueueTest(unittest.TestCase):
                 if unit["dataset"] != "daily_assessment":
                     record(unit["dataset"], unit["business_date"], dict(status="OK", row_count=2, observed_at=SOURCE_AT))
             return {}
+        def sectors(store, body, warmup, calendar_end, config, request, checkpoint, issues):
+            order.append(("sectors", body["date_from"], body["date_to"], warmup, calendar_end))
         def boards(*args):
             order.append("boards")
             return collect_boards(*args)
@@ -385,9 +387,12 @@ class UpdateQueueTest(unittest.TestCase):
         module = "modules.strategy_hermes.left_right_backfill_collectors"
         with patch(module + "._calendar", return_value={day: True for day in CALENDAR}), \
              patch(module + "._existing_page", return_value=None), patch(module + "._page", side_effect=page):
-            result = execute_job(self.executor(captures=object()), claim, collector=collector, builder=builder, board_collector=boards)
+            result = execute_job(self.executor(captures=object()), claim, collector=collector, builder=builder,
+                                 board_collector=boards, sector_collector=sectors)
         self.assertEqual(result, "SUCCEEDED")
-        self.assertEqual(order[:2], ["sources", "boards"])
+        self.assertEqual(order[0], "sources")
+        self.assertEqual(order[1][:3], ("sectors", "2026-11-12", "2026-11-13"))
+        self.assertEqual(order[2], "boards")
         self.assertEqual(order[-2:], [("build", "2026-11-12"), ("build", "2026-11-13")])
         rankings = [item[1] for item in order if isinstance(item, tuple) and item[0] == "042"]
         self.assertEqual(rankings, ["2026-11-06", "2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13"])
@@ -412,8 +417,11 @@ class UpdateQueueTest(unittest.TestCase):
             return {}
         boards = Mock(side_effect=AssertionError("no daily closes means no board requests"))
         builder = Mock(return_value=dict(archives_saved=0, expected_items=4, ready_items=0, missing_count=4))
-        self.assertEqual(execute_job(self.executor(captures=object()), self.queue.claim(), collector=collector, builder=builder, board_collector=boards), "PARTIAL")
+        sectors = Mock(side_effect=AssertionError("no daily closes means no sector requests"))
+        self.assertEqual(execute_job(self.executor(captures=object()), self.queue.claim(), collector=collector, builder=builder,
+                                     board_collector=boards, sector_collector=sectors), "PARTIAL")
         boards.assert_not_called()
+        sectors.assert_not_called()
         self.assertEqual([call.args[1] for call in builder.call_args_list], [["2004-11-11"], ["2004-11-12"]])
         assessed = [row for row in jobs(self.ledger)["items"] if row["task"] == "daily_assessment"]
         self.assertEqual(len(assessed), 2)

@@ -278,6 +278,7 @@ def collect(store, body, config, captures, request, checkpoint, progress=None):
             for code in body["codes"]:
                 for api in ("daily", "adj_factor", "daily_basic", "cyq_perf", "weekly"):
                     tushare(api, code)
+        collect_sectors(store, body, warmup, calendar_end, config, call, checkpoint, issues)
         collect_boards(store, body, warmup, calendar_end, captures, call, checkpoint, issues)
     except Interrupted as exc:
         if str(exc) not in ("REQUEST_BUDGET_EXHAUSTED", "COLLECTION_TIME_LIMIT", "CONSECUTIVE_PROVIDER_FAILURES"):
@@ -286,8 +287,38 @@ def collect(store, body, config, captures, request, checkpoint, progress=None):
     return issues
 
 
+def sector_window(store, body, warmup, calendar_end):
+    """Requested output days plus the four prior sessions of the five-day window."""
+    calendar = sorted(day for day, is_open in _calendar(store, warmup, calendar_end).items() if is_open)
+    output = [day for day in calendar if body["date_from"] <= day <= body["date_to"]]
+    if not output or calendar.index(output[0]) < 4:
+        return None
+    return calendar[calendar.index(output[0]) - 4:calendar.index(output[-1]) + 1]
+
+
+def collect_sectors(store, body, warmup, calendar_end, config, call, checkpoint, issues):
+    """Tushare SW2021 industry inputs of the LEFT five-day sector return."""
+    from .data_updates_collect import collect_sw_sectors
+    history = sector_window(store, body, warmup, calendar_end)
+    if not history:
+        issues.append(dict(source="tushare:sw_daily", reason="CALENDAR_UNAVAILABLE"))
+        return
+    collect_sw_sectors(store, config, history, call, checkpoint, issues)
+
+
+def project_board_members(store, member_day):
+    """Refresh the compact 046 member projection of one saved member date."""
+    with store._connect() as conn:
+        conn.execute("SET statement_timeout TO '120s'")
+        return conn.execute("SELECT project_kaipanla_board_members(%s)", (member_day,)).fetchone()[0]
+
+
 def collect_boards(store, body, warmup, calendar_end, captures, call, checkpoint, issues):
-    """The same bounded historical board pages serve bulk and optional stock jobs."""
+    """Kaipanla 042 rankings and 046 members for the hot-sector page only.
+
+    LEFT/RIGHT scores no longer read these pages; complete member batches are
+    projected to symbols so the page can join saved scores by membership date.
+    """
     def pages(endpoint, day, plate=None):
         offset, total, ids = 0, None, []
         bound = BOARD_PAGES if endpoint == "042" else MEMBER_PAGES
@@ -332,3 +363,5 @@ def collect_boards(store, body, warmup, calendar_end, captures, call, checkpoint
     member_day = calendar[first_index - 1]
     for plate in sorted(boards)[:MAX_BOARDS]:
         pages("046", member_day, plate)
+    checkpoint()
+    project_board_members(store, member_day)

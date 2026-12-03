@@ -17,6 +17,13 @@ def boards(count):
 
 
 class HistoricalPageTests(TestCase):
+    def setUp(self):
+        # The page contracts are unit-level; member projection runs SQL in the
+        # isolated database test (tests/test_lr_tushare_sectors.py).
+        patcher = patch.object(collector, "project_board_members", return_value=0)
+        self.project = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def read_page(self, endpoint, offset, rows, count):
         raw = dict(errcode=0, Day=[DAY], Count=count, list=rows)
         scope = dict(Date=DAY, Index=str(offset), st="60" if endpoint == "042" else "1000")
@@ -151,6 +158,7 @@ class HistoricalPageTests(TestCase):
                              [60, 120, 180, 240])
         self.assertEqual(set(members), {row[0] for row in boards(243)})
         self.assertEqual(len(members), 243)
+        self.assertEqual(self.project.call_args.args[1], DAYS[-2])  # member day before the output day
 
     def test_exact_page_multiple_reads_empty_tail_and_repeated_pages_are_reported(self):
         requests, members, issues = self.collect(120)

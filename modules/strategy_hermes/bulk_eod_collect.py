@@ -290,7 +290,7 @@ def _collection_plan(calendar, first, last):
 def collect_all(store, body, config, captures, request, checkpoint, progress=None):
     """Collect market-wide evidence. Archive scoring remains in the existing worker."""
     from .left_right_backfill import Interrupted
-    from .left_right_backfill_collectors import WARMUP_DAYS, collect_boards
+    from .left_right_backfill_collectors import WARMUP_DAYS, collect_boards, collect_sectors
     started, failures, issues = monotonic(), 0, []
     first, last = date.fromisoformat(body["date_from"]), date.fromisoformat(body["date_to"])
     warmup = first - timedelta(days=WARMUP_DAYS)
@@ -334,6 +334,7 @@ def collect_all(store, body, config, captures, request, checkpoint, progress=Non
                          weekly_days=len(weekly_dates),
                          daily_date_from=daily_dates[0].isoformat() if daily_dates else None,
                          daily_date_to=daily_dates[-1].isoformat() if daily_dates else None)
+        collect_sectors(store, body, warmup, calendar_end, config, call, checkpoint, issues)
         collect_boards(store, body, warmup, calendar_end, captures, call, checkpoint, issues)
     except Interrupted as exc:
         if str(exc) not in ("REQUEST_BUDGET_EXHAUSTED", "COLLECTION_TIME_LIMIT", "CONSECUTIVE_PROVIDER_FAILURES"):

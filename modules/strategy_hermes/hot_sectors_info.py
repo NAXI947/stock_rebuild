@@ -1,4 +1,9 @@
-"""Read saved Kaipanla rankings and explicitly linked LEFT/RIGHT history."""
+"""Read saved Kaipanla rankings and join them with saved LEFT/RIGHT scores.
+
+LEFT/RIGHT scoring no longer uses Kaipanla. This page is the only place where
+the two meet: each listed board's latest complete 046 member batch dated on or
+before the score day selects that day's qualifying saved scores.
+"""
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 import json
@@ -245,6 +250,48 @@ def _historical_days(path, issues):
     return result
 
 
+def load_board_groups(ledger, selections):
+    """At most five qualifying saved scores per board/family via the 046 projection."""
+    if not selections:
+        return {}, set()
+    result = {}
+    with ledger._connect() as conn, conn.transaction():
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        conn.execute("SET LOCAL enable_nestloop=off")
+        existing = conn.execute("""SELECT DISTINCT trade_date FROM left_right_assessments
+            WHERE ns=%s AND trade_date=ANY(%s)""", (ledger.ns, [date.fromisoformat(day) for day in selections])).fetchall()
+        days = {value.isoformat() for (value,) in existing}
+        for day in sorted(days):
+            plates = {sid.split(":", 1)[1]: sid for sid in selections[day] if BOARD.fullmatch(sid)}
+            result[day] = {sid: ({"LEFT": [], "RIGHT": []}, {"LEFT": 0, "RIGHT": 0}) for sid in selections[day]}
+            if not plates:
+                continue
+            rows = conn.execute("""WITH latest AS (
+                    SELECT DISTINCT ON (plate_id) plate_id,member_date FROM kaipanla_board_member_sets
+                    WHERE plate_id=ANY(%s) AND member_date<=%s ORDER BY plate_id,member_date DESC
+                ), scored AS (
+                    SELECT code,family,setup_score,split_part(code,'.',1) AS symbol FROM left_right_assessments
+                    WHERE ns=%s AND trade_date=%s AND status='READY'
+                      AND setup_score>=CASE WHEN family='LEFT' THEN 75 ELSE 70 END
+                ), ranked AS (
+                    SELECT l.plate_id,l.member_date,s.code,s.family,
+                        count(*) OVER(PARTITION BY l.plate_id,s.family) AS total,
+                        row_number() OVER(PARTITION BY l.plate_id,s.family ORDER BY s.setup_score DESC,s.code) AS position
+                    FROM latest l JOIN kaipanla_board_members m ON m.plate_id=l.plate_id AND m.member_date=l.member_date
+                    JOIN scored s ON s.symbol=m.symbol
+                ), chosen AS MATERIALIZED (SELECT * FROM ranked WHERE position<=5)
+                SELECT r.plate_id,r.family,a.body,r.total,r.member_date FROM chosen r
+                JOIN left_right_assessments a ON a.ns=%s AND a.trade_date=%s AND a.code=r.code AND a.family=r.family
+                ORDER BY r.plate_id,r.family,r.position""",
+                (list(plates), day, ledger.ns, day, ledger.ns, day)).fetchall()
+            for plate, family, raw, total, member_date in rows:
+                row = _object(raw)
+                row["board_membership_date"] = member_date.isoformat()
+                result[day][plates[plate]][0][family].append(row)
+                result[day][plates[plate]][1][family] = total
+    return result, days
+
+
 def _groups(archive, sid, day):
     groups = {"LEFT": [], "RIGHT": []}
     for row in archive.get("items", []) if archive else []:
@@ -263,7 +310,7 @@ def _groups(archive, sid, day):
 
 
 def read_info(ledger, query="", *, eod_file=None, lr_history_file=None, hot_history_file=None, now=None):
-    from .left_right_info import load_history, load_sector_groups
+    from .left_right_info import load_history
     days_count, limit, q = _query(query)
     now = now or datetime.now(CHINA)
     today = now.astimezone(CHINA).date().isoformat()
@@ -283,7 +330,7 @@ def read_info(ledger, query="", *, eod_file=None, lr_history_file=None, hot_hist
     selected_rows = {day: [row for row in dates[day]["sectors"] if not q or q.casefold() in
                           (row["name"] + " " + row["sector_id"].split(":", 1)[-1]).casefold()][:limit]
                      for day in available[:days_count]}
-    indexed, indexed_days = load_sector_groups(ledger, {day: [row["sector_id"] for row in selected_rows[day]] for day in historical})
+    indexed, indexed_days = load_board_groups(ledger, {day: [row["sector_id"] for row in selected_rows[day]] for day in historical})
     legacy_days = [day for day in historical if day not in indexed_days]
     history = (load_history(ledger, eod_file=eod_file, history_file=lr_history_file, dates=legacy_days)
                if legacy_days else {"archives": [], "issues": []})

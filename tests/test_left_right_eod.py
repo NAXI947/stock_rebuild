@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from modules.strategy_hermes.simulator import decimal, moment
 from modules.strategy_hermes.stage2.left_right_eod import (
-    INPUT_SCHEMA, produce, _weekly_inputs, _membership_links, _sector_inputs, _database_input, _number,
+    INPUT_SCHEMA, SECTOR_SOURCE, produce, _weekly_inputs, _sw_memberships, _sw_sector_inputs, _database_input, _number,
 )
 from modules.strategy_hermes.stage2.left_right_refresh import (
     LeftRightRefresh, refresh, persist_archive, build_manual_archives,
@@ -60,7 +60,7 @@ class LeftRightArchive(TestCase):
         saved = produce(DAY, calendar, AS_OF, evidence)
         self.assertEqual(saved["observed_at"], "2026-11-13T15:00:00+08:00")
         self.assertEqual(saved["input_as_of"], AS_OF.isoformat())
-        self.assertEqual(saved["model_versions"], {"LEFT": "left_v3.1.2_adj", "RIGHT": "right_v3.1.2_adj"})
+        self.assertEqual(saved["model_versions"], {"LEFT": "left_v3.1.3_adj", "RIGHT": "right_v3.1.2_adj"})
         left, right = saved["items"]
         self.assertEqual([row["status"] for row in (left, right)], ["READY", "READY"])
         self.assertEqual((left["score"], right["score"]), (51.1215, 83.5593))
@@ -71,8 +71,8 @@ class LeftRightArchive(TestCase):
         asset = evidence["symbols"][CODE]
         asset["name"] = "平安银行"
         asset["daily"][-1].update(return_ratio="0.095", volume_ratio="0", turnover_ratio="0.015")
-        asset["sectors"] = [dict(id="kaipanla:801027", name="银行", membership_date="2026-11-12",
-                                  source="开盘啦046", source_batch="saved-members")]
+        asset["sectors"] = [dict(id="sw2021:801783.SI", name="股份制银行Ⅱ", membership_date="1991-04-03",
+                                  source="Tushare 申万2021行业成分", source_batch="saved-members")]
         saved = produce(DAY, calendar, AS_OF, evidence)
         for row in saved["items"]:
             self.assertEqual(row["name"], "平安银行")
@@ -179,87 +179,69 @@ class SavedInputTests(TestCase):
         del calendar[date(2026, 11, 22)]
         self.assertEqual(_weekly_inputs(daily, [], calendar, date(2026, 11, 20)), [])
 
-    def pages(self):
-        return [(dict(Date="2026-11-12", PlateID="801027", Index="0"),
-                 dict(trade_days=["2026-11-12"], reported_total=3,
-                      codes=["000001", "600036"], matches=[["000001", "平安银行"]]), AS_OF, "page-one"),
-                (dict(Date="2026-11-12", PlateID="801027", Index="2"),
-                 dict(trade_days=["2026-11-12"], reported_total=3,
-                      codes=["601398"], matches=[]), AS_OF, "page-two")]
+    DAYS = ["2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13"]
 
-    def test_membership_requires_complete_pages_and_preserves_real_date(self):
-        pages = self.pages()
-        links, names = _membership_links(pages, [CODE], DAY)
-        self.assertEqual(names[CODE], "平安银行")
-        link = links[CODE][0]
-        self.assertEqual(link["id"], "kaipanla:801027")
-        self.assertEqual(link["membership_date"], "2026-11-12")
-        self.assertEqual(link["source_batch"], "page-one")
-        self.assertEqual(link["source_batches"], ["page-one", "page-two"])
-        self.assertEqual(dict(_membership_links(pages[:1], [CODE], DAY)[0]), {})
-        self.assertEqual(dict(_membership_links(pages, [CODE], date(2026, 11, 11))[0]), {})
-        bad = copy.deepcopy(pages)
-        bad[1][1]["codes"] = ["000001"]
-        self.assertEqual(dict(_membership_links(bad, [CODE], DAY)[0]), {})
+    def members(self):
+        def row(l2, start, end=None, batch="sw-members", code=CODE, l1="801780.SI"):
+            return (dict(ts_code=code, name="平安银行", l1_code=l1, l1_name="银行", l2_code=l2,
+                         l2_name="股份制银行Ⅱ" if l2 == "801783.SI" else "旧行业", in_date=start, out_date=end),
+                    batch, AS_OF, DAY)
+        return [row("801783.SI", "2021-06-10"), row("801782.SI", "1991-04-03", "2021-06-10", "sw-retired")]
 
-    def test_2292_members_include_third_page_and_missing_second_page_stays_unlinked(self):
-        pages = []
-        for offset, count in ((0, 1000), (1000, 1000), (2000, 292)):
-            codes = [str(600000+i) for i in range(offset, offset+count)]
-            matches = [["602291", "第三页测试股"]] if offset == 2000 else []
-            pages.append((dict(Date="2026-11-12", PlateID="801572", Index=str(offset)),
-                dict(trade_days=["2026-11-12"], reported_total=2292, codes=codes, matches=matches),
-                AS_OF, "member-page-"+str(offset)))
-        links, names = _membership_links(pages, ["602291.SH"], DAY)
-        self.assertEqual(names["602291.SH"], "第三页测试股")
-        self.assertEqual(links["602291.SH"][0]["source_batches"],
-                         ["member-page-0", "member-page-1000", "member-page-2000"])
-        self.assertEqual(links["602291.SH"][0]["membership_date"], "2026-11-12")
-        self.assertEqual(dict(_membership_links([pages[0], pages[2]], ["602291.SH"], DAY)[0]), {})
-        oversized = []
-        for offset in range(0, 10001, 1000):
-            codes = [str(600000+i) for i in range(offset, min(offset+1000, 10001))]
-            oversized.append((dict(Date="2026-11-12", PlateID="801572", Index=str(offset)),
-                dict(trade_days=["2026-11-12"], reported_total=10001, codes=codes,
-                     matches=[["610000", "越界页测试股"]] if offset == 10000 else []),
-                AS_OF, "member-page-"+str(offset)))
-        self.assertEqual(dict(_membership_links(oversized, ["610000.SH"], DAY)[0]), {})
+    def sector_rows(self, code="801783.SI", changes=("0.01",)*5, days=None, name="股份制银行Ⅱ"):
+        return [(date.fromisoformat(day), dict(ts_code=code, trade_date=day, name=name, return_ratio=change),
+                 "sw-daily-"+code+"-"+day, AS_OF) for day, change in zip(days or self.DAYS, changes)]
 
-    def test_five_day_sector_returns_compound_and_choose_previous_day_strength(self):
-        days = ["2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13"]
-        links, _ = _membership_links(self.pages(), [CODE], DAY)
-        rows = [("042", dict(Date=day, RStart="0925", REnd="1500"),
-                 dict(trade_days=[day], rows=[["801027", "银行", 100, "1"]]), AS_OF, AS_OF, "source-"+day)
-                for day in days]
-        values, names = _sector_inputs(rows, links, days, days[-2])
-        self.assertEqual(values[CODE]["value"], "0.0510100501")
-        self.assertEqual(values[CODE]["trade_date"], str(DAY))
-        self.assertEqual(names["kaipanla:801027"], "银行")
-        self.assertEqual(len(values[CODE]["source_batches"]), 7)
-        self.assertEqual(_sector_inputs(rows[:-1], links, days, days[-2])[0], {})
-        intraday = [("041", {}, body, at, AS_OF.replace(hour=14), batch)
-                    for _, _, body, at, _, batch in rows]
-        self.assertEqual(_sector_inputs(intraday, links, days, days[-2])[0], {})
-        bad = copy.deepcopy(rows)
-        bad[-1][1]["REnd"] = "1430"
-        self.assertEqual(_sector_inputs(bad, links, days, days[-2])[0], {})
-        bad = copy.deepcopy(rows)
-        bad[-1][1]["RStart"] = "1300"
-        self.assertEqual(_sector_inputs(bad, links, days, days[-2])[0], {})
+    def test_sw_membership_selects_the_period_valid_on_the_day(self):
+        link = _sw_memberships(self.members(), [CODE], DAY)[CODE][0]
+        self.assertEqual((link["id"], link["parent_id"], link["level"]), ("sw2021:801783.SI", "sw2021:801780.SI", "L2"))
+        self.assertEqual((link["membership_date"], link["out_date"], link["snapshot_date"]), ("2021-06-10", None, str(DAY)))
+        self.assertEqual((link["source_batch"], link["source_batches"]), ("sw-members", ["sw-members"]))
+        retired = _sw_memberships(self.members(), [CODE], date(2021, 6, 9))[CODE][0]
+        self.assertEqual((retired["id"], retired["out_date"]), ("sw2021:801782.SI", "2021-06-10"))
+        # out_date is the first day outside the old industry.
+        self.assertEqual(_sw_memberships(self.members(), [CODE], date(2021, 6, 10))[CODE][0]["id"], "sw2021:801783.SI")
+        self.assertEqual(_sw_memberships(self.members(), [CODE], date(1990, 1, 1)), {})
+        self.assertEqual(_sw_memberships(self.members(), ["000002.SZ"], DAY), {})
+        bad = copy.deepcopy(self.members())
+        bad[0][0]["l2_code"] = None
+        self.assertNotIn("sw2021:801783.SI", [link["id"] for link in _sw_memberships(bad, [CODE], DAY).get(CODE, [])])
+
+    def test_five_day_sw_returns_compound_from_the_previous_day_industry(self):
+        links = _sw_memberships(self.members(), [CODE], date(2026, 11, 12))
+        values, names = _sw_sector_inputs(self.sector_rows(), links, self.DAYS, self.DAYS[-2])
+        value = values[CODE]
+        self.assertEqual(value["value"], "0.0510100501")
+        self.assertEqual((value["trade_date"], value["sector_id"], value["sector_level"]), (str(DAY), "sw2021:801783.SI", "L2"))
+        self.assertEqual((value["source"], value["membership_date"], value["trading_days"]), (SECTOR_SOURCE, "2021-06-10", self.DAYS))
+        self.assertEqual(len(value["source_batches"]), 6)
+        self.assertEqual(names["sw2021:801783.SI"], "股份制银行Ⅱ")
+        self.assertEqual(_sw_sector_inputs(self.sector_rows()[:-1], links, self.DAYS, self.DAYS[-2])[0], {})
+        self.assertEqual(_sw_sector_inputs(self.sector_rows(), links, self.DAYS[1:], self.DAYS[-2])[0], {})
+        self.assertEqual(_sw_sector_inputs(self.sector_rows(), links, self.DAYS, None)[0], {})
+        bad = copy.deepcopy(self.sector_rows())
+        bad[-1][1]["trade_date"] = "2026-11-12"
+        self.assertEqual(_sw_sector_inputs(bad, links, self.DAYS, self.DAYS[-2])[0], {})
+        bad = copy.deepcopy(self.sector_rows())
+        bad[0][1]["return_ratio"] = None
+        self.assertEqual(_sw_sector_inputs(bad, links, self.DAYS, self.DAYS[-2])[0], {})
+
+    def test_unpublished_level_two_industry_falls_back_to_its_level_one(self):
+        links = _sw_memberships(self.members(), [CODE], date(2026, 11, 12))
+        partial = self.sector_rows()[:3] + self.sector_rows("801780.SI", ("0.02",)*5, name="银行")
+        value = _sw_sector_inputs(partial, links, self.DAYS, self.DAYS[-2])[0][CODE]
+        self.assertEqual((value["sector_id"], value["sector_level"]), ("sw2021:801780.SI", "L1"))
+        self.assertEqual(value["value"], str(Decimal("1.02")**5-1))
+        self.assertEqual(value["sector_name"], "银行")
 
     def test_fractional_sector_compound_is_accepted_by_the_actual_score_builder(self):
-        days = ["2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13"]
-        links, _ = _membership_links(self.pages(), [CODE], DAY)
-        changes = ("1.2345", "-0.9876", "0.4321", "2.3456", "-0.1234")
-        rows = [("042", dict(Date=day, RStart="0925", REnd="1500"),
-                 dict(trade_days=[day], rows=[["801027", "银行", 100, change]]),
-                 AS_OF, AS_OF, "source-"+day) for day, change in zip(days, changes)]
-        values, _ = _sector_inputs(rows, links, days, days[-2])
+        links = _sw_memberships(self.members(), [CODE], date(2026, 11, 12))
+        changes = ("0.012345", "-0.009876", "0.004321", "0.023456", "-0.001234")
+        values, _ = _sw_sector_inputs(self.sector_rows(changes=changes), links, self.DAYS, self.DAYS[-2])
         expected = Decimal(1)
         for change in changes:
-            expected *= 1+Decimal(change)/100
+            expected *= 1+Decimal(change)
         self.assertEqual(values[CODE]["value"], str(expected-1))
-        self.assertGreater(abs((expected-1).as_tuple().exponent), 12)
         calendar, evidence = fixture()
         evidence["symbols"][CODE]["sector_return_5d"] = values[CODE]
         archive = produce(DAY, calendar, AS_OF, evidence)

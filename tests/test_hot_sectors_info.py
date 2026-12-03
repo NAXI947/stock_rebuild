@@ -30,7 +30,7 @@ class HotSectorsTests(unittest.TestCase):
         with patch.object(hot, "_saved_days", return_value=deepcopy(saved or {})), \
              patch.object(hot, "_saved_historical_days", return_value={}), \
              patch.object(hot, "_historical_days", return_value=deepcopy(imported or {})), \
-             patch("modules.strategy_hermes.left_right_info.load_sector_groups", return_value=({}, set())), \
+             patch.object(hot, "load_board_groups", return_value=({}, set())), \
              patch("modules.strategy_hermes.left_right_info.load_history", return_value={"archives": archives or [], "issues": []}):
             return hot.read_info(object(), query, now=now)
 

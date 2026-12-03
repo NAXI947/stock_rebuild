@@ -15,8 +15,10 @@ EOD_SCHEMA = "stock-v4-left-right-eod-v1"
 MAX_DAYS = 120
 MAX_ITEMS = 10000
 STOCK = re.compile(r"[0-9]{6}\.(?:SH|SZ|BJ)\Z")
-SECTOR = re.compile(r"kaipanla:[0-9]{6}\Z")
-VERSIONS = {"left_v3.1.2_adj": LeftSetup, "right_v3.1.2_adj": RightSetup}
+# Saved rows keep their scoring-time sector identity: Kaipanla boards before
+# left_v3.1.3_adj, Tushare SW2021 industries from that version onwards.
+SECTOR = re.compile(r"(?:kaipanla:[0-9]{6}|sw2021:[0-9]{6}\.SI)\Z")
+VERSIONS = {"left_v3.1.2_adj": LeftSetup, "left_v3.1.3_adj": LeftSetup, "right_v3.1.2_adj": RightSetup}
 
 
 def _day(value):

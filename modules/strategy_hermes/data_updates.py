@@ -200,9 +200,9 @@ def snapshot(ledger, calendar, *, now=None):
     return dict(latest_business_date=latest,datasets=datasets,recent_jobs=jobs(ledger,"page_size=20")["items"])
 
 
-def execute_job(executor, claim, *, collector=None, builder=None, board_collector=None):
+def execute_job(executor, claim, *, collector=None, builder=None, board_collector=None, sector_collector=None):
     from .data_updates_collect import execute_update
-    from .left_right_backfill_collectors import WARMUP_DAYS, collect_boards
+    from .left_right_backfill_collectors import WARMUP_DAYS, collect_boards, collect_sectors
     from .stage2.left_right_refresh import build_manual_archives
     queue, body = executor.queue, claim.body
     result = dict(completed=0, failed=0, progress={})
@@ -290,9 +290,9 @@ def execute_job(executor, claim, *, collector=None, builder=None, board_collecto
         collected = (collector or execute_update)(queue.ledger, body, executor.config, executor.captures,
                                                   request, checkpoint, record, progress)
         if body["mode"] == "daily" and any(("daily_assessment", day) not in receipts for day in body["trade_dates"]):
-            # The retained LR assessment depends on dated Kaipanla sectors and
-            # memberships. This helper only fills the requested sector window;
-            # it does not expand the user's requested daily-bar date range.
+            # LEFT's five-day sector return reads Tushare SW2021 industries; the
+            # Kaipanla rankings and members only feed the hot-sector page. Both
+            # helpers fill the requested window without expanding daily bars.
             with queue.ledger._connect() as conn:
                 has_daily = conn.execute("SELECT 1 FROM supplier_daily_bars WHERE trade_date=ANY(%s::date[]) LIMIT 1",
                     (body["trade_dates"],)).fetchone() is not None
@@ -300,8 +300,11 @@ def execute_job(executor, claim, *, collector=None, builder=None, board_collecto
                 first, last = date.fromisoformat(body["date_from"]),date.fromisoformat(body["date_to"])
                 issues = []
                 progress(phase="COLLECTING_SECTORS")
-                (board_collector or collect_boards)(queue.ledger,body,first-timedelta(days=WARMUP_DAYS),
-                    last+timedelta(days=6-last.weekday()),executor.captures,request,checkpoint,issues)
+                warmup, calendar_end = first-timedelta(days=WARMUP_DAYS), last+timedelta(days=6-last.weekday())
+                (sector_collector or collect_sectors)(queue.ledger,body,warmup,calendar_end,executor.config,
+                    request,checkpoint,issues)
+                (board_collector or collect_boards)(queue.ledger,body,warmup,calendar_end,
+                    executor.captures,request,checkpoint,issues)
                 result.update(sector_issues=issues[:100],sector_issue_count=len(issues))
             for day in body["trade_dates"]:
                 assessment(day)

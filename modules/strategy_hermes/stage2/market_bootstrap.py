@@ -33,14 +33,15 @@ class ProbeError(ProviderFailure):
     pass
 
 
-def fetch(req, *, timeout=10):
+def fetch(req, *, timeout=10, session=None):
     """Use the shared one-request transport, with no redirects or hidden retry."""
     try:
         if req.get_method() == 'POST':
-            return post_json(req.full_url, document(req.data), headers=tuple(req.header_items()), timeout=timeout)
+            return post_json(req.full_url, document(req.data), headers=tuple(req.header_items()), timeout=timeout,
+                             session=session)
         if req.get_method() != 'GET' or req.data is not None:
             raise ProbeError('unsupported provider request method', kind='CONFIG_UNAVAILABLE')
-        return get_json(req.full_url, headers=tuple(req.header_items()), timeout=timeout)
+        return get_json(req.full_url, headers=tuple(req.header_items()), timeout=timeout, session=session)
     except ProviderHTTPError as exc:
         raise ProbeError('provider request failed', kind=exc.kind, details=exc.details) from None
 

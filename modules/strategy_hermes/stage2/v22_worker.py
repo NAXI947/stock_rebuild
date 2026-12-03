@@ -15,6 +15,7 @@ import psycopg
 from ..ledger import encode
 from ..manual_actions import action_schedule
 from ..simulator import Calendar, CHINA, CODE, moment, session
+from .http_json import ProviderSession
 from .inputs import CLOSED_STATUS, SharedMarket, document, read_file
 from .market_snapshots import publish_live_etfs, uses_live_etf_feed
 from .market_bootstrap import (
@@ -159,6 +160,10 @@ def record_live_etf_quotes(rows, issues, fetched_at):
         _LIVE_QUOTE_CACHE["fetched_at"] = fetched_at
 
 
+# The single TickFlow feed owner serializes quote and depth calls; reuse its idle connection.
+TICKFLOW_SESSION = ProviderSession()
+
+
 def cached_live_etf_quotes(now, max_age_seconds=10):
     """Return cached (rows, issues) if fetched within [0, max_age_seconds] of now."""
     with _LIVE_QUOTE_CACHE_LOCK:
@@ -192,7 +197,7 @@ def fetch_live_etf_quotes(config_path, now, *, publish=None):
             "x-api-key": tickflow_config(config_path),
         },
     )
-    body = fetch(request, timeout=10)
+    body = fetch(request, timeout=10, session=TICKFLOW_SESSION)
     rows, issues = normalize_tickflow(body, None, now)
     result = {}
     for row in rows:
@@ -224,7 +229,7 @@ def fetch_live_etf_depth(config_path, codes, now):
             "x-api-key": tickflow_config(config_path),
         },
     )
-    raw = fetch(request, timeout=10)
+    raw = fetch(request, timeout=10, session=TICKFLOW_SESSION)
     books, _ = normalize_tickflow_depth(raw, codes, now)
     return {row["code"]: row for row in books}
 

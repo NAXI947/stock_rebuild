@@ -233,7 +233,7 @@ flowchart LR
 | Stock worker | `python -m modules.strategy_hermes.runtime worker`。负责行情、调度、研判发布、自动模拟、维护和队列。正式 ETF 行情在交易时段按 5 秒节拍，深度计划只覆盖当时需要撮合的订单并冻结订单 ID，盘口单批最多 100 只。夜间、盘后、回测及供应商请求使用各自的任务容量和预算。 |
 | PostgreSQL | 正式使用 `stock_v4_stage2` schema。`round_tasks` 管理轮次、任务状态与租约；`v22_accounts` 保存账户配置和账本，`v22_receipts` 保存事件 ID 和摘要，`v22_quotes` 保存有价证据。报告与关联账户变更、回执及待投递事件事务提交；市场快照和对应 Outbox 也事务保存。 |
 | Outbox / Redis / QQ | Redis 投影由专门子进程消费已提交 Outbox，多次投递按幂等键及版本处理，保留投递/积压状态。QQ 通过受控 OCTOP 桥接投递，重试使用原通知。全市场行情读取和长维护任务与前台查询容量分离。 |
-| 供应商 | TickFlow 提供 ETF 行情与盘口，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供盘后和 ETF 日线、成分权重等资料，Findesk 补 IOPV。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。 |
+| 供应商 | TickFlow 提供 ETF 行情与盘口，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供盘后和 ETF 日线、成分权重等资料，Findesk 补 IOPV。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。共享传输默认请求 gzip 并在解压后按同一 4 MiB 上限校验；TickFlow 5 秒 ETF 行情与盘口由唯一 worker 复用一条空闲不超过 20 秒的连接，每次调用仍是一次物理请求，失败即丢弃连接、不隐式重试。 |
 | 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0021`。 |
 
 一次轮次按 `round_tasks` 的日期、slot 和 `report_id` 定位，查报告中的映射版本、快照 ID、事实截点和候选，沿同 ID 的账户事件和接续订单核对盘口时钟、成交、FIFO 与等待原因。Redis 与 QQ 回执通过 `outbox.event_key` 及投影修订复核。事件同 ID 同摘要可重试，冲突要回滚。实体状态以 PostgreSQL 为准，Redis 补投读取已经提交的回执。[调度](octop-native-automation.md) · [写入事务](../modules/strategy_hermes/stage2/postgres.py) · [账本与重放](../modules/strategy_hermes/stage2/v22_replay.py) · [Outbox](../modules/strategy_hermes/stage2/outbox.py) · [Compose](../deploy/docker-compose.prod.yml)
@@ -304,3 +304,10 @@ Windows 操作员通过本机控制台开启、暂停或停止请求，当前 dr
 
 - **扩展 `report_summaries` 摘要表（迁移 `0025.sql`）**：`OctopAnalyst._prior()`、`entry_observation.read()` 与 `etf_statistics` 此前仍直接读取 `events.payload`；随着单条已发布报告的 `input_meta` 膨胀至约 90 MB（TOAST 压缩约 30 MB），`_prior()` 拉取最近 8 条报告在 PostgreSQL 20 秒 `statement_timeout` 下触发 `QueryCanceled`。迁移 `0025.sql` 在 `report_summaries` 新增 `market_evidence`、`market_scope`、`source_observed_at`、`recommended_etfs` 四个轻量投影字段，并同步更新 `sync_report_summary()` 触发器及历史回填；上述读取路径与 `outbox.py` 回退查询优先读取 `report_summaries`，彻底避开 `events` 大字段 TOAST 解压。
 - **报告 `input_meta` 去重与观察类产品精简**：`worker.publish_round()` 不再将同一份 `etf_recommendations` 重复写入 `penetration` 键（`outbox.py` 与 `execution_units.py` 保留对历史 `penetration` 字段的兼容兜底）；同时通过 `compact_recommendations_for_storage()` 对 `entry_allowed=False` 且未入选、非 `CONFIRMED/PENDING/REJECTED` 的 `OBSERVE` 关联观察 ETF 剥离冗余的 `checks`、`execution_checks`、`matched`、`quality`、`reference_reasons`、`coverage` 等大字段，保留准入/已选/非观察项的完整逐项核验数据与回放必需字段。`web/app.js` 在 `product.checks` 为空时跳过空 `<details>` 节点渲染。
+
+## 2026-12-03 TickFlow 行情传输压缩与连接复用
+
+- **背景**：上游采集仍是唯一 worker 每 5 秒 `POST /v1/quotes`（`universes=["CN_ETF"]`，约 1648 只）批量拉取，结果写入共享 ETF 快照和 Redis `market:stream`，工作台经 `/api/v2/market/ws` 推送，其他模块只读共享快照。TickFlow 当前套餐 WebSocket 返回 `403 NO_WS_PERMISSION`，上游只能 REST 轮询。`api.tickflow.org` 经 Cloudflare 接入，执行机实测落在 HKG/SJC 节点；未压缩响应约 595 KB，传输 0.5–12 秒波动，超出 10 秒请求期限即记为 `CONNECTION_FAILED`（12-02 89 次、12-03 上午 90 次）。期间无 429。
+- **压缩**：`stage2/http_json.py` 默认发送 `Accept-Encoding: gzip`，调用方可覆盖；`gzip`/`x-gzip` 在解压后仍按 `MAX_BYTES`（4 MiB）校验，截断、非法 gzip、未知编码分别返回 `INCOMPLETE_RESPONSE`、`INVALID_JSON`、`FIELD_MISMATCH`。TickFlow 全量 ETF 响应压缩后约 172 KB。
+- **连接复用**：新增 `ProviderSession`，`v22_worker.TICKFLOW_SESSION` 供 5 秒 ETF 行情和按需盘口共用。会话加锁串行；连接空闲超过 20 秒、服务端要求关闭、请求失败或超时都会丢弃连接；不增加重试，一次调用仍只发一次请求。其余采集（Tushare、开盘啦、研判轮次批量）保持每次新建连接。
+- **影响范围**：不改变行情字段、采样节拍、失败阈值、退避、预算计数和策略判定；仅降低传输耗时和失败率。

@@ -1,5 +1,6 @@
 """Exercise provider transport against local HTTP servers without external egress."""
 from contextlib import contextmanager
+import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from threading import Thread
@@ -7,7 +8,8 @@ from time import monotonic, sleep
 from unittest import TestCase
 from unittest.mock import patch
 
-from modules.strategy_hermes.stage2.http_json import MAX_BYTES, USER_AGENT, ProviderHTTPError, post_json, get_json
+from modules.strategy_hermes.stage2.http_json import (MAX_BYTES, USER_AGENT, ProviderHTTPError, ProviderSession,
+                                                      post_json, get_json)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -17,7 +19,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         payload = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         self.server.requests.append((self.path, dict(self.headers), payload))
+        self.server.peers.append(self.client_address[1])
         try:
+            if self.path.startswith("/gzip") or self.path == "/brotli":
+                plain = (b" " * (MAX_BYTES + 1) if self.path == "/gzip-large"
+                         else json.dumps({"accept_encoding": self.headers.get("Accept-Encoding")}).encode())
+                body = (gzip.compress(plain)[:-12] if self.path == "/gzip-truncated" else b"not gzip"
+                        if self.path in ("/gzip-invalid", "/brotli") else gzip.compress(plain))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Encoding", "br" if self.path == "/brotli" else "gzip")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path.startswith("/redirect/"):
                 self.send_response(int(self.path.rsplit("/", 1)[1]))
                 self.send_header("Location", self.server.redirect_target)
@@ -67,11 +82,16 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST
 
 
+class KeepAliveHandler(Handler):
+    protocol_version = "HTTP/1.1"
+
+
 @contextmanager
-def server():
-    instance = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+def server(handler=Handler):
+    instance = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     instance.daemon_threads = True
     instance.requests = []
+    instance.peers = []
     instance.redirect_target = ""
     thread = Thread(target=instance.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
     thread.start()
@@ -152,3 +172,63 @@ class ProviderHTTP(TestCase):
                 with self.assertRaises(ValueError):
                     call()
             self.assertEqual(site.requests, [])
+
+
+class ProviderCompressionAndSession(TestCase):
+    def test_gzip_is_requested_decoded_and_bounded_after_inflation(self):
+        with server() as (site, url):
+            self.assertEqual(post_json(url + "/gzip", {}, protocols="=http"), {"accept_encoding": "gzip"})
+            for path, message in (("/gzip-large", "exceeded size bound"), ("/gzip-invalid", "not valid gzip"),
+                                  ("/gzip-truncated", "was incomplete"), ("/brotli", "unsupported provider content")):
+                with self.subTest(path=path), self.assertRaisesRegex(ProviderHTTPError, message):
+                    post_json(url + path, {}, protocols="=http")
+            self.assertEqual(len(site.requests), 5)
+
+    def test_identity_response_still_accepted_and_caller_may_override_encoding(self):
+        with server() as (site, url):
+            post_json(url + "/ok", {}, protocols="=http", headers=(("accept-encoding", "identity"),))
+            self.assertEqual([v for k, v in site.requests[0][1].items() if k.lower() == "accept-encoding"], ["identity"])
+
+    def test_session_reuses_one_connection_and_sends_one_request_per_call(self):
+        session = ProviderSession()
+        with server(KeepAliveHandler) as (site, url):
+            for _ in range(3):
+                self.assertEqual(post_json(url + "/ok", {"n": 1}, protocols="=http", session=session)["received"],
+                                 {"n": 1})
+            self.assertEqual(session.opened, 1)
+            self.assertEqual(len(site.requests), 3)
+            self.assertEqual(len(set(site.peers)), 1)
+        session.close()
+
+    def test_session_discards_after_failure_close_or_idle_without_retry(self):
+        session = ProviderSession(idle_seconds=.05)
+        with server(KeepAliveHandler) as (site, url):
+            post_json(url + "/ok", {}, protocols="=http", session=session)
+            with self.assertRaisesRegex(ProviderHTTPError, "HTTP status 503"):
+                post_json(url + "/error", {}, protocols="=http", session=session)
+            post_json(url + "/ok", {}, protocols="=http", session=session)
+            sleep(.1)
+            post_json(url + "/ok", {}, protocols="=http", session=session)
+            self.assertEqual(len(site.requests), 4)
+            self.assertEqual(session.opened, 3)
+        with server() as (site, url):
+            for _ in range(2):
+                post_json(url + "/ok", {}, protocols="=http", session=session)
+            self.assertEqual(session.opened, 5)
+            self.assertEqual(len(site.requests), 2)
+        session.close()
+
+    def test_session_timeout_is_one_failed_attempt(self):
+        session = ProviderSession()
+        with server(KeepAliveHandler) as (site, url):
+            with self.assertRaisesRegex(ProviderHTTPError, "connection or timeout"):
+                post_json(url + "/slow", {}, timeout=.09, protocols="=http", session=session)
+            self.assertEqual(len(site.requests), 1)
+            self.assertIsNone(session._connection)
+
+    def test_session_type_is_validated_before_network(self):
+        with server() as (site, url), self.assertRaises(ValueError):
+            post_json(url + "/ok", {}, protocols="=http", session=object())
+        self.assertEqual(site.requests, [])
+        with self.assertRaises(ValueError):
+            ProviderSession(idle_seconds=0)

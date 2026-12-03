@@ -96,3 +96,12 @@
 - **迁移与回退兼容性**：`0025.sql` 仅向 `report_summaries` 追加可空列并更新触发器，不破坏已有列与 `events` 历史数据；读侧均保留 `events` 回退分支，支持平滑回退。
 - **说明文档**：[现行策略与系统架构](strategy-and-architecture.md#2026-12-03-盘中研判前序读取优化与报告载荷去重瘦身)。
 - **验证结果**：调测机隔离容器验证 `test_migration_upgrade.py`（1/1 OK）、`unittest discover -s tests -q`（1242 ran, OK, skipped=8）、`tools.etf_v32_acceptance`（42/42 OK）与前端 `node --check`/`node --test`（32/32 pass）。
+
+### 2026-12-03 · TickFlow 行情传输启用 gzip 并复用 5 秒行情连接
+
+- **阶段与范围**：供应商共享 HTTP 传输（`stage2/http_json.py`）及 TickFlow 5 秒 ETF 行情、盘口采集（`stage2/v22_worker.py`）；不改变策略信号、ETF 准入、仓位、风控、采样节拍和预算。
+- **变更前后差异与原因**：此前每 5 秒新建 HTTPS 连接并接收未压缩的全量 ETF 行情（约 595 KB），经 Cloudflare 境外节点传输耗时波动，超出 10 秒期限即 `CONNECTION_FAILED`，12-03 上午 90 次、12-02 89 次。现默认请求 gzip（约 172 KB，解压后仍受 4 MiB 上限），并由 `ProviderSession` 复用空闲不超过 20 秒的连接；失败或超时丢弃连接，不做隐式重试。
+- **代码与配置入口**：`modules/strategy_hermes/stage2/http_json.py`、`modules/strategy_hermes/stage2/market_bootstrap.py`、`modules/strategy_hermes/stage2/v22_worker.py`、`tests/test_provider_http.py`。无配置或迁移。
+- **迁移与回退兼容性**：无数据库迁移；回退到上一镜像即恢复每次新建连接、不压缩的行为。
+- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md#2026-12-03-tickflow-行情传输压缩与连接复用)。
+- **验证结果**：调测机隔离 PostgreSQL/Redis 容器验证 `test_migration_upgrade.py`（1/1 OK）、`unittest discover -s tests -q`（1248 ran, OK, skipped=8，含新增 6 项）、`tools.etf_v32_acceptance`（42/42 OK）。执行机生产镜像只读冒烟（不写库）：10 次全量 ETF 行情 + 1 次盘口共用 1 条连接，每次 1648 行，耗时中位 0.59 秒、最大 1.01 秒（盘后实测）。改前同环境未压缩新建连接 10 次为 1.0–13.5 秒，2 次超 10 秒（盘中午间实测）。

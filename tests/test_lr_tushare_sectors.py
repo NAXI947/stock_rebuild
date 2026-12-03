@@ -88,6 +88,10 @@ class TushareSectorStorage(unittest.TestCase):
         fallback = context["sector_values"]["600002.SH"]
         self.assertEqual((fallback["sector_id"], fallback["sector_level"]), ("sw2021:801950.SI", "L1"))
         self.assertNotIn("600003.SH", context["sector_values"])
+        with self.store._connect() as conn:
+            coverage = conn.execute("""SELECT business_date,row_count FROM data_coverage
+                WHERE scope='' AND dataset='sw_daily' AND business_date=ANY(%s) ORDER BY 1""", (DAYS,)).fetchall()
+        self.assertEqual(coverage, [(day, 3) for day in DAYS])  # the coverage calendar counts saved SW rows
         early = _database_context(self.store, DAY, [CODE], OBSERVED - timedelta(minutes=1))
         self.assertEqual((early["links"], early["sector_values"]), ({}, {}))
         # Retired rows are their own periods, keyed by stock, industry and start date.
@@ -128,6 +132,25 @@ class TushareSectorStorage(unittest.TestCase):
             self.assertEqual(calls, [("sw_daily", day) for day in DAYS[1:]])
             collect.collect_sw_sectors(self.store, None, DAYS, None, lambda: None, issues, now=now)
         self.assertEqual(issues, [dict(source="tushare:sw_daily", reason="CONFIG_UNAVAILABLE")])
+
+    def test_sector_and_projection_failures_are_issues_not_job_errors(self):
+        issues = []
+        collect.collect_sw_sectors(self.store, "/not/a/private/config.json", DAYS, None, lambda: None, issues,
+                                   now=datetime(1998, 3, 7, 6, 30, tzinfo=CHINA))
+        self.assertEqual([issue["source"] for issue in issues], ["tushare:sw_daily"])
+        from modules.strategy_hermes import left_right_backfill_collectors as collectors
+        import psycopg
+        issues = []
+        def page(store, captures, endpoint, day, offset, plate):
+            return dict(rows=1, total=1, ids=["990009" if endpoint == "042" else "600001.SH"])
+        calendar = {str(DAYS[0] + timedelta(days=offset)): (DAYS[0] + timedelta(days=offset)).weekday() < 5 for offset in range(-3, 9)}
+        with patch.object(collectors, "_calendar", return_value=calendar), patch.object(collectors, "_existing_page", return_value=None), \
+             patch.object(collectors, "_page", side_effect=page), \
+             patch.object(collectors, "project_board_members", side_effect=psycopg.errors.QueryCanceled("timeout")):
+            collectors.collect_boards(self.store, dict(date_from=str(DAY), date_to=str(DAY)), DAYS[0]-timedelta(days=10),
+                DAY+timedelta(days=2), object(), lambda source, scope, operation: dict(status="SAVED", receipt=operation()),
+                lambda: None, issues)
+        self.assertEqual([issue["reason"] for issue in issues], ["PROJECTION_QueryCanceled"])
 
     def page(self, plate, index, codes, total, day="1998-03-05", at=OBSERVED):
         batch = "lr-sw-046-"+uuid4().hex

@@ -4,7 +4,7 @@
 // the original template; the host supplies the authenticated API adapter.
 window.renderDataUpdates = async function ({screen, api, apiRoot, newRequestId, isCurrent, navigate}) {
   const options = [
-    {value:"daily",label:"日线与指标",note:"按日期补日线、复权、指标和筹码",icon:"M3 17l5-5 4 4 8-8M14 8h6v6"},
+    {value:"daily",label:"日线与指标",note:"按日期补日线、复权、指标、筹码和申万行业日线",icon:"M3 17l5-5 4 4 8-8M14 8h6v6"},
     {value:"weekly",label:"周线补采",note:"只更新已经完成的交易周",icon:"M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"},
     {value:"basic",label:"基础资料",note:"股票资料、交易日历、申万行业",icon:"M4 6h16M4 12h16M4 18h12"},
     {value:"monthly",label:"月更",note:"指定月份的概念成分和解禁",icon:"M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"},

@@ -33,6 +33,9 @@ class CalendarSemantics(unittest.TestCase):
         records={(api,day):dict(row_count=5571) for api in ("daily","adj_factor","daily_basic")}
         self.assertEqual(self.render(records)[str(day)]["status"],"PARTIAL")
         records[("cyq_perf",day)]=dict(row_count=5500)
+        # The SW2021 industry daily (LEFT sector input) is part of a complete day.
+        self.assertEqual(self.render(records)[str(day)]["status"],"PARTIAL")
+        records[("sw_daily",day)]=dict(row_count=439)
         self.assertEqual(self.render(records)[str(day)]["status"],"AVAILABLE")
         self.assertEqual(self.render()["2026-11-12"]["status"],"MISSING")
         self.assertEqual(self.render()["2026-11-14"]["status"],"CLOSED")

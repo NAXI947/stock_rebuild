@@ -6,6 +6,8 @@ import re
 from time import monotonic
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+import psycopg
+
 from .simulator import CHINA, decimal
 from .stage2.http_json import get_json
 from .stage2.tushare_transport import post_json
@@ -364,4 +366,8 @@ def collect_boards(store, body, warmup, calendar_end, captures, call, checkpoint
     for plate in sorted(boards)[:MAX_BOARDS]:
         pages("046", member_day, plate)
     checkpoint()
-    project_board_members(store, member_day)
+    try:
+        project_board_members(store, member_day)
+    except psycopg.Error as exc:
+        # Only the hot-sector join waits for the next projection; scoring continues.
+        issues.append(dict(source="kaipanla:046", trade_date=member_day, reason="PROJECTION_"+type(exc).__name__))

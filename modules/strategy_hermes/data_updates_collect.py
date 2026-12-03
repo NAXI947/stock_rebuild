@@ -302,7 +302,9 @@ def planned_units(body):
     mode = body["mode"]
     latest = body["latest_business_date"]
     if mode == "daily":
-        return [(dataset,day) for day in body["trade_dates"] for dataset in ("daily","adj_factor","daily_basic","cyq_perf")]
+        # sw_daily is visible per requested day; the four earlier sessions of the
+        # LEFT five-day window are filled by collect_sw_sectors before scoring.
+        return [(dataset,day) for day in body["trade_dates"] for dataset in ("daily","adj_factor","daily_basic","cyq_perf","sw_daily")]
     if mode == "weekly":
         return [("weekly",day) for day in body["weekly_dates"]]
     if mode == "basic":
@@ -388,7 +390,11 @@ def collect_sw_sectors(store, config, days, request, checkpoint, issues, *, now=
             WHERE dataset='index_member_all' AND body ? 'l2_code'""").fetchone()[0]
         saved = {row[0] for row in conn.execute("""SELECT DISTINCT business_date FROM supplier_reference_rows
             WHERE dataset='sw_daily' AND business_date=ANY(%s)""", (days,)).fetchall()}
-    client = UpdateTushare(config, store=store)
+    try:
+        client = UpdateTushare(config, store=store)
+    except (ValueError, TypeError, KeyError, OSError) as exc:
+        issues.append(dict(source="tushare:sw_daily", reason=type(exc).__name__))
+        return
     body = dict(submitted_at=now.isoformat())
     units = [("sw_daily", day) for day in days if day not in saved]
     if member_at is None or member_at < now - SW_MEMBER_MAX_AGE:

@@ -8,7 +8,8 @@ from urllib.parse import parse_qs
 from .data_updates import DATASETS
 from .simulator import CHINA
 
-DAILY = ("daily", "adj_factor", "daily_basic", "cyq_perf")
+# sw_daily is the LEFT five-day sector return input (Tushare SW2021).
+DAILY = ("daily", "adj_factor", "daily_basic", "cyq_perf", "sw_daily")
 LABELS = {name: label for name, label, _ in DATASETS} | {"daily_assessment": "盘后策略评估"}
 VIEWS = {"daily": DAILY, "weekly": ("weekly",), "assessment": ("daily_assessment",)}
 CLOSE = time(15, 35)

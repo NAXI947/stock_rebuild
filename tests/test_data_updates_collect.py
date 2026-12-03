@@ -55,7 +55,7 @@ class OriginalUpdateContracts(unittest.TestCase):
                                 date(2002,1,1),body("monthly"),STAMP)
 
     def test_original_five_modes_and_date_scope_are_not_expanded(self):
-        self.assertEqual(planned_units(body("daily")), [(name,str(DAY)) for name in ("daily","adj_factor","daily_basic","cyq_perf")])
+        self.assertEqual(planned_units(body("daily")), [(name,str(DAY)) for name in ("daily","adj_factor","daily_basic","cyq_perf","sw_daily")])
         self.assertEqual(planned_units(body("weekly")), [("weekly",str(DAY))])
         self.assertEqual([name for name,_ in planned_units(body("basic"))], ["stock_basic","trade_cal","index_member_all"])
         self.assertEqual(planned_units(body("monthly")), [("dc_member",str(DAY)),("share_float","2002-01-01")])
@@ -281,12 +281,17 @@ class OriginalUpdateStorage(unittest.TestCase):
         def post(_url,payload,**_kwargs):
             scope=payload["params"];self.assertEqual(scope["trade_date"],"20020104")
             row=dict(ts_code="995001.SZ",trade_date="20020104",open="10",high="12",low="9",close="11",pre_close="10",vol="123",amount="45",pct_chg="0.1",adj_factor="1",turnover_rate="2",volume_ratio="1",circ_mv="100",winner_rate="75",cost_50pct="10",cost_85pct="12")
+            if payload["api_name"]=="sw_daily":
+                row=dict(ts_code="801783.SI",trade_date="20020104",name="股份制银行Ⅱ",close="1000",pct_change="0.5")
             fields=payload["fields"].split(",")
             return dict(code=0,data=dict(fields=fields,items=[[row[f] for f in fields]]))
-        with patch("modules.strategy_hermes.bulk_eod_collect.post_json",side_effect=post):
+        with patch("modules.strategy_hermes.bulk_eod_collect.post_json",side_effect=post), \
+             patch("modules.strategy_hermes.data_updates_collect.post_json",side_effect=post):
             daily=execute_update(self.store,body("daily"),self.config,None,self.request,lambda:None,self.record)
             weekly=execute_update(self.store,body("weekly",calendar={str(DAY):False}),self.config,None,self.request,lambda:None,self.record)
-        self.assertEqual((daily["completed"],weekly["completed"],len(self.calls)),(4,1,5),self.records)
+        self.assertEqual((daily["completed"],weekly["completed"],len(self.calls)),(5,1,6),self.records)
+        sw=[receipt for dataset,_,receipt in self.records if dataset=="sw_daily" and receipt["status"]!="RUNNING"]
+        self.assertEqual([(receipt["status"],receipt["row_count"]) for receipt in sw],[("OK",1)])
         with self.store._connect() as conn:
             features={api:json.loads(raw) for api,raw in conn.execute("SELECT api,body FROM supplier_lr_features WHERE batch_id=ANY(%s)",(list(self.batches),))}
         self.assertEqual(features["weekly"]["volume_shares"],"123")

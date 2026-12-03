@@ -15,6 +15,7 @@ from .simulator import CHINA
 DATASETS = (
     ("daily", "日线行情", "日更"), ("adj_factor", "复权因子", "日更"),
     ("daily_basic", "每日指标", "日更"), ("cyq_perf", "筹码分布", "日更"),
+    ("sw_daily", "申万行业日线", "日更"),
     ("weekly", "周线行情", "周更"), ("stock_basic", "股票资料", "基础资料"),
     ("trade_cal", "交易日历", "基础资料"), ("index_member_all", "申万行业", "基础资料"),
     ("dc_member", "概念成分", "月更"), ("share_float", "限售股解禁", "月更"),

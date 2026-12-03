@@ -41,7 +41,7 @@ class UpdatePlanTest(unittest.TestCase):
     def test_five_modes_freeze_only_the_original_datasets_and_dates(self):
         expected = {
             "daily": [(dataset, day) for day in ("2026-11-12", "2026-11-13")
-                      for dataset in ("daily", "adj_factor", "daily_basic", "cyq_perf", "daily_assessment")],
+                      for dataset in ("daily", "adj_factor", "daily_basic", "cyq_perf", "sw_daily", "daily_assessment")],
             "weekly": [("weekly", "2026-11-13")],
             "basic": [(dataset, "2026-11-13") for dataset in ("stock_basic", "trade_cal", "index_member_all")],
             "monthly": [("dc_member", "2026-11-13"), ("share_float", "2026-11-01")],
@@ -252,7 +252,8 @@ class UpdateQueueTest(unittest.TestCase):
         with patch("modules.strategy_hermes.data_updates_collect.execute_update", side_effect=AssertionError("GET cannot collect")):
             view = snapshot(self.ledger, CALENDAR, now=NOW)
         self.assertEqual(set(view), {"latest_business_date", "datasets", "recent_jobs"})
-        self.assertEqual(len(view["datasets"]), 11)
+        self.assertEqual(len(view["datasets"]), 12)
+        self.assertIn(("sw_daily", "申万行业日线", "日更"), [(row["dataset"], row["label"], row["cadence"]) for row in view["datasets"]])
         rows = {row["dataset"]: row for row in view["datasets"]}
         empty = rows["index_member_all"]
         self.assertEqual((empty["status"], empty["row_count"], empty["business_date"]), ("EMPTY", 0, "2026-11-13"))
@@ -299,7 +300,7 @@ class UpdateQueueTest(unittest.TestCase):
 
     def test_daily_builds_one_saved_lr_archive_for_each_requested_date(self):
         result = self.enqueue("daily")
-        self.assertEqual(result["job_count"], 10)
+        self.assertEqual(result["job_count"], 12)  # two days of four Tushare EOD sets, SW industry daily and LR
         def collector(ledger, body, config, captures, request, checkpoint, record, progress):
             for unit in body["units"]:
                 if unit["dataset"] != "daily_assessment":
@@ -523,8 +524,8 @@ class UpdateQueueTest(unittest.TestCase):
         self.assertEqual(schedule(NOW.replace(hour=7, minute=0)), first)
         self.assertEqual(schedule(NOW.replace(day=15, hour=6)), first)
         self.assertEqual(schedule(NOW.replace(day=16, hour=6)), first)
-        self.assertEqual(first["job_count"], 5)
-        self.assertEqual(len(self.unit_rows()), 5)
+        self.assertEqual(first["job_count"], 6)
+        self.assertEqual(len(self.unit_rows()), 6)
 
     def test_original_api_contract_auth_queue_only_post_and_jobs_pagination(self):
         token = "q" * 40

@@ -20,6 +20,79 @@ CREATE TABLE kaipanla_board_members (
 CREATE INDEX supplier_market_batches_kaipanla_046 ON supplier_market_batches
     ((scope->>'Date'), (scope->>'PlateID')) WHERE provider='kaipanla' AND endpoint='046';
 
+-- The data coverage calendar also counts the saved SW2021 industry daily rows
+-- (the LEFT sector input). Same projection as 0013 with sw_daily added.
+CREATE OR REPLACE FUNCTION maintain_data_coverage() RETURNS trigger LANGUAGE plpgsql
+SET search_path = stock_v4_stage2, pg_catalog AS $$
+DECLARE
+    projection text;
+    changes text;
+    changed record;
+BEGIN
+    -- Each projection only reads the statement's transition relation. Both
+    -- sides of an UPDATE participate, including moved dates/namespaces.
+    CASE TG_TABLE_NAME
+    WHEN 'supplier_daily_bars' THEN
+        projection := 'SELECT ''''::text scope, ''daily''::text dataset, r.trade_date business_date,
+            count(*) n, NULL::bigint ready, max(b.collected_at) source_at
+            FROM %I r JOIN supplier_batches b USING(batch_id) GROUP BY r.trade_date';
+    WHEN 'supplier_lr_features' THEN
+        projection := 'SELECT ''''::text scope, r.api dataset, r.trade_date business_date,
+            count(*) n, NULL::bigint ready, max(b.collected_at) source_at
+            FROM %I r JOIN supplier_market_batches b USING(batch_id)
+            WHERE r.api IN (''adj_factor'',''daily_basic'',''cyq_perf'',''weekly'') GROUP BY r.api,r.trade_date';
+    WHEN 'supplier_reference_rows' THEN
+        projection := 'SELECT ''''::text scope, r.dataset, r.business_date,
+            count(*) n, NULL::bigint ready, max(r.observed_at) source_at
+            FROM %I r WHERE r.dataset IN (''stock_basic'',''trade_cal'',''index_member_all'',''sw_daily'',''dc_member'',''share_float'',''fina_indicator'')
+            GROUP BY r.dataset,r.business_date';
+    WHEN 'left_right_assessments' THEN
+        projection := 'SELECT r.ns scope, ''daily_assessment''::text dataset, r.trade_date business_date,
+            count(*) n, count(*) FILTER (WHERE r.status=''READY'') ready, max(r.published_at) source_at
+            FROM %I r GROUP BY r.ns,r.trade_date';
+    ELSE
+        RAISE EXCEPTION 'unsupported coverage source';
+    END CASE;
+    changes := '';
+    IF TG_OP IN ('INSERT','UPDATE') THEN
+        changes := format(projection, 'inserted');
+    END IF;
+    IF TG_OP IN ('DELETE','UPDATE') THEN
+        IF changes<>'' THEN changes := changes || ' UNION ALL '; END IF;
+        changes := changes || 'SELECT scope,dataset,business_date,-n n,-ready ready,NULL::timestamptz source_at FROM ('
+            || format(projection, 'deleted') || ') previous';
+    END IF;
+    FOR changed IN EXECUTE 'SELECT scope,dataset,business_date,sum(n)::bigint n,sum(ready)::bigint ready,
+          max(source_at) source_at FROM (' || changes || ') incoming
+          GROUP BY scope,dataset,business_date ORDER BY scope,dataset,business_date'
+    LOOP
+        INSERT INTO data_coverage AS coverage
+            (scope,dataset,business_date,row_count,ready_count,source_at)
+        VALUES (changed.scope,changed.dataset,changed.business_date,greatest(changed.n,0),
+            CASE WHEN changed.ready IS NOT NULL THEN least(greatest(changed.ready,0),greatest(changed.n,0)) END,
+            changed.source_at)
+        ON CONFLICT(scope,dataset,business_date) DO UPDATE SET
+            row_count=coverage.row_count+changed.n,
+            ready_count=CASE WHEN changed.ready IS NOT NULL THEN coalesce(coverage.ready_count,0)+changed.ready END,
+            -- Retain the actual latest observation incorporated for this day;
+            -- a calendar GET never changes this timestamp.
+            source_at=CASE WHEN coverage.row_count+changed.n=0 THEN NULL
+                ELSE greatest(coverage.source_at,changed.source_at) END,
+            updated_at=clock_timestamp(),
+            details=CASE WHEN coverage.row_count+changed.n>0 THEN '{}'::jsonb ELSE coverage.details END
+        WHERE changed.n<>0 OR coalesce(changed.ready,0)<>0
+            OR changed.source_at>coverage.source_at
+            OR coverage.source_at IS NULL AND changed.source_at IS NOT NULL;
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+INSERT INTO data_coverage(scope,dataset,business_date,row_count,source_at)
+SELECT '', r.dataset, r.business_date, count(*), max(r.observed_at)
+FROM supplier_reference_rows r WHERE r.dataset='sw_daily'
+GROUP BY r.dataset,r.business_date
+ON CONFLICT (scope,dataset,business_date) DO NOTHING;
+
 -- A set is projected only when its latest page revisions start at offset 0, are
 -- contiguous and non-empty, agree on one reported total, carry the member date
 -- as their only trade day, and contain that many unique six-digit symbols.

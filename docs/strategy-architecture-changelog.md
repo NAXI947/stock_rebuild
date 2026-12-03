@@ -108,5 +108,6 @@
 - **对已有订单、持仓与历史回放的影响**：无订单或持仓影响（LR 仅盘后参考）。历史档案保留原版本与开盘啦行业链接；新版本自生效日起逐日生成，需要连续对比时可按日期重算并以版本号区分。
 - **代码与配置入口**：`modules/strategy_hermes/stage2/left_right_eod.py`、`modules/strategy_hermes/data_updates_collect.py`、`modules/strategy_hermes/data_updates.py`、`modules/strategy_hermes/left_right_backfill_collectors.py`、`modules/strategy_hermes/bulk_eod_collect.py`、`modules/strategy_hermes/hot_sectors_info.py`、`modules/strategy_hermes/left_right_info.py`、`modules/strategy_hermes/stage2/migrations/0026.sql`、`web/app.js`、`tests/test_lr_tushare_sectors.py` 及相关测试。
 - **迁移与回退兼容性**：`0026.sql` 新增 `kaipanla_board_member_sets`、`kaipanla_board_members`、046 局部表达式索引与 `project_kaipanla_board_members()`，并按成员日期逐日回填已存批次，回填后再加外键。执行机生产数据演练（临时表、事务回滚）：5,198 个完整成员批次、1,256,965 条成员关系，回填约 76 秒、外键校验约 5 秒，发布暂停期间需预留约 2 分钟；之后单个成员日期刷新约 3 秒。不修改既有表；回退旧镜像时新表闲置。
+- **数据更新与补采页面**：日更模式新增 `sw_daily`（申万行业日线）数据单元，状态表由 11 类变为 12 类，数据覆盖日历日线视图计入 `sw_daily`（`0026.sql` 更新覆盖触发器）。申万请求失败、成员投影失败只记入任务结果，评分照常执行。
 - **说明文档**：[现行策略与系统架构](strategy-and-architecture.md#2026-12-03-leftright-板块收益改用-tushare-申万行业)、[LEFT/RIGHT 与热门板块](left-right-hot-sectors.md)、[数据更新与补采](data-updates.md)。
 

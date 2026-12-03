@@ -84,3 +84,15 @@
 - **代码与配置入口**：`modules/strategy_hermes/stage2/migrations/0024.sql`、`modules/strategy_hermes/workspace_web.py`、`modules/strategy_hermes/workspace_archive.py`、`modules/strategy_hermes/qmt_position_sync.py`、`web/app.js`、`tests/test_workspace_web.py`、`tests/test_migration_upgrade.py`、`tests/test_data_coverage_ui.mjs`。
 - **迁移与回退兼容性**：`0024.sql` 仅新增只读投影表与同步触发器，不修改 `events` 表结构，旧版本如需回退可继续直接读写 `events`。
 - **说明文档**：[现行策略与系统架构](strategy-and-architecture.md#2026-12-02-首页与回测工作台读取路径优化)。
+
+### 2026-12-03 · 修复板块轮动 PREPARE 阶段 `QueryCanceled` 并精简报告载荷
+
+- **阶段与范围**：盘中研判前序读取路径（`OctopAnalyst._prior()`）、周期入场/统计辅助查询、`worker.publish_round()` 报告存储及 Web 详情渲染；不改变策略信号判定、ETF 准入规则、仓位或风控计算。
+- **变更前后差异与原因**：
+  - `2026-12-02 14:05`、`14:30` 与 `2026-12-03 09:35` 轮次在 `PREPARE` 阶段调用 `OctopAnalyst._prior()` 执行 `SELECT at,payload FROM events WHERE ns=%s AND kind='report' AND at<%s ORDER BY at DESC,id DESC LIMIT 8`，因单份报告膨胀至 ~90 MB（TOAST 压缩 ~30 MB），解压 8 条大对象超出 20s `statement_timeout` 而失败。
+  - **第一步（摘要表扩展与读路径切换）**：新增迁移 `0025.sql` 扩展 `report_summaries` 列（`market_evidence`、`market_scope`、`source_observed_at`、`recommended_etfs`）并更新触发器与历史回填；`OctopAnalyst._prior()`、`entry_observation.read()`、`etf_statistics` 与 `outbox.py` 改为优先查询轻量 `report_summaries`。
+  - **第二步（写入去重与非准入观察项瘦身）**：移除 `worker.py` 中重复的 `input_meta["penetration"]` 键（`outbox.py`/`execution_units.py` 保留旧报告兜底）；新增 `penetration.compact_recommendations_for_storage()` 精简 `entry_allowed=False` 的 `OBSERVE` 产品冗余检查明细，`web/app.js` 跳过空核验明细渲染。
+- **代码与配置入口**：`modules/strategy_hermes/stage2/migrations/0025.sql`、`modules/strategy_hermes/stage2/postgres.py`、`modules/strategy_hermes/stage2/octop_analyst.py`、`modules/strategy_hermes/stage2/entry_observation.py`、`modules/strategy_hermes/stage2/etf_statistics.py`、`modules/strategy_hermes/stage2/outbox.py`、`modules/strategy_hermes/stage2/penetration.py`、`modules/strategy_hermes/stage2/worker.py`、`modules/strategy_hermes/stage2/execution_units.py`、`web/app.js`、`tests/test_stage2_postgres.py`、`tests/test_migration_upgrade.py`、`tests/test_workspace_web.py`、`tests/test_etf_recommendations.py`。
+- **迁移与回退兼容性**：`0025.sql` 仅向 `report_summaries` 追加可空列并更新触发器，不破坏已有列与 `events` 历史数据；读侧均保留 `events` 回退分支，支持平滑回退。
+- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md#2026-12-03-盘中研判前序读取优化与报告载荷去重瘦身)。
+- **验证结果**：调测机隔离容器验证 `test_migration_upgrade.py`（1/1 OK）、`unittest discover -s tests -q`（1242 ran, OK, skipped=8）、`tools.etf_v32_acceptance`（42/42 OK）与前端 `node --check`/`node --test`（32/32 pass）。

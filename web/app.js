@@ -659,6 +659,7 @@ function reportDetail(panel,row,refreshReport) {
       spread:"盘口价差",divergence:"拟合偏离",quote:"当轮报价",direction:"板块方向",trade_unit:"交易单位",entry_quote:"入场报价",execution_registry:"冻结执行规则"};
     for (const [sid,sector] of Object.entries(explain)) {
       for (const product of sector.products || []) {
+        if (!product.checks || !Object.keys(product.checks).length) continue;
         const detail=elt("details"), summary=elt("summary",(names[sid]||sid)+" · "+product.etf+" · 逐项核验");
         detail.append(summary,table(["检查项","用途","结果","观测值"],Object.entries(product.checks||{}).map(([key,c])=>[
           labels[key] || key,c.effect==="REFERENCE" ? "研判参考" : c.required===false ? "补充资料" : "必要核验",checkStatus(c.result),c.value===null || c.value===undefined ? "待数据" :

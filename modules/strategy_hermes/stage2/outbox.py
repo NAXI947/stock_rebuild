@@ -165,7 +165,8 @@ def _publish_live_account(ledger, cache, prefix, account_only):
         report_meta = state.get("view_report")
         if not account_only:
             rid, published, data_as_of, board, window, watermark = conn.execute(
-                """SELECT id,at,payload->>'data_as_of',payload->'input_meta'->'penetration',
+                """SELECT id,at,payload->>'data_as_of',
+                          COALESCE(payload->'input_meta'->'etf_recommendations', payload->'input_meta'->'penetration'),
                           payload->'input_meta'->'rotation_window',runs.watermark
                    FROM events JOIN runs USING(ns) WHERE ns=%s AND kind='report'
                    ORDER BY at DESC,id DESC LIMIT 1""", (ledger.ns,)
@@ -180,9 +181,15 @@ def _publish_live_account(ledger, cache, prefix, account_only):
             }
         elif report_meta is None:
             # Accounts created before view revisions lack a saved publication reference.
-            latest = conn.execute("""SELECT id,at,payload->>'data_as_of' FROM events
-                                     WHERE ns=%s AND kind='report' ORDER BY at DESC,id DESC LIMIT 1""",
-                                  (ledger.ns,)).fetchone()
+            from .postgres import has_report_summary_columns
+            if has_report_summary_columns(conn):
+                latest = conn.execute("""SELECT id,at,body->>'data_as_of' FROM report_summaries
+                                         WHERE ns=%s ORDER BY at DESC,id DESC LIMIT 1""",
+                                      (ledger.ns,)).fetchone()
+            else:
+                latest = conn.execute("""SELECT id,at,payload->>'data_as_of' FROM events
+                                         WHERE ns=%s AND kind='report' ORDER BY at DESC,id DESC LIMIT 1""",
+                                      (ledger.ns,)).fetchone()
             rid, published, data_as_of = latest or (None, None, None)
             report_meta = dict(report_id=rid, publication_at=published, source_observed_at=data_as_of)
 
@@ -225,7 +232,7 @@ def redis_delivery(ledger, cache, event):
     metadata=dict(input_kind=ledger.origin,version=version,report_id=report["id"],
                   source_observed_at=report["data_as_of"],publication_at=report["at"])
     _publish_report(cache, ledger.ns, prefix, metadata, {
-        "snap:hermes:penetration_board": dict(board=report["input_meta"].get("penetration")),
+        "snap:hermes:penetration_board": dict(board=report["input_meta"].get("etf_recommendations") or report["input_meta"].get("penetration")),
         "snap:hermes:cycle_positions": dict(positions=view["cycles"]),
         "snap:hermes:accuracy_stats": dict(evaluation=view["evaluation"]),
         "snap:sector:chain_1_5d": dict(rotation=view["rotation"], retired=view["retired_directions"],

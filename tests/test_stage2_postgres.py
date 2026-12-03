@@ -574,7 +574,8 @@ class StageTwo(unittest.TestCase):
                        source_time=f"{D1} 09:34:15")
         market.body["iopv"] = {"source": "findesk", "batch": "fixture", "readings": {ETF: reading}}
         saved = self.publish("findesk-entry", D1, "09:35", "新增", market)
-        product = saved["input_meta"]["penetration"]["sectors"][A]["products"][0]
+        self.assertNotIn("penetration", saved["input_meta"])
+        product = saved["input_meta"]["etf_recommendations"]["sectors"][A]["products"][0]
         self.assertEqual(product["iopv"], reading)
         self.assertNotIn("IOPV_MISSING", product["quality"])
         self.assertEqual(saved["candidates"][ETF][0]["rank"], 1)
@@ -586,7 +587,8 @@ class StageTwo(unittest.TestCase):
         from modules.strategy_hermes.stage2.outbox import dispatch, redis_delivery
         from modules.strategy_hermes.stage2.postgres import PostgresLedger
         saved=self.publish("entry",D1,"09:35","新增",self.market(D1,"09:34","10"))
-        row=saved["input_meta"]["penetration"]["sectors"][A]["products"][0]
+        self.assertNotIn("penetration", saved["input_meta"])
+        row=saved["input_meta"]["etf_recommendations"]["sectors"][A]["products"][0]
         self.assertEqual((row["metrics"]["E"],row["metrics"]["Q"]),("0.7","0.6"))
         self.assertIn("OLDER_MAPPING", row["quality"])
         self.assertEqual(row["checks"]["resonance"]["value"]["Q"], "0.6")

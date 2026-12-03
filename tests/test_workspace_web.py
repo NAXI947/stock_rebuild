@@ -693,11 +693,18 @@ class WorkspaceWebTest(unittest.TestCase):
 
         sid, at = "kaipanla:801001", "2026-11-10T14:05:31+08:00"
         window = [dict(trade_date="2026-11-10", slot="14:05", status="PARTIAL", report_id="trig-1")]
+        evidence = {sid: dict(ref="kpl:1", observed_at="2026-11-10T14:04:00+08:00", board_return_ratio="0.015")}
         payload = dict(
-            status="PARTIAL", data_as_of=at, round_slot="14:05", candidates=[],
+            status="PARTIAL", data_as_of=at, round_slot="14:05", candidates={"512480.SH": [dict(sector_id=sid)]},
             sectors={sid: dict(row=0, phase="NEW", state="UP")},
             raw=json.dumps(dict(summary="摘要1", sectors=[dict(sector_name="芯片")])),
-            input_meta=dict(rotation_window=window, penetration=dict(big=["x" * 1024] * 8)),
+            input_meta=dict(
+                rotation_window=window,
+                source_observed_at="2026-11-10T14:04:00+08:00",
+                market_scope=dict(board_counts=dict(up=10, down=5, flat=2)),
+                octop=dict(market_evidence=evidence),
+                etf_recommendations=dict(sectors={sid: dict(representatives=["512480.SH"])}, big=["x" * 1024] * 8),
+            ),
         )
         with self.ledger._connect() as conn:
             conn.execute("INSERT INTO runs(ns,config,origin) VALUES (%s,'{}','FROZEN')", (self.ns,))
@@ -706,12 +713,22 @@ class WorkspaceWebTest(unittest.TestCase):
                 (self.ns, at, encode(payload)),
             )
             summary_row = conn.execute(
-                "SELECT id, at, body, rotation_window FROM report_summaries WHERE ns=%s AND id='trig-1'",
+                "SELECT id, at, body, rotation_window, market_evidence, market_scope, source_observed_at, recommended_etfs "
+                "FROM report_summaries WHERE ns=%s AND id='trig-1'",
                 (self.ns,),
             ).fetchone()
             self.assertIsNotNone(summary_row)
             self.assertNotIn("input_meta", json.loads(summary_row[2]))
             self.assertEqual(json.loads(summary_row[3]), window)
+            self.assertEqual(json.loads(summary_row[4]), evidence)
+            self.assertEqual(json.loads(summary_row[5]), dict(board_counts=dict(up=10, down=5, flat=2)))
+            self.assertEqual(summary_row[6], "2026-11-10T14:04:00+08:00")
+            self.assertEqual(json.loads(summary_row[7]), ["512480.SH"])
+            from modules.strategy_hermes.stage2.octop_analyst import OctopAnalyst
+            analyst = OctopAnalyst(self.ledger, {"sectors": {}, "version": "empty"}, None, None,
+                                   datetime.fromisoformat("2026-11-10T14:30:00+08:00"))
+            prior = analyst._prior({sid: dict(ref="kpl:2", observed_at="2026-11-10T14:29:00+08:00")})
+            self.assertEqual(prior[sid], evidence[sid])
             updated = dict(payload, raw=json.dumps(dict(summary="摘要2", sectors=[dict(sector_name="军工")])))
             conn.execute(
                 "UPDATE events SET payload=%s WHERE ns=%s AND kind='report' AND id='trig-1'",

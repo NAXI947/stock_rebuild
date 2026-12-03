@@ -981,3 +981,55 @@ def recommendation_candidates(result):
                     and item.get("execution_eligibility") == "READY"):
                 candidates.append(dict(etf=code, sector_id=sid, rank=rank, mapping_ref=result["mapping_version"]))
     return candidates
+
+
+COMPACT_NON_ADMITTED_PRODUCT_KEYS = (
+    "etf", "index", "recommendation_status", "static_status",
+    "reference_static_status", "execution_status", "reference_execution_status",
+    "execution_eligibility", "ai_selected", "representative_current",
+    "association_status", "association_basis", "selection_basis",
+    "rejection_reasons", "execution_reasons", "representativeness",
+    "same_index_alternative", "selected_source_sectors",
+    "quote_current", "weight_as_of", "exposure_basis",
+)
+
+
+def compact_recommendations_for_storage(recommendations):
+    """Preserve full detail for admitted/selected ETFs; slim strictly non-admitted OBSERVE entries."""
+    if not isinstance(recommendations, dict):
+        return recommendations
+    sectors = recommendations.get("sectors")
+    if not isinstance(sectors, dict):
+        return recommendations
+    compact_sectors = {}
+    for sid, details in sectors.items():
+        if not isinstance(details, dict) or not isinstance(details.get("products"), list):
+            compact_sectors[sid] = details
+            continue
+        keep_full = (
+            set(details.get("representatives") or ())
+            | set(details.get("static_representatives") or ())
+            | set(details.get("requested_choices") or ())
+        )
+        slim_products = []
+        for item in details["products"]:
+            if not isinstance(item, dict):
+                slim_products.append(item)
+                continue
+            pair = item.get("representativeness")
+            if (
+                item.get("ai_selected") is True
+                or item.get("etf") in keep_full
+                or item.get("recommendation_status") != "OBSERVE"
+                or not isinstance(pair, dict)
+                or pair.get("entry_allowed") is not False
+            ):
+                slim_products.append(item)
+                continue
+            slim = {k: item[k] for k in COMPACT_NON_ADMITTED_PRODUCT_KEYS if k in item}
+            metrics = item.get("metrics")
+            if isinstance(metrics, dict) and "E" in metrics:
+                slim["metrics"] = {"E": metrics["E"]}
+            slim_products.append(slim)
+        compact_sectors[sid] = {**details, "products": slim_products}
+    return {**recommendations, "sectors": compact_sectors}

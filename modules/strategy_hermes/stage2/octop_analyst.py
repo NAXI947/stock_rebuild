@@ -10,6 +10,7 @@ from ..simulator import CHINA, moment
 from .octop_client import OctopRejected
 from .octop_decision import render
 from .penetration import number
+from .postgres import has_report_summary_columns
 from .stock_research import for_sector, breadth
 from .discovery import select_directions
 from .research_facts import NUMERIC_CONTRACT, ETF_SELECTION_CONTRACT, fact_catalog, market_facts
@@ -145,15 +146,36 @@ class OctopAnalyst:
         if not current:
             return {}
         with self.ledger._connect() as conn:
-            rows = conn.execute(
-                """SELECT at,payload FROM events WHERE ns=%s AND kind='report' AND at<%s
-                   ORDER BY at DESC,id DESC LIMIT %s""",
-                (self.ledger.ns, self.cutoff.isoformat(), MAX_PRIOR_REPORTS),
-            )
+            if has_report_summary_columns(conn, "market_evidence"):
+                rows = conn.execute(
+                    """SELECT at, market_evidence FROM report_summaries
+                       WHERE ns=%s AND at<%s
+                       ORDER BY at DESC, id DESC LIMIT %s""",
+                    (self.ledger.ns, self.cutoff.isoformat(), MAX_PRIOR_REPORTS),
+                ).fetchall()
+                direct_evidence = True
+            elif hasattr(conn, "pgconn"):
+                rows = conn.execute(
+                    """SELECT at, payload#>'{input_meta,octop,market_evidence}' FROM events
+                       WHERE ns=%s AND kind='report' AND at<%s
+                       ORDER BY at DESC, id DESC LIMIT %s""",
+                    (self.ledger.ns, self.cutoff.isoformat(), MAX_PRIOR_REPORTS),
+                ).fetchall()
+                direct_evidence = True
+            else:
+                rows = conn.execute(
+                    """SELECT at,payload FROM events WHERE ns=%s AND kind='report' AND at<%s
+                       ORDER BY at DESC,id DESC LIMIT %s""",
+                    (self.ledger.ns, self.cutoff.isoformat(), MAX_PRIOR_REPORTS),
+                )
+                direct_evidence = False
             prior = {}
             for published_at, payload in rows:
-                report = json.loads(payload) if isinstance(payload, str) else payload
-                history = report.get("input_meta", {}).get("octop", {}).get("market_evidence", {})
+                parsed = json.loads(payload) if isinstance(payload, str) else payload
+                if direct_evidence:
+                    history = parsed if isinstance(parsed, dict) else {}
+                else:
+                    history = (parsed or {}).get("input_meta", {}).get("octop", {}).get("market_evidence", {})
                 for sid, latest in current.items():
                     before = history.get(sid)
                     if not isinstance(before, dict):

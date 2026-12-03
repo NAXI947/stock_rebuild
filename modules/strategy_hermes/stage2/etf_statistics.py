@@ -97,13 +97,26 @@ def select_targets(ledger, mapping, calendar, now, *, limit=MAX_PRODUCTS):
                 "SELECT etf FROM cycles WHERE ns=%s AND status=ANY(%s)",
                 (ledger.ns, ["OPEN", "WAIT_BUY", "WAIT_EXIT"])).fetchall()}
         # Every report of the latest published session, not only its last round.
-        recommended = {row[0] for row in conn.execute("""WITH latest_reports AS (SELECT payload FROM events
-            WHERE ns=%s AND kind='report' AND at<=%s AND left(at,10)=(SELECT left(max(at),10)
-                FROM events WHERE ns=%s AND kind='report' AND at<=%s))
-            SELECT jsonb_object_keys(payload->'candidates') FROM latest_reports
-            UNION SELECT jsonb_array_elements_text(s.value->'representatives') FROM latest_reports,
-                LATERAL jsonb_each(payload->'input_meta'->'etf_recommendations'->'sectors') s""",
-            (ledger.ns, now.isoformat(), ledger.ns, now.isoformat())).fetchall()}
+        from .postgres import has_report_summary_columns
+        cutoff = now.isoformat()
+        if has_report_summary_columns(conn, "recommended_etfs"):
+            recommended = {row[0] for row in conn.execute("""WITH latest_reports AS (SELECT recommended_etfs FROM report_summaries
+                WHERE ns=%s AND at<=%s AND left(at,10)=(SELECT left(max(at),10)
+                    FROM report_summaries WHERE ns=%s AND at<=%s))
+                SELECT jsonb_array_elements_text(COALESCE(recommended_etfs, '[]'::jsonb)) FROM latest_reports""",
+                (ledger.ns, cutoff, ledger.ns, cutoff)).fetchall()}
+        else:
+            recommended = {row[0] for row in conn.execute("""WITH latest_reports AS (SELECT payload FROM events
+                WHERE ns=%s AND kind='report' AND at<=%s AND left(at,10)=(SELECT left(max(at),10)
+                    FROM events WHERE ns=%s AND kind='report' AND at<=%s))
+                SELECT jsonb_object_keys(payload->'candidates') FROM latest_reports
+                UNION SELECT jsonb_array_elements_text(s.value->'representatives') FROM latest_reports,
+                    LATERAL jsonb_each(COALESCE(
+                        payload->'input_meta'->'etf_recommendations'->'sectors',
+                        payload->'input_meta'->'penetration'->'sectors',
+                        '{}'::jsonb
+                    )) s""",
+                (ledger.ns, cutoff, ledger.ns, cutoff)).fetchall()}
         recent = {row[0]: row[1] for row in conn.execute("""SELECT scope->>'ts_code',max(collected_at)
             FROM supplier_market_batches WHERE provider='tushare' AND endpoint=ANY(%s)
             AND scope->>'ts_code'=ANY(%s) AND collected_at<=%s GROUP BY scope->>'ts_code'""",

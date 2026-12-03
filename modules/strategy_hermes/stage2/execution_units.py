@@ -82,5 +82,7 @@ def apply_candidate_blocks(metadata, blocked):
             product.setdefault("checks", {})["execution_registry"] = dict(
                 result="UNKNOWN" if pending else "FAIL", reason=reason, value=None, required=True, effect="EXECUTION")
     result["candidates"] = [item for item in result.get("candidates", []) if item["etf"] not in reasons]
-    updated.update(penetration=result, etf_recommendations=result)
+    updated["etf_recommendations"] = result
+    if "penetration" in updated:
+        updated["penetration"] = result
     return updated

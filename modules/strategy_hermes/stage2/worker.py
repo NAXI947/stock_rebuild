@@ -6,7 +6,7 @@ from random import uniform
 from ..adapter import READ_ONLY_OBSERVATION, normalize
 from ..simulator import CHINA, moment
 from .notifications import report_market_scope, stock_watchlist
-from .penetration import evaluate_recommendations, instrument_units, recommendation_candidates
+from .penetration import compact_recommendations_for_storage, evaluate_recommendations, instrument_units, recommendation_candidates
 
 SLOTS = ("09:35","10:35","13:05","14:05","14:30")
 
@@ -97,8 +97,9 @@ def publish_round(ledger, claim, envelope, days, mapping, market, *, targets=("r
         representation=pairs,
         selection_audit=octop.get("etf_selection_audit"))
     event["candidates"] = recommendation_candidates(recommendations)
+    stored_recommendations = compact_recommendations_for_storage(recommendations)
     # One saved evaluation feeds display, candidate admission, and replay.
-    metadata=dict(penetration=recommendations, etf_recommendations=recommendations,
+    metadata=dict(etf_recommendations=stored_recommendations,
                   mapping_version=mapping["version"],
                   source_observed_at=market.observed_at if market else None,
                   rotation_window=rotation_window(ledger,days,claim.day,claim.slot,decoded["id"]),

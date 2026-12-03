@@ -386,3 +386,37 @@ class Recommendations(unittest.TestCase):
         current = _usable_stock_quotes(changed, AT, AT, cache)
         self.assertNotIn(CODES[0], current)
         self.assertIn(CODES[0], _usable_stock_quotes(stocks, AT, AT, cache))
+
+
+    def test_compact_recommendations_for_storage_preserves_admitted_and_slims_non_admitted(self):
+        from modules.strategy_hermes.stage2.penetration import compact_recommendations_for_storage
+        admitted = {
+            "etf": ETF, "index": "000001.CSI", "recommendation_status": "OBSERVE",
+            "ai_selected": False, "checks": {"aum": {"result": "PASS"}},
+            "execution_checks": {"product": {"result": "PASS"}},
+            "matched": [{"code": "000001.SZ"}], "quality": ["X"],
+            "metrics": {"E": "0.60", "M": "0.80"},
+            "representativeness": {"entry_allowed": True, "exposure_tier": "CORE_REPRESENTATIVE"},
+        }
+        rejected = {
+            "etf": OTHER, "index": "000002.CSI", "recommendation_status": "OBSERVE",
+            "ai_selected": False, "checks": {"aum": {"result": "FAIL"}},
+            "execution_checks": {"product": {"result": "UNKNOWN"}},
+            "matched": [{"code": "000002.SZ"}], "quality": ["MIN_EXPOSURE"],
+            "reference_reasons": ["MIN_EXPOSURE"], "coverage": {"known_members": 100},
+            "metrics": {"E": "0.02", "M": "0.90"},
+            "representativeness": {"entry_allowed": False, "exposure_tier": "BELOW_FLOOR"},
+        }
+        raw = {"method": "etf-direction-first-v3", "sectors": {
+            SID: {"representatives": [], "static_representatives": [], "products": [admitted, rejected]},
+        }}
+        compacted = compact_recommendations_for_storage(raw)
+        kept_admitted, slim_rejected = compacted["sectors"][SID]["products"]
+        self.assertEqual(kept_admitted, admitted)
+        self.assertIn("checks", rejected)  # input is not mutated
+        self.assertNotIn("checks", slim_rejected)
+        self.assertNotIn("execution_checks", slim_rejected)
+        self.assertNotIn("matched", slim_rejected)
+        self.assertNotIn("coverage", slim_rejected)
+        self.assertEqual(slim_rejected["metrics"], {"E": "0.02"})
+        self.assertEqual(slim_rejected["representativeness"]["entry_allowed"], False)

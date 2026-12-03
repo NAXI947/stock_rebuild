@@ -29,6 +29,23 @@ class LeaseLost(RuntimeError):
     pass
 
 
+
+def has_report_summary_columns(conn, *columns):
+    if not hasattr(conn, "pgconn"):
+        return False
+    row = conn.execute("SELECT to_regclass('report_summaries')").fetchone()
+    if not row or not row[0]:
+        return False
+    if not columns:
+        return True
+    found = conn.execute(
+        """SELECT attname FROM pg_attribute
+           WHERE attrelid = %s::regclass AND attnum > 0 AND NOT attisdropped AND attname = ANY(%s)""",
+        (row[0], list(columns)),
+    ).fetchall()
+    return len(found) == len(set(columns))
+
+
 class BoundConnection:
     """Reuse the Stage 1 SQL calls with Psycopg placeholders."""
     def __init__(self, connection):

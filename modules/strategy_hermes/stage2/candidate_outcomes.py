@@ -18,6 +18,8 @@ from . import priority_guard
 from .bulk_collect import RequestLog
 from .inputs import trading_days
 from .market_bootstrap import ProbeError, save
+from .provider_errors import ProviderFailure
+from ..ledger import fingerprint
 from .research_contract import BUY_PRIORITY_CONTRACT
 
 LOG = logging.getLogger(__name__)
@@ -29,6 +31,8 @@ BAR_ENDPOINT = "fund_daily_market"
 BAR_SOURCE = "tushare:fund_daily:market"
 PAGE_ROWS = 2000
 MAX_PAGES = 4
+# Physical bar requests per calendar day for this job; a backfill of a week needs about ten.
+DAILY_BAR_REQUESTS = 24
 ROUNDS_PER_TICK = 2
 ENTRY_PHASES = priority_guard.ENTRY_PHASES
 # After the close and before the next session; rounds, quotes and maintenance own the trading day.
@@ -232,7 +236,7 @@ def load_bars(ledger, days):
 def collect_page(ledger, config, day, page, run_key):
     from .tushare_bootstrap import Tushare
 
-    scope = dict(purpose="candidate-outcomes", trade_date=day, page=page)
+    scope = bar_scope(day, page)
 
     def fetch():
         params = dict(trade_date=day.replace("-", ""), offset=page * PAGE_ROWS, limit=PAGE_ROWS)
@@ -242,8 +246,18 @@ def collect_page(ledger, config, day, page, run_key):
         return save(ledger, "tushare", BAR_ENDPOINT, scope, dict(bars=bars, raw_rows=len(raw)), len(raw), None, received)
 
     budget = RequestLog(ledger, run_key)
-    result = budget.call(BAR_SOURCE, scope, fetch, limit=1)
+    result = budget.call(BAR_SOURCE, scope, fetch, limit=DAILY_BAR_REQUESTS)
     return result | {"new_requests": budget.new_calls}
+
+
+def bar_scope(day, page):
+    return dict(purpose="candidate-outcomes", trade_date=day, page=page)
+
+
+def attempted_today(conn, run_key):
+    rows = conn.execute("SELECT request_key, status FROM collection_requests WHERE run_key=%s AND source=%s",
+                        (run_key, BAR_SOURCE)).fetchall()
+    return {key: status for key, status in rows}
 
 
 # ---------------------------------------------------------------- labels
@@ -384,10 +398,13 @@ def refresh_labels(ledger, days, now):
     return written
 
 
-def missing_bar_page(ledger, days, now):
-    """First (day, page) still needed by an unlabelled candidate."""
+def missing_bar_page(ledger, days, now, run_key=None):
+    """First (day, page) still needed by an unlabelled candidate and not yet attempted in ``run_key``."""
     closed = closed_days(days, now)
     with ledger._connect() as conn:
+        tried = attempted_today(conn, run_key) if run_key else {}
+        if len(tried) >= DAILY_BAR_REQUESTS:
+            return None
         entries = [row[0] for row in conn.execute(
             """SELECT DISTINCT s.trade_date::text FROM candidate_scores s LEFT JOIN candidate_outcomes o
                  ON o.ns = s.ns AND o.report_id = s.report_id AND o.engine = s.engine
@@ -399,7 +416,7 @@ def missing_bar_page(ledger, days, now):
             if pages and bars_complete(pages):
                 continue
             page = 0 if not pages else max(pages) + 1
-            if page >= MAX_PAGES:
+            if page >= MAX_PAGES or fingerprint(bar_scope(day, page)) in tried:
                 continue
             return day, page
     return None
@@ -429,11 +446,17 @@ class CandidateOutcomeRefresh:
                 self.status = dict(state="WAITING_CLOSE")
                 return self.status
             projected = project(self.ledger)
-            requested = None
-            missing = missing_bar_page(self.ledger, days, now)
+            requested, bar_error = None, None
+            run_key = "candidate-outcomes:" + today
+            missing = missing_bar_page(self.ledger, days, now, run_key)
             if missing and self.config and self.external_enabled():
                 day, page = missing
-                requested = collect_page(self.ledger, self.config, day, page, "candidate-outcomes:" + today)
+                try:
+                    requested = collect_page(self.ledger, self.config, day, page, run_key)
+                except (ProviderFailure, OSError, ValueError) as exc:
+                    # A failed page is retried on the next calendar day; labelling continues meanwhile.
+                    bar_error = dict(trade_date=day, page=page, error=type(exc).__name__)
+                    LOG.warning("candidate bars %s page %s failed: %s", day, page, type(exc).__name__)
                 self.due = monotonic + 5
             labelled = refresh_labels(self.ledger, days, now)
             if projected:
@@ -442,8 +465,9 @@ class CandidateOutcomeRefresh:
                                projected_rounds=projected, labelled=labelled,
                                bars=dict(trade_date=missing[0], page=missing[1], status=requested.get("status"))
                                if requested else None,
+                               bar_error=bar_error,
                                waiting_bars=missing[0] if missing and not requested else None)
-        except (OSError, ValueError, KeyError, TypeError, ArithmeticError, ProbeError, psycopg.Error) as exc:
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError, ProviderFailure, psycopg.Error) as exc:
             self.status = dict(state="FAILED", error=type(exc).__name__)
             LOG.warning("candidate outcome refresh failed: %s", type(exc).__name__)
         return self.status

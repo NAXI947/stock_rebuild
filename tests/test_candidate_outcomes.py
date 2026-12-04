@@ -160,6 +160,29 @@ class CandidatePipeline(unittest.TestCase):
         final = {row["etf"]: row for row in co.summary(self.store, "2031-03-01", "2031-03-31")["rows"]}
         self.assertEqual((final["A"]["status"], final["A"]["touch_first"]), ("COMPLETE", "TIMEOUT"))
 
+    def test_attempted_pages_are_skipped_and_a_failed_page_does_not_block_labels(self):
+        from modules.strategy_hermes.stage2.bulk_collect import RequestLog
+        self.seed_round()
+        co.project(self.store)
+        days = ["2031-03-03", "2031-03-04", "2031-03-05", "2031-03-06"]
+        now = datetime(2031, 3, 4, 17, 0, tzinfo=CHINA)
+        run = "candidate-outcomes:test-" + uuid4().hex[:8]
+        self.addCleanup(self.clean_requests, run)
+        self.assertEqual(co.missing_bar_page(self.store, days, now, run), ("2031-03-04", 0))
+        def fail():
+            raise OSError("provider down")
+        with self.assertRaises(OSError):
+            RequestLog(self.store, run).call(co.BAR_SOURCE, co.bar_scope("2031-03-04", 0), fail,
+                                             limit=co.DAILY_BAR_REQUESTS)
+        self.assertIsNone(co.missing_bar_page(self.store, days, now, run))
+        self.store_bars("2031-03-04", [dict(ts_code="A", open=1.0, high=1.01, low=0.99, close=1.0),
+                                       dict(ts_code="C", open=1.0, high=1.0, low=0.97, close=0.98)])
+        self.assertEqual(co.refresh_labels(self.store, days, now), 2)
+
+    def clean_requests(self, run):
+        with self.store._connect() as conn, conn.transaction():
+            conn.execute("DELETE FROM collection_requests WHERE run_key=%s", (run,))
+
     def test_refresh_waits_for_the_close_on_trading_days(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

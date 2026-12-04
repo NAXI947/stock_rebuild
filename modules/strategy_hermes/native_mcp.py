@@ -220,7 +220,7 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None, n
         if method == "ping":
             return {}
         if method == "tools/list":
-            return {"tools": tools_schema(maintenance is not None)}
+            return {"tools": tools_schema(maintenance is not None, news is not None)}
         if method != "tools/call":
             raise LookupError("METHOD_NOT_FOUND")
         name, args = params.get("name"), params.get("arguments", {})

@@ -151,6 +151,10 @@ class NewsMCP(unittest.TestCase):
                    HTTP_AUTHORIZATION="Bearer " + "x" * 48, **{"wsgi.input": BytesIO(raw)})
         result = json.loads(b"".join(app(env, lambda *a: None)))
         self.assertFalse(result["result"]["isError"])
+        raw = json.dumps(dict(jsonrpc="2.0", id=2, method="tools/list")).encode()
+        env.update(CONTENT_LENGTH=str(len(raw)), **{"wsgi.input": BytesIO(raw)})
+        listed = json.loads(b"".join(app(env, lambda *a: None)))["result"]["tools"]
+        self.assertEqual([t["name"] for t in listed][-3:], ["stock_news_prepare", "stock_news_submit", "stock_news_status"])
         news.submit.assert_called_once_with("w", 1, [{"i": 1, "p": "+", "s": 3, "n": "F"}])
 
 

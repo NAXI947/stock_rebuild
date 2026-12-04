@@ -245,9 +245,18 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None, n
         except ValueError as error:
             return tool_error(name,error)
         from .qq_task_notices import enqueue_status,enabled as notices_enabled
-        # News windows send no QQ status notices; failures are shown on the workspace page.
-        if (not name.startswith('stock_news_') and result.get('state') in ('FAILED','SKIPPED','PAUSED','CANCELLED')
-                and notices_enabled(queue.ledger)):
+        if name.startswith('stock_news_'):
+            # At most one QQ alert per kind and day: source down, or a failed window. No news text is sent.
+            problem = ('NEWS_SOURCE_DOWN' if result.get('source_down') else
+                       'NEWS_WINDOW_FAILED' if result.get('state') == 'FAILED' else None)
+            if problem and notices_enabled(queue.ledger):
+                try:
+                    result['status_notification'] = enqueue_status(
+                        queue.ledger, dict(state='FAILED', error=problem), 'news', result.get('window', ''),
+                        identity=str(result.get('trade_date')) + ':' + problem)
+                except (OSError, ValueError, psycopg.Error) as exc:
+                    result['status_notification'] = dict(state='UNAVAILABLE', error=type(exc).__name__)
+        elif result.get('state') in ('FAILED','SKIPPED','PAUSED','CANCELLED') and notices_enabled(queue.ledger):
             kind='maintenance' if name.startswith('stock_etf_') else 'research'
             try:
                 result['status_notification']=enqueue_status(queue.ledger,result,kind,

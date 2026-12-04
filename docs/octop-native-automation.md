@@ -43,5 +43,5 @@ python -B -m modules.strategy_hermes.stage2 --env-file /private/stage2.env --inp
 - 专家「热点新闻研判」（标记 `stock-v4-news-windows-v1`）使用供应商「octop新闻分析」的 `deepseek-v4.1-flash`，系统提示为[新闻打分技能](../skills/news-event-scorer/SKILL.md)。该模型条目配置 `reasoning_config`（`default_mode=disabled`，`adapter=thinking`），OCTOP 请求时带 `thinking: {type: disabled}`。
 - 6 个定时任务：08:50、09:28、10:28、12:58、13:58、14:23，周一至周五，每次新建会话，安装时为停用状态。指令格式为「执行热点新闻研判 N1，北京时间09:28。…」，守卫据此只放行新闻工具，每个窗口最多 8 次模型调用，以本窗口的 `PUBLISHED` 或服务端 `SKIPPED` 为完成条件。
 - 配置：`python3 -B tools/configure_octop_news.py --apply --api-token-file <令牌文件>`（或在能读取 OCTOP 管理员环境变量的位置运行，自动登录取令牌）；启用：再加 `--enable-cron`。工具读回核验系统提示、模型、思考开关和任务指令。
-- 守卫文件变更后，需要把新的 `deploy/octop_native_guard.py` 放到 OCTOP 宿主的 `.stock-qq/<版本>/assets/stock_native_rounds.py`，更新 compose 挂载并重建 OCTOP 容器；只在非交易时段操作。新闻任务不绑定失败回执通知，失败在工作台「研判对比」页查看。
+- 守卫文件变更后，需要把新的 `deploy/octop_native_guard.py` 放到 OCTOP 宿主的 `.stock-qq/<版本>/assets/stock_native_rounds.py`，更新 compose 挂载并重建 OCTOP 容器；只在非交易时段操作。新闻任务不绑定 OCTOP 失败回执；开盘啦断源和窗口失败由 MCP 回执触发，每类每天最多 1 条 QQ 状态通知，其余在工作台「研判对比」页查看。
 - 详细流程见[新闻窗口与板块新闻热度](news-pipeline.md)。

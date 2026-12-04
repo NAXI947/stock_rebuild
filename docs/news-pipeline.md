@@ -84,7 +84,7 @@ worker 新闻线程每天 15:30 后清理一次：删除 180 天前的窗口（�
 - 开盘啦链接：执行服务器 `automation/feed/kaipanla/095_headlines.json`、`096_news.json`、`097_topics.json`（另有 098、099 两个文件，暂未使用），权限 600，属主 10001。worker 只在 096 文件存在、正式采集开启的 LIVE 环境启动新闻线程。
 - OCTOP：`tools/configure_octop_news.py --apply` 创建或更新专家「热点新闻研判」（标记 `stock-v4-news-windows-v1`，模型 `octop新闻分析/deepseek-v4.1-flash`，输入上限 128,000、输出上限 16,000），给该模型写入 `reasoning_config`（`default_mode=disabled`，`adapter=thinking`），并创建 6 个**停用**的定时任务；全部读回核验。`--enable-cron` 单独启用。
 - 守卫：`deploy/octop_native_guard.py` 识别「执行热点新闻研判 N0–N5」，只放行三个新闻工具，每个窗口最多 8 次模型调用，以本窗口的 `PUBLISHED` 或服务端 `SKIPPED` 回执为完成条件。
-- 新闻窗口不发 QQ 状态通知；失败和未打分在工作台查看。
+- QQ 告警：开盘啦 096 整窗抓取失败（`NEWS_SOURCE_DOWN`）或窗口失败（`NEWS_WINDOW_FAILED`）时，各类每天最多 1 条状态通知，不含新闻正文；未打分的窗口只在工作台显示。
 - 接口：`GET /api/v2/workspace/news-windows?start=&end=&day=&window=`。
 
 ## 代码与测试

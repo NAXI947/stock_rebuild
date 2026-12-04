@@ -35,7 +35,8 @@ def enqueue_status(ledger,result,kind,slot,*,at=None,identity=None):
     reason=result.get('error') or result.get('reason') or 'UNKNOWN'
     identity=run_id or identity or ':'.join((clock.date().isoformat(),str(slot),result['state'],str(reason)))
     key='task-status:'+kind+':'+fingerprint(str(identity))[:32]
-    name=('板块轮动·ETF穿透 ' if kind=='research' else 'ETF资料维护 ')+SLOTS.get(slot,slot or '')
+    name=({'research':'板块轮动·ETF穿透 ','news':'热点新闻研判 '}.get(kind,'ETF资料维护 ')
+          +(slot if kind=='news' else SLOTS.get(slot,slot or '')))
     fields=status_fields(name,result['state'],at=clock,task_id=str(run_id or identity),reason=reason,
                          result=result.get('notice_result'),qq=result.get('qq') or {'state':'NOT_QUEUED'},
                          next_action='查看任务记录；后续按既定计划执行')

@@ -2650,7 +2650,7 @@ async function renderRuntimeStatus() {
 }
 
 // News plan P1: buy-queue position against what the ETF did over the following sessions.
-const validationUI = {start:"", end:""};
+const validationUI = {start:"", end:"", engine:"AI"};
 const VALIDATION_GROUPS = {Q1:"队列第 1", Q2:"队列第 2", Q3:"队列第 3", "Q4+":"队列第 4 及以后",
   SELECTED_NOT_QUEUED:"已选但未进队列（未过准入）", READY_NOT_SELECTED:"同板块可执行但未选（对照组）"};
 const VALIDATION_DEMOTION = {NOT_DEMOTED:"未降级", PRIORITY_NOT_GIVEN:"未给顺位", RESEARCH_MISSING:"缺研判理由",
@@ -2669,7 +2669,8 @@ async function renderValidation() {
   if (validationUI.start) query.set("start", validationUI.start);
   if (validationUI.end) query.set("end", validationUI.end);
   const suffix = query.toString() ? "?"+query : "";
-  const [data, news] = await Promise.all([api(apiRoot+"/candidate-validation"+suffix),
+  const engineQuery = new URLSearchParams(query); if (validationUI.engine !== "AI") engineQuery.set("engine", validationUI.engine);
+  const [data, news] = await Promise.all([api(apiRoot+"/candidate-validation"+(engineQuery.toString() ? "?"+engineQuery : "")),
     api(apiRoot+"/news-windows"+suffix).catch(() => null)]);
   if (!state.token || state.page!=="validation") return;
   const names = Object.fromEntries((state.view?.sectors || []).map(s=>["kaipanla:"+s.kaipanla_plate_id,s.sector_name]));
@@ -2677,8 +2678,12 @@ async function renderValidation() {
   const start = input("date","start",false), end = input("date","end",false);
   start.value = data.range.start; end.value = data.range.end;
   const controls = elt("div",undefined,"actions");
-  controls.append(start, end, button("查询", async () => {
-    validationUI.start = start.value; validationUI.end = end.value; await renderValidation();
+  const engine = elt("select");
+  for (const [value, label] of [["AI","AI 研判"],["RULE","规则引擎（影子）"]]) {
+    const option = elt("option", label); option.value = value; option.selected = value === validationUI.engine; engine.append(option);
+  }
+  controls.append(start, end, engine, button("查询", async () => {
+    validationUI.start = start.value; validationUI.end = end.value; validationUI.engine = engine.value; await renderValidation();
   }, "primary"));
   const rule = data.label;
   const intro = card("口径");
@@ -2686,7 +2691,7 @@ async function renderValidation() {
     " 记止盈，先触达 "+pct(rule.stop,100)+" 记止损，同一根日线两边都触达记同日双触，"+rule.sessions+
     " 个交易日都没触达记未触及。标签版本 "+data.label_version+"。","muted"),
     elt("p","顺位只决定买入先后；“对照组”是同一板块里可执行但 AI 未选的 ETF，用来比较 AI 选择和排序是否提高胜率。","muted"));
-  const byQueue = card("按买入队列位置");
+  const byQueue = card("按买入队列位置（"+(data.engine === "RULE" ? "规则引擎影子 "+data.version : "AI 研判")+"）");
   byQueue.append(table(VALIDATION_COLUMNS, Object.entries(data.by_queue).map(([key, stats]) =>
     validationRow(VALIDATION_GROUPS[key] || key, stats)), "所选区间暂无候选记录"));
   const byDemotion = card("降级与未降级（仅进入买入队列的候选）");
@@ -2703,8 +2708,29 @@ async function renderValidation() {
       r.account_status || "—", r.reference_price, pct(r.r_t1_close,100), pct(r.r_3d_max,100), pct(r.r_3d_min,100),
       TOUCH_LABELS[r.touch_first] || (r.status==="NO_BAR" ? "缺行情" : r.status ? "待更多交易日" : "待行情")]),
     "暂无"));
-  $("screen").replaceChildren(title("研判对比","买入顺位与后续 T+1 / 3 日结果",controls), intro, byQueue, byDemotion, byAccount,
-    ...newsCards(news, sector), recent);
+  $("screen").replaceChildren(title("研判对比","买入顺位与后续 T+1 / 3 日结果",controls), intro, byQueue,
+    engineCard(data, sector), byDemotion, byAccount, ...newsCards(news, sector), recent);
+}
+
+// News plan P3: the shadow rule engine against the AI queue, from the same frozen round inputs.
+function engineCard(data, sector) {
+  const node = card("AI 与规则引擎对照（P3 影子，不参与买卖）");
+  const mine = data.by_queue, other = data.other_engine?.by_queue || {};
+  const ai = data.engine === "AI" ? mine : other, rule = data.engine === "AI" ? other : mine;
+  const agree = data.agreement || {};
+  node.append(elt("p","规则引擎 "+(data.rule_params?.version || "")+" 在收盘后用 AI 当轮看到的同一份冻结数据重算顺位草案，"+
+    "加上报告发布前最近一次新闻热度。对照 "+(agree.rounds ?? 0)+" 轮：第 1 顺位相同 "+(agree.same_top ?? 0)+" 轮，"+
+    "进入队列的板块平均重合 "+(agree.mean_overlap == null ? "—" : pct(agree.mean_overlap,100))+"。","muted"),
+    table(["队列位置","AI 样本","AI 先止盈","AI T+1 均值","规则 样本","规则 先止盈","规则 T+1 均值"],
+      ["Q1","Q2","Q3","Q4+"].map(key => [VALIDATION_GROUPS[key], ai[key]?.samples ?? 0, pct(ai[key]?.target_first,100),
+        pct(ai[key]?.mean_t1_close,100), rule[key]?.samples ?? 0, pct(rule[key]?.target_first,100), pct(rule[key]?.mean_t1_close,100)]),
+      "暂无"),
+    elt("h4","最近轮次"),
+    table(["日期","轮次","AI 第 1","规则第 1","AI 队列","规则队列","重合"],
+      (agree.recent || []).slice(0,20).map(r => [r.trade_date, r.slot, r.ai_top ? sector(r.ai_top) : "—", r.rule_top ? sector(r.rule_top) : "—",
+        r.ai_queue.map(sector).join("、") || "—", r.rule_queue.map(sector).join("、") || "—", r.overlap == null ? "—" : pct(r.overlap,100)]),
+      "暂无影子记录（收盘后生成）"));
+  return node;
 }
 
 // News plan P2: news windows and sector news heat. Heat is recorded and compared only; no buy or sell reads it.

@@ -1,5 +1,17 @@
 # 策略与架构变更记录
 
+## 2026-12-04 · 规则引擎影子对照（新闻驱动改造 P3）
+
+- **阶段**：P3 影子运行，`rule-engine-v1`。
+- **变更前**：只能看到 AI 顺位的胜率，没有可复现的程序基准。
+- **变更后**：收盘后 worker 用每轮冻结输入和当时的新闻热度按规则重算顺位草案（引擎 `RULE`），与 AI 候选一样打标签；「研判对比」页新增 AI 与规则对照和整页引擎切换。T+1 标签改为对所有引擎统一生成。
+- **影响范围**：不进入发布、下单和卖出；不改变 AI 研判。每轮约多 1 次只读查询，交易日只在 15:10 后运行。
+- **同批补充（P2）**：新闻窗口断源（`NEWS_SOURCE_DOWN`）和窗口失败（`NEWS_WINDOW_FAILED`）各类每天最多 1 条 QQ 状态通知，不含新闻正文。
+- **入口**：`stage2/rule_engine.py`、`stage2/candidate_outcomes.py`、`native_mcp.py`、`qq_task_notices.py`、`stage2/news_rounds.py`、`web/app.js`、`tests/test_rule_engine.py`。
+- **说明文档**：[研判对比](candidate-validation.md)、[现行策略与系统架构](strategy-and-architecture.md)。
+- **验证**：执行服务器用 11-30 至 12-04 的 19 轮冻结输入试算（未写库）：状态一致约 72%，第 1 顺位相同 4 轮。
+- **待办**：积累 10 个交易日后按标签校准阈值与权重；P4 再决定是否切换。
+
 ## 2026-12-04 · 新闻窗口与板块新闻热度（新闻驱动改造 P2）
 
 - **阶段**：新闻驱动 ETF 穿透改造 P2；打分契约 `news-score-v1`，热度版本 `news-heat-v1`。

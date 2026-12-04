@@ -350,17 +350,17 @@ def refresh_labels(ledger, days, now):
     closed = closed_days(days, now)
     with ledger._connect() as conn:
         pending = conn.execute(
-            """SELECT s.report_id, s.sector_id, s.etf, s.trade_date::text, s.reference_price
+            """SELECT s.report_id, s.sector_id, s.etf, s.trade_date::text, s.reference_price, s.engine
                FROM candidate_scores s LEFT JOIN candidate_outcomes o
                  ON o.ns = s.ns AND o.report_id = s.report_id AND o.engine = s.engine
                 AND o.sector_id = s.sector_id AND o.etf = s.etf AND o.label_version = %s
-               WHERE s.ns = %s AND s.engine = %s AND (o.status IS NULL OR o.status <> 'COMPLETE')""",
-            (LABEL_VERSION, ledger.ns, ENGINE)).fetchall()
+               WHERE s.ns = %s AND (o.status IS NULL OR o.status <> 'COMPLETE')""",
+            (LABEL_VERSION, ledger.ns)).fetchall()
         accounts = account_status(conn, ledger.ns)
-    needed = sorted({day for _, _, _, entry, _ in pending for day in sessions_after(days, entry) if day in closed})
+    needed = sorted({day for _, _, _, entry, _, _ in pending for day in sessions_after(days, entry) if day in closed})
     bars = load_bars(ledger, needed)
     written = 0
-    for report_id, sector_id, etf, entry, reference in pending:
+    for report_id, sector_id, etf, entry, reference, engine in pending:
         following = sessions_after(days, entry)
         available = []
         for day in following:
@@ -390,7 +390,7 @@ def refresh_labels(ledger, days, now):
                        r_last_close=EXCLUDED.r_last_close, touch_first=EXCLUDED.touch_first,
                        touch_session=EXCLUDED.touch_session, account_status=EXCLUDED.account_status,
                        labeled_at=EXCLUDED.labeled_at""",
-                (ledger.ns, report_id, ENGINE, sector_id, etf, LABEL_VERSION, status, values.get("sessions", 0),
+                (ledger.ns, report_id, engine, sector_id, etf, LABEL_VERSION, status, values.get("sessions", 0),
                  values.get("r_t1_open"), values.get("r_t1_close"), values.get("r_3d_max"), values.get("r_3d_min"),
                  values.get("r_last_close"), values.get("touch_first"), values.get("touch_session"),
                  accounts.get((report_id, etf)), now))
@@ -409,8 +409,8 @@ def missing_bar_page(ledger, days, now, run_key=None):
             """SELECT DISTINCT s.trade_date::text FROM candidate_scores s LEFT JOIN candidate_outcomes o
                  ON o.ns = s.ns AND o.report_id = s.report_id AND o.engine = s.engine
                 AND o.sector_id = s.sector_id AND o.etf = s.etf AND o.label_version = %s
-               WHERE s.ns = %s AND s.engine = %s AND (o.status IS NULL OR o.status NOT IN ('COMPLETE','NO_BAR'))""",
-            (LABEL_VERSION, ledger.ns, ENGINE)).fetchall()]
+               WHERE s.ns = %s AND (o.status IS NULL OR o.status NOT IN ('COMPLETE','NO_BAR'))""",
+            (LABEL_VERSION, ledger.ns)).fetchall()]
         for day in sorted({item for entry in entries for item in sessions_after(days, entry) if item in closed}):
             pages = stored_pages(conn, day)
             if pages and bars_complete(pages):
@@ -446,6 +446,8 @@ class CandidateOutcomeRefresh:
                 self.status = dict(state="WAITING_CLOSE")
                 return self.status
             projected = project(self.ledger)
+            from . import rule_engine
+            shadow = rule_engine.project(self.ledger)
             requested, bar_error = None, None
             run_key = "candidate-outcomes:" + today
             missing = missing_bar_page(self.ledger, days, now, run_key)
@@ -459,10 +461,10 @@ class CandidateOutcomeRefresh:
                     LOG.warning("candidate bars %s page %s failed: %s", day, page, type(exc).__name__)
                 self.due = monotonic + 5
             labelled = refresh_labels(self.ledger, days, now)
-            if projected:
+            if projected or shadow:
                 self.due = monotonic + 5
             self.status = dict(state="UPDATED" if projected or requested or labelled else "UP_TO_DATE",
-                               projected_rounds=projected, labelled=labelled,
+                               projected_rounds=projected, shadow_rounds=shadow, labelled=labelled,
                                bars=dict(trade_date=missing[0], page=missing[1], status=requested.get("status"))
                                if requested else None,
                                bar_error=bar_error,
@@ -521,9 +523,9 @@ def group_stats(rows):
                 mean_3d_min=mean(labelled, "r_3d_min"))
 
 
-def summary(ledger, start, end, *, limit=200):
+def summary(ledger, start, end, *, limit=200, engine=ENGINE):
     with ledger._connect() as conn:
-        raw = conn.execute(SUMMARY_SQL, (LABEL_VERSION, ledger.ns, ENGINE, start, end)).fetchall()
+        raw = conn.execute(SUMMARY_SQL, (LABEL_VERSION, ledger.ns, engine, start, end)).fetchall()
     rows = []
     for values in raw:
         row = dict(zip(FIELDS, values))
@@ -539,7 +541,8 @@ def summary(ledger, start, end, *, limit=200):
                         for reason in reasons})
     by_account = {"FILLED": group_stats([row for row in queued if row["account_status"] == "FILLED"]),
                   "NOT_FILLED": group_stats([row for row in queued if row["account_status"] != "FILLED"])}
-    return dict(engine=ENGINE, version=VERSION, label_version=LABEL_VERSION,
+    from . import rule_engine
+    return dict(engine=engine, version=VERSION if engine == ENGINE else rule_engine.VERSION, label_version=LABEL_VERSION,
                 label=dict(target=str(TARGET), stop=str(STOP), sessions=SESSIONS),
                 range=dict(start=start, end=end), by_queue=by_bucket, by_demotion=by_demotion,
                 by_account=by_account, rows=rows[:limit], total_rows=len(rows))
@@ -549,10 +552,19 @@ def read_validation(ledger, query, *, today=None):
     """``start``/``end`` as ISO dates; defaults to the last 30 calendar days."""
     from urllib.parse import parse_qs
     params = {key: values[-1] for key, values in parse_qs(query or "", strict_parsing=bool(query)).items()}
-    if set(params) - {"start", "end"}:
+    if set(params) - {"start", "end", "engine"}:
         raise ValueError("unsupported validation query")
+    engine = params.get("engine") or ENGINE
+    if engine not in (ENGINE, "RULE"):
+        raise ValueError("unsupported validation engine")
     end = date.fromisoformat(params["end"]) if params.get("end") else (today or datetime.now(CHINA).date())
     start = date.fromisoformat(params["start"]) if params.get("start") else end - timedelta(days=30)
     if start > end or (end - start).days > 400:
         raise ValueError("invalid validation range")
-    return summary(ledger, start.isoformat(), end.isoformat())
+    from . import rule_engine
+    result = summary(ledger, start.isoformat(), end.isoformat(), engine=engine)
+    shadow = summary(ledger, start.isoformat(), end.isoformat(), engine="RULE" if engine == ENGINE else ENGINE, limit=0)
+    result["other_engine"] = dict(engine=shadow["engine"], by_queue=shadow["by_queue"], total_rows=shadow["total_rows"])
+    result["agreement"] = rule_engine.agreement(ledger, start.isoformat(), end.isoformat())
+    result["rule_params"] = dict(version=rule_engine.VERSION, **rule_engine.PARAMS)
+    return result

@@ -235,6 +235,8 @@ class NewsWindows:
                               published_at=published.astimezone(CHINA).isoformat() if published else None,
                               top_sectors=[dict(sector_id=s, name=n, heat_pos=str(round(p, 2))) for s, n, p, _ in top],
                               feedback=feedback(window, cutoff, scoring, stats, top))
+            if stats.get("source_down"):
+                result["source_down"] = True
             if state in ("PUBLISHED", "FAILED"):
                 result["stats"] = {key: stats.get(key) for key in
                                    ("fetched", "kept", "scored", "unscored", "rejected", "mapped_ratio", "mx_calls",

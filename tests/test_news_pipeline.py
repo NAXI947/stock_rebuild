@@ -158,6 +158,27 @@ class NewsMCP(unittest.TestCase):
         news.submit.assert_called_once_with("w", 1, [{"i": 1, "p": "+", "s": 3, "n": "F"}])
 
 
+class NewsAlerts(unittest.TestCase):
+    def test_source_down_queues_one_daily_alert_without_news_text(self):
+        from io import BytesIO
+        from unittest.mock import Mock
+        from modules.strategy_hermes.native_mcp import application
+        news = Mock()
+        news.status.return_value = dict(state="PUBLISHED", window="N1", window_id="w", run_id="w", trade_date=DAY,
+                                        source_down=True, feedback="x")
+        app = application(Mock(), "x" * 48, wait_seconds=0, news=news)
+        raw = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/call",
+                              params=dict(name="stock_news_status", arguments=dict(window_id="w")))).encode()
+        env = dict(REQUEST_METHOD="POST", PATH_INFO="/mcp", CONTENT_TYPE="application/json", CONTENT_LENGTH=str(len(raw)),
+                   HTTP_AUTHORIZATION="Bearer " + "x" * 48, **{"wsgi.input": BytesIO(raw)})
+        with patch("modules.strategy_hermes.qq_task_notices.enabled", return_value=True), \
+                patch("modules.strategy_hermes.qq_task_notices.enqueue_status", return_value=dict(state="PENDING")) as queued:
+            b"".join(app(env, lambda *a: None))
+        args, kwargs = queued.call_args
+        self.assertEqual((args[1], args[2], args[3]), (dict(state="FAILED", error="NEWS_SOURCE_DOWN"), "news", "N1"))
+        self.assertEqual(kwargs["identity"], DAY + ":NEWS_SOURCE_DOWN")
+
+
 class FakeClient:
     def __init__(self):
         self.calls = []

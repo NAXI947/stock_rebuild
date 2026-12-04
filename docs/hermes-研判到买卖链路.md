@@ -12,7 +12,7 @@
 | 提交 | 每个输入板块提交一个 `phase`，引用本板块证据和数字事实。每板块最多选择 3 只选项内的 ETF，选了 ETF 的板块填写全轮唯一正整数 `buy_priority`。 | `evidence_refs`、`fact_refs`、`etf_choices`、`buy_priority` |
 | 发布 | 程序校验板块、证据、事实引用与选择。事实错误的板块单独待复核。ETF 选择错误限制该板块的候选。程序用冻结事实渲染涨跌、暴露、参考价和定性理由对应的证据。 | 已发布报告、原始判断、板块状态、候选及原因码 |
 
-当前数字契约是 `scoped-facts-v2`。历史轮次按其冻结契约重放。新闻窗口（P2）计算的板块新闻热度只记录和展示，本链路的准备、提交、发布和下单都不读取，见[新闻窗口](news-pipeline.md)。个股中军证据和观察名单独立保存。市场整体、板块和成分股的数字引用各自的覆盖范围与观测时间。[研判技能](../skills/a-share-hotspot-scout/SKILL.md) · [原生轮次](../modules/strategy_hermes/stage2/native_rounds.py) · [精简输入和优先级](../modules/strategy_hermes/stage2/compact_research.py)
+当前数字契约是 `scoped-facts-v2`。历史轮次按其冻结契约重放。新闻窗口（P2）计算的板块新闻热度默认只记录和展示；准备阶段会把「新闻热度前列、价格发现未选中」的板块记进报告（`shadow`），只有开关 `STOCK_NEWS_DISCOVERY=on` 时才加入研判板块，见[新闻窗口](news-pipeline.md)。个股中军证据和观察名单独立保存。市场整体、板块和成分股的数字引用各自的覆盖范围与观测时间。[研判技能](../skills/a-share-hotspot-scout/SKILL.md) · [原生轮次](../modules/strategy_hermes/stage2/native_rounds.py) · [精简输入和优先级](../modules/strategy_hermes/stage2/compact_research.py)
 
 ## 板块与 ETF 何时触发订单
 

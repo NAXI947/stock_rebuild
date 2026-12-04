@@ -2760,11 +2760,22 @@ function newsCards(news, sector) {
         w.mx ? w.mx.ok+"/"+w.mx.calls+(w.mx.skipped ? "（"+w.mx.skipped+"）" : "") : "—",
         [w.error, ...(w.errors || []), w.source_down ? "NEWS_SOURCE_DOWN" : ""].filter(Boolean).join("、") || "—"]),
       "当日还没有新闻窗口（OCTOP 新闻定时任务启用后出现）"));
+  const timely = card("新闻时效（所选区间）");
+  const lead = news.timeliness?.lead || {}, n0 = news.timeliness?.n0 || {};
+  timely.append(table(["指标","结果","说明"], [
+    ["新闻领先价格", lead.ratio == null ? "—" : pct(lead.ratio,100),
+     "热度跳升后，下一轮板块涨幅仍不到 1%、当天后续轮次涨到 1% 以上的比例；领先 "+(lead.NEWS_LED ?? 0)+"，价格先动 "+(lead.PRICE_FIRST ?? 0)+
+     "，未跟涨 "+(lead.NO_FOLLOW ?? 0)+"，无行情 "+(lead.UNOBSERVED ?? 0)+"。低于 30% 时新闻分权重从 0.20 降到 0.10"],
+    ["盘前批热度前 10 板块", n0.mean_percentile == null ? "—" : pct(n0.mean_percentile,100),
+     "当日最后一轮涨幅在所有已观测板块中的平均分位；"+(n0.days ?? 0)+" 天 "+(n0.samples ?? 0)+" 个，收涨占比 "+
+     (n0.up_share == null ? "—" : pct(n0.up_share,100))],
+    ["新闻发现的板块", (news.news_led?.with_candidates ?? 0)+" / "+(news.news_led?.rounds ?? 0)+" 轮",
+     "价格发现之外、新闻热度前列且当天有行情的板块（至多 4 个）。默认只记录，不加入研判"]], "暂无"));
   const heat = card("板块新闻热度"+(news.heat_window ? "（"+news.heat_window+"）" : ""));
   heat.append(table(["排名","板块","正向热度","负向热度","较上一窗口","条目","主要新闻"],
     news.heat.map(h => [h.heat_rank ?? "—", h.name || sector(h.sector_id), h.heat_pos, h.heat_neg, h.heat_change ?? "—",
       h.items, (h.refs || []).slice(0,3).map(r => r.p+r.s+" "+r.title).join("；")]), "暂无"));
-  return [compare, windows, heat];
+  return [compare, windows, timely, heat];
 }
 
 const marketStream = {socket:null, timer:null, updateTimer:null, cursor:"0-0", retry:2000, generation:0};

@@ -209,6 +209,28 @@ class OctopAnalyst:
                         prior[sid] = before
             return prior
 
+    def _news(self):
+        """Latest published news-heat snapshot of the day before the cutoff; None when news is off or absent."""
+        from .discovery import news_discovery_mode
+        mode = news_discovery_mode()
+        if mode == "off" or not hasattr(self.ledger, "_connect"):
+            return None
+        try:
+            with self.ledger._connect() as conn:
+                if conn.execute("SELECT to_regclass('news_windows')").fetchone()[0] is None:
+                    return None
+                window = conn.execute("""SELECT window_id, window_name FROM news_windows WHERE ns=%s AND trade_date=%s
+                    AND state='PUBLISHED' AND published_at<=%s ORDER BY published_at DESC LIMIT 1""",
+                    (self.ledger.ns, self.cutoff.date(), self.cutoff)).fetchone()
+                if window is None:
+                    return dict(mode=mode, window=None, heat=[])
+                heat = conn.execute("""SELECT sector_id, heat_pos FROM sector_news_heat WHERE ns=%s AND window_id=%s
+                    AND heat_rank IS NOT NULL ORDER BY heat_rank LIMIT 20""", (self.ledger.ns, window[0])).fetchall()
+        except Exception as exc:  # news never blocks a round
+            LOG.warning("news heat unavailable for discovery: %s", type(exc).__name__)
+            return dict(mode=mode, window=None, heat=[], error=type(exc).__name__)
+        return dict(mode=mode, window=window[1], heat=[dict(sector_id=sid, heat_pos=float(pos)) for sid, pos in heat])
+
     def prepare(self, request, budget, *, require_candidate_pool=False):
         account_at = request.get("account_last_event_at")
         if account_at and moment(account_at) > self.cutoff:
@@ -219,7 +241,7 @@ class OctopAnalyst:
         tracked = set(request["tracked_sectors"])
         account = request.get("account_by_sector")
         mapped = self.mapping["sectors"]
-        ids, discovery = select_directions(boards, active, tracked, self.cutoff)
+        ids, discovery = select_directions(boards, active, tracked, self.cutoff, news=self._news())
         current_by_sector = {sid: board_observation(boards.get(sid, {}), self.cutoff) for sid in ids}
         prior = self._prior(current_by_sector)
         evidence = {}

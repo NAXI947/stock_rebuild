@@ -596,6 +596,87 @@ def _window_view(values):
                 dropped=stats.get("dropped"))
 
 
+LEAD_RETURN = 0.01
+JUMP_HEAT = 3.0
+
+
+def _returns(evidence):
+    result = {}
+    for sid, row in (_json(evidence) or {}).items():
+        try:
+            result[sid] = float(row["board_return_ratio"])
+        except (KeyError, TypeError, ValueError):
+            continue
+    return result
+
+
+def timeliness(conn, ns, start, end):
+    """Plan section 6: does news lead the board move, and how did the pre-open batch's top sectors do?
+
+    A heat jump (rise >= 3 against the previous window, or a first top-10 entry with heat >= 3) leads the price
+    when the first round after it still shows the board below +1% and a later round of the day reaches +1%.
+    """
+    windows = conn.execute("""SELECT window_id, trade_date, window_name, published_at FROM news_windows
+        WHERE ns=%s AND state='PUBLISHED' AND trade_date BETWEEN %s AND %s ORDER BY published_at""",
+                           (ns, start, end)).fetchall()
+    reports = {}
+    for at, evidence in conn.execute("""SELECT at, market_evidence FROM report_summaries WHERE ns=%s
+            AND substr(at::text,1,10) BETWEEN %s AND %s ORDER BY at""", (ns, str(start), str(end))).fetchall():
+        when = datetime.fromisoformat(str(at)).astimezone(CHINA)
+        reports.setdefault(when.date(), []).append((when, _returns(evidence)))
+    counts = dict(NEWS_LED=0, PRICE_FIRST=0, NO_FOLLOW=0, UNOBSERVED=0)
+    seen, n0 = set(), dict(days=0, samples=0, percentile_sum=0.0, up=0)
+    for window_id, day, name, published in windows:
+        rows = conn.execute("""SELECT sector_id, heat_pos, heat_change, heat_rank FROM sector_news_heat
+            WHERE ns=%s AND window_id=%s AND heat_rank IS NOT NULL""", (ns, window_id)).fetchall()
+        rounds = [(when, values) for when, values in reports.get(day, []) if when >= published]
+        if name == "N0" and reports.get(day):
+            last = reports[day][-1][1]
+            values = list(last.values())
+            top = [sid for sid, _, _, rank in rows if rank <= 10 and sid in last]
+            if top and values:
+                n0["days"] += 1
+                for sid in top:
+                    n0["samples"] += 1
+                    n0["percentile_sum"] += sum(1 for v in values if v < last[sid]) / len(values)
+                    n0["up"] += int(last[sid] > 0)
+        for sid, pos, change, rank in rows:
+            pos, change = float(pos), None if change is None else float(change)
+            jumped = (change is not None and change >= JUMP_HEAT) or (change is None and pos >= JUMP_HEAT and rank <= 10)
+            if not jumped or (day, sid) in seen:
+                continue
+            seen.add((day, sid))
+            path = [values[sid] for _, values in rounds if sid in values]
+            if not path:
+                counts["UNOBSERVED"] += 1
+            elif path[0] >= LEAD_RETURN:
+                counts["PRICE_FIRST"] += 1
+            elif any(value >= LEAD_RETURN for value in path[1:]):
+                counts["NEWS_LED"] += 1
+            else:
+                counts["NO_FOLLOW"] += 1
+    decided = counts["NEWS_LED"] + counts["PRICE_FIRST"]
+    return dict(lead=dict(counts, ratio=round(counts["NEWS_LED"] / decided, 4) if decided else None,
+                          rule="ratio < 30% -> news weight 0.20 -> 0.10"),
+                n0=dict(days=n0["days"], samples=n0["samples"],
+                        mean_percentile=round(n0["percentile_sum"] / n0["samples"], 4) if n0["samples"] else None,
+                        up_share=round(n0["up"] / n0["samples"], 4) if n0["samples"] else None))
+
+
+def news_led_rounds(conn, ns, start, end):
+    """Rounds whose discovery recorded news-led candidates (shadow) or added them (on)."""
+    rows = conn.execute("""SELECT at, id, payload#>'{input_meta,octop,discovery}' FROM events WHERE ns=%s AND kind='report'
+        AND substr(at::text,1,10) BETWEEN %s AND %s
+        AND payload#>'{input_meta,octop,discovery,news_mode}' IS NOT NULL ORDER BY at DESC""",
+                        (ns, str(start), str(end))).fetchall()
+    result = []
+    for at, report_id, discovery in rows:
+        discovery = _json(discovery) or {}
+        result.append(dict(at=str(at), report_id=report_id, mode=discovery.get("news_mode"),
+                           window=discovery.get("news_window"), news_led=discovery.get("news_led") or []))
+    return dict(rounds=len(result), with_candidates=sum(1 for row in result if row["news_led"]), recent=result[:20])
+
+
 def read_news(ledger, query, *, today=None):
     """Windows and heat of one day, plus candidate outcomes grouped by the sector's news heat at round time."""
     from urllib.parse import parse_qs
@@ -629,6 +710,8 @@ def read_news(ledger, query, *, today=None):
         mx = conn.execute("SELECT requests,ok,failures,disabled_reason FROM mx_daily_usage WHERE ns=%s AND usage_date=%s",
                           (ns, day or end)).fetchone()
         raw = conn.execute(COMPARE_SQL, (co.LABEL_VERSION, ns, co.ENGINE, start.isoformat(), end.isoformat())).fetchall()
+        timely = timeliness(conn, ns, start, end)
+        led = news_led_rounds(conn, ns, start, end)
     rows = []
     for values in raw:
         row = dict(zip(co.FIELDS + ("window_name", "heat_rank", "heat_pos"), values))
@@ -640,6 +723,6 @@ def read_news(ledger, query, *, today=None):
                 windows=windows, heat_window=chosen["window"] if chosen else None, heat=heat,
                 mx_usage=dict(zip(("requests", "ok", "failures", "disabled_reason"), mx)) if mx else None,
                 mx_daily_cap=MX_DAILY_CAP, range=dict(start=start.isoformat(), end=end.isoformat()),
-                label_version=co.LABEL_VERSION,
+                label_version=co.LABEL_VERSION, timeliness=timely, news_led=led,
                 compare_all={name: co.group_stats([r for r in rows if news_group(r) == name]) for name in NEWS_GROUPS},
                 compare_queued={name: co.group_stats([r for r in queued if news_group(r) == name]) for name in NEWS_GROUPS})

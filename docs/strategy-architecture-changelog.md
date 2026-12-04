@@ -1,5 +1,19 @@
 # 策略与架构变更记录
 
+## 2026-12-04 · 新闻发现板块（影子）、时效指标，删除 098 链接
+
+- **阶段**：新闻驱动改造 F3（影子）与 P2 观察指标。
+- **变更前**：新闻热度只在新闻页展示；计划书第 6 节的「新闻领先价格」「盘前批价值」没有计算；098 链接文件已放到执行服务器但未使用。
+- **变更后**：
+  - 轮次准备读取当天最近一次新闻热度，挑出至多 4 个价格发现未选中的热点板块。开关 `STOCK_NEWS_DISCOVERY`：默认 `shadow` 只写进报告 `discovery.news_led`；`on` 加入研判板块；`off` 不读。
+  - 「研判对比」页新增「新闻时效」表：新闻领先价格比例、盘前批热度前 10 的当日分位和收涨占比、记录了新闻候选的轮次数。
+  - 删除执行服务器上未使用的 098 链接文件。
+- **影响范围**：默认 `shadow` 不改变研判输入、顺位、下单和卖出；报告的 `discovery` 多三个字段（`news_mode`、`news_window`、`news_led`）。切到 `on` 会增加当轮研判板块数（至多 4 个）。
+- **入口**：`stage2/discovery.py`、`stage2/octop_analyst.py`、`stage2/news_rounds.py`、`web/app.js`、`deploy/docker-compose.automation.yml`、`deploy/release.sh`、`deploy/AUTOMATION.md`、`tests/test_news_pipeline.py`。
+- **说明文档**：[新闻窗口](news-pipeline.md)、[研判到买卖链路](hermes-研判到买卖链路.md)、[现行策略与系统架构](strategy-and-architecture.md)、[自动研判部署](../deploy/AUTOMATION.md)、[改造计划说明书](plans/news-etf-plan.md)。
+- **验证**：调测机测试覆盖 shadow / on 两种模式和两项时效指标的计数。
+- **待办**：观察期结束后根据「新闻领先价格」决定是否切到 `on`。
+
 ## 2026-12-04 · 新闻窗口接入 099 文章正文，启用 6 个新闻定时任务
 
 - **变更**：097「明天炒什么」文章用 099（`Topic.InfoGet`）补正文，每窗口至多 3 篇，带 `ZSCode` 时按板块代码直连；096 翻页上限 8 → 12 页（12-04 用真实数据回放 N0 时 8 页未翻到窗口起点）。OCTOP「热点新闻研判」6 个定时任务按用户确认启用，12-07 08:50 起开始 5 个交易日观察。

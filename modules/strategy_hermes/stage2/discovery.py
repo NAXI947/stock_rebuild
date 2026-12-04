@@ -1,12 +1,44 @@
 """Bounded market-wide direction discovery, independent of ETF mapping."""
+import os
+
 from ..adapter import BOARD
 from .penetration import number
 from ..simulator import moment
 
 MAX_NEW_DIRECTIONS = 8
+MAX_NEWS_DIRECTIONS = 4
+MIN_NEWS_HEAT = 3.0
+NEWS_DISCOVERY_ENV = "HERMES_NEWS_DISCOVERY"
 
 
-def select_directions(boards, active, tracked, cutoff):
+def news_discovery_mode():
+    """off: ignore news; shadow (default): record news-led candidates only; on: add them to the round."""
+    mode = os.environ.get(NEWS_DISCOVERY_ENV, "shadow")
+    if mode not in ("off", "shadow", "on"):
+        raise ValueError(NEWS_DISCOVERY_ENV + " requires off, shadow or on")
+    return mode
+
+
+def news_led(heat, boards, selected, cutoff):
+    """Top positive-heat sectors with a same-day board observation that price discovery did not pick."""
+    picked = []
+    for row in heat:
+        sid = row["sector_id"]
+        board = boards.get(sid) or {}
+        try:
+            observed = moment(board["observed_at"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (sid in selected or sid in picked or not BOARD.fullmatch(sid) or row["heat_pos"] < MIN_NEWS_HEAT
+                or observed.date() != cutoff.date() or observed > cutoff):
+            continue
+        picked.append(sid)
+        if len(picked) == MAX_NEWS_DIRECTIONS:
+            break
+    return picked
+
+
+def select_directions(boards, active, tracked, cutoff, news=None):
     eligible = {}
     for sid, row in boards.items():
         try:
@@ -28,7 +60,15 @@ def select_directions(boards, active, tracked, cutoff):
             break
     required = set(active) | set(tracked)
     selected = sorted(required | set(fresh))
-    return selected, dict(method="market-discovery-v2", observed_count=len(eligible),
+    extra = {}
+    if news is not None:
+        mode = news.get("mode", "shadow")
+        candidates = news_led(news.get("heat") or [], boards, set(selected), cutoff) if mode != "off" else []
+        extra = dict(news_mode=mode, news_window=news.get("window"), news_led=candidates)
+        if mode == "on" and candidates:
+            selected = sorted(set(selected) | set(candidates))
+    return selected, dict(method="market-discovery-v3" if extra.get("news_mode") == "on" else "market-discovery-v2",
+                          **extra, observed_count=len(eligible),
                           new_direction_limit=MAX_NEW_DIRECTIONS,
                           retained_count=len(required), analyzed_count=len(selected),
                           unevaluated_count=len(set(eligible) - set(selected)),

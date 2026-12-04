@@ -88,6 +88,26 @@ class Heat(unittest.TestCase):
             nr.validate_scores({"i": 1}, items, {})
 
 
+class NewsDiscovery(unittest.TestCase):
+    def boards(self):
+        at = f"{DAY}T10:34:00+08:00"
+        return {f"kaipanla:80100{i}": dict(observed_at=at, return_ratio=str(0.01 * (9 - i)), strength=str(100 - i))
+                for i in range(10)}
+
+    def test_shadow_records_news_led_sectors_and_on_adds_them(self):
+        from modules.strategy_hermes.stage2.discovery import select_directions
+        heat = [dict(sector_id="kaipanla:801009", heat_pos=8.0), dict(sector_id="kaipanla:801000", heat_pos=7.0),
+                dict(sector_id="kaipanla:899999", heat_pos=6.0), dict(sector_id="kaipanla:801008", heat_pos=1.0)]
+        cutoff = at(DAY, "10:35")
+        plain, info = select_directions(self.boards(), [], [], cutoff)
+        shadow, info = select_directions(self.boards(), [], [], cutoff, news=dict(mode="shadow", window="N2", heat=heat))
+        self.assertEqual(shadow, plain)
+        self.assertEqual(info["news_led"], ["kaipanla:801009"])  # 801000 already picked; 899999 has no board; 801008 too cold
+        added, info = select_directions(self.boards(), [], [], cutoff, news=dict(mode="on", window="N2", heat=heat))
+        self.assertEqual(set(added) - set(plain), {"kaipanla:801009"})
+        self.assertEqual(info["method"], "market-discovery-v3")
+
+
 guard_path = Path(__file__).resolve().parents[1] / "deploy/octop_native_guard.py"
 spec = importlib.util.spec_from_file_location("news_guard_under_test", guard_path)
 guard = importlib.util.module_from_spec(spec)
@@ -307,6 +327,40 @@ class NewsWindowsPipeline(unittest.TestCase):
         self.assertEqual((status["state"], status["scoring"], status["error"]), ("PUBLISHED", "PROGRAM_ONLY", "NEWS_UNSCORED"))
         late = self.news.submit(ready["window_id"], 1, [], now=at(DAY, "10:35"))
         self.assertEqual(late["state"], "PUBLISHED")
+
+    def test_timeliness_counts_news_lead_and_pre_open_value(self):
+        with self.store._connect() as conn, conn.transaction():
+            ids = {}
+            for name, published in (("N0", "09:00"), ("N1", "09:30")):
+                ids[name] = uuid4()
+                conn.execute("""INSERT INTO news_windows (ns,window_id,trade_date,window_name,state,since,deadline,published_at)
+                    VALUES (%s,%s,%s,%s,'PUBLISHED',%s,%s,%s)""", (self.ns, ids[name], DAY, name, at(PREVIOUS, "15:00"),
+                                                                  at(DAY, "09:33"), at(DAY, published)))
+            heat = [("N0", "kaipanla:801001", 5.0, None, 1), ("N0", "kaipanla:801002", 4.0, None, 2),
+                    ("N1", "kaipanla:801003", 6.0, 6.0, 1)]
+            for name, sid, pos, change, rank in heat:
+                conn.execute("""INSERT INTO sector_news_heat (ns,window_id,trade_date,window_name,sector_id,heat_pos,heat_neg,
+                    heat_rank,heat_change,items,news_refs,params_version) VALUES (%s,%s,%s,%s,%s,%s,0,%s,%s,1,'[]','t')""",
+                             (self.ns, ids[name], DAY, name, sid, pos, rank, change))
+            conn.execute("INSERT INTO runs VALUES (%s,'{}',NULL,'FROZEN') ON CONFLICT DO NOTHING", (self.ns,))
+            rounds = [("09:35", {"kaipanla:801001": "0.004", "kaipanla:801002": "0.02", "kaipanla:801003": "0.002",
+                                 "kaipanla:801004": "-0.01"}),
+                      ("14:30", {"kaipanla:801001": "0.015", "kaipanla:801002": "0.03", "kaipanla:801003": "0.004",
+                                 "kaipanla:801004": "-0.02"})]
+            for slot, values in rounds:
+                evidence = {sid: dict(board_return_ratio=value) for sid, value in values.items()}
+                conn.execute("INSERT INTO report_summaries (ns,id,at,body,market_evidence) VALUES (%s,%s,%s,'{}',%s)",
+                             (self.ns, "r" + slot, f"{DAY}T{slot}:30+08:00", json.dumps(evidence)))
+        with self.store._connect() as conn:
+            result = nr.timeliness(conn, self.ns, DAY, DAY)
+        self.assertEqual(result["lead"]["NEWS_LED"], 1)      # 801001: below 1% at 09:35, 1.5% at 14:30
+        self.assertEqual(result["lead"]["PRICE_FIRST"], 1)   # 801002 already up 2% at the first round
+        self.assertEqual(result["lead"]["NO_FOLLOW"], 1)     # 801003 never reached 1%
+        self.assertEqual(result["lead"]["ratio"], 0.5)
+        self.assertEqual((result["n0"]["samples"], result["n0"]["up_share"]), (2, 1.0))
+        with self.store._connect() as conn, conn.transaction():
+            conn.execute("DELETE FROM report_summaries WHERE ns=%s", (self.ns,))
+            conn.execute("DELETE FROM runs WHERE ns=%s", (self.ns,))
 
     def test_mx_daily_cap_and_retention(self):
         with self.store._connect() as conn:

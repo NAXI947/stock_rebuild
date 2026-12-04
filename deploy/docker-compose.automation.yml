@@ -34,6 +34,7 @@ services:
       APP_QQ_TEMPLATE_DIR: /app/qq-templates
       APP_TICKFLOW_CONFIG: /app/automation/tickflow.json
       APP_KAIPANLA_CAPTURES: /app/automation/kaipanla
+      HERMES_NEWS_DISCOVERY: "${STOCK_NEWS_DISCOVERY:-shadow}"
     volumes:
       - type: bind
         source: ${STOCK_DEPLOY_ROOT:?missing deployment root}/deploy/qq-templates

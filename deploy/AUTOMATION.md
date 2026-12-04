@@ -49,6 +49,7 @@ ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE
 | `STOCK_AUTOMATION_FINDESK`、`STOCK_AUTOMATION_STOCK_RESEARCH` | 分别启用 IOPV、个股行情研究，两项均依赖官方采集。 |
 | `STOCK_AUTOMATION_QQ` | 核对私聊路由和回执后启用。发送失败按已持久化的正文和投递状态处理。 |
 | `STOCK_LEFT_RIGHT_EOD_CODES` | 可选盘后研究范围，1–50 个唯一的带交易所后缀代码，逗号分隔。 |
+| `STOCK_NEWS_DISCOVERY` | 新闻发现板块：`shadow`（默认，只在报告中记录新闻热度前列、价格发现未选中的板块）、`on`（把至多 4 个这样的板块加入研判）、`off`（不读新闻）。见[新闻窗口](../docs/news-pipeline.md)。 |
 
 通过 [发布流程](README.md) 带上设置文件后，核对工作台「运行状态」中的 worker 开关、行情源时间和投递状态。在 OCTOP 中核对专用专家、模型及五个任务。数据库的报告回执、Redis 投递和 QQ 投递分别记录。
 

@@ -63,6 +63,10 @@ read_automation() {
             STOCK_AUTOMATION_HERMES|STOCK_AUTOMATION_COLLECT|STOCK_AUTOMATION_QQ|STOCK_AUTOMATION_STOCK_RESEARCH|STOCK_AUTOMATION_FINDESK)
                 [[ "$value" == true || "$value" == false ]] || fail 'Automation switches require true or false'
                 ;;
+            STOCK_NEWS_DISCOVERY)
+                [[ "$value" == off || "$value" == shadow || "$value" == on ]] ||
+                    fail 'News discovery requires off, shadow or on'
+                ;;
             STOCK_AUTOMATION_SNAPSHOT_KEY)
                 [[ "$value" =~ ^stock-v4:prod:[A-Za-z0-9_.:-]{1,100}$ ]] || fail 'Invalid production snapshot key'
                 ;;
@@ -120,6 +124,7 @@ compose() {
         STOCK_AUTOMATION_STOCK_RESEARCH=${automation[STOCK_AUTOMATION_STOCK_RESEARCH]:-false} \
         STOCK_AUTOMATION_FINDESK=${automation[STOCK_AUTOMATION_FINDESK]:-false} \
         STOCK_LEFT_RIGHT_EOD_CODES=${automation[STOCK_LEFT_RIGHT_EOD_CODES]:-} \
+        STOCK_NEWS_DISCOVERY=${automation[STOCK_NEWS_DISCOVERY]:-shadow} \
         STOCK_AUTOMATION_SNAPSHOT_KEY=${automation[STOCK_AUTOMATION_SNAPSHOT_KEY]:-stock-v4:prod:source:market} \
         docker compose --project-directory "$root" --project-name stock-v4 \
             --env-file "$manifest" "${files[@]}" "$@"

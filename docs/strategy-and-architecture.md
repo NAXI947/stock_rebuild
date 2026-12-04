@@ -216,7 +216,7 @@ effective_drawdown = drawdown × 0.75 if peak ≥ cost × (1 + high) else drawdo
 ```mermaid
 flowchart LR
     Sources[TickFlow / 开盘啦 / Tushare / Findesk] --> Worker[Stock worker 与有界后台任务]
-    OCTOP[OCTOP 五轮专家] <-->|准备 / 状态 / 提交| API[Stock API 与原生 MCP]
+    OCTOP[OCTOP 五轮专家 / 新闻专家] <-->|准备 / 状态 / 提交| API[Stock API 与原生 MCP]
     Worker <-->|快照 / 轮次 / 模拟账本| PG[(PostgreSQL)]
     API <-->|冻结输入 / 报告查询| PG
     PG --> Outbox[Outbox 投递子进程]
@@ -230,11 +230,11 @@ flowchart LR
 | --- | --- |
 | Nginx / 工作台 | 提供静态资源并代理 API。大盘、轮动、回测、持仓、模拟订单和收益读已保存记录。页面刷新、GET、WebSocket 重连和历史回放复用结果。 |
 | Stock API / 原生 MCP | `python -m modules.strategy_hermes.runtime api`。鉴权、OCTOP 轮次协议、工作台查询与队列提交。采集/QQ/调度在 API 容器关闭，由唯一 worker 处理。 |
-| Stock worker | `python -m modules.strategy_hermes.runtime worker`。负责行情、调度、研判发布、自动模拟、维护和队列。正式 ETF 行情在交易时段按 5 秒节拍，深度计划只覆盖当时需要撮合的订单并冻结订单 ID，盘口单批最多 100 只。夜间、盘后、回测及供应商请求使用各自的任务容量和预算。 |
+| Stock worker | `python -m modules.strategy_hermes.runtime worker`。负责行情、调度、研判发布、自动模拟、维护和队列。新闻窗口在独立的新闻线程里采集（自己的桥接连接和数据库锁），见[新闻窗口](news-pipeline.md)。正式 ETF 行情在交易时段按 5 秒节拍，深度计划只覆盖当时需要撮合的订单并冻结订单 ID，盘口单批最多 100 只。夜间、盘后、回测及供应商请求使用各自的任务容量和预算。 |
 | PostgreSQL | 正式使用 `stock_v4_stage2` schema。`round_tasks` 管理轮次、任务状态与租约；`v22_accounts` 保存账户配置和账本，`v22_receipts` 保存事件 ID 和摘要，`v22_quotes` 保存有价证据。报告与关联账户变更、回执及待投递事件事务提交；市场快照和对应 Outbox 也事务保存。 |
 | Outbox / Redis / QQ | Redis 投影由专门子进程消费已提交 Outbox，多次投递按幂等键及版本处理，保留投递/积压状态。QQ 通过受控 OCTOP 桥接投递，重试使用原通知。全市场行情读取和长维护任务与前台查询容量分离。 |
 | 供应商 | TickFlow 提供 ETF 行情与盘口，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供盘后和 ETF 日线、成分权重等资料，Findesk 补 IOPV。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。共享传输默认请求 gzip 并在解压后按同一 4 MiB 上限校验；TickFlow 5 秒 ETF 行情与盘口由唯一 worker 复用一条空闲不超过 20 秒的连接，每次调用仍是一次物理请求，失败即丢弃连接、不隐式重试。 |
-| 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0021`。 |
+| 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0027`。 |
 
 一次轮次按 `round_tasks` 的日期、slot 和 `report_id` 定位，查报告中的映射版本、快照 ID、事实截点和候选，沿同 ID 的账户事件和接续订单核对盘口时钟、成交、FIFO 与等待原因。Redis 与 QQ 回执通过 `outbox.event_key` 及投影修订复核。事件同 ID 同摘要可重试，冲突要回滚。实体状态以 PostgreSQL 为准，Redis 补投读取已经提交的回执。[调度](octop-native-automation.md) · [写入事务](../modules/strategy_hermes/stage2/postgres.py) · [账本与重放](../modules/strategy_hermes/stage2/v22_replay.py) · [Outbox](../modules/strategy_hermes/stage2/outbox.py) · [Compose](../deploy/docker-compose.prod.yml)
 
@@ -337,3 +337,11 @@ Windows 操作员通过本机控制台开启、暂停或停止请求，当前 dr
 - **口径**：参考价为报告冻结时的报价；T+1 起看 3 个交易日；先触达 +2.2% 或 −2.0% 的一边；同一根日线两边都触达，单列为同日双触。
 - **影响范围**：不改变研判、下单、退出和发布路径；交易日只在 15:10 后运行。每个交易日新增 2 次 Tushare 请求。
 - **说明**：[研判对比口径](candidate-validation.md)。代码见 `stage2/candidate_outcomes.py`、迁移 `0026.sql`、`workspace_web.py`、`runtime.py`、`web/app.js`、`web/index.html`。
+
+## 2026-12-04 新闻窗口与板块新闻热度（新闻驱动改造 P2）
+
+- **目的**：把新闻放回“选赛道”环节。先只记录和展示，用候选 ETF 的 T+1 结果验证新闻热度是否有用，再决定 P3 的权重。
+- **数据流**：OCTOP 专家「热点新闻研判」在 08:50、09:28、10:28、12:58、13:58、14:23 调用 `stock_news_prepare(window)`；worker 新闻线程抓开盘啦 096（翻页）、095、097，按每日上限查妙想，预筛并按板块代码或 046 成员对应板块，冻结为 READY；专家按 `news-score-v1` 打分后 `stock_news_submit`；API 校验落库并按 `news-heat-v1` 计算 `sector_news_heat`。
+- **公式**：`heat_pos = Σ w_rel × s × w_nov × 0.5^(交易分钟/120)`，`w_rel` 为 DIRECT 1.0 / STOCK 0.6 / QUERY 0.6 / AI 0.4，`w_nov` 为 F 1.0 / U 0.6 / S 0.1，隔夜新闻按 09:30 计时，午间按 13:00 计时。
+- **影响范围**：研判、开仓顺位、下单和卖出均不读取新闻热度；不改变已有订单、持仓和历史回放。新增迁移 `0027.sql`；新闻数据保留 180 天。妙想系统自用每日硬上限 40 次。
+- **说明**：[新闻窗口与板块新闻热度](news-pipeline.md)。

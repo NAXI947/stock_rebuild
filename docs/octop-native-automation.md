@@ -8,7 +8,7 @@ OCTOP 的「板块轮动与 ETF 穿透」专家持有五个周一至周五的任
 2. 专家按 `READY` 回执的指令判断方向，调用 `stock_hermes_submit(run_id, decisions)` 提交 JSON。worker 用冻结事实校验选择，保存报告、信号及对应 Outbox。提交原文和原始证据留存；工作台与 QQ 展示程序渲染的事实。[研判到买卖链路](hermes-研判到买卖链路.md)
 3. 专家调用 `stock_hermes_status(run_id)`，以 `PUBLISHED` 回执和报告编号确认发布。失败时读取对应阶段、错误及 QQ 状态。报告发布、Redis 投递、QQ 投递各有回执，QQ 重试复用原发送内容。[通知模板](qq-message-templates.md)
 
-原生 MCP 通过共享 Docker 网络监听 `http://stock-v4-backend.internal:8001/mcp`。维护请求、研判状态轮询、研判准备与提交各有独立的有界处理容量，单次长轮询最多 50 秒。研判专家仅有上述三个工具，维护专家仅有维护 prepare/status 和官方核验 context/submit 四个工具。[MCP 服务](../modules/strategy_hermes/native_mcp.py) · [工具与预算](../deploy/octop_native_guard.py)
+原生 MCP 通过共享 Docker 网络监听 `http://stock-v4-backend.internal:8001/mcp`。维护请求、研判状态轮询、研判准备与提交、新闻窗口各有独立的有界处理容量，单次长轮询最多 50 秒。研判专家仅有上述三个工具，维护专家仅有维护 prepare/status 和官方核验 context/submit 四个工具，新闻专家仅有 `stock_news_prepare/status/submit` 三个工具。[MCP 服务](../modules/strategy_hermes/native_mcp.py) · [工具与预算](../deploy/octop_native_guard.py)
 
 ## 配置与验收
 
@@ -37,3 +37,11 @@ python -B -m modules.strategy_hermes.stage2 --env-file /private/stage2.env --inp
 ```
 
 授权 10 分钟内，在 OCTOP 的原任务点“立即执行”。worker 使用原轮次剩余的第二次机会、原证据、报告 ID 和 Outbox 唯一键。原失败记录和事实时间保留，恢复记录另记实际发布时间。重复领取返回同一任务，预算沿用原值。
+
+## 新闻窗口专家（P2）
+
+- 专家「热点新闻研判」（标记 `stock-v4-news-windows-v1`）使用供应商「octop新闻分析」的 `deepseek-v4.1-flash`，系统提示为[新闻打分技能](../skills/news-event-scorer/SKILL.md)。该模型条目配置 `reasoning_config`（`default_mode=disabled`，`adapter=thinking`），OCTOP 请求时带 `thinking: {type: disabled}`。
+- 6 个定时任务：08:50、09:28、10:28、12:58、13:58、14:23，周一至周五，每次新建会话，安装时为停用状态。指令格式为「执行热点新闻研判 N1，北京时间09:28。…」，守卫据此只放行新闻工具，每个窗口最多 8 次模型调用，以本窗口的 `PUBLISHED` 或服务端 `SKIPPED` 为完成条件。
+- 配置：`python3 -B tools/configure_octop_news.py --apply --api-token-file <令牌文件>`（或在能读取 OCTOP 管理员环境变量的位置运行，自动登录取令牌）；启用：再加 `--enable-cron`。工具读回核验系统提示、模型、思考开关和任务指令。
+- 守卫文件变更后，需要把新的 `deploy/octop_native_guard.py` 放到 OCTOP 宿主的 `.stock-qq/<版本>/assets/stock_native_rounds.py`，更新 compose 挂载并重建 OCTOP 容器；只在非交易时段操作。新闻任务不绑定失败回执通知，失败在工作台「研判对比」页查看。
+- 详细流程见[新闻窗口与板块新闻热度](news-pipeline.md)。

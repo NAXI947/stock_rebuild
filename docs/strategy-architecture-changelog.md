@@ -1,5 +1,21 @@
 # 策略与架构变更记录
 
+## 2026-12-04 · 新闻窗口与板块新闻热度（新闻驱动改造 P2）
+
+- **阶段**：新闻驱动 ETF 穿透改造 P2；打分契约 `news-score-v1`，热度版本 `news-heat-v1`。
+- **变更前**：P0 起轮次内不再查妙想，系统没有任何新闻输入；技能里的“新闻催化”无数据来源。
+- **变更后**：
+  - OCTOP 新专家「热点新闻研判」（`octop新闻分析/deepseek-v4.1-flash`，关闭思考）与 6 个定时窗口 N0–N5（08:50、09:28、10:28、12:58、13:58、14:23），调用新增的 `stock_news_prepare/status/submit`。
+  - worker 新闻线程抓开盘啦 096（翻页）、095、097，妙想每日硬上限 40 次；程序预筛并按板块代码或 046 成员对应板块；专家逐条打分；程序计算并保存每个窗口的板块新闻热度快照。
+  - 守卫识别新闻窗口指令，只放行新闻工具，每窗口最多 8 次模型调用。
+  - 「研判对比」页新增新闻热度分组对比、新闻窗口时效表和板块热度表；接口 `GET /news-windows`。
+  - 新闻数据和原始页保留 180 天，worker 每天 15:30 后清理。
+- **影响范围**：研判、开仓顺位、下单、卖出和历史回放都不读取新闻热度，行为不变。新增迁移 `0027.sql`。OCTOP 需要更新守卫挂载并重建容器。
+- **入口**：`stage2/news_collect.py`、`stage2/news_rounds.py`、迁移 `0027.sql`、`native_mcp.py`、`runtime.py`、`stage2/schedule.py`、`deploy/octop_native_guard.py`、`tools/configure_octop_news.py`、`skills/news-event-scorer/SKILL.md`、`workspace_web.py`、`web/app.js`。
+- **说明文档**：[新闻窗口与板块新闻热度](news-pipeline.md)、[OCTOP 自动化](octop-native-automation.md)、[现行策略与系统架构](strategy-and-architecture.md)、[数据更新](data-updates.md)、[研判对比](candidate-validation.md)、[研判到买卖链路](hermes-研判到买卖链路.md)。
+- **验证**：调测机隔离库用 12-04 真实开盘啦数据回放 N5 窗口：12-03 15:00 至 12-04 14:23 抓到 571 条，预筛保留 360 条，65.6% 能对应板块；用「octop新闻分析」真实打分 3 个 part，360 条全部有效、0 条驳回，热度前列为芯片、算力、存储、人工智能、通信。实测该供应商部分请求不遵守关闭思考（3 个 part 中 2 个返回思考 token）。
+- **待办**：5 个交易日观察期后统计第 6 节的时效指标，再决定 P3 新闻分权重；098/099 接口待补正确链接。
+
 ## 2026-12-04 · 候选记录与 T+1 校验（新闻驱动改造 P1）
 
 - **变更前**：没有记录每轮候选 ETF 的后续表现，无法判断 AI 的选择和顺位是否提高胜率。

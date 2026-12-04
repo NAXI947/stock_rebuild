@@ -345,6 +345,14 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
             return 200, read_validation(ledger, env.get("QUERY_STRING", ""))
         except ValueError:
             raise APIError(400, "INVALID_VALIDATION_QUERY") from None
+    if path == API+"/news-windows":
+        if method != "GET":
+            raise APIError(404, "NOT_FOUND")
+        from .stage2.news_rounds import read_news
+        try:
+            return 200, read_news(ledger, env.get("QUERY_STRING", ""))
+        except ValueError:
+            raise APIError(400, "INVALID_NEWS_QUERY") from None
     if path == API+"/data-coverage":
         if method != "GET":
             raise APIError(404, "NOT_FOUND")

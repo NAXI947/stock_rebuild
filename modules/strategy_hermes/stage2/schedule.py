@@ -51,6 +51,29 @@ def qq_lane(ledger, args, main_client, paused):
 
 
 @contextmanager
+def news_lane(ledger, args, paused):
+    """OCTOP-triggered news windows: one owned thread with its own bridge connection for MX."""
+    from .news_collect import configured
+    if (args.once or args.octop_stdio or ledger.origin != "LIVE"
+            or not configured(getattr(args, "kaipanla_captures", None))):
+        yield lambda: {}
+        return
+    from .news_rounds import NewsWindows, news_tick
+    news = NewsWindows(ledger, args.calendar, paused=paused)
+    state = {}
+    bridge = connection(args) if getattr(args, "octop_socket", None) else nullcontext()
+    with bridge as client:
+        def tick(stop):
+            if stop.is_set() or paused():
+                return {}
+            result = news_tick(news, args.kaipanla_captures, client, state)
+            return {"news_window": {key: result.get(key) for key in ("state", "window", "window_id") if result.get(key)}}
+
+        with periodic("news-windows", tick, interval=2, drain_seconds=150) as status:
+            yield status
+
+
+@contextmanager
 def connection(args):
     if args.octop_stdio:
         yield OctopClient(sys.stdin.fileno(), sys.stdout.fileno())
@@ -183,7 +206,8 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
     try:
         from .v22_worker import monitor_worker
         with (connection(args) as client, executor, monitor_worker(ledger,cache,args,paused),
-              qq_lane(ledger, args, client, lambda: stop.is_set() or paused()) as qq_status):
+              qq_lane(ledger, args, client, lambda: stop.is_set() or paused()) as qq_status,
+              news_lane(ledger, args, lambda: stop.is_set() or paused()) as news_status):
             while not stop.is_set():
                 pulse()
                 if paused():
@@ -226,6 +250,9 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
                     result = {"round": "WORKER_ERROR", "error_type": type(exc).__name__}
                 if args.qq and not paused() and not stop.is_set():
                     result.update(qq_status())
+                news = news_status().get("news_window")
+                if news and news.get("state") not in ("IDLE", "BUSY", "PAUSED"):
+                    result["news_window"] = news
                 if args.once or result.get("pending_quotes") or result["round"] not in ("NO_DUE_ROUND", "ROUND_ALREADY_CLAIMED"):
                     print(encode(result), file=output, flush=True)
                 if args.once:

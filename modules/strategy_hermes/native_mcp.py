@@ -66,13 +66,16 @@ def tool_error(name,error):
         'stock_etf_maintenance_status':'run_id复制prepare返回的原任务ID。',
         'stock_hermes_prepare':'slot为09:35/10:35/13:05/14:05/14:30之一，须与本次指令一致。',
         'stock_hermes_submit':'run_id复制原prepare回执；decisions为完整JSON数组字符串，遵循该回执的instructions。',
-        'stock_hermes_status':'run_id复制原prepare返回的轮次ID。'}
+        'stock_hermes_status':'run_id复制原prepare返回的轮次ID。',
+        'stock_news_prepare':'window为N0/N1/N2/N3/N4/N5之一，须与本次指令一致。',
+        'stock_news_status':'window_id复制原prepare回执中的window_id。',
+        'stock_news_submit':'window_id复制READY回执；part为当前READY回执的part整数；scores为JSON数组字符串，每项按instructions填写，i取items中的序号。'}
     result=dict(state='TOOL_ERROR',tool=name,error=code,expected_arguments=expected[name],
                 next_action='在本会话剩余调用预算内按错误及已保存回执修正参数；不要编造ID、扩大范围或重建任务预算。')
     return {'content':[{'type':'text','text':encode(result)}],'isError':True}
 
 
-def tools_schema(maintenance=False):
+def tools_schema(maintenance=False, news=False):
     research = [
         {"name": "stock_hermes_prepare", "description": "开始本轮或取得同一轮已冻结的研判证据。仅允许当前交易日的指定轮次，自动去重。READY后依据sectors研判并调用submit；PENDING时调用status。SKIPPED/FAILED时反馈原因。",
          "inputSchema": {"type": "object", "additionalProperties": False, "required": ["slot"], "properties": {"slot": {"type": "string", "enum": ["09:35", "10:35", "13:05", "14:05", "14:30"]}}}},
@@ -92,21 +95,36 @@ def tools_schema(maintenance=False):
             {"name":"stock_etf_verification_submit", "description":"提交依据context已存官方原文完成的逐字段审阅JSON字符串。遵循context返回的review_contract并保留证据定位；只生成待回核申请，不授予交易资格。返回request_id后调用maintenance_prepare(mode=verify,request_ids=申请ID的JSON数组字符串)，再读取status确认实际发布或错误。",
              "inputSchema":{"type":"object","additionalProperties":False,"required":["target_id","review"],"properties":{"target_id":{"type":"string","minLength":1,"maxLength":80},"review":{"type":"string","maxLength":65536}}}},
         ])
+    if news:
+        research.extend(NEWS_TOOLS)
     return research
 
 
-def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
+NEWS_TOOLS = [
+    {"name": "stock_news_prepare", "description": "开始或取得本交易日指定新闻窗口（自动去重）。服务端抓取开盘啦新闻并按额度查询妙想，READY 返回待打分条目 items、板块目录 catalog 和 instructions；PENDING 时调用 status。SKIPPED/FAILED 时反馈原因。",
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["window"], "properties": {"window": {"type": "string", "enum": ["N0", "N1", "N2", "N3", "N4", "N5"]}}}},
+    {"name": "stock_news_submit", "description": "提交当前 part 的新闻打分。程序校验、落库并在最后一个 part 后计算板块新闻热度。返回 READY 且 part 增加时继续下一 part；PUBLISHED 表示已保存。新闻热度只记录展示，不参与买卖。",
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["window_id", "part", "scores"], "properties": {
+         "window_id": {"type": "string", "maxLength": 80}, "part": {"type": "integer", "minimum": 1, "maximum": 8},
+         "scores": {"type": "string", "maxLength": 200000, "description": "JSON数组字符串，每项 {\"i\":序号,\"p\":\"+|-|0\",\"s\":1-5,\"n\":\"F|U|S\",\"h\":\"I|D|W\",\"e\":\"POL|IND|COM|ORD|PRC|TEC|MAC|OTH\",\"sec\":[板块ID],\"r\":\"理由\"}"}}}},
+    {"name": "stock_news_status", "description": "查询新闻窗口状态；采集中时等待最多50秒。READY 返回当前 part 的条目，PUBLISHED 返回热度前列和 feedback。",
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["window_id"], "properties": {"window_id": {"type": "string", "maxLength": 80}}}},
+]
+
+
+def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None, news=None):
     if not TOKEN.fullmatch(token) or not 0 <= wait_seconds <= 50:
         raise ValueError("invalid native MCP configuration")
     expected = ("Bearer " + token).encode("ascii")
     stop = stop or Event()
-    known_tools={tool["name"] for tool in tools_schema(maintenance is not None)}
+    known_tools={tool["name"] for tool in tools_schema(maintenance is not None, news is not None)}
     # Five long-lived calls at most; the remaining HTTP threads can still answer
     # notices, ping, initialization and excess calls without joining their queues.
     maintenance_slots = BoundedSemaphore(2)
     status_slots = BoundedSemaphore(1)
     research_slots = BoundedSemaphore(2)
     ledger_slot = BoundedSemaphore(1)
+    news_slots = BoundedSemaphore(2)
 
     def wait(call, service=None, terminal=None):
         """Run one queue call and follow its run until a terminal state or the wait limit.
@@ -171,6 +189,23 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
                 raise ValueError('REVIEW_JSON_STRING_REQUIRED')
             review=json.loads(args['review'],object_pairs_hook=unique_object)
             result=maintenance.submit_review(args['target_id'],review)
+        elif news is not None and name == "stock_news_prepare" and set(args) == {"window"}:
+            from .stage2.news_rounds import TERMINAL as NEWS_TERMINAL
+            result = wait(lambda: news.prepare(args["window"]), news, NEWS_TERMINAL)
+        elif news is not None and name == "stock_news_status" and set(args) == {"window_id"}:
+            from .stage2.news_rounds import TERMINAL as NEWS_TERMINAL
+            result = wait(lambda: news.status(args["window_id"]), news, NEWS_TERMINAL)
+        elif news is not None and name == "stock_news_submit" and set(args) == {"window_id", "part", "scores"}:
+            if not isinstance(args["scores"], str) or len(args["scores"]) > 200000:
+                raise ValueError("SCORES_JSON_STRING_REQUIRED")
+            part = args["part"]
+            if isinstance(part, str) and part.isdecimal():
+                part = int(part)
+            try:
+                scores = json.loads(args["scores"], object_pairs_hook=unique_object)
+            except ValueError:
+                raise ValueError("SCORES_JSON_STRING_REQUIRED") from None
+            result = news.submit(args["window_id"], part, scores)
         else:
             raise ValueError("UNKNOWN_TOOL_OR_ARGUMENTS")
         return result
@@ -181,7 +216,7 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
             return {"protocolVersion": version if version in VERSIONS else VERSIONS[0],
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "stock-v4-hermes", "version": "1.0"},
-                    "instructions": "研判使用stock_hermes工具；资料维护使用stock_etf_maintenance工具。保留源时间，依据已保存回执反馈结果。"}
+                    "instructions": "研判使用stock_hermes工具；资料维护使用stock_etf_maintenance工具；新闻窗口使用stock_news工具。保留源时间，依据已保存回执反馈结果。"}
         if method == "ping":
             return {}
         if method == "tools/list":
@@ -193,7 +228,8 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
             raise ValueError("INVALID_ARGUMENTS")
         if name not in known_tools:
             raise ValueError("UNKNOWN_TOOL")
-        slots = maintenance_slots if name.startswith("stock_etf_") else research_slots
+        slots = (maintenance_slots if name.startswith("stock_etf_") else news_slots if name.startswith("stock_news_")
+                 else research_slots)
         if name == "stock_hermes_status":
             slots = status_slots
         if not slots.acquire(blocking=False):
@@ -209,7 +245,9 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
         except ValueError as error:
             return tool_error(name,error)
         from .qq_task_notices import enqueue_status,enabled as notices_enabled
-        if result.get('state') in ('FAILED','SKIPPED','PAUSED','CANCELLED') and notices_enabled(queue.ledger):
+        # News windows send no QQ status notices; failures are shown on the workspace page.
+        if (not name.startswith('stock_news_') and result.get('state') in ('FAILED','SKIPPED','PAUSED','CANCELLED')
+                and notices_enabled(queue.ledger)):
             kind='maintenance' if name.startswith('stock_etf_') else 'research'
             try:
                 result['status_notification']=enqueue_status(queue.ledger,result,kind,
@@ -298,11 +336,11 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None):
 
 
 @contextmanager
-def listener(queue, token, port=8001, *, maintenance=None):
+def listener(queue, token, port=8001, *, maintenance=None, news=None):
     if not 1024 <= port <= 65535:
         raise ValueError("invalid native MCP port")
     stop = Event()
-    with make_server("0.0.0.0", port, application(queue, token, stop=stop,maintenance=maintenance),
+    with make_server("0.0.0.0", port, application(queue, token, stop=stop,maintenance=maintenance,news=news),
                      server_class=BoundedHTTPServer, handler_class=QuietHandler) as server:
         server.timeout = .5
         def serve():

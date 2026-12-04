@@ -15,10 +15,13 @@ TOOLS = frozenset(f"{SERVER}_stock_hermes_{operation}" for operation in ("prepar
 MAINTENANCE_TOOLS = frozenset(
     [f"{SERVER}_stock_etf_maintenance_{op}" for op in ('prepare','status')]
     + [f"{SERVER}_stock_etf_verification_{op}" for op in ('context','submit')])
+NEWS_TOOLS = frozenset(f"{SERVER}_stock_news_{operation}" for operation in ("prepare", "submit", "status"))
 MAX_MODEL_CALLS = 20
+NEWS_MODEL_CALLS = 8
 MODEL_TIMEOUT_SECONDS = 120
 SLOT_PATTERN = re.compile(r"执行北京时间\s+(09:35|10:35|13:05|14:05|14:30)\s+板块轮动")
 MAINTENANCE_PATTERN = re.compile(r"执行ETF资料维护\s+(market|retry|verify|materials|close|review|preopen)\b")
+NEWS_PATTERN = re.compile(r"执行热点新闻研判\s+(N[0-5])\b")
 
 
 def native_filesystem_middleware():
@@ -61,6 +64,9 @@ def expected_slot(state):
             maintenance = MAINTENANCE_PATTERN.search(content) if isinstance(content,str) else None
             if maintenance:
                 return 'maintenance:' + maintenance.group(1)
+            news = NEWS_PATTERN.search(content) if isinstance(content, str) else None
+            if news:
+                return 'news:' + news.group(1)
             break
     raise RuntimeError("STOCK_NATIVE_SLOT_INSTRUCTION_MISSING")
 
@@ -204,15 +210,33 @@ def etf_format_feedback(request):
     return None
 
 
+def allowed_tools(slot):
+    if slot.startswith('news:'):
+        return NEWS_TOOLS
+    return MAINTENANCE_TOOLS if slot.startswith('maintenance:') else TOOLS
+
+
+def news_completed(observed, window):
+    """A news window completes only with its own PUBLISHED or a server SKIPPED receipt."""
+    last = observed[-1]
+    if last.get("window") == window and last.get("state") == "FAILED":
+        raise RuntimeError("STOCK_NATIVE_NEWS_FAILED")
+    if not (last.get("window") == window and (
+            (last.get("state") == "PUBLISHED" and isinstance(last.get("window_id"), str) and last["window_id"])
+            or (last.get("state") == "SKIPPED" and last.get("reason") in ("NON_TRADING_DAY", "OUTSIDE_NEWS_WINDOW")))):
+        raise RuntimeError("STOCK_NATIVE_NEWS_NOT_COMMITTED")
+
+
 class StockNativeRoundsMiddleware(AgentMiddleware):
     """Hard tool boundary, verified completion and per-round model-call limits."""
 
     def _filter(self, request):
         slot = expected_slot(request.state)
         maintenance = slot.startswith('maintenance:')
-        if sum(kind_of(m) in ("ai", "assistant") for m in current_messages(request.state)) >= (24 if maintenance else MAX_MODEL_CALLS):
+        limit = NEWS_MODEL_CALLS if slot.startswith('news:') else 24 if maintenance else MAX_MODEL_CALLS
+        if sum(kind_of(m) in ("ai", "assistant") for m in current_messages(request.state)) >= limit:
             raise RuntimeError("STOCK_NATIVE_MODEL_CALL_BUDGET_EXHAUSTED")
-        allowed = MAINTENANCE_TOOLS if maintenance else TOOLS
+        allowed = allowed_tools(slot)
         return request.override(tools=[tool for tool in request.tools or [] if name_of(tool) in allowed])
 
     def wrap_model_call(self, request, handler):
@@ -225,9 +249,14 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
     def _check_tool(request):
         slot = expected_slot(request.state)
         maintenance = slot.startswith('maintenance:')
-        allowed = MAINTENANCE_TOOLS if maintenance else TOOLS
+        allowed = allowed_tools(slot)
         if request.tool_call.get("name") not in allowed:
             raise RuntimeError("STOCK_NATIVE_TOOL_NOT_ALLOWED")
+        if slot.startswith('news:'):
+            if (request.tool_call["name"].endswith("_prepare")
+                    and request.tool_call.get("args", {}).get("window") != slot.split(':', 1)[1]):
+                raise RuntimeError("STOCK_NATIVE_SLOT_MISMATCH")
+            return
         if (request.tool_call["name"].endswith("_prepare")
                 and request.tool_call.get("args", {}).get('mode' if maintenance else 'slot') != (slot.split(':',1)[1] if maintenance else slot)):
             args=request.tool_call.get('args',{})
@@ -249,7 +278,7 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
     def after_agent(self, state, runtime):
         slot = expected_slot(state)
         maintenance = slot.startswith('maintenance:')
-        allowed = MAINTENANCE_TOOLS if maintenance else TOOLS
+        allowed = allowed_tools(slot)
         observed = []
         for message in current_messages(state):
             if kind_of(message) != "tool" or name_of(message) not in allowed:
@@ -259,6 +288,9 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
         if not observed:
             raise RuntimeError("STOCK_NATIVE_ROUND_NOT_COMMITTED")
         last = observed[-1]
+        if slot.startswith('news:'):
+            news_completed(observed, slot.split(':', 1)[1])
+            return None
         if maintenance:
             expected=slot.split(':',1)[1]
             if last.get('mode') == expected and last.get('run_id') and last.get('state') in ('FAILED','CANCELLED'):

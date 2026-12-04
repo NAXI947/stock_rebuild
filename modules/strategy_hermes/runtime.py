@@ -126,10 +126,12 @@ def _api(ledger):
     from .native_mcp import listener
     from .stage2.native_rounds import NativeRounds
     from .etf_maintenance import MaintenanceQueue
+    from .stage2.news_rounds import NewsWindows
     native_token = read_token(_file("APP_OCTOP_NATIVE_TOKEN_FILE", "/app/data/octop-native.token"))
     native = listener(NativeRounds(ledger, calendar, paused=_paused()), native_token,
                       int(os.environ.get("APP_OCTOP_MCP_PORT", "8001")),
-                      maintenance=MaintenanceQueue(ledger,calendar,paused=_paused()))
+                      maintenance=MaintenanceQueue(ledger,calendar,paused=_paused()),
+                      news=NewsWindows(ledger, calendar, paused=_paused()))
     cleanup = (periodic("workspace-cleanup", lambda _: maintenance.tick(), interval=30, drain_seconds=25)
                if maintenance else nullcontext())
     with _shutdown_event() as stop, native, make_workspace_server("0.0.0.0", port, app) as server, cleanup:

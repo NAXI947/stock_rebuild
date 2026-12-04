@@ -2668,7 +2668,9 @@ async function renderValidation() {
   const query = new URLSearchParams();
   if (validationUI.start) query.set("start", validationUI.start);
   if (validationUI.end) query.set("end", validationUI.end);
-  const data = await api(apiRoot+"/candidate-validation"+(query.toString() ? "?"+query : ""));
+  const suffix = query.toString() ? "?"+query : "";
+  const [data, news] = await Promise.all([api(apiRoot+"/candidate-validation"+suffix),
+    api(apiRoot+"/news-windows"+suffix).catch(() => null)]);
   if (!state.token || state.page!=="validation") return;
   const names = Object.fromEntries((state.view?.sectors || []).map(s=>["kaipanla:"+s.kaipanla_plate_id,s.sector_name]));
   const sector = sid => names[sid] || String(sid).replace("kaipanla:","");
@@ -2701,7 +2703,42 @@ async function renderValidation() {
       r.account_status || "—", r.reference_price, pct(r.r_t1_close,100), pct(r.r_3d_max,100), pct(r.r_3d_min,100),
       TOUCH_LABELS[r.touch_first] || (r.status==="NO_BAR" ? "缺行情" : r.status ? "待更多交易日" : "待行情")]),
     "暂无"));
-  $("screen").replaceChildren(title("研判对比","买入顺位与后续 T+1 / 3 日结果",controls), intro, byQueue, byDemotion, byAccount, recent);
+  $("screen").replaceChildren(title("研判对比","买入顺位与后续 T+1 / 3 日结果",controls), intro, byQueue, byDemotion, byAccount,
+    ...newsCards(news, sector), recent);
+}
+
+// News plan P2: news windows and sector news heat. Heat is recorded and compared only; no buy or sell reads it.
+const NEWS_GROUPS = {HEAT_TOP10:"板块新闻热度前 10", HEAT_OTHER:"有正向热度（10 名以后）", NO_HEAT:"无正向热度",
+  NO_SNAPSHOT:"当时还没有已发布的新闻窗口"};
+const NEWS_STATES = {QUEUED:"排队", COLLECTING:"采集中", READY:"待打分", PUBLISHED:"已发布", FAILED:"失败"};
+const NEWS_SCORING = {MODEL:"模型打分", PROGRAM_ONLY:"未打分（程序发布）", EMPTY:"无新条目"};
+function newsCards(news, sector) {
+  if (!news) { const down = card("新闻热度（P2）"); down.append(elt("p","新闻接口暂不可用。","muted")); return [down]; }
+  const compare = card("按板块新闻热度分组（P2 只记录对比，不参与买卖）");
+  compare.append(elt("p","每条候选取同一交易日、报告发布前最近一个已发布新闻窗口里该板块的热度。热度版本 "+news.heat_version+
+    "，打分契约 "+news.prompt_version+"。","muted"),
+    elt("h4","全部候选"), table(VALIDATION_COLUMNS, Object.entries(news.compare_all).map(([key, stats]) =>
+      validationRow(NEWS_GROUPS[key] || key, stats)), "暂无"),
+    elt("h4","仅买入队列"), table(VALIDATION_COLUMNS, Object.entries(news.compare_queued).map(([key, stats]) =>
+      validationRow(NEWS_GROUPS[key] || key, stats)), "暂无"));
+  const usage = news.mx_usage;
+  const windows = card("新闻窗口 "+(news.day || "—"));
+  windows.append(elt("p","妙想（系统自用）："+(usage ? usage.requests+" 次请求，成功 "+usage.ok+"，失败 "+usage.failures+
+    (usage.disabled_reason ? "，已停用（"+usage.disabled_reason+"）" : "") : "0 次")+"；每日上限 "+news.mx_daily_cap+" 次。","muted"),
+    table(["窗口","状态","打分","抓取","入选","已打分","未打分","驳回","能对应板块","096 页数","最新一条距抓取","CID 断档","妙想","异常"],
+      news.windows.map(w => [w.window, NEWS_STATES[w.state] || w.state, NEWS_SCORING[w.scoring] || w.scoring || "—",
+        w.fetched ?? "—", w.kept ?? "—", w.scored ?? "—", w.unscored ?? "—", w.rejected ?? "—",
+        w.mapped_ratio == null ? "—" : pct(w.mapped_ratio,100),
+        w.pages ?? "—", w.newest_age_seconds == null ? "—" : Math.round(w.newest_age_seconds/60)+" 分钟",
+        w.cid_gap_ratio == null ? "—" : pct(w.cid_gap_ratio,100),
+        w.mx ? w.mx.ok+"/"+w.mx.calls+(w.mx.skipped ? "（"+w.mx.skipped+"）" : "") : "—",
+        [w.error, ...(w.errors || []), w.source_down ? "NEWS_SOURCE_DOWN" : ""].filter(Boolean).join("、") || "—"]),
+      "当日还没有新闻窗口（OCTOP 新闻定时任务启用后出现）"));
+  const heat = card("板块新闻热度"+(news.heat_window ? "（"+news.heat_window+"）" : ""));
+  heat.append(table(["排名","板块","正向热度","负向热度","较上一窗口","条目","主要新闻"],
+    news.heat.map(h => [h.heat_rank ?? "—", h.name || sector(h.sector_id), h.heat_pos, h.heat_neg, h.heat_change ?? "—",
+      h.items, (h.refs || []).slice(0,3).map(r => r.p+r.s+" "+r.title).join("；")]), "暂无"));
+  return [compare, windows, heat];
 }
 
 const marketStream = {socket:null, timer:null, updateTimer:null, cursor:"0-0", retry:2000, generation:0};

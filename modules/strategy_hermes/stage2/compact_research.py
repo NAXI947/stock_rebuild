@@ -187,7 +187,9 @@ def finalize_buy_priority(meta, sectors, candidates):
         return meta
     submitted = octop["buy_priority_submitted"]
     selected = octop.get("etf_choices", {})
-    choices, decisions = {}, {}
+    guarded = octop.get("buy_priority_guard_version") is not None
+    guard = octop.get("buy_priority_guard", {}) if guarded else {}
+    choices, decisions, demoted, notes = {}, {}, {}, {}
     for sid in octop.get("buy_priority_sector_order", list(selected)):
         sector = sectors.get(sid, {})
         if sector.get("state") != "UP" or sector.get("phase") not in ("NEW", "STRENGTHEN"):
@@ -196,9 +198,20 @@ def finalize_buy_priority(meta, sectors, candidates):
             continue
         codes = [code for code in selected.get(sid, ())
                  if any(row["sector_id"] == sid for row in candidates.get(code, ()))]
+        reason = None
+        if guarded and codes:
+            from .priority_guard import demotion
+            reason, flags = demotion(guard, sid, codes)
+            if flags:
+                notes[sid] = flags
         if codes:
             choices[sid] = codes
-            decisions[sid] = {"buy_priority": submitted[sid]} if sid in submitted else {}
+            # A demoted sector stays buyable: it only loses its rank and joins the tail in submission order.
+            decisions[sid] = {"buy_priority": submitted[sid]} if sid in submitted and not reason else {}
+            if reason:
+                demoted[sid] = reason
     order, warnings = buy_order(decisions, choices)
+    warnings.update({sid: "PRIORITY_DEMOTED:" + reason for sid, reason in demoted.items()})
+    extra = dict(buy_priority_demoted=demoted, buy_priority_carrier_notes=notes) if guarded else {}
     return {**meta, "octop": {**octop, "buy_priority_etfs": choices,
-                              "buy_priority_order": order, "buy_priority_warnings": warnings}}
+                              "buy_priority_order": order, "buy_priority_warnings": warnings, **extra}}

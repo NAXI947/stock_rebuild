@@ -37,7 +37,11 @@ class NativeConfiguration(unittest.TestCase):
         prompt = system_prompt()
         self.assertIn("version: " + CONTRACT, prompt)
         self.assertEqual(prompt.encode("utf-8"), expected)
-        self.assertEqual(_instructions(BUY_PRIORITY_CONTRACT).encode("utf-8"), expected)
+        # READY carries only the contract and the skill digest; the full skill is the installed system prompt.
+        ready = _instructions(BUY_PRIORITY_CONTRACT)
+        self.assertIn("sha256=" + sha256(expected).hexdigest(), ready)
+        self.assertIn("buy_priority_contract=" + BUY_PRIORITY_CONTRACT, ready)
+        self.assertLess(len(ready.encode("utf-8")), len(expected) // 5)
         self.assertEqual(sha256(_instructions(CONTRACT).encode()).hexdigest(),
                          "70d30fa87156eaa1fd4917589c75b56b636174d77612260999cf2803cfdb0719")
         with TemporaryDirectory() as workspace:

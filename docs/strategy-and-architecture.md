@@ -24,7 +24,7 @@
 1. OCTOP 在交易日 09:35、10:35、13:05、14:05、14:30 触发。调用 `stock_hermes_prepare` → `stock_hermes_status` → `stock_hermes_submit`，由应用冻结交易日、轮次、映射、快照和证据。计划时刻与报告实际发布时间各自保存。
 2. 仅用观测时间为当日且不晚于截点、板块 ID 有效且涨跌幅可用的板块发现新方向。依次取涨幅前 4、强度前 4、再按涨幅排序补位，按首次出现去重，最多 8 个新方向。涨幅降序同分按板块 ID，强度降序同分先按涨幅、再按 ID。另合并活动方向和须跟踪方向。
 3. 证据包含市场背景、板块涨跌及与前轮差异、上涨占比与涨幅中位数、成员覆盖、核心股、行情观测时间、催化及其反证。同期可比证据决定加强或减弱。普跌环境下优先看核心权重和广度的变化。单轮普跌仍可保留为减弱，明确主线结束才退潮。缺当轮行情用 `NOT_COVERED`，只有事件先行用 `EVENT_ONLY`，证据不足或冲突用 `UNKNOWN`。
-4. 每个输入板块提交一个基础状态，引用该板块本轮 `evidence_refs` 和 `fact_refs`。数字及 ETF 事实由程序从冻结输入渲染。最多选 3 只当轮允许且关联该板块的 ETF，选了 ETF 的板块提交全轮唯一的正整数 `buy_priority`。先判断方向，再选择载体。`held_etfs` 用于持仓跟踪，已有仓位不进入新增开仓排位。非法或重复顺位排在有效顺位后，按已有提交顺序保留并写审计原因。
+4. 每个输入板块提交一个基础状态，引用该板块本轮 `evidence_refs` 和 `fact_refs`。数字及 ETF 事实由程序从冻结输入渲染。最多选 3 只当轮允许且关联该板块的 ETF，选了 ETF 的板块提交全轮唯一的正整数 `buy_priority`。先判断方向，再选择载体。`held_etfs` 用于持仓跟踪，已有仓位不进入新增开仓排位。非法或重复顺位排在有效顺位后，按已有提交顺序保留并写审计原因。顺位只决定买入先后，不决定能否买入；`priority-demotion-v1` 起，发布前的一致性复核会把未给顺位、缺研判理由、理由与结论矛盾或所选 ETF 载体全部偏弱的板块降到队尾，仍按原资格进入账户（见文末 2026-12-04 条目）。
 
 入口为 [discovery.select_directions](../modules/strategy_hermes/stage2/discovery.py)、[OCTOP 轮次](../modules/strategy_hermes/stage2/native_rounds.py)、[冻结与排序](../modules/strategy_hermes/stage2/compact_research.py)及[现行 Skill](../skills/a-share-hotspot-scout/SKILL.md)。
 
@@ -108,7 +108,7 @@ ATR20 = mean(TR_ratio[d] for d in 20 consecutive trading sessions)
 
 ### 5.1 排队和预占
 
-按报告有效 `buy_priority` 分配，同板块保留显式选择顺序。同一 ETF 按代码去重，取首次通过检查的配对。一个 ETF 同一时刻只允许一份活跃仓位或待买，既有持仓的退出单依其仓位。新报告取代未出单的旧排队候选，已预占的买单仍接受方向、资料和超时复核。
+按报告有效 `buy_priority` 分配，同板块保留显式选择顺序。无效、缺失或被降级的顺位排在有效顺位之后，仍可在账户容量内买入。同一 ETF 按代码去重，取首次通过检查的配对。一个 ETF 同一时刻只允许一份活跃仓位或待买，既有持仓的退出单依其仓位。新报告取代未出单的旧排队候选，已预占的买单仍接受方向、资料和超时复核。
 
 ```text
 U = Σ当前持仓 FIFO 批次剩余成本（含该周期适用的买入费）
@@ -311,3 +311,18 @@ Windows 操作员通过本机控制台开启、暂停或停止请求，当前 dr
 - **压缩**：`stage2/http_json.py` 默认发送 `Accept-Encoding: gzip`，调用方可覆盖；`gzip`/`x-gzip` 在解压后仍按 `MAX_BYTES`（4 MiB）校验，截断、非法 gzip、未知编码分别返回 `INCOMPLETE_RESPONSE`、`INVALID_JSON`、`FIELD_MISMATCH`。TickFlow 全量 ETF 响应压缩后约 172 KB。
 - **连接复用**：新增 `ProviderSession`，`v22_worker.TICKFLOW_SESSION` 供 5 秒 ETF 行情和按需盘口共用。会话加锁串行；连接空闲超过 20 秒、服务端要求关闭、请求失败或超时都会丢弃连接；不增加重试，一次调用仍只发一次请求。其余采集（Tushare、开盘啦、研判轮次批量）保持每次新建连接。
 - **影响范围**：不改变行情字段、采样节拍、失败阈值、退避、预算计数和策略判定；仅降低传输耗时和失败率。
+
+## 2026-12-04 开仓顺位一致性降级与研判输入精简（P0）
+
+- **生效版本**：`priority-demotion-v1`，记录在报告 `input_meta.octop.buy_priority_guard_version`。之前冻结的报告不带此字段，按原顺位回放。
+- **规则**：只对「新增」「加强」且有已选 ETF 的板块复核，结果只调整先后：
+  - 板块级降级：未给 `buy_priority`（`PRIORITY_NOT_GIVEN`）；没有被采纳的 AI 研判理由（`RESEARCH_MISSING`）；理由陈述了修复性反弹、而非主线、中军回落、载体未同步、纯度偏低、执行资料未齐、明显领先、透支、分化等结论，前面带“未见”“没有”等否定词的除外（`RATIONALE_CONTRADICTION:<词>`）。
+  - 载体提示：所选 ETF 的 `matched_weighted_ret` 与板块涨跌反向（`CARRIER_DIVERGENT`），或 `rising_exposure_share` 低于 0.5（`CARRIER_BREADTH_LOW`）。所选 ETF 全部有提示时，整个板块降级；只有部分有提示时只记录，不改顺位。事实缺失不提示。
+  - 降级的板块按提交顺序排在有效顺位之后，`buy_priority_warnings` 记 `PRIORITY_DEMOTED:<原因>`，`buy_priority_demoted` 和 `buy_priority_carrier_notes` 保存明细。账户的准入、去重、容量和资金规则不变，降级板块仍可能买入。
+- **研判输入**：
+  - `research_sector_ids` 上限从 6 改为 10，排序依次为持仓、待买、有 `READY` ETF 的板块、活动方向。
+  - READY 的 `instructions` 只发契约和技能 SHA-256，不再重复全文；全文是专家的系统提示，由 `tools/configure_octop_native.py` 安装并读回核验。
+  - 轮次 prepare 默认不再查妙想（`HERMES_ROUND_MX_QUERY` 默认 `off`，设为 `on` 恢复旧行为），催化检索移到新闻窗口（P2）。
+- **技能**：`skills/a-share-hotspot-scout/SKILL.md` 更新为整改版 r1.1，内容包括结论一致性、加强的三项条件、载体同步的四项条件，以及无新闻时不判退潮和事件先行；并写明“顺位只决定先后”。
+- **影响**：已有订单、持仓、退出规则和历史回放不变。用 11-30 至 12-04 共 18 轮真实报告离线回放：41 个进入买入队列的板块全部保留；35 个会被降级，其中缺研判理由 29 个、理由矛盾 5 个、载体偏弱 1 个。由于同轮板块多数一并降级，只有 3 轮（均在 12-02）的前 3 名顺序发生变化。缺理由的板块以前大多不在 6 个研判名单内，r1.1 和扩到 10 个的名单上线后，这类降级预计减少。
+- **代码**：`stage2/priority_guard.py`、`stage2/octop_analyst.py`、`stage2/compact_research.py`、`stage2/research_contract.py`、`stage2/native_rounds.py`、`web/app.js`；测试见 `tests/test_priority_guard.py`、`tests/test_native_configuration.py`、`tests/test_stage2_postgres.py`。

@@ -22,7 +22,7 @@ from .maintenance_store import live_mapping
 from .octop_analyst import OctopAnalyst, research_sector_ids
 from .octop_decision import PHASES
 from .compact_research import compact_sector, freeze_compact_request
-from .research_contract import BOARD_FACTS, BUY_PRIORITY_CONTRACT, CONTRACT, SKILL_PATH, skill_text
+from .research_contract import BOARD_FACTS, BUY_PRIORITY_CONTRACT, CONTRACT, SKILL_PATH, compact_instructions
 from .postgres import BoundConnection, RoundClaim
 from .worker import RequestBudget, SLOTS, due_round, planned_at, publish_round
 
@@ -56,7 +56,7 @@ _PROMPT_INSTRUCTIONS = {
 
 def _instructions(prompt_version):
     if prompt_version == BUY_PRIORITY_CONTRACT:
-        return skill_text()
+        return compact_instructions()
     if prompt_version == CONTRACT:
         return SKILL_PATH.with_name("scoped-facts-v2.txt").read_bytes().decode("utf-8")
     return _PROMPT_INSTRUCTIONS.get(prompt_version, _PROMPT_INSTRUCTIONS["scoped-facts-v1"])

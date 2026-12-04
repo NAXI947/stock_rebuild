@@ -3,6 +3,7 @@ from datetime import datetime
 from hashlib import sha256
 import json
 import logging
+import os
 
 from ..adapter import BOARD, unique_object
 from ..ledger import encode
@@ -15,16 +16,30 @@ from .stock_research import for_sector, breadth
 from .discovery import select_directions
 from .research_facts import NUMERIC_CONTRACT, ETF_SELECTION_CONTRACT, fact_catalog, market_facts
 from .compact_research import buy_order
+from . import priority_guard
 from .research_contract import BUY_PRIORITY_CONTRACT
 from .research_contract import CONTRACT
 
 LOG = logging.getLogger(__name__)
-MAX_RESEARCH_SECTORS = 6
+MAX_RESEARCH_SECTORS = 10
+ROUND_MX_ENV = "HERMES_ROUND_MX_QUERY"
+
+
+def round_mx_query_enabled():
+    """In-round catalyst search is off by default; the scheduled news windows own MX."""
+    return os.environ.get(ROUND_MX_ENV, "off") == "on"
+
+
+def _entry_capable(row):
+    return any(isinstance(product, dict) and product.get("execution_eligibility") == "READY"
+               for product in (row.get("etf_options") or {}).get("products", ()))
 
 
 def research_sector_ids(sectors):
+    """Held, pending and entry-capable sectors first, so a buy priority can carry its own rationale."""
     ranked = sorted((row for row in sectors if row["current"]),
-                    key=lambda row: (not row["held"], not row.get("pending_orders"), not row["prior_active"],
+                    key=lambda row: (not row["held"], not row.get("pending_orders"), not _entry_capable(row),
+                                     not row["prior_active"],
                                      -abs(number(row["facts"].get("board_return_ratio")) or 0), row["sector_id"]))
     return [row["sector_id"] for row in ranked[:MAX_RESEARCH_SECTORS]]
 
@@ -259,6 +274,10 @@ class OctopAnalyst:
         selected = min(eligible, key=lambda sid: (not evidence[sid]["held"], sid not in tracked,
                                                   sid not in active, sid), default=None)
         mx = {"status": "NOT_NEEDED", "items": []}
+        if selected and not round_mx_query_enabled():
+            # Catalyst search runs in the scheduled news windows; a round only reads published results.
+            mx = {"status": "NOT_NEEDED", "items": [], "reason": "MOVED_TO_NEWS_WINDOWS"}
+            selected = None
         if selected:
             name = evidence[selected]["sector_name"][:100]
             query = f"{request['trade_date']} 截至{slot}北京时间，A股{name}板块相关公开公告和产业事件，提供标题、来源和原始发布时间"
@@ -352,6 +371,8 @@ class OctopAnalyst:
         market_evidence, source_facts, stock_evidence, core_leaders = {}, {}, {}, {}
         explanations, research_evidence, unconfirmed = {}, {}, []
         judgment_reviews, etf_choices, etf_reviews, etf_audits = {}, {}, {}, {}
+        guarded = request.get("buy_priority_contract") == BUY_PRIORITY_CONTRACT
+        guard = {}
         for sid, context in evidence.items():
             current = context["current"]
             item = decisions.get(sid)
@@ -365,12 +386,19 @@ class OctopAnalyst:
                         not current or current[0]["ref"] not in item["evidence_refs"]):
                     raise ValueError("confirmed phase requires a current market reference")
                 result = render({**receipt, "finish_reason": "stop", "report_id": report_id, "output": encode(item)}, context)
+                decided = item
             except (ValueError, KeyError, TypeError) as exc:
                 warnings.append(f"{sid}:OCTOP_DECISION_UNCONFIRMED:{type(exc).__name__}")
                 fallback = dict(sector_id=sid, phase="UNKNOWN" if current else "NOT_COVERED",
                                 evidence_refs=[row["ref"] for row in current])
                 result = render({**receipt, "finish_reason": "stop", "report_id": report_id, "output": encode(fallback)}, context)
+                decided = fallback
             explanation = result["research"]
+            if guarded and result["etf_choices"]:
+                blocked = priority_guard.evaluate(decided.get("phase"), decided, explanation, context,
+                                                  result["etf_choices"])
+                if blocked:
+                    guard[sid] = blocked
             if result["judgment_review"]:
                 judgment_reviews[sid] = result["judgment_review"]
             if result["etf_choices"] is not None:
@@ -407,7 +435,8 @@ class OctopAnalyst:
             priority = dict(buy_priority_contract=BUY_PRIORITY_CONTRACT,
                             buy_priority_sector_order=list(decisions),
                             buy_priority_submitted={sid: item["buy_priority"] for sid, item in decisions.items()
-                                                    if "buy_priority" in item})
+                                                    if "buy_priority" in item},
+                            buy_priority_guard_version=priority_guard.VERSION, buy_priority_guard=guard)
         elif request.get("numeric_contract") == CONTRACT:
             order, issues = buy_order(decisions, {sid: choices for sid, choices in etf_choices.items()
                                                    if sid not in judgment_reviews and sid not in etf_reviews})

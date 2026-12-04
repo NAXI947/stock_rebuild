@@ -47,6 +47,24 @@ const time = x => x ? String(x).replace("T"," ").replace("+08:00","") : "—";
 const pct = (x, scale = 1) => x === null || x === undefined || x === "" || !Number.isFinite(Number(x)) ? "—" : (Number(x)*scale).toFixed(2)+"%";
 const decimalText = (x, digits = 2) => x === null || x === undefined || x === "" || !Number.isFinite(Number(x)) ? "—" : Number(x).toFixed(digits);
 
+const PRIORITY_BLOCK_LABELS = {
+  PRIORITY_NOT_GIVEN: "未给顺位",
+  CARRIER_FLAGS: "所选 ETF 均有载体提示",
+  RESEARCH_MISSING: "缺少研判理由",
+  CARRIER_DIVERGENT: "ETF 匹配成分与板块反向",
+  CARRIER_BREADTH_LOW: "ETF 匹配成分上涨权重不足一半",
+};
+function priorityCheckLabel(warning) {
+  if (!warning) return "已确认";
+  if (warning.startsWith("PRIORITY_DEMOTED:")) return "程序降级到队尾，仍可买入：" + priorityBlockLabel(warning.slice(17));
+  return {BUY_PRIORITY_MISSING:"未给顺位，排在队尾", BUY_PRIORITY_DUPLICATE:"顺位重复，排在队尾",
+    BUY_PRIORITY_INVALID:"顺位无效，排在队尾"}[warning] || warning;
+}
+function priorityBlockLabel(reason) {
+  if (typeof reason !== "string") return "已拦截";
+  if (reason.startsWith("RATIONALE_CONTRADICTION:")) return "理由与结论矛盾（" + reason.slice(24) + "）";
+  return PRIORITY_BLOCK_LABELS[reason] || reason;
+}
 function elt(tag,text,cls) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = String(text);
@@ -575,10 +593,17 @@ function reportDetail(panel,row,refreshReport) {
   if (ranking?.buy_priority_contract === "eligible-entries-v1") {
     const ranked = ranking.buy_priority_order.map((sid, index) =>
       [index + 1, names[sid] || sid, ranking.buy_priority_etfs[sid].join("、"),
-        ranking.buy_priority_warnings[sid] || "已确认"]);
+        priorityCheckLabel(ranking.buy_priority_warnings[sid])]);
     panel.append(elt("h3","开仓顺位"), ranked.length
       ? table(["顺位","板块","合格 ETF","排位校验"],ranked)
       : elt("p","本轮无合格开仓候选","muted"));
+    const notes = Object.entries(ranking.buy_priority_carrier_notes || {})
+      .filter(([sid]) => !(ranking.buy_priority_demoted || {})[sid]);
+    if (notes.length) {
+      panel.append(elt("p", "载体提示（未改变顺位）：" + notes.map(([sid, flags]) =>
+        (names[sid] || sid) + " " + Object.entries(flags).map(([code, reason]) => code + " " + priorityBlockLabel(reason)).join("、")
+      ).join("；"), "muted"));
+    }
   }
   const withoutCarrier=Object.entries(row.input_meta?.representation?.pairs || {})
     .filter(([,group])=>!Object.keys(group || {}).length).map(([sid])=>names[sid] || sid);

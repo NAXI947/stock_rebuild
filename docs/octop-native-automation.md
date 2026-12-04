@@ -4,7 +4,7 @@ OCTOP 的「板块轮动与 ETF 穿透」专家持有五个周一至周五的任
 
 ## 一轮如何完成
 
-1. 专家调用 `stock_hermes_prepare(slot)`。worker 收到任务后准备当轮证据，冻结完整输入、`scoped-facts-v2` 模型视图及个股短号映射。观察类 ETF 优先压缩，封装后的分析 JSON 上限为 330,000 个 UTF-8 字节。达到上限的 90% 且已启用 QQ 时，该轮入队一次容量提醒。精简后仍超限则记录 `NATIVE_ANALYSIS_TOO_LARGE`。[准备与冻结](../modules/strategy_hermes/stage2/native_rounds.py)
+1. 专家调用 `stock_hermes_prepare(slot)`。worker 收到任务后准备当轮证据，冻结完整输入、`scoped-facts-v2` 模型视图及个股短号映射。轮次内默认不查妙想（`HERMES_ROUND_MX_QUERY=off`），催化检索在新闻窗口完成。READY 的 `instructions` 只给契约和技能 SHA-256；技能全文是专家的系统提示，安装时读回核验。研究解释名单最多 10 个板块，持仓、待买和有可执行 ETF 的板块优先。观察类 ETF 优先压缩，封装后的分析 JSON 上限为 330,000 个 UTF-8 字节。达到上限的 90% 且已启用 QQ 时，该轮入队一次容量提醒。精简后仍超限则记录 `NATIVE_ANALYSIS_TOO_LARGE`。[准备与冻结](../modules/strategy_hermes/stage2/native_rounds.py)
 2. 专家按 `READY` 回执的指令判断方向，调用 `stock_hermes_submit(run_id, decisions)` 提交 JSON。worker 用冻结事实校验选择，保存报告、信号及对应 Outbox。提交原文和原始证据留存；工作台与 QQ 展示程序渲染的事实。[研判到买卖链路](hermes-研判到买卖链路.md)
 3. 专家调用 `stock_hermes_status(run_id)`，以 `PUBLISHED` 回执和报告编号确认发布。失败时读取对应阶段、错误及 QQ 状态。报告发布、Redis 投递、QQ 投递各有回执，QQ 重试复用原发送内容。[通知模板](qq-message-templates.md)
 

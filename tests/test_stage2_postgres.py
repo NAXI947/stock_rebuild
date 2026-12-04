@@ -10,6 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 from frozen_publication import frozen_context
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from modules.strategy_hermes.ledger import encode
@@ -226,6 +227,8 @@ class StageTwo(unittest.TestCase):
         self.assertEqual([row["quantity"] for row in cycle["book"]["fills"]], [1000, 500, 500])
         self.assertEqual((cycle["status"], cycle["valuation"]["profit"]), ("CLOSED", "1500.00"))
 
+    # The legacy in-round catalyst query stays available behind an explicit switch.
+    @patch.dict(os.environ, {"HERMES_ROUND_MX_QUERY": "on"})
     def test_scheduled_octop_five_slots_and_mx_budget(self):
         from modules.strategy_hermes.stage2.inputs import SharedMarket
         from modules.strategy_hermes.stage2.octop_analyst import OctopAnalyst

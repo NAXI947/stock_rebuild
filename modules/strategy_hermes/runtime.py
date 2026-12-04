@@ -269,6 +269,13 @@ def _worker(ledger, cache):
     weekly_report = WeeklyReport(ledger, maintenance.manager) if maintenance else None
     update_queue = BackfillQueue(ledger, _file("APP_CALENDAR_FILE"))
     external_enabled = lambda: ledger.settings.env == "production" and not _enabled("DISABLE_EXTERNAL_PROVIDER_HTTP")
+    candidates = None
+    if _file("APP_CALENDAR_FILE"):
+        from .stage2.candidate_outcomes import CandidateOutcomeRefresh
+        # Projection needs only committed reports; daily bars need official collection.
+        candidates = CandidateOutcomeRefresh(
+            ledger, _file("APP_TUSHARE_CONFIG", "/app/automation/tushare-eod.json") if collect else None,
+            _file("APP_CALENDAR_FILE"), external_enabled=lambda: collect and external_enabled())
     backfill = BackfillExecutor(update_queue,
         config=_file("APP_TUSHARE_CONFIG", "/app/automation/tushare-eod.json"),
         captures=_file("APP_KAIPANLA_CAPTURES"), paused=paused,
@@ -285,11 +292,12 @@ def _worker(ledger, cache):
             maintenance.tick(now=tick)
         if weekly_report and not stop.is_set() and not paused():
             weekly_report.tick(tick)
-        for job in (lr_refresh, macro, turnover):
+        for job in (lr_refresh, macro, turnover, candidates):
             if job and not stop.is_set() and not paused():
                 job.tick(tick)
         details = dict(macro_background=macro.status if macro else None,
-                       market_turnover=turnover.status if turnover else None)
+                       market_turnover=turnover.status if turnover else None,
+                       candidate_outcomes=candidates.status if candidates else None)
         if maintenance:
             if tick >= temporary_due:
                 temporary_status = maintenance.status()

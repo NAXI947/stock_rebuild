@@ -211,6 +211,7 @@ async function navigate(page, {reuseView = false} = {}) {
     await renderBacktests({forceRefresh: !freshEnough});
   }
   else if (page==="status") await renderRuntimeStatus();
+  else if (page==="validation") await renderValidation();
   else if (page==="data-updates" || page==="collections") {
     const token=state.token;
     await (page==="data-updates"?window.renderDataUpdates:window.renderDataUpdateJobs)({screen:$("screen"),api,apiRoot,newRequestId,navigate,isCurrent:()=>state.token===token&&state.page===page});
@@ -2646,6 +2647,61 @@ async function renderRuntimeStatus() {
       ["临时盘可用",gib(disk?.filesystem_free_bytes)],["应用临时预算",gib(disk?.budget_bytes)],
       ["文件系统硬配额",disk?disk.hard_limit?"已确认":"按应用预算":"—"]]),
     schedule,octop,rounds,delivery,storage);
+}
+
+// News plan P1: buy-queue position against what the ETF did over the following sessions.
+const validationUI = {start:"", end:""};
+const VALIDATION_GROUPS = {Q1:"队列第 1", Q2:"队列第 2", Q3:"队列第 3", "Q4+":"队列第 4 及以后",
+  SELECTED_NOT_QUEUED:"已选但未进队列（未过准入）", READY_NOT_SELECTED:"同板块可执行但未选（对照组）"};
+const VALIDATION_DEMOTION = {NOT_DEMOTED:"未降级", PRIORITY_NOT_GIVEN:"未给顺位", RESEARCH_MISSING:"缺研判理由",
+  RATIONALE_CONTRADICTION:"理由与结论矛盾", CARRIER_DIVERGENT:"ETF 成分与板块反向",
+  CARRIER_BREADTH_LOW:"ETF 成分上涨权重不足一半", CARRIER_FLAGS:"所选 ETF 均有载体提示"};
+const TOUCH_LABELS = {TARGET:"先触达止盈", STOP:"先触达止损", BOTH:"同日双触", TIMEOUT:"3 日未触及"};
+function validationRow(label, stats) {
+  return [label, stats.samples, stats.labelled, stats.decided, pct(stats.target_first,100), pct(stats.stop_first,100),
+    pct(stats.both,100), pct(stats.timeout,100), pct(stats.t1_up,100), pct(stats.mean_t1_close,100),
+    pct(stats.mean_3d_max,100), pct(stats.mean_3d_min,100)];
+}
+const VALIDATION_COLUMNS = ["分组","样本","已有行情","已判定","先止盈","先止损","同日双触","3日未触及",
+  "T+1 收涨","T+1 均值","3日最高均值","3日最低均值"];
+async function renderValidation() {
+  const query = new URLSearchParams();
+  if (validationUI.start) query.set("start", validationUI.start);
+  if (validationUI.end) query.set("end", validationUI.end);
+  const data = await api(apiRoot+"/candidate-validation"+(query.toString() ? "?"+query : ""));
+  if (!state.token || state.page!=="validation") return;
+  const names = Object.fromEntries((state.view?.sectors || []).map(s=>["kaipanla:"+s.kaipanla_plate_id,s.sector_name]));
+  const sector = sid => names[sid] || String(sid).replace("kaipanla:","");
+  const start = input("date","start",false), end = input("date","end",false);
+  start.value = data.range.start; end.value = data.range.end;
+  const controls = elt("div",undefined,"actions");
+  controls.append(start, end, button("查询", async () => {
+    validationUI.start = start.value; validationUI.end = end.value; await renderValidation();
+  }, "primary"));
+  const rule = data.label;
+  const intro = card("口径");
+  intro.append(elt("p","以报告发布时的 ETF 报价为买入参考价，从 T+1 起按日线检查：先触达 +"+pct(rule.target,100)+
+    " 记止盈，先触达 "+pct(rule.stop,100)+" 记止损，同一根日线两边都触达记同日双触，"+rule.sessions+
+    " 个交易日都没触达记未触及。标签版本 "+data.label_version+"。","muted"),
+    elt("p","顺位只决定买入先后；“对照组”是同一板块里可执行但 AI 未选的 ETF，用来比较 AI 选择和排序是否提高胜率。","muted"));
+  const byQueue = card("按买入队列位置");
+  byQueue.append(table(VALIDATION_COLUMNS, Object.entries(data.by_queue).map(([key, stats]) =>
+    validationRow(VALIDATION_GROUPS[key] || key, stats)), "所选区间暂无候选记录"));
+  const byDemotion = card("降级与未降级（仅进入买入队列的候选）");
+  byDemotion.append(table(VALIDATION_COLUMNS, Object.entries(data.by_demotion).map(([key, stats]) =>
+    validationRow(VALIDATION_DEMOTION[key] || key, stats)), "暂无"));
+  const byAccount = card("账户是否实际成交（仅进入买入队列的候选）");
+  byAccount.append(table(VALIDATION_COLUMNS, [["已成交", data.by_account.FILLED], ["未成交", data.by_account.NOT_FILLED]]
+    .map(([label, stats]) => validationRow(label, stats)), "暂无"));
+  const recent = card("最近候选（最多 "+data.rows.length+" / "+data.total_rows+" 条）");
+  recent.append(table(["日期","轮次","板块","ETF","分组","降级","账户","参考价","T+1 收","3日最高","3日最低","结果"],
+    data.rows.map(r => [r.trade_date, r.slot, sector(r.sector_id), r.etf,
+      r.queued ? "队列第 "+r.queue_position : r.selected ? "已选未入队" : "对照",
+      r.demotion ? priorityBlockLabel(r.demotion)+(r.demotion_source==="SHADOW" ? "（回放）" : "") : "—",
+      r.account_status || "—", r.reference_price, pct(r.r_t1_close,100), pct(r.r_3d_max,100), pct(r.r_3d_min,100),
+      TOUCH_LABELS[r.touch_first] || (r.status==="NO_BAR" ? "缺行情" : r.status ? "待更多交易日" : "待行情")]),
+    "暂无"));
+  $("screen").replaceChildren(title("研判对比","买入顺位与后续 T+1 / 3 日结果",controls), intro, byQueue, byDemotion, byAccount, recent);
 }
 
 const marketStream = {socket:null, timer:null, updateTimer:null, cursor:"0-0", retry:2000, generation:0};

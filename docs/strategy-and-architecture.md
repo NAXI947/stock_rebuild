@@ -326,3 +326,14 @@ Windows 操作员通过本机控制台开启、暂停或停止请求，当前 dr
 - **技能**：`skills/a-share-hotspot-scout/SKILL.md` 更新为整改版 r1.1，内容包括结论一致性、加强的三项条件、载体同步的四项条件，以及无新闻时不判退潮和事件先行；并写明“顺位只决定先后”。
 - **影响**：已有订单、持仓、退出规则和历史回放不变。用 11-30 至 12-04 共 18 轮真实报告离线回放：41 个进入买入队列的板块全部保留；35 个会被降级，其中缺研判理由 29 个、理由矛盾 5 个、载体偏弱 1 个。由于同轮板块多数一并降级，只有 3 轮（均在 12-02）的前 3 名顺序发生变化。缺理由的板块以前大多不在 6 个研判名单内，r1.1 和扩到 10 个的名单上线后，这类降级预计减少。
 - **代码**：`stage2/priority_guard.py`、`stage2/octop_analyst.py`、`stage2/compact_research.py`、`stage2/research_contract.py`、`stage2/native_rounds.py`、`web/app.js`；测试见 `tests/test_priority_guard.py`、`tests/test_native_configuration.py`、`tests/test_stage2_postgres.py`。
+
+## 2026-12-04 候选记录与 T+1 校验（新闻驱动改造 P1）
+
+- **目的**：验证 AI 的选择和买入顺位能否提高胜率，为 P3 的规则打分提供校准数据。
+- **数据流**：
+  - 收盘后，worker 维护线程把已发布报告投影到 `candidate_rounds` 和 `candidate_scores`，内容为「新增」「加强」板块中被选中、进入队列或可执行的 ETF。
+  - 用 Tushare `fund_daily` 按交易日补齐日线，存入 `supplier_market_batches`。
+  - 按 `touch-2.2-2.0-3d` 写入 `candidate_outcomes`。
+- **口径**：参考价为报告冻结时的报价；T+1 起看 3 个交易日；先触达 +2.2% 或 −2.0% 的一边；同一根日线两边都触达，单列为同日双触。
+- **影响范围**：不改变研判、下单、退出和发布路径；交易日只在 15:10 后运行。每个交易日新增 2 次 Tushare 请求。
+- **说明**：[研判对比口径](candidate-validation.md)。代码见 `stage2/candidate_outcomes.py`、迁移 `0026.sql`、`workspace_web.py`、`runtime.py`、`web/app.js`、`web/index.html`。

@@ -1,0 +1,534 @@
+"""Per-round candidate ETF records and their T+1 / three-session outcomes (news plan P1).
+
+Records are projected from committed reports and their frozen round inputs after the close, off the
+publication path. Daily bars come from Tushare ``fund_daily`` by trade date (one request per page),
+saved as supplier batches like other provider data. Labels follow the current exit lines and carry
+``LABEL_VERSION`` so a later parameter change starts a new label set instead of rewriting history.
+"""
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal, InvalidOperation
+import json
+import logging
+from pathlib import Path
+
+import psycopg
+
+from ..simulator import CHINA, moment
+from . import priority_guard
+from .bulk_collect import RequestLog
+from .inputs import trading_days
+from .market_bootstrap import ProbeError, save
+from .research_contract import BUY_PRIORITY_CONTRACT
+
+LOG = logging.getLogger(__name__)
+ENGINE = "AI"
+VERSION = "candidate-outcomes-v1"
+LABEL_VERSION = "touch-2.2-2.0-3d"
+TARGET, STOP, SESSIONS = Decimal("0.022"), Decimal("-0.020"), 3
+BAR_ENDPOINT = "fund_daily_market"
+BAR_SOURCE = "tushare:fund_daily:market"
+PAGE_ROWS = 2000
+MAX_PAGES = 4
+ROUNDS_PER_TICK = 2
+ENTRY_PHASES = priority_guard.ENTRY_PHASES
+# After the close and before the next session; rounds, quotes and maintenance own the trading day.
+ACTIVE_FROM, ACTIVE_UNTIL = time(15, 10), time(23, 30)
+BARS_READY = time(16, 30)
+
+
+def _number(value):
+    try:
+        return Decimal(str(value)) if value is not None and value != "" else None
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _text(value):
+    return None if value is None else str(value)
+
+
+def _json(value):
+    """Ledger connections return json/jsonb as text; floats stay exact strings."""
+    if value is None:
+        return None
+    return json.loads(value, parse_float=str) if isinstance(value, (str, bytes)) else value
+
+
+# ---------------------------------------------------------------- projection
+
+ROUND_SQL = """
+SELECT j.report_id, j.trade_date, j.slot, e.at, j.decisions,
+  (SELECT jsonb_object_agg(s->>'sector_id', jsonb_build_object(
+      'facts', s->'facts', 'prior_active', s->'prior_active', 'held', s->'held',
+      'products', s#>'{etf_options,products}'))
+     FROM jsonb_array_elements(j.context#>'{analysis,sectors}') s),
+  (SELECT jsonb_object_agg(k, jsonb_build_object('phase', v->'phase', 'state', v->'state'))
+     FROM jsonb_each(e.payload->'sectors') x(k, v)),
+  jsonb_build_object(
+      'order', e.payload#>'{input_meta,octop,buy_priority_order}',
+      'etfs', e.payload#>'{input_meta,octop,buy_priority_etfs}',
+      'warnings', e.payload#>'{input_meta,octop,buy_priority_warnings}',
+      'submitted', e.payload#>'{input_meta,octop,buy_priority_submitted}',
+      'demoted', e.payload#>'{input_meta,octop,buy_priority_demoted}',
+      'guard_version', e.payload#>'{input_meta,octop,buy_priority_guard_version}',
+      'choices', e.payload#>'{input_meta,octop,etf_choices}',
+      'explanations', (SELECT jsonb_object_agg(k, jsonb_build_object(
+            'source', v->'source', 'qualitative_rationale', v->'qualitative_rationale'))
+          FROM jsonb_each(e.payload#>'{input_meta,octop,research_explanations}') x(k, v)))
+FROM native_round_jobs j
+JOIN events e ON e.ns = j.ns AND e.kind = 'report' AND e.id = j.report_id
+WHERE j.ns = %s AND j.state = 'PUBLISHED'
+  AND j.context#>>'{request,buy_priority_contract}' = %s
+  AND NOT EXISTS (SELECT 1 FROM candidate_rounds c
+                  WHERE c.ns = j.ns AND c.report_id = j.report_id AND c.engine = %s)
+ORDER BY j.created_at
+LIMIT %s
+"""
+
+
+def candidate_rows(round_):
+    """Candidate rows of one committed round: every chosen or READY ETF of its entry sectors."""
+    phases = round_.get("phases") or {}
+    meta = round_.get("octop") or {}
+    sectors = round_.get("sectors") or {}
+    decisions = {item.get("sector_id"): item for item in (round_.get("decisions") or []) if isinstance(item, dict)}
+    order = meta.get("order") or []
+    queued_codes = meta.get("etfs") or {}
+    warnings = meta.get("warnings") or {}
+    submitted = meta.get("submitted") or {}
+    choices = meta.get("choices") or {}
+    explanations = meta.get("explanations") or {}
+    guarded = meta.get("guard_version") is not None
+    valid = [sid for sid in order if sid not in warnings]
+    rows = []
+    for sid in sorted(sectors):
+        info = sectors[sid] or {}
+        phase = (phases.get(sid) or {}).get("phase")
+        if phase not in ENTRY_PHASES:
+            continue
+        products = [row for row in (info.get("products") or []) if isinstance(row, dict)]
+        chosen = list(choices.get(sid) or [])
+        queued = list(queued_codes.get(sid) or [])
+        if guarded:
+            demotion, source = (meta.get("demoted") or {}).get(sid), "RECORDED"
+        else:
+            flagged = priority_guard.evaluate(phase, decisions.get(sid, {}), explanations.get(sid),
+                                              {"facts": info.get("facts"), "etf_options": {"products": products}},
+                                              queued)
+            demotion = priority_guard.demotion({sid: flagged} if flagged else {}, sid, queued)[0]
+            source = "SHADOW"
+        facts = info.get("facts") or {}
+        breadth = facts.get("breadth") or {}
+        for product in products:
+            code = product.get("etf")
+            if not isinstance(code, str) or not (product.get("execution_eligibility") == "READY" or code in chosen):
+                continue
+            in_queue = code in queued
+            quote = product.get("quote") or {}
+            representation = product.get("representativeness") or {}
+            turnover = product.get("observed_turnover") or {}
+            rows.append(dict(
+                sector_id=sid, etf=code, phase=phase, selected=code in chosen, queued=in_queue,
+                queue_position=order.index(sid) + 1 if in_queue and sid in order else None,
+                valid_rank=valid.index(sid) + 1 if in_queue and sid in valid else None,
+                submitted_rank=submitted.get(sid) if type(submitted.get(sid)) is int else None,
+                warning=warnings.get(sid) if in_queue else None,
+                demotion=demotion if in_queue else None,
+                demotion_source=source if in_queue and demotion else None,
+                reference_price=_text(quote.get("price_cny")), quote_observed_at=quote.get("observed_at"),
+                features=dict(
+                    board_return_ratio=_text(facts.get("board_return_ratio")),
+                    board_return_change_ratio=_text(facts.get("board_return_change_ratio")),
+                    up_ratio=_text(breadth.get("up_ratio")), median_return=_text(breadth.get("median_return")),
+                    etf_pct_chg=_text(quote.get("etf_pct_chg")),
+                    matched_weighted_ret=_text(product.get("matched_weighted_ret")),
+                    rising_exposure_share=_text(product.get("rising_exposure_share")),
+                    known_exposure=_text(representation.get("known_exposure")),
+                    exposure_tier=representation.get("exposure_tier"),
+                    mean_amount_cny=_text(turnover.get("mean_amount_cny")),
+                    price_limit_ratio=_text((product.get("rule") or {}).get("price_limit_ratio")),
+                    execution_eligibility=product.get("execution_eligibility"),
+                    prior_active=info.get("prior_active"), held=info.get("held")),
+            ))
+    return rows
+
+
+def project(ledger, *, limit=ROUNDS_PER_TICK):
+    """Project committed rounds not yet recorded; returns the number of rounds stored."""
+    with ledger._connect() as conn:
+        fetched = conn.execute(ROUND_SQL, (ledger.ns, BUY_PRIORITY_CONTRACT, ENGINE, limit)).fetchall()
+    stored = 0
+    for report_id, day, slot, at, decisions, sectors, phases, octop in fetched:
+        rows = candidate_rows(dict(decisions=_json(decisions) or [], sectors=_json(sectors) or {},
+                                   phases=_json(phases) or {}, octop=_json(octop) or {}))
+        published = moment(at)
+        with ledger._connect() as conn, conn.transaction():
+            inserted = conn.execute(
+                """INSERT INTO candidate_rounds (ns, report_id, engine, trade_date, slot, published_at, version, candidates)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING report_id""",
+                (ledger.ns, report_id, ENGINE, day, slot, published, VERSION, len(rows))).fetchone()
+            if not inserted:
+                continue
+            for row in rows:
+                conn.execute(
+                    """INSERT INTO candidate_scores (ns, report_id, engine, sector_id, etf, trade_date, slot, published_at,
+                           phase, selected, queued, queue_position, valid_rank, submitted_rank, warning, demotion,
+                           demotion_source, reference_price, quote_observed_at, features)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                       ON CONFLICT DO NOTHING""",
+                    (ledger.ns, report_id, ENGINE, row["sector_id"], row["etf"], day, slot, published, row["phase"],
+                     row["selected"], row["queued"], row["queue_position"], row["valid_rank"], row["submitted_rank"],
+                     row["warning"], row["demotion"], row["demotion_source"], _number(row["reference_price"]),
+                     moment(row["quote_observed_at"]) if row["quote_observed_at"] else None,
+                     json.dumps(row["features"], ensure_ascii=False)))
+            stored += 1
+    return stored
+
+
+# ---------------------------------------------------------------- daily bars
+
+def normalize_bars(rows):
+    bars = {}
+    for row in rows:
+        code = row.get("ts_code")
+        values = [_number(row.get(key)) for key in ("open", "high", "low", "close")]
+        if not isinstance(code, str) or any(value is None for value in values):
+            continue
+        opening, high, low, close = values
+        if not 0 < low <= min(opening, close) <= max(opening, close) <= high:
+            continue
+        bars[code] = dict(open=str(opening), high=str(high), low=str(low), close=str(close),
+                          pre_close=_text(row.get("pre_close")), amount=_text(row.get("amount")))
+    return bars
+
+
+def stored_pages(conn, day):
+    rows = conn.execute(
+        """SELECT DISTINCT ON ((scope->>'page')::int) (scope->>'page')::int, row_count, body
+           FROM supplier_market_batches
+           WHERE provider='tushare' AND endpoint=%s AND scope->>'trade_date'=%s
+           ORDER BY (scope->>'page')::int, collected_at DESC, batch_id DESC""", (BAR_ENDPOINT, day)).fetchall()
+    return {page: (count, _json(body)) for page, count, body in rows}
+
+
+def bars_complete(pages):
+    """A day is complete once a page returned fewer rows than a full page."""
+    return any(count < PAGE_ROWS for count, _ in pages.values()) and all(page in pages for page in range(len(pages)))
+
+
+def load_bars(ledger, days):
+    result = {}
+    with ledger._connect() as conn:
+        for day in days:
+            pages = stored_pages(conn, day)
+            if pages and bars_complete(pages):
+                merged = {}
+                for _, body in pages.values():
+                    merged.update(body.get("bars") or {})
+                result[day] = merged
+    return result
+
+
+def collect_page(ledger, config, day, page, run_key):
+    from .tushare_bootstrap import Tushare
+
+    scope = dict(purpose="candidate-outcomes", trade_date=day, page=page)
+
+    def fetch():
+        params = dict(trade_date=day.replace("-", ""), offset=page * PAGE_ROWS, limit=PAGE_ROWS)
+        raw = Tushare(config, store=ledger).fetch("fund_daily", params, allow_empty=True)
+        received = datetime.now(CHINA)
+        bars = normalize_bars(raw)
+        return save(ledger, "tushare", BAR_ENDPOINT, scope, dict(bars=bars, raw_rows=len(raw)), len(raw), None, received)
+
+    budget = RequestLog(ledger, run_key)
+    result = budget.call(BAR_SOURCE, scope, fetch, limit=1)
+    return result | {"new_requests": budget.new_calls}
+
+
+# ---------------------------------------------------------------- labels
+
+def label(reference, sessions):
+    """Outcome of buying at ``reference`` and following the exit lines over the next sessions.
+
+    ``sessions`` are T+1, T+2, ... daily bars. A bar whose range covers both lines is ``BOTH``
+    (order unknown from daily data). Fewer than ``SESSIONS`` bars without a touch is ``None``.
+    """
+    ref = _number(reference)
+    if ref is None or ref <= 0:
+        return None
+    up, down = ref * (1 + TARGET), ref * (1 + STOP)
+    bars = [{key: Decimal(bar[key]) for key in ("open", "high", "low", "close")} for bar in sessions[:SESSIONS]]
+    result = dict(sessions=len(bars), touch_first=None, touch_session=None)
+    if bars:
+        result.update(r_t1_open=bars[0]["open"] / ref - 1, r_t1_close=bars[0]["close"] / ref - 1)
+        result.update(r_3d_max=max(bar["high"] for bar in bars) / ref - 1,
+                      r_3d_min=min(bar["low"] for bar in bars) / ref - 1,
+                      r_last_close=bars[-1]["close"] / ref - 1)
+    for index, bar in enumerate(bars, 1):
+        if bar["open"] >= up:
+            outcome = "TARGET"
+        elif bar["open"] <= down:
+            outcome = "STOP"
+        elif bar["high"] >= up and bar["low"] <= down:
+            outcome = "BOTH"
+        elif bar["high"] >= up:
+            outcome = "TARGET"
+        elif bar["low"] <= down:
+            outcome = "STOP"
+        else:
+            continue
+        result.update(touch_first=outcome, touch_session=index)
+        return result
+    if len(bars) >= SESSIONS:
+        result["touch_first"] = "TIMEOUT"
+    return result
+
+
+def sessions_after(days, day, count=SESSIONS):
+    later = [item for item in days if item > day]
+    return later[:count]
+
+
+def closed_days(days, now):
+    today = now.date().isoformat()
+    return [day for day in days if day < today or (day == today and now.time() >= BARS_READY)]
+
+
+ACCOUNT_SQL = """
+SELECT
+  (SELECT jsonb_agg(jsonb_build_object('id', o->>'id', 'state', o->>'state'))
+     FROM jsonb_array_elements(body->'orders') o WHERE o->>'action' = 'BUY'),
+  (SELECT jsonb_agg(f->>'order_id')
+     FROM jsonb_each(body->'positions') p(k, v), jsonb_array_elements(v#>'{book,fills}') f WHERE f->>'action' = 'BUY'),
+  (SELECT jsonb_agg(f->>'order_id')
+     FROM jsonb_array_elements(body->'closed_cycles') c, jsonb_array_elements(c#>'{book,fills}') f WHERE f->>'action' = 'BUY'),
+  (SELECT jsonb_agg(jsonb_build_object('event', a->>'event', 'etf', a->>'etf', 'reason', a->>'reason'))
+     FROM jsonb_array_elements(body->'audit') a WHERE a->>'etf' IS NOT NULL)
+FROM v22_accounts WHERE ns = %s
+"""
+
+
+def account_status(conn, ns):
+    """Map (report_id, etf) to FILLED, an order state, or the account's skip reason for that report."""
+    # The live v2.2 account creates its table on initialisation; environments without one have no status.
+    if conn.execute("SELECT to_regclass('v22_accounts')").fetchone()[0] is None:
+        return {}
+    row = conn.execute(ACCOUNT_SQL, (ns,)).fetchone()
+    if not row:
+        return {}
+    orders, held, closed, audit = (_json(value) or [] for value in row)
+    status = {}
+    for item in audit or []:
+        status.setdefault((item.get("event"), item.get("etf")), item.get("reason"))
+    for item in orders or []:
+        report, _, rest = (item.get("id") or "").partition(":")
+        status[(report, rest.rpartition(":")[0])] = item.get("state")
+    for order_id in [*(held or []), *(closed or [])]:
+        report, _, rest = (order_id or "").partition(":")
+        if rest.endswith(":BUY"):
+            status[(report, rest.rpartition(":")[0])] = "FILLED"
+    return status
+
+
+def refresh_labels(ledger, days, now):
+    """Write outcomes for candidates whose following sessions have stored bars."""
+    closed = closed_days(days, now)
+    with ledger._connect() as conn:
+        pending = conn.execute(
+            """SELECT s.report_id, s.sector_id, s.etf, s.trade_date::text, s.reference_price
+               FROM candidate_scores s LEFT JOIN candidate_outcomes o
+                 ON o.ns = s.ns AND o.report_id = s.report_id AND o.engine = s.engine
+                AND o.sector_id = s.sector_id AND o.etf = s.etf AND o.label_version = %s
+               WHERE s.ns = %s AND s.engine = %s AND (o.status IS NULL OR o.status <> 'COMPLETE')""",
+            (LABEL_VERSION, ledger.ns, ENGINE)).fetchall()
+        accounts = account_status(conn, ledger.ns)
+    needed = sorted({day for _, _, _, entry, _ in pending for day in sessions_after(days, entry) if day in closed})
+    bars = load_bars(ledger, needed)
+    written = 0
+    for report_id, sector_id, etf, entry, reference in pending:
+        following = sessions_after(days, entry)
+        available = []
+        for day in following:
+            if day not in bars:
+                break
+            if etf not in bars[day]:
+                available = None
+                break
+            available.append(bars[day][etf])
+        if available is None:
+            outcome, status = None, "NO_BAR"
+        else:
+            outcome = label(reference, available) if available else None
+            if not available:
+                continue
+            status = "COMPLETE" if outcome and outcome["touch_first"] else "PARTIAL"
+        with ledger._connect() as conn, conn.transaction():
+            values = outcome or {}
+            conn.execute(
+                """INSERT INTO candidate_outcomes (ns, report_id, engine, sector_id, etf, label_version, status, sessions,
+                       r_t1_open, r_t1_close, r_3d_max, r_3d_min, r_last_close, touch_first, touch_session,
+                       account_status, labeled_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   ON CONFLICT (ns, report_id, engine, sector_id, etf, label_version) DO UPDATE SET
+                       status=EXCLUDED.status, sessions=EXCLUDED.sessions, r_t1_open=EXCLUDED.r_t1_open,
+                       r_t1_close=EXCLUDED.r_t1_close, r_3d_max=EXCLUDED.r_3d_max, r_3d_min=EXCLUDED.r_3d_min,
+                       r_last_close=EXCLUDED.r_last_close, touch_first=EXCLUDED.touch_first,
+                       touch_session=EXCLUDED.touch_session, account_status=EXCLUDED.account_status,
+                       labeled_at=EXCLUDED.labeled_at""",
+                (ledger.ns, report_id, ENGINE, sector_id, etf, LABEL_VERSION, status, values.get("sessions", 0),
+                 values.get("r_t1_open"), values.get("r_t1_close"), values.get("r_3d_max"), values.get("r_3d_min"),
+                 values.get("r_last_close"), values.get("touch_first"), values.get("touch_session"),
+                 accounts.get((report_id, etf)), now))
+        written += 1
+    return written
+
+
+def missing_bar_page(ledger, days, now):
+    """First (day, page) still needed by an unlabelled candidate."""
+    closed = closed_days(days, now)
+    with ledger._connect() as conn:
+        entries = [row[0] for row in conn.execute(
+            """SELECT DISTINCT s.trade_date::text FROM candidate_scores s LEFT JOIN candidate_outcomes o
+                 ON o.ns = s.ns AND o.report_id = s.report_id AND o.engine = s.engine
+                AND o.sector_id = s.sector_id AND o.etf = s.etf AND o.label_version = %s
+               WHERE s.ns = %s AND s.engine = %s AND (o.status IS NULL OR o.status NOT IN ('COMPLETE','NO_BAR'))""",
+            (LABEL_VERSION, ledger.ns, ENGINE)).fetchall()]
+        for day in sorted({item for entry in entries for item in sessions_after(days, entry) if item in closed}):
+            pages = stored_pages(conn, day)
+            if pages and bars_complete(pages):
+                continue
+            page = 0 if not pages else max(pages) + 1
+            if page >= MAX_PAGES:
+                continue
+            return day, page
+    return None
+
+
+class CandidateOutcomeRefresh:
+    """After-close projection, at most one bar request per tick, then labelling. Off the round path."""
+
+    def __init__(self, ledger, tushare_config, calendar_path, *, external_enabled=lambda: True):
+        self.ledger = ledger
+        self.config = Path(tushare_config) if tushare_config else None
+        self.calendar = Path(calendar_path)
+        self.external_enabled = external_enabled
+        self.due = 0
+        self.status = None
+
+    def tick(self, monotonic, now=None):
+        if monotonic < self.due:
+            return self.status
+        self.due = monotonic + 300
+        now = now or datetime.now(CHINA)
+        try:
+            days = trading_days(self.calendar)
+            today = now.date().isoformat()
+            trading_today = today in days
+            if trading_today and not ACTIVE_FROM <= now.time() <= ACTIVE_UNTIL:
+                self.status = dict(state="WAITING_CLOSE")
+                return self.status
+            projected = project(self.ledger)
+            requested = None
+            missing = missing_bar_page(self.ledger, days, now)
+            if missing and self.config and self.external_enabled():
+                day, page = missing
+                requested = collect_page(self.ledger, self.config, day, page, "candidate-outcomes:" + today)
+                self.due = monotonic + 5
+            labelled = refresh_labels(self.ledger, days, now)
+            if projected:
+                self.due = monotonic + 5
+            self.status = dict(state="UPDATED" if projected or requested or labelled else "UP_TO_DATE",
+                               projected_rounds=projected, labelled=labelled,
+                               bars=dict(trade_date=missing[0], page=missing[1], status=requested.get("status"))
+                               if requested else None,
+                               waiting_bars=missing[0] if missing and not requested else None)
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError, ProbeError, psycopg.Error) as exc:
+            self.status = dict(state="FAILED", error=type(exc).__name__)
+            LOG.warning("candidate outcome refresh failed: %s", type(exc).__name__)
+        return self.status
+
+
+# ---------------------------------------------------------------- read model
+
+SUMMARY_SQL = """
+SELECT s.trade_date::text, s.slot, s.report_id, s.sector_id, s.etf, s.phase, s.selected, s.queued, s.queue_position,
+       s.valid_rank, s.submitted_rank, s.warning, s.demotion, s.demotion_source, s.reference_price,
+       o.status, o.sessions, o.r_t1_open, o.r_t1_close, o.r_3d_max, o.r_3d_min, o.r_last_close, o.touch_first,
+       o.touch_session, o.account_status
+FROM candidate_scores s
+LEFT JOIN candidate_outcomes o ON o.ns = s.ns AND o.report_id = s.report_id AND o.engine = s.engine
+     AND o.sector_id = s.sector_id AND o.etf = s.etf AND o.label_version = %s
+WHERE s.ns = %s AND s.engine = %s AND s.trade_date BETWEEN %s AND %s
+ORDER BY s.published_at DESC, s.queue_position NULLS LAST, s.sector_id, s.etf
+"""
+FIELDS = ("trade_date", "slot", "report_id", "sector_id", "etf", "phase", "selected", "queued", "queue_position",
+          "valid_rank", "submitted_rank", "warning", "demotion", "demotion_source", "reference_price", "status",
+          "sessions", "r_t1_open", "r_t1_close", "r_3d_max", "r_3d_min", "r_last_close", "touch_first",
+          "touch_session", "account_status")
+
+
+def bucket(row):
+    if row["queued"]:
+        position = row["queue_position"] or 0
+        return "Q" + str(position) if 1 <= position <= 3 else "Q4+"
+    return "SELECTED_NOT_QUEUED" if row["selected"] else "READY_NOT_SELECTED"
+
+
+def group_stats(rows):
+    labelled = [row for row in rows if row["status"] in ("COMPLETE", "PARTIAL") and row["r_t1_close"] is not None]
+    decided = [row for row in labelled if row["touch_first"]]
+
+    def share(items, predicate):
+        return str((Decimal(sum(1 for item in items if predicate(item))) / len(items)).quantize(Decimal("0.0001"))) \
+            if items else None
+
+    def mean(items, key):
+        values = [Decimal(str(item[key])) for item in items if item[key] is not None]
+        return str((sum(values) / len(values)).quantize(Decimal("0.000001"))) if values else None
+
+    return dict(samples=len(rows), labelled=len(labelled), decided=len(decided),
+                target_first=share(decided, lambda r: r["touch_first"] == "TARGET"),
+                stop_first=share(decided, lambda r: r["touch_first"] == "STOP"),
+                both=share(decided, lambda r: r["touch_first"] == "BOTH"),
+                timeout=share(decided, lambda r: r["touch_first"] == "TIMEOUT"),
+                t1_up=share(labelled, lambda r: Decimal(str(r["r_t1_close"])) > 0),
+                mean_t1_close=mean(labelled, "r_t1_close"), mean_3d_max=mean(labelled, "r_3d_max"),
+                mean_3d_min=mean(labelled, "r_3d_min"))
+
+
+def summary(ledger, start, end, *, limit=200):
+    with ledger._connect() as conn:
+        raw = conn.execute(SUMMARY_SQL, (LABEL_VERSION, ledger.ns, ENGINE, start, end)).fetchall()
+    rows = []
+    for values in raw:
+        row = dict(zip(FIELDS, values))
+        for key in ("reference_price", "r_t1_open", "r_t1_close", "r_3d_max", "r_3d_min", "r_last_close"):
+            row[key] = None if row[key] is None else str(row[key])
+        rows.append(row)
+    order = ("Q1", "Q2", "Q3", "Q4+", "SELECTED_NOT_QUEUED", "READY_NOT_SELECTED")
+    by_bucket = {name: group_stats([row for row in rows if bucket(row) == name]) for name in order}
+    queued = [row for row in rows if row["queued"]]
+    reasons = sorted({(row["demotion"] or "").split(":")[0] for row in queued if row["demotion"]})
+    by_demotion = {"NOT_DEMOTED": group_stats([row for row in queued if not row["demotion"]])}
+    by_demotion.update({reason: group_stats([row for row in queued if (row["demotion"] or "").split(":")[0] == reason])
+                        for reason in reasons})
+    by_account = {"FILLED": group_stats([row for row in queued if row["account_status"] == "FILLED"]),
+                  "NOT_FILLED": group_stats([row for row in queued if row["account_status"] != "FILLED"])}
+    return dict(engine=ENGINE, version=VERSION, label_version=LABEL_VERSION,
+                label=dict(target=str(TARGET), stop=str(STOP), sessions=SESSIONS),
+                range=dict(start=start, end=end), by_queue=by_bucket, by_demotion=by_demotion,
+                by_account=by_account, rows=rows[:limit], total_rows=len(rows))
+
+
+def read_validation(ledger, query, *, today=None):
+    """``start``/``end`` as ISO dates; defaults to the last 30 calendar days."""
+    from urllib.parse import parse_qs
+    params = {key: values[-1] for key, values in parse_qs(query or "", strict_parsing=bool(query)).items()}
+    if set(params) - {"start", "end"}:
+        raise ValueError("unsupported validation query")
+    end = date.fromisoformat(params["end"]) if params.get("end") else (today or datetime.now(CHINA).date())
+    start = date.fromisoformat(params["start"]) if params.get("start") else end - timedelta(days=30)
+    if start > end or (end - start).days > 400:
+        raise ValueError("invalid validation range")
+    return summary(ledger, start.isoformat(), end.isoformat())

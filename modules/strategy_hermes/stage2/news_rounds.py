@@ -146,7 +146,7 @@ def model_item(index, item, trade_date):
     body = item["content"]
     if body.startswith("【"):
         body = body.split("】", 1)[-1]
-    body = body.strip()[:nc.MODEL_CHARS]
+    body = body.strip()[:nc.MODEL_CHARS * (2 if item["source"] == "kpl097" else 1)]
     if body and body not in item["title"]:
         row["x"] = body
     if item["stocks"]:
@@ -338,6 +338,7 @@ class NewsWindows:
                 "SELECT item_id FROM news_items WHERE ns=%s AND item_id = ANY(%s::text[])",
                 (ns, [item["item_id"] for item in items]))}
         fresh = [item for item in items if item["item_id"] not in known]
+        stats["kpl099"] = nc.topic_details(ledger, captures, fresh, key, deadline=budget)
         kept, dropped = nc.prefilter(sorted(fresh, key=lambda item: item["published_at"]))
         with ledger._connect() as conn:
             plates = nc.stock_plates(conn, [code for item in kept for code, _ in item["stocks"]])
@@ -515,7 +516,7 @@ def retention(ledger, now=None):
         windows = conn.execute("DELETE FROM news_windows WHERE ns=%s AND trade_date<%s", (ledger.ns, limit.date())).rowcount
         conn.execute("DELETE FROM mx_daily_usage WHERE ns=%s AND usage_date<%s", (ledger.ns, limit.date()))
         pages = conn.execute("""DELETE FROM supplier_market_batches WHERE scope->>'purpose'='news' AND collected_at<%s
-            AND ((provider='kaipanla' AND endpoint IN ('095','096','097')) OR (provider='octop' AND endpoint='mx-news'))""",
+            AND ((provider='kaipanla' AND endpoint IN ('095','096','097','099')) OR (provider='octop' AND endpoint='mx-news'))""",
                              (limit,)).rowcount
     return dict(windows=windows, pages=pages, before=limit.date().isoformat())
 

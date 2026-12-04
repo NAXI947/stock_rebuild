@@ -15,10 +15,12 @@ from urllib.request import Request
 from ..simulator import CHINA
 from .market_bootstrap import ProbeError, fetch, save
 
-NEWS_HOSTS = {"095": "apparticle.longhuvip.com", "096": "apparticle.longhuvip.com", "097": "applhb.longhuvip.com"}
-OVERRIDES = {"095": {"Index"}, "096": {"st", "Index"}, "097": {"Index"}}
+NEWS_HOSTS = {"095": "apparticle.longhuvip.com", "096": "apparticle.longhuvip.com", "097": "applhb.longhuvip.com",
+              "099": "applhb.longhuvip.com"}
+OVERRIDES = {"095": {"Index"}, "096": {"st", "Index"}, "097": {"Index"}, "099": {"ID"}}
+TOPIC_DETAILS = 3
 PAGE_ROWS = 100
-MAX_PAGES = 8
+MAX_PAGES = 12
 PLATE = re.compile(r"80[0-9]{4}\Z")
 STOCK = re.compile(r"(?:00|30|60|68)[0-9]{4}\Z")
 CONTENT_CHARS = 600
@@ -257,6 +259,40 @@ def collect_simple(ledger, root, endpoint, since, cutoff, window_key):
     parse = headline_items if endpoint == "095" else topic_items
     items = [item for item in parse(rows, received) if since < item["published_at"] <= cutoff]
     return items, dict(errors=[], in_window=len(items))
+
+
+def topic_details(ledger, root, items, window_key, *, deadline, limit=TOPIC_DETAILS):
+    """099 article text (and plate codes when given) for the hottest new 097 topics; one request each."""
+    stats = dict(requested=0, ok=0, errors=[])
+    try:
+        link_file(root, "099")
+    except (ProbeError, OSError):
+        stats["errors"].append("CONFIG_UNAVAILABLE")
+        return stats
+    topics = sorted((item for item in items if item["source"] == "kpl097"), key=lambda item: -(item["hot_val"] or 0))
+    for item in topics[:limit]:
+        if datetime.now(CHINA) >= deadline:
+            stats["errors"].append("DEADLINE")
+            break
+        stats["requested"] += 1
+        try:
+            request, scope = news_request(root, "099", {"ID": item["item_id"].split(":", 1)[1]})
+            body = fetch(request, timeout=10)
+            received = datetime.now(CHINA)
+            if not isinstance(body, dict) or str(body.get("errcode")) != "0":
+                raise ProbeError("news provider status rejected", kind="PROVIDER_STATUS")
+        except ProbeError as exc:
+            stats["errors"].append(getattr(exc, "kind", None) or "PROVIDER_ERROR")
+            continue
+        save(ledger, "kaipanla", "099", dict(purpose="news", window=window_key, ID=item["item_id"].split(":", 1)[1]),
+             dict(title=body.get("Title"), content=body.get("Content"), zs=body.get("ZSCode"), time=body.get("Time")),
+             1, None, received)
+        item["content"] = clean(body.get("Content"))
+        for code in re.findall(r"80[0-9]{4}", str(body.get("ZSCode") or ""))[:MAX_PLATES_PER_ITEM]:
+            if ("kaipanla:" + code) not in {sid for sid, _ in item["plates"]}:
+                item["plates"].append(("kaipanla:" + code, ""))
+        stats["ok"] += 1
+    return stats
 
 
 # ---------------------------------------------------------------- program-side sector mapping

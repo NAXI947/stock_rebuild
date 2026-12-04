@@ -223,6 +223,10 @@ class NewsWindowsPipeline(unittest.TestCase):
             return dict(List=[dict(Day=DAY, List=[topic])], errcode="0"), {}, received
         return dict(List=[], errcode="0"), {}, received
 
+    def fake_fetch(self, request, *, timeout=10):
+        return dict(Title="低空经济迎来政策催化", Content="<p>多地出台低空经济支持政策，产业链订单加速落地。</p>", ZSCode="801002",
+                    errcode="0")
+
     def seed_board(self):
         """041 ranking and 046 members far in the future so they are the latest saved pages."""
         clock = datetime(2031, 3, 4, 9, 20, tzinfo=CHINA)
@@ -252,12 +256,16 @@ class NewsWindowsPipeline(unittest.TestCase):
         self.assertEqual(self.news.prepare("N1", now=at(DAY, "09:28"))["window_id"], queued["window_id"])
         job = self.news.claim()
         client = FakeClient()
-        with patch.object(nc, "fetch_page", self.fake_pages):
+        with patch.object(nc, "fetch_page", self.fake_pages), patch.object(nc, "fetch", self.fake_fetch), \
+                patch.object(nc, "link_file", return_value=Path("/unused/099_topic-article.json")), \
+                patch.object(nc, "news_request", return_value=(None, {})):
             ready = self.news.collect(job, "/unused", client, now=at(DAY, "09:28"))
         self.assertEqual(ready["state"], "READY")
         self.assertEqual((ready["part"], ready["parts"]), (1, 1))
         titles = {item["t"]: item for item in ready["items"]}
         self.assertIn("低空经济迎来政策催化", titles)
+        self.assertIn("产业链订单加速落地", titles["低空经济迎来政策催化"]["x"])
+        self.assertEqual(titles["低空经济迎来政策催化"]["cand"], ["kaipanla:801002"])
         self.assertIn("低空经济新规出台", titles)
         self.assertNotIn("前一交易日盘中旧闻，工信部发布通知。", titles)  # before the previous close
         chip = titles["芯片龙头获大额订单"]

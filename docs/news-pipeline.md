@@ -22,12 +22,13 @@
 
 | 来源 | 接口 | 说明 |
 |---|---|---|
-| 开盘啦 096 | `PCNewsFlash.GetList`，`st=100`、`Index` 翻页 | 主数据源（财联社快讯）。从最新往回翻，翻到窗口起点为止，最多 8 页 |
+| 开盘啦 096 | `PCNewsFlash.GetList`，`st=100`、`Index` 翻页 | 主数据源（财联社快讯）。从最新往回翻，翻到窗口起点为止，最多 12 页 |
 | 开盘啦 095 | 头条 | 只在 N0 抓 |
 | 开盘啦 097 | 明天炒什么（列表） | 标题和 `HotVal`，每个窗口 1 次请求 |
+| 开盘啦 099 | 明天炒什么·文章内容（`Topic.InfoGet`，参数 `ID`） | 每个窗口给热度最高的至多 3 篇新文章补正文；文章带 `ZSCode` 时按板块代码直连 |
 | 妙想 | 经 OCTOP 桥接的 `mx` 通道 | 按板块查询；每日硬上限 40 次，计数持久保存在 `mx_daily_usage`；当天无成功且失败 3 次后当日停用 |
 
-098「利好个股」需要板块参数，099「文章内容」现有链接与 098 相同，两者暂不接入。
+098「利好个股」需要板块参数，暂不接入。
 
 **预筛（不调用模型）：** 按条目 ID 去重，再按标题 + 正文前 50 字去重；不带个股和板块、正文短于 120 字、符合「××期货/指数/汇率 涨跌」格式的行情播报丢弃；带个股或板块代码、或命中政策与产业关键词的保留，其余丢弃。095、097 和妙想条目全部保留。
 
@@ -63,7 +64,7 @@ heat_neg(板块) 同上，只累计 p = -
 
 | 位置 | 内容 |
 |---|---|
-| `supplier_market_batches` | 开盘啦 095/096/097 原始页（`provider=kaipanla`，`scope.purpose=news`）；妙想原始结果（`provider=octop`，`endpoint=mx-news`） |
+| `supplier_market_batches` | 开盘啦 095/096/097/099 原始页（`provider=kaipanla`，`scope.purpose=news`）；妙想原始结果（`provider=octop`，`endpoint=mx-news`） |
 | `news_windows` | 每个窗口一行：状态、起止时刻、期限、part 进度、打分方式、采集统计、READY 载荷 |
 | `news_items` | 预筛后的条目：来源、发布时间、标题、正文（≤ 600 字）、个股、程序候选板块 |
 | `news_scores` | 每条一份打分（或未打分 / 驳回），带契约版本 |
@@ -81,7 +82,7 @@ worker 新闻线程每天 15:30 后清理一次：删除 180 天前的窗口（�
 
 ## 配置与运维
 
-- 开盘啦链接：执行服务器 `automation/feed/kaipanla/095_headlines.json`、`096_news.json`、`097_topics.json`（另有 098、099 两个文件，暂未使用），权限 600，属主 10001。worker 只在 096 文件存在、正式采集开启的 LIVE 环境启动新闻线程。
+- 开盘啦链接：执行服务器 `automation/feed/kaipanla/095_headlines.json`、`096_news.json`、`097_topics.json`、`099_topic-article.json`（另有 098，暂未使用），权限 600，属主 10001。worker 只在 096 文件存在、正式采集开启的 LIVE 环境启动新闻线程。
 - OCTOP：`tools/configure_octop_news.py --apply` 创建或更新专家「热点新闻研判」（标记 `stock-v4-news-windows-v1`，模型 `octop新闻分析/deepseek-v4.1-flash`，输入上限 128,000、输出上限 16,000），给该模型写入 `reasoning_config`（`default_mode=disabled`，`adapter=thinking`），并创建 6 个**停用**的定时任务；全部读回核验。`--enable-cron` 单独启用。
 - 守卫：`deploy/octop_native_guard.py` 识别「执行热点新闻研判 N0–N5」，只放行三个新闻工具，每个窗口最多 8 次模型调用，以本窗口的 `PUBLISHED` 或服务端 `SKIPPED` 回执为完成条件。
 - QQ 告警：开盘啦 096 整窗抓取失败（`NEWS_SOURCE_DOWN`）或窗口失败（`NEWS_WINDOW_FAILED`）时，各类每天最多 1 条状态通知，不含新闻正文；未打分的窗口只在工作台显示。

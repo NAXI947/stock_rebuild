@@ -19,7 +19,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 import webbrowser
 
 from .relay_control import CloseSnapshotScheduler, RelayController
@@ -142,80 +142,105 @@ class SyncPanel:
 
         root.title("Hermes 交易链路控制台")
         root.configure(bg=BG)
-        root.minsize(700, 800)
-        root.geometry("720x860")
+        root.geometry("620x500")
+        root.minsize(500, 400)
+        root.resizable(True, True)
         root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
+        self.relay = RelayController()
+        self.close_snap = CloseSnapshotScheduler(self.config_path)
+        self.relay.disconnect() if self.relay.configured else None   # every console start begins disconnected
 
-        wrap = tk.Frame(root, bg=BG, padx=22, pady=18)
+        style = ttk.Style(root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure("H.TNotebook", background=BG, borderwidth=0, tabmargins=(0, 4, 0, 0))
+        style.configure("H.TNotebook.Tab", font=(FONT, 10, "bold"), padding=(16, 6), background="#E3EAE7",
+                        foreground=MUTED, borderwidth=0)
+        style.map("H.TNotebook.Tab", background=[("selected", WHITE)], foreground=[("selected", INK)])
+
+        wrap = tk.Frame(root, bg=BG, padx=14, pady=10)
         wrap.pack(fill="both", expand=True)
 
         header = tk.Frame(wrap, bg=BG)
         header.pack(fill="x")
-        tk.Label(header, text="Hermes 交易链路控制台", font=(FONT, 19, "bold"), fg=INK, bg=BG).pack(side="left")
+        tk.Label(header, text="Hermes 交易链路控制台", font=(FONT, 14, "bold"), fg=INK, bg=BG).pack(side="left")
         scope = f"{self.cfg.get('environment', 'prod')} / {self.cfg.get('account_alias', 'hermes-auto')}"
-        tk.Label(header, text=scope, font=(FONT, 10), fg=MUTED, bg=BG).pack(side="right")
+        tk.Label(header, text=scope, font=(FONT, 9), fg=MUTED, bg=BG).pack(side="right")
 
-        # Channel 1: Read-only position sync card
-        c1 = tk.Frame(wrap, bg=WHITE, padx=18, pady=14, highlightthickness=1, highlightbackground="#D8E2DF")
-        c1.pack(fill="x", pady=(12, 10))
-        tk.Label(c1, text="通道 ① · QMT 只读持仓同步（FormulaOutput → SFTP）", font=(FONT, 11, "bold"), fg=INK, bg=WHITE).pack(anchor="w")
-        self.state_lbl = tk.Label(c1, text="未启动", font=(FONT, 16, "bold"), fg=MUTED, bg=WHITE)
-        self.state_lbl.pack(anchor="w", pady=(6, 4))
-        self.meta_lbl = tk.Label(c1, text="—", font=(FONT, 9), fg=MUTED, bg=WHITE, justify="left")
-        self.meta_lbl.pack(anchor="w")
-        self.err_lbl = tk.Label(c1, text="", font=(FONT, 9, "bold"), fg=ERROR, bg=WHITE, wraplength=610, justify="left")
-        self.err_lbl.pack(anchor="w", pady=(4, 0))
+        strip = tk.Frame(wrap, bg=BG)
+        strip.pack(fill="x", pady=(4, 6))
+        self.strip_sync = tk.Label(strip, text="● 持仓同步：—", font=(FONT, 9, "bold"), fg=MUTED, bg=BG)
+        self.strip_sync.pack(side="left", padx=(0, 16))
+        self.strip_link = tk.Label(strip, text="● 交易链路：—", font=(FONT, 9, "bold"), fg=MUTED, bg=BG)
+        self.strip_link.pack(side="left")
 
-        btns = tk.Frame(c1, bg=WHITE)
-        btns.pack(fill="x", pady=(10, 2))
-        self.toggle_btn = tk.Button(
-            btns, text="开启持仓同步", command=self.toggle_sync, bg=GREEN, fg=WHITE,
-            font=(FONT, 10, "bold"), relief="flat", padx=18, pady=7, cursor="hand2",
-        )
-        self.toggle_btn.pack(side="left", padx=(0, 10))
-        tk.Button(
-            btns, text="打开线上工作台", command=lambda: webbrowser.open(WORKBENCH_URL),
-            bg="#FFFFFF", fg=INK, font=(FONT, 9), relief="solid", bd=1, padx=12, pady=6, cursor="hand2",
-        ).pack(side="left", padx=(0, 8))
-        tk.Button(
-            btns, text="环境自检", command=self.self_check,
-            bg="#FFFFFF", fg=INK, font=(FONT, 9), relief="solid", bd=1, padx=12, pady=6, cursor="hand2",
-        ).pack(side="left", padx=(0, 8))
-        tk.Button(
-            btns, text="退出控制台", command=self.quit_panel,
-            bg="#F2DEDA", fg=ERROR, font=(FONT, 9, "bold"), relief="flat", padx=12, pady=6, cursor="hand2",
-        ).pack(side="right")
+        self.tabs = ttk.Notebook(wrap, style="H.TNotebook")
+        self.tabs.pack(fill="both", expand=True)
+        t1 = tk.Frame(self.tabs, bg=WHITE, padx=14, pady=12)
+        t2 = tk.Frame(self.tabs, bg=WHITE, padx=14, pady=12)
+        self.tabs.add(t1, text="① 持仓同步")
+        self.tabs.add(t2, text="② 全自动交易")
+        self.wrapped = []
 
-        # Holdings summary
-        c2 = tk.Frame(wrap, bg=WHITE, padx=18, pady=12, highlightthickness=1, highlightbackground="#D8E2DF")
-        c2.pack(fill="both", expand=True, pady=(0, 10))
-        tk.Label(c2, text="实盘资金与持仓核对（仅只读展示）", font=(FONT, 11, "bold"), fg=INK, bg=WHITE).pack(anchor="w")
-        self.asset_lbl = tk.Label(c2, text="等待同步快照…", font=(FONT, 10), fg=INK, bg=WHITE, justify="left")
-        self.asset_lbl.pack(anchor="w", pady=(6, 6))
-        self.pos_text = tk.Text(c2, height=7, font=("Consolas", 10), bg="#F8FAFA", fg=INK, relief="flat", bd=1)
-        self.pos_text.pack(fill="both", expand=True)
-        self.pos_text.configure(state="disabled")
+        # Tab 1: read-only position sync + holdings
+        self.state_lbl = tk.Label(t1, text="未启动", font=(FONT, 13, "bold"), fg=MUTED, bg=WHITE, anchor="w", justify="left")
+        self.state_lbl.pack(fill="x")
+        self.meta_lbl = tk.Label(t1, text="—", font=(FONT, 9), fg=MUTED, bg=WHITE, justify="left", anchor="w")
+        self.meta_lbl.pack(fill="x", pady=(2, 0))
+        self.err_lbl = tk.Label(t1, text="", font=(FONT, 9, "bold"), fg=ERROR, bg=WHITE, justify="left", anchor="w")
+        self.err_lbl.pack(fill="x")
+        self.wrapped += [self.state_lbl, self.meta_lbl, self.err_lbl]
+        btns = tk.Frame(t1, bg=WHITE)
+        btns.pack(fill="x", pady=(8, 8))
+        self.toggle_btn = tk.Button(btns, text="开启持仓同步", command=self.toggle_sync, bg=GREEN, fg=WHITE,
+                                    font=(FONT, 9, "bold"), relief="flat", padx=14, pady=5, cursor="hand2")
+        self.toggle_btn.pack(side="left", padx=(0, 8))
+        tk.Button(btns, text="打开线上工作台", command=lambda: webbrowser.open(WORKBENCH_URL), bg=WHITE, fg=INK,
+                  font=(FONT, 9), relief="solid", bd=1, padx=10, pady=4, cursor="hand2").pack(side="left")
+        self.asset_lbl = tk.Label(t1, text="等待同步快照…", font=(FONT, 9), fg=INK, bg=WHITE, justify="left", anchor="w")
+        self.asset_lbl.pack(fill="x", pady=(0, 4))
+        self.wrapped.append(self.asset_lbl)
+        box = tk.Frame(t1, bg=WHITE)
+        box.pack(fill="both", expand=True)
+        self.pos_text = tk.Text(box, height=4, font=("Consolas", 9), bg="#F6F9F8", fg=INK, relief="flat", bd=0,
+                                wrap="none", padx=6, pady=4)
+        sb = ttk.Scrollbar(box, orient="vertical", command=self.pos_text.yview)
+        self.pos_text.configure(yscrollcommand=sb.set, state="disabled")
+        sb.pack(side="right", fill="y")
+        self.pos_text.pack(side="left", fill="both", expand=True)
 
-        # Channel 2: full-auto trading link
-        self.relay = RelayController()
-        self.close_snap = CloseSnapshotScheduler(self.config_path)
-        self.relay.disconnect() if self.relay.configured else None   # every console start begins disconnected
-        c3 = tk.Frame(wrap, bg=WHITE, padx=18, pady=12, highlightthickness=1, highlightbackground="#D8E2DF")
-        c3.pack(fill="x", pady=(0, 10), before=c2)   # trading link right under the sync card
-        tk.Label(c3, text="通道 ② · 全自动交易链路（服务器信号 → 共享内存 → QMT 下单）", font=(FONT, 11, "bold"),
-                 fg=INK, bg=WHITE).pack(anchor="w")
-        self.link_lbl = tk.Label(c3, text="—", font=(FONT, 14, "bold"), fg=MUTED, bg=WHITE)
-        self.link_lbl.pack(anchor="w", pady=(6, 2))
-        self.link_meta = tk.Label(c3, text="", font=(FONT, 9), fg=MUTED, bg=WHITE, justify="left", wraplength=620)
-        self.link_meta.pack(anchor="w")
-        lb = tk.Frame(c3, bg=WHITE)
-        lb.pack(fill="x", pady=(8, 0))
+        # Tab 2: full-auto trading link
+        self.link_lbl = tk.Label(t2, text="—", font=(FONT, 13, "bold"), fg=MUTED, bg=WHITE, anchor="w", justify="left")
+        self.link_lbl.pack(fill="x")
+        self.link_meta = tk.Label(t2, text="", font=(FONT, 9), fg=MUTED, bg=WHITE, justify="left", anchor="w")
+        self.link_meta.pack(fill="x", pady=(4, 0))
+        self.wrapped += [self.link_lbl, self.link_meta]
+        lb = tk.Frame(t2, bg=WHITE)
+        lb.pack(fill="x", pady=(10, 8))
         tk.Button(lb, text="连接", command=self.link_connect, bg=GREEN, fg=WHITE, font=(FONT, 10, "bold"),
-                  relief="flat", padx=16, pady=6, cursor="hand2").pack(side="left", padx=(0, 8))
+                  relief="flat", padx=18, pady=6, cursor="hand2").pack(side="left", padx=(0, 8))
         tk.Button(lb, text="暂停新开", command=self.link_pause, bg="#FFF4E5", fg=WARN, font=(FONT, 10, "bold"),
                   relief="flat", padx=14, pady=6, cursor="hand2").pack(side="left", padx=(0, 8))
         tk.Button(lb, text="断开", command=self.link_disconnect, bg="#F2DEDA", fg=ERROR, font=(FONT, 10, "bold"),
                   relief="flat", padx=14, pady=6, cursor="hand2").pack(side="left")
+        hint = tk.Label(t2, font=(FONT, 9), fg=MUTED, bg=WHITE, justify="left", anchor="w", text=(
+            "连接：服务器策略信号自动在 QMT 实盘下单\n"
+            "暂停新开：只执行卖出和撤单，不再买入\n"
+            "断开：服务器撤掉在途委托，链路停止下单"))
+        hint.pack(fill="x", side="bottom")
+        self.wrapped.append(hint)
+
+        # Bottom bar
+        bar = tk.Frame(wrap, bg=BG)
+        bar.pack(fill="x", pady=(8, 0))
+        tk.Button(bar, text="环境自检", command=self.self_check, bg=WHITE, fg=INK, font=(FONT, 9), relief="solid",
+                  bd=1, padx=10, pady=3, cursor="hand2").pack(side="left")
+        tk.Button(bar, text="退出控制台", command=self.quit_panel, bg="#F2DEDA", fg=ERROR, font=(FONT, 9, "bold"),
+                  relief="flat", padx=10, pady=4, cursor="hand2").pack(side="right")
+        tk.Label(bar, text="关闭窗口会最小化到托盘", font=(FONT, 8), fg=MUTED, bg=BG).pack(side="right", padx=8)
+        root.bind("<Configure>", self._rewrap)
 
         if enable_tray:
             try:
@@ -271,6 +296,11 @@ class SyncPanel:
         self.process = None
         self._close_log()
         self.refresh()
+
+    def _rewrap(self, event=None):
+        width = max(300, self.root.winfo_width() - 70)
+        for label in self.wrapped:
+            label.configure(wraplength=width)
 
     def self_check(self):
         from .self_check import report_text, run
@@ -358,6 +388,7 @@ class SyncPanel:
             self._close_log()
         state_text, color = summarize_status(doc, alive)
         self.state_lbl.configure(text=state_text, fg=color)
+        self.strip_sync.configure(text="● 持仓同步：" + state_text, fg=color)
         if alive:
             self.toggle_btn.configure(text="停止持仓同步", bg="#DCE8E3", fg=INK)
         else:
@@ -402,7 +433,9 @@ class SyncPanel:
             text, tone, lines = self.relay.summary()
         except Exception as exc:   # never let the status view kill the console
             text, tone, lines = "状态读取失败", "error", [str(exc)[:120]]
-        self.link_lbl.configure(text=text, fg={"ok": GREEN, "warn": WARN, "error": ERROR}.get(tone, MUTED))
+        link_color = {"ok": GREEN, "warn": WARN, "error": ERROR}.get(tone, MUTED)
+        self.link_lbl.configure(text=text, fg=link_color)
+        self.strip_link.configure(text="● 交易链路：" + text, fg=link_color)
         self.link_meta.configure(text="\n".join(lines))
         try:
             self.close_snap.tick()

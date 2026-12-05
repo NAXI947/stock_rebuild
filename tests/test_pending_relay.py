@@ -1,0 +1,250 @@
+import json
+import tempfile
+import unittest
+import zlib
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from qmt_bridge.live_follow import LiveFollower, LiveLedger
+from qmt_bridge.pending_relay import Relay, parse_line
+from qmt_bridge.protocol import dump, load
+from qmt_bridge.shm_protocol import user_order_id
+
+SH = timezone(timedelta(hours=8))
+SCOPE = dict(environment="prod", bridge_mode="live", account_alias="hermes-auto")
+
+
+def at(h, m, s=0, day=7):
+    return datetime(2026, 12, day, h, m, s, tzinfo=SH)
+
+
+class DirFiles:
+    """The SFTP chroot seen from Windows, backed by the server's queue directory."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+
+    def list(self, queue):
+        d = self.root / queue
+        return sorted(n for n in (p.name for p in d.iterdir()) if n.endswith(".json") and not n.startswith(".")) \
+            if d.is_dir() else []
+
+    def read(self, queue, name):
+        return (self.root / queue / name).read_bytes()
+
+    def publish(self, queue, name, raw):
+        assert queue in ("receipts", "heartbeat")
+        d = self.root / queue
+        d.mkdir(exist_ok=True)
+        (d / name).write_bytes(raw)
+
+    def remove(self, queue, name):
+        assert queue == "heartbeat"
+        p = self.root / queue / name
+        if p.exists():
+            p.unlink()
+
+
+class Pub:
+    def __init__(self):
+        self.signals, self.status = [], None
+
+    def publish(self, sig):
+        self.signals.append(sig)
+        return len(self.signals)
+
+    def set_status(self, link, max_order, max_buys, now=None):
+        self.status = (link, max_order, max_buys)
+
+
+class Tail:
+    def __init__(self):
+        self.lines = []
+
+    def read(self, now):
+        out, self.lines = self.lines, []
+        return out
+
+
+def frame_line(frame):
+    body = json.dumps(frame, separators=(",", ":"))
+    return "HERMES_POS_SNAP_BEGIN %08x %s HERMES_POS_SNAP_END" % (zlib.crc32(body.encode()) & 0xFFFFFFFF, body)
+
+
+class Store:
+    def __init__(self, positions):
+        self.positions = positions
+
+    def target_positions(self):
+        return {"metadata": {"report_id": "r1"}, "positions": self.positions}
+
+
+class Harness(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for d in ("pending", "control", "receipts", "heartbeat", "snapshot/close"):
+            (self.root / d).mkdir(parents=True, exist_ok=True)
+        self.now = at(10, 0)
+        self.link = self.root / "link.json"
+        self.set_link("ACTIVE")
+        self.pub, self.tail = Pub(), Tail()
+        self.relay = Relay(dict(SCOPE, account_tail="9072", link_file=str(self.link), qmt_log_dir=str(self.root)),
+                           DirFiles(self.root), self.pub, self.root / "relay.sqlite",
+                           now_fn=lambda: self.now, log_tail=self.tail)
+        self.addCleanup(self.relay.db.close)
+        self.positions = []
+        self.ledger = LiveLedger(self.root / "live.sqlite")
+        self.addCleanup(self.ledger.close)
+        self.server = LiveFollower(dict(SCOPE, trigger_boundary="full_auto", live_start_at=at(9, 0).isoformat(),
+                                        queue_root=str(self.root), account_tail="9072",
+                                        actual_snapshot_path=str(self.root / "snapshot" / "latest.json")),
+                                   Store(self.positions), self.ledger, now_fn=lambda: self.now)
+        self.frame = dict(seq=1, at=self.now.isoformat(), account_tail="9072", total_asset="100000",
+                          cash_available="100000", statuses=dict(ACCOUNT="OK", POSITION="OK", ORDER="OK", DEAL="OK"),
+                          positions=[], orders=[], deals=[])
+
+    def set_link(self, state):
+        self.link.write_text(json.dumps(dict(state=state)), encoding="utf-8")
+
+    def qmt(self, *lines):
+        self.tail.lines.extend(lines)
+
+    def snapshot(self):
+        doc = dict(self.frame, snapshot_at=self.now.isoformat())
+        (self.root / "snapshot" / "latest.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    def tick(self, seconds=1):
+        self.now += timedelta(seconds=seconds)
+        self.frame["at"] = self.now.isoformat()
+        self.qmt("HSHM ALIVE ver=HSHM-2.0.0 epoch=1 seq=0 dry=0 proto=2", frame_line(self.frame))
+        self.snapshot()
+        self.relay.last_hb = 0
+        r = self.relay.step()
+        s = self.server.run_pass()
+        return r, s
+
+    def receipts(self):
+        return [load(p.read_bytes()) for p in sorted((self.root / "receipts_archive").glob("*.json"))]
+
+
+class EndToEnd(Harness):
+    def test_buy_timeout_cancel_partial(self):
+        self.tick()       # heartbeat out
+        self.positions.append({"id": "v22:512480.SH:2026-12-07", "etf": "512480.SH", "status": "OPEN",
+                               "opened_at": at(9, 59).isoformat(), "valuation": {"price_cny": "1.000"},
+                               "book": {"fills": [dict(action="BUY", quantity=10000, raw_price="1.000")],
+                                        "lots": [{"remaining": 10000}]}})
+        _, s = self.tick()
+        self.assertEqual(len(s["emitted"]), 1, s)
+        pid = s["emitted"][0]
+        sid = user_order_id(pid)
+        self.tick()       # relay pulls and publishes
+        order = [x for x in self.pub.signals if x["t"] == "ORDER"][0]
+        self.assertEqual((order["sid"], order["side"], order["qty"], order["px"]), (sid, "BUY", 20000, "1.005"))
+        self.qmt("HSHM ORDER px=1.005 qty=20000 rc=0 side=BUY sid=%s sym=512480.SH" % sid)
+        self.frame["orders"] = [dict(sysid="S1", remark=sid, symbol="512480.SH", side="BUY", status=50, volume=20000,
+                                     traded=0, price="1.005")]
+        self.tick()
+        self.assertIsNotNone(self.ledger.db.execute("select submitted_at from parent").fetchone()[0])
+        self.tick(11)    # buy timeout -> server CANCEL
+        self.tick()      # relay forwards the cancel
+        self.assertTrue(any(x["t"] == "CANCEL" and x["sid"] == sid for x in self.pub.signals))
+        self.frame["orders"][0].update(status=53, traded=3000)
+        self.frame["deals"] = [dict(id="T1", sysid="S1", remark=sid, symbol="512480.SH", side="BUY", quantity=3000,
+                                    price="1.004", amount="3012", day="20261207", time="100012", fees_cny="5")]
+        self.tick()
+        self.tick()
+        final = [r for r in self.receipts() if r["is_final"]]
+        self.assertEqual([(r["status"], r["filled_shares"], r["fee_cny"]) for r in final],
+                         [("PARTIAL_CANCELLED", 3000, "5.00")])
+        cyc = self.ledger.cycles()["v22:512480.SH:2026-12-07"]
+        self.assertEqual((cyc["owned"], cyc["buy_done"]), (3000, 1))
+        self.assertEqual(len([x for x in self.pub.signals if x["t"] == "ORDER"]), 1)
+
+    def test_exit_only_blocks_buys_at_relay(self):
+        self.tick()
+        self.set_link("EXIT_ONLY")
+        self.positions.append({"id": "v22:512480.SH:2026-12-07", "etf": "512480.SH", "status": "OPEN",
+                               "opened_at": at(9, 59).isoformat(), "valuation": {},
+                               "book": {"fills": [dict(action="BUY", quantity=10000, raw_price="1.000")],
+                                        "lots": [{"remaining": 10000}]}})
+        _, s = self.tick()
+        self.assertEqual(s["emitted"], [])
+        self.assertEqual(self.pub.status[0], "EXIT_ONLY")
+
+
+class RelayUnit(Harness):
+    def put_parent(self, side="BUY", qty=1000, px="1.005", expire_s=30, pid="lf-0123456789abcdef0123"):
+        msg = dict(SCOPE, schema_version="qmt_bridge_v2", created_at=self.now.isoformat(), signal_at=self.now.isoformat(),
+                   expire_at=(self.now + timedelta(seconds=expire_s)).isoformat(), trade_date="2026-12-07",
+                   client_order_id=pid, source_order_id="hermes:x", cycle_id="c-x", position_version=0,
+                   symbol="512480.SH", reason_code="HERMES_AUTO", side=side, target_shares=qty, ref_price="1.000",
+                   action_type="OPEN_BUY", urgency="NORMAL", sell_ratio=None, min_sell_price=None, limit_price=px,
+                   max_buy_price=px, target_amount_cny="99999")
+        (self.root / "pending" / (pid + ".json")).write_bytes(dump(msg))
+        return pid
+
+    def last_receipt(self):
+        names = sorted((self.root / "receipts").glob("*.json"), key=lambda p: p.stat().st_mtime_ns)
+        return load(names[-1].read_bytes())
+
+    def test_model_offline_rejects(self):
+        self.put_parent()
+        self.relay.step()
+        r = self.last_receipt()
+        self.assertEqual((r["status"], r["reason_code"]), ("REJECTED", "QMT_MODEL_OFFLINE"))
+        self.assertEqual(self.pub.signals, [])
+
+    def test_local_fuse(self):
+        self.put_parent(qty=40000)    # 40,200 > 100000 * 0.26
+        self.qmt("HSHM ALIVE dry=0", frame_line(self.frame))
+        self.relay.step()
+        self.assertEqual(self.last_receipt()["reason_code"], "LOCAL_FUSE_NOTIONAL")
+
+    def test_cancel_before_send_and_no_republish(self):
+        pid = self.put_parent()
+        ctl = dict(SCOPE, schema_version="qmt_bridge_v2", control_id="cx-1", control_type="CANCEL",
+                   client_order_id=pid, created_at=self.now.isoformat(), trade_date="2026-12-07")
+        (self.root / "control" / "cx-1.json").write_bytes(dump(ctl))
+        self.qmt("HSHM ALIVE dry=0", frame_line(self.frame))
+        self.relay.step()
+        self.assertEqual(self.last_receipt()["status"], "CANCELLED")
+        self.assertEqual(self.pub.signals, [])
+        self.relay.step()
+        self.assertEqual(self.pub.signals, [])
+
+    def test_dry_run_model_reports_rejected(self):
+        pid = self.put_parent()
+        self.qmt("HSHM ALIVE dry=1", frame_line(self.frame))
+        self.relay.step()
+        self.qmt("HSHM DRYRUN px=1.005 qty=1000 side=BUY sid=%s sym=512480.SH" % user_order_id(pid))
+        self.relay.step()
+        self.assertEqual(self.last_receipt()["reason_code"], "QMT_DRY_RUN")
+
+    def test_filled(self):
+        pid = self.put_parent()
+        sid = user_order_id(pid)
+        self.qmt("HSHM ALIVE dry=0", frame_line(self.frame))
+        self.relay.step()
+        self.frame["orders"] = [dict(sysid="S9", remark=sid, status=56, volume=1000, traded=1000)]
+        self.frame["deals"] = [dict(id="T9", remark=sid, quantity=600, price="1.003", day="20261207", time="100001"),
+                               dict(id="T10", remark=sid, quantity=400, price="1.004", day="20261207", time="100002")]
+        self.qmt("HSHM ORDER rc=0 sid=%s" % sid, frame_line(self.frame))
+        self.relay.step()
+        r = self.last_receipt()
+        self.assertEqual((r["status"], r["filled_shares"], r["filled_amount_cny"]), ("FILLED", 1000, "1003.40"))
+
+    def test_heartbeat_rotation(self):
+        for _ in range(8):
+            self.relay.last_hb = 0
+            self.relay.step()
+        self.assertEqual(len(list((self.root / "heartbeat").glob("hb_*.json"))), 5)
+
+    def test_parse_line(self):
+        self.assertEqual(parse_line("x HSHM REJECT reason=EXPIRED sid=H1"), ("HSHM", "REJECT", dict(reason="EXPIRED", sid="H1")))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,690 @@
+"""Live follower: Hermes v2.2 simulated decisions -> live broker parents and cancels (SFTP).
+
+Architecture (docs: 全自动交易模块开发文档 v1.1):
+  * The executor strategy decides everything (admission, regime, budget, exits). This module
+    only scales the simulated position to live capital and owns the live order lifecycle.
+  * Only cycles opened after ``live_start_at`` are followed. Live holdings that this module did
+    not buy are never sold.
+  * k = live strategy capital / simulated capital, frozen at the first live buy of a cycle.
+    live target = floor(simulated remaining * k / 100) * 100.
+  * Cancels are always issued here (server side) and travel to Windows via control/.
+  * New orders require a fresh Windows heartbeat whose link state allows them, a fresh
+    snapshot, and a passed opening check against the previous close snapshot.
+
+Rather miss an order than place a wrong one: any unknown state blocks new risk while
+cancels and receipts keep flowing.
+"""
+import argparse
+import hashlib
+import json
+import os
+import sqlite3
+import tempfile
+import time
+from datetime import datetime, timedelta, time as wall_time
+from decimal import Decimal as D, ROUND_CEILING, ROUND_FLOOR
+from pathlib import Path
+
+from .protocol import SYMBOL, clock, dump, load, require, scope as proto_scope, token, validate
+from .signal_bridge import RedisSnapshotStore
+
+BUY_OPEN = (wall_time(9, 30), wall_time(11, 30), wall_time(13, 0), wall_time(14, 55))
+SELL_OPEN = (wall_time(9, 30), wall_time(11, 30), wall_time(13, 0), wall_time(14, 56, 30))
+SWEEP_AT = wall_time(14, 57)
+MIN_VALIDITY_SECONDS = 5
+
+DEFAULTS = dict(
+    sim_capital_cny="50000.00",
+    capital_ratio="1.0",            # D-E option A: the strategy itself caps exposure by regime
+    single_cap_ratio="0.255",       # fuse: C * 25% * 1.02
+    daily_buy_ratio="0.90",         # fuse: daily buy total <= C * 90%
+    max_daily_buys=10,
+    fee_rate="0.0003",
+    validity_seconds=30,
+    buy_cancel_seconds=10,
+    sell_cancel_seconds=8,
+    force_exit_attempts=6,
+    force_exit_floor_ratio="0.98",
+    normal_sell_floor_ratio="0.995",
+    max_buy_ratio="1.005",
+    heartbeat_ttl_seconds=15,
+    snapshot_ttl_seconds=30,
+    opening_asset_tolerance="0.05",
+    trade_unit=100,
+)
+
+SCHEMA = """
+create table if not exists meta(k text primary key, v text not null);
+create table if not exists live_cycle(cycle_key text primary key, symbol text not null, opened_at text not null,
+    sim_initial integer not null, k text not null, owned integer not null default 0,
+    buy_done integer not null default 0, created_at text not null);
+create table if not exists parent(id text primary key, cycle_key text not null, symbol text not null,
+    side text not null, action text not null, urgency text not null, shares integer not null,
+    amount text, trade_date text not null, attempt integer not null, sell_key text,
+    emitted_at text not null, submitted_at text, status text not null default 'EMITTED',
+    is_final integer not null default 0, filled integer not null default 0, last_rev integer not null default 0,
+    cancel_sent_at text, cancel_reason text, raw blob not null);
+create table if not exists receipt(name text primary key, parent text not null, rev integer not null,
+    status text not null, processed_at text not null);
+create table if not exists event(id integer primary key autoincrement, at text not null, kind text not null,
+    detail text not null);
+"""
+
+
+def dec(v):
+    return D(str(v))
+
+
+def lots(shares, unit=100):
+    return int(shares // unit) * unit if shares > 0 else 0
+
+
+def in_session(now, side):
+    """Return the session cutoff datetime when ``side`` may be sent now, else None."""
+    a, b, c, d = BUY_OPEN if side == "BUY" else SELL_OPEN
+    t = now.time()
+    if a <= t < b:
+        return datetime.combine(now.date(), b, tzinfo=now.tzinfo)
+    if c <= t < d:
+        return datetime.combine(now.date(), d, tzinfo=now.tzinfo)
+    return None
+
+
+def cycle_token(cycle_key):
+    """v22:159253.SZ:2026-12-04 -> c-159253SZ20261204-<hash6> (protocol token)."""
+    h = hashlib.sha256(cycle_key.encode()).hexdigest()[:6]
+    cleaned = "".join(ch for ch in cycle_key.split(":", 1)[-1] if ch.isalnum())
+    return token(("c-" + cleaned)[:60] + "-" + h)
+
+
+def sim_view(position):
+    """Normalised simulated cycle: initial shares (BUY fills), remaining (lots), prices."""
+    book = position.get("book") or {}
+    fills = [f for f in book.get("fills", []) if isinstance(f, dict)]
+    initial = sum(int(f.get("quantity") or 0) for f in fills if f.get("action") == "BUY")
+    remaining = sum(int(l.get("remaining") or 0) for l in book.get("lots", []) if isinstance(l, dict))
+    buy_px = next((f.get("raw_price") or f.get("price") for f in fills if f.get("action") == "BUY"), None)
+    sell_px = next((f.get("raw_price") or f.get("price") for f in reversed(fills) if f.get("action") != "BUY"), None)
+    val = position.get("valuation") or {}
+    return dict(key=position.get("id"), symbol=position.get("etf"), status=position.get("status"),
+                opened_at=position.get("opened_at"), initial=initial, remaining=remaining,
+                buy_price=buy_px, sell_price=sell_px, last_price=val.get("price_cny"))
+
+
+class LiveLedger:
+    def __init__(self, path):
+        self.db = sqlite3.connect(str(path))
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+        self.db.commit()
+
+    def close(self):
+        self.db.close()
+
+    def meta(self, key, default=None):
+        row = self.db.execute("select v from meta where k=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def set_meta(self, key, value):
+        self.db.execute("insert or replace into meta values(?,?)", (key, json.dumps(value, ensure_ascii=False)))
+
+    def log(self, now, kind, **detail):
+        self.db.execute("insert into event(at,kind,detail) values(?,?,?)",
+                        (now.isoformat(), kind, json.dumps(detail, ensure_ascii=False, sort_keys=True)))
+
+    def cycles(self):
+        return {r["cycle_key"]: dict(r) for r in self.db.execute("select * from live_cycle")}
+
+    def open_parents(self):
+        return [dict(r) for r in self.db.execute("select * from parent where is_final=0")]
+
+    def parents_for(self, cycle_key):
+        return [dict(r) for r in self.db.execute("select * from parent where cycle_key=? order by emitted_at",
+                                                 (cycle_key,))]
+
+    def owned_by_symbol(self):
+        return {r[0]: int(r[1] or 0) for r in self.db.execute("select symbol, sum(owned) from live_cycle group by symbol")}
+
+    def day_buys(self, day):
+        rows = self.db.execute("select amount from parent where side='BUY' and trade_date=?", (day,)).fetchall()
+        return len(rows), sum((dec(r[0]) for r in rows if r[0]), D(0))
+
+
+class LiveFollower:
+    def __init__(self, cfg, store, ledger, now_fn=None):
+        self.cfg = dict(DEFAULTS)
+        self.cfg.update(cfg)
+        self.store = store
+        self.ledger = ledger
+        self.now_fn = now_fn or (lambda: datetime.now().astimezone())
+        self.scope = proto_scope(self.cfg)
+        self.root = Path(self.cfg["queue_root"])
+        self.live_start = clock(self.cfg["live_start_at"])
+
+    # ---------- inputs ----------
+    def _read_json(self, path):
+        try:
+            return load(Path(path).read_bytes())
+        except (OSError, ValueError):
+            return None
+
+    def heartbeat(self, now):
+        hb_dir = self.root / "heartbeat"
+        best = None
+        if hb_dir.is_dir():
+            for name in os.listdir(hb_dir):
+                if name.startswith("hb_") and name.endswith(".json") and name[3:-5].isdigit():
+                    seq = int(name[3:-5])
+                    if best is None or seq > best[0]:
+                        best = (seq, hb_dir / name)
+        if best is None:
+            return dict(state=None, fresh=False, reason="NO_HEARTBEAT")
+        doc = self._read_json(best[1])
+        try:
+            require(doc is not None, "unreadable heartbeat")
+            validate("heartbeat", doc, self.scope)
+            age = (now - clock(doc["reported_at"])).total_seconds()
+        except (ValueError, KeyError, TypeError) as exc:
+            return dict(state=None, fresh=False, reason="BAD_HEARTBEAT:" + str(exc)[:60])
+        fresh = -2 <= age <= self.cfg["heartbeat_ttl_seconds"]
+        state = doc.get("request_link_state") or "STOPPED"
+        healthy = fresh and doc["qmt_connected"] and not doc["kill_switch_active"]
+        return dict(state=state, fresh=healthy, age=age, sequence=best[0],
+                    reason=None if healthy else ("STALE_HEARTBEAT" if not fresh else "QMT_OR_KILL"))
+
+    def snapshot(self, now):
+        doc = self._read_json(self.cfg["actual_snapshot_path"])
+        if not isinstance(doc, dict):
+            return None, "NO_SNAPSHOT"
+        try:
+            at = clock(doc.get("snapshot_at") or doc.get("reported_at"))
+        except (ValueError, TypeError):
+            return None, "BAD_SNAPSHOT_TIME"
+        age = (now - at).total_seconds()
+        statuses = doc.get("statuses") or {}
+        if not (0 <= age <= self.cfg["snapshot_ttl_seconds"]):
+            return None, "STALE_SNAPSHOT"
+        if any(statuses.get(k) != "OK" for k in ("ACCOUNT", "POSITION")):
+            return None, "SNAPSHOT_STATUS"
+        if dec(doc.get("total_asset") or "0") <= 0:
+            return None, "ZERO_ASSET_SNAPSHOT"
+        tail = self.cfg.get("account_tail")
+        if tail and doc.get("account_tail") != tail:
+            return None, "ACCOUNT_TAIL_MISMATCH"
+        return doc, None
+
+    def close_snapshot(self, day):
+        """Most recent valid close snapshot strictly before ``day``."""
+        close_dir = self.root / "snapshot" / "close"
+        if not close_dir.is_dir():
+            return None
+        names = sorted(n for n in os.listdir(close_dir) if n.endswith(".json") and n[:-5] < day)
+        for name in reversed(names):
+            doc = self._read_json(close_dir / name)
+            if isinstance(doc, dict) and dec(doc.get("total_asset") or "0") > 0:
+                doc["_close_day"] = name[:-5]
+                return doc
+        return None
+
+    @staticmethod
+    def positions(doc):
+        return {p["symbol"]: p for p in (doc or {}).get("positions", []) if SYMBOL.fullmatch(str(p.get("symbol", "")))}
+
+    def strategy_capital(self, doc):
+        """Strategy-available assets = total asset - market value of holdings this module does not own."""
+        owned = self.ledger.owned_by_symbol()
+        base = dec(doc["total_asset"])
+        for sym, p in self.positions(doc).items():
+            total = int(p.get("total_shares") or 0)
+            if total <= 0:
+                continue
+            foreign = max(0, total - owned.get(sym, 0))
+            base -= dec(p.get("market_value") or "0") * foreign / total
+        return max(D(0), base) * dec(self.cfg["capital_ratio"])
+
+    # ---------- opening check and capital ----------
+    def day_basis(self, now, snap):
+        day = now.date().isoformat()
+        saved = self.ledger.meta("basis:" + day)
+        if saved:
+            return saved
+        close = self.close_snapshot(day)
+        result = dict(day=day, ok=True, reasons=[])
+        if close is None:
+            result.update(source="OPENING_SNAPSHOT", capital=str(self.strategy_capital(snap).quantize(D(".01"))))
+            result["reasons"].append("NO_CLOSE_SNAPSHOT")
+        else:
+            result.update(source="CLOSE:" + close["_close_day"],
+                          capital=str(self.strategy_capital(close).quantize(D(".01"))))
+            tol = dec(self.cfg["opening_asset_tolerance"])
+            a0, a1 = dec(close["total_asset"]), dec(snap["total_asset"])
+            if abs(a1 - a0) > a0 * tol:
+                result["ok"] = False
+                result["reasons"].append("ASSET_DEVIATION")
+            p0 = {s: int(p.get("total_shares") or 0) for s, p in self.positions(close).items()}
+            p1 = {s: int(p.get("total_shares") or 0) for s, p in self.positions(snap).items()}
+            if {s: q for s, q in p0.items() if q} != {s: q for s, q in p1.items() if q}:
+                result["ok"] = False
+                result["reasons"].append("POSITION_MISMATCH")
+        self.ledger.set_meta("basis:" + day, result)
+        self.ledger.log(now, "DAY_BASIS", **result)
+        self.ledger.db.commit()
+        return result
+
+    # ---------- receipts ----------
+    def ingest_receipts(self, now):
+        rdir, adir = self.root / "receipts", self.root / "receipts_archive"
+        if not rdir.is_dir():
+            return 0
+        adir.mkdir(exist_ok=True)
+        count = 0
+        for name in sorted(os.listdir(rdir)):
+            if name.startswith(".") or not name.endswith(".json"):
+                continue
+            raw = (rdir / name).read_bytes()
+            try:
+                msg = load(raw)
+                require(validate("receipts", msg, self.scope) == name, "receipt filename mismatch")
+            except (ValueError, KeyError, TypeError) as exc:
+                self._quarantine(rdir / name, raw, now, "BAD_RECEIPT", str(exc))
+                continue
+            if self.ledger.db.execute("select 1 from receipt where name=?", (name,)).fetchone() is None:
+                self._apply_receipt(msg, name, now)
+            self._archive(rdir / name, adir / name, raw)
+            count += 1
+        return count
+
+    def _apply_receipt(self, msg, name, now):
+        db = self.ledger.db
+        par = db.execute("select * from parent where id=?", (msg["client_order_id"],)).fetchone()
+        db.execute("insert or ignore into receipt values(?,?,?,?,?)",
+                   (name, msg["client_order_id"], msg["revision"], msg["status"], now.isoformat()))
+        if par is None:
+            self.ledger.log(now, "UNKNOWN_PARENT_RECEIPT", parent=msg["client_order_id"])
+            db.commit()
+            return
+        if msg["revision"] <= par["last_rev"]:
+            db.commit()
+            return
+        filled = int(msg["filled_shares"])
+        delta = filled - int(par["filled"])
+        if delta < 0:
+            self.ledger.log(now, "FILL_REGRESSION", parent=par["id"], before=par["filled"], after=filled)
+            delta = 0
+        if delta:
+            sign = 1 if par["side"] == "BUY" else -1
+            db.execute("update live_cycle set owned=max(0, owned+?) where cycle_key=?", (sign * delta, par["cycle_key"]))
+        submitted = par["submitted_at"]
+        if submitted is None and (msg["status"] in ("SUBMITTED", "PARTIAL_FILLED") or msg["is_final"]):
+            submitted = msg["reported_at"]
+        db.execute("update parent set status=?, is_final=?, filled=?, last_rev=?, submitted_at=? where id=?",
+                   (msg["status"], int(bool(msg["is_final"])), max(filled, par["filled"]), msg["revision"],
+                    submitted, par["id"]))
+        if msg["is_final"] and par["side"] == "BUY":
+            db.execute("update live_cycle set buy_done=1 where cycle_key=?", (par["cycle_key"],))
+        if msg["is_final"]:
+            self._archive_final(par["id"])
+        self.ledger.log(now, "RECEIPT", parent=par["id"], status=msg["status"], filled=filled, rev=msg["revision"])
+        db.commit()
+
+    # ---------- publishing ----------
+    def _atomic_write(self, queue, name, raw):
+        target_dir = self.root / queue
+        target_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".tmp.", dir=str(target_dir))
+        try:
+            with os.fdopen(fd, "wb") as fp:
+                fp.write(raw)
+                fp.flush()
+                os.fsync(fp.fileno())
+            os.chmod(tmp, 0o640)
+            os.replace(tmp, str(target_dir / name))
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+    def _archive(self, src, dst, raw):
+        if not dst.exists():
+            dst.write_bytes(raw)
+        src.unlink()
+
+    def _archive_final(self, parent_id):
+        """Move the parent and its cancel out of the live queues once the order is final."""
+        moves = [("pending", "pending_archive", parent_id + ".json"),
+                 ("control", "control_archive", "cx-" + hashlib.sha256(parent_id.encode()).hexdigest()[:20] + ".json")]
+        for src, dst, name in moves:
+            path = self.root / src / name
+            if path.exists():
+                (self.root / dst).mkdir(exist_ok=True)
+                os.replace(path, self.root / dst / name)
+
+    def _quarantine(self, src, raw, now, kind, why):
+        qdir = self.root / "quarantine"
+        qdir.mkdir(exist_ok=True)
+        (qdir / src.name).write_bytes(raw)
+        src.unlink()
+        self.ledger.log(now, kind, name=src.name, error=why[:200])
+        self.ledger.db.commit()
+
+    @staticmethod
+    def _parent_id(cycle_key, action, shares, day, attempt):
+        seed = f"{cycle_key}|{action}|{shares}|{day}|{attempt}".encode()
+        return token("lf-" + hashlib.sha256(seed).hexdigest()[:20])
+
+    def _order(self, now, cycle, action, shares, ref_price, attempt, *, urgency="NORMAL"):
+        cfg = self.cfg
+        day = now.date().isoformat()
+        side = "BUY" if action == "OPEN_BUY" else "SELL"
+        cutoff = in_session(now, side)
+        expire = min(now + timedelta(seconds=int(cfg["validity_seconds"])), cutoff)
+        ref = dec(ref_price).quantize(D("0.001"))
+        msg = dict(
+            schema_version="qmt_bridge_v2", environment=cfg["environment"], bridge_mode=cfg["bridge_mode"],
+            account_alias=cfg["account_alias"], created_at=now.isoformat(), signal_at=now.isoformat(),
+            expire_at=expire.isoformat(), trade_date=day,
+            client_order_id=self._parent_id(cycle["cycle_key"], action, shares, day, attempt),
+            source_order_id="hermes:" + str(cycle["cycle_key"]), cycle_id=cycle_token(cycle["cycle_key"]),
+            position_version=0, symbol=cycle["symbol"], reason_code=cfg.get("reason_code", "HERMES_AUTO"),
+            side=side, target_shares=int(shares), ref_price=str(ref),
+        )
+        if side == "BUY":
+            max_buy = (ref * dec(cfg["max_buy_ratio"])).quantize(D("0.001"), ROUND_FLOOR)
+            amount = (max_buy * shares * (1 + dec(cfg["fee_rate"]))).quantize(D(".01"), ROUND_CEILING)
+            msg.update(action_type="OPEN_BUY", urgency="NORMAL", sell_ratio=None, min_sell_price=None,
+                       limit_price=str(max_buy), max_buy_price=str(max_buy), target_amount_cny=str(amount))
+        else:
+            ratio = cfg["force_exit_floor_ratio"] if urgency == "FORCE_EXIT" else cfg["normal_sell_floor_ratio"]
+            floor = (ref * dec(ratio)).quantize(D("0.001"), ROUND_CEILING)
+            msg.update(action_type=action, urgency=urgency, sell_ratio="1.0" if action == "CLOSE_ALL" else "0.5",
+                       limit_price=str(floor), min_sell_price=str(floor), max_buy_price=None, target_amount_cny=None)
+        validate("pending", msg, self.scope)
+        return msg
+
+    def _emit(self, now, cycle, msg, attempt, sell_key=None):
+        raw = dump(msg)
+        db = self.ledger.db
+        db.execute("""insert into parent(id,cycle_key,symbol,side,action,urgency,shares,amount,trade_date,attempt,
+                      sell_key,emitted_at,raw) values(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   (msg["client_order_id"], cycle["cycle_key"], msg["symbol"], msg["side"], msg["action_type"],
+                    msg["urgency"], msg["target_shares"], msg.get("target_amount_cny"), msg["trade_date"], attempt,
+                    sell_key, now.isoformat(), raw))
+        self.ledger.log(now, "EMIT", parent=msg["client_order_id"], symbol=msg["symbol"], side=msg["side"],
+                        shares=msg["target_shares"], cycle=cycle["cycle_key"])
+        db.commit()   # ledger first, then the file; re-publishing the same bytes is idempotent
+        self._atomic_write("pending", msg["client_order_id"] + ".json", raw)
+        return msg
+
+    def republish_unsent(self):
+        """After a crash between commit and file write, re-publish identical bytes for open parents."""
+        pdir, adir = self.root / "pending", self.root / "pending_archive"
+        for par in self.ledger.open_parents():
+            name = par["id"] + ".json"
+            if par["last_rev"] == 0 and not (pdir / name).exists() and not (adir / name).exists():
+                self._atomic_write("pending", name, bytes(par["raw"]))
+
+    def _cancel(self, now, par, reason):
+        cid = token("cx-" + hashlib.sha256(par["id"].encode()).hexdigest()[:20])
+        msg = dict(schema_version="qmt_bridge_v2", environment=self.cfg["environment"],
+                   bridge_mode=self.cfg["bridge_mode"], account_alias=self.cfg["account_alias"],
+                   control_id=cid, control_type="CANCEL", client_order_id=par["id"],
+                   created_at=now.isoformat(), trade_date=par["trade_date"], reason_code=reason)
+        validate("control", msg, self.scope)
+        self.ledger.db.execute("update parent set cancel_sent_at=?, cancel_reason=? where id=?",
+                               (now.isoformat(), reason, par["id"]))
+        self.ledger.log(now, "CANCEL", parent=par["id"], reason=reason)
+        self.ledger.db.commit()
+        self._atomic_write("control", cid + ".json", dump(msg))
+        return msg
+
+    # ---------- one pass ----------
+    def run_pass(self):
+        now = self.now_fn()
+        day = now.date().isoformat()
+        self.ingest_receipts(now)
+        hb = self.heartbeat(now)
+        snap, snap_issue = self.snapshot(now)
+        cycle_doc = self.store.target_positions()
+        targets_ok = isinstance(cycle_doc, dict) and bool(cycle_doc.get("metadata")) and \
+            isinstance(cycle_doc.get("positions"), list)
+        views = {v["key"]: v for v in (sim_view(p) for p in (cycle_doc or {}).get("positions", [])) if v["key"]} \
+            if targets_ok else {}
+        report = dict(at=now.isoformat(), link=hb, snapshot_issue=snap_issue, emitted=[], cancels=[], blocked=[])
+
+        # 1. cancels: never gated by link state or snapshot
+        report["cancels"] = self._cancels(now, hb, views, targets_ok)
+
+        # 2. gates for new risk
+        gate = []
+        if hb["state"] not in ("ACTIVE", "EXIT_ONLY") or not hb["fresh"]:
+            gate.append("LINK:" + str(hb.get("reason") or hb["state"]))
+        if snap is None:
+            gate.append(snap_issue)
+        if not targets_ok:
+            gate.append("NO_STRATEGY_TARGETS")
+        if self.cfg["trigger_boundary"] != "full_auto":
+            gate.append("TRIGGER_BOUNDARY:" + self.cfg["trigger_boundary"])
+        if (self.root / "control_local" / "KILL").exists():
+            gate.append("SERVER_KILL")
+        if gate:
+            report["blocked"] = gate
+            self._write_status(report)
+            return report
+        basis = self.day_basis(now, snap)
+        report["basis"] = basis
+        held = self.positions(snap)
+        cycles = self.ledger.cycles()
+        busy = {p["symbol"] for p in self.ledger.open_parents()}
+
+        # 3. exits and reductions of followed cycles
+        if in_session(now, "SELL") is not None and now.time() < SWEEP_AT:
+            for key, cyc in cycles.items():
+                if cyc["owned"] <= 0 or cyc["symbol"] in busy:
+                    continue
+                view = views.get(key)
+                sellable = int(held.get(cyc["symbol"], {}).get("sellable_shares") or 0)
+                if view is None:
+                    report["blocked"].append(f"{cyc['symbol']}: CYCLE_MISSING")
+                    continue
+                if view["status"] != "OPEN" or view["remaining"] <= 0:
+                    self._sell(now, cyc, view, "CLOSE_ALL", cyc["owned"], sellable, report, held)
+                    busy.add(cyc["symbol"])
+                elif cyc["buy_done"]:
+                    target = lots(view["remaining"] * dec(cyc["k"]), self.cfg["trade_unit"])
+                    if target < cyc["owned"]:
+                        self._sell(now, cyc, view, "REDUCE_TO", cyc["owned"] - target, sellable, report, held,
+                                   sell_key=f"{key}|{target}|{day}")
+                        busy.add(cyc["symbol"])
+
+        # 4. new buys
+        if hb["state"] == "ACTIVE" and basis["ok"] and in_session(now, "BUY") is not None:
+            self._buys(now, day, views, cycles, busy, basis, snap, report)
+        elif hb["state"] == "ACTIVE" and not basis["ok"]:
+            report["blocked"].append("OPENING_CHECK:" + ",".join(basis["reasons"]))
+        self._write_status(report)
+        return report
+
+    def _cancels(self, now, hb, views, targets_ok):
+        out = []
+        sweep = now.time() >= SWEEP_AT
+        for par in self.ledger.open_parents():
+            if par["cancel_sent_at"]:
+                continue
+            reason = None
+            if sweep:
+                reason = "SESSION_SWEEP"
+            elif hb["state"] == "STOPPED":
+                reason = "LINK_STOPPED"
+            elif par["submitted_at"]:
+                age = (now - clock(par["submitted_at"])).total_seconds()
+                limit = self.cfg["buy_cancel_seconds"] if par["side"] == "BUY" else self.cfg["sell_cancel_seconds"]
+                if age >= limit:
+                    reason = "TIMEOUT"
+            elif now > clock(load(bytes(par["raw"]))["expire_at"]) + timedelta(seconds=30):
+                reason = "NO_RECEIPT"
+            if reason is None and par["side"] == "BUY" and targets_ok:
+                view = views.get(par["cycle_key"])
+                if view is None or view["status"] != "OPEN":
+                    reason = "STRATEGY_WITHDRAWN"
+            if reason:
+                out.append(self._cancel(now, par, reason)["control_id"])
+        return out
+
+    def _sell(self, now, cyc, view, action, qty, sellable, report, held, sell_key=None):
+        unit = self.cfg["trade_unit"]
+        day = now.date().isoformat()
+        shares = min(qty, cyc["owned"], sellable)
+        if action == "REDUCE_TO" or shares < cyc["owned"]:
+            shares = lots(shares, unit)   # odd lots only when the whole owned holding is sellable
+        if shares <= 0:
+            report["blocked"].append(f"{cyc['symbol']}: WAIT_T1")
+            return
+        prior = [p for p in self.ledger.parents_for(cyc["cycle_key"]) if p["side"] == "SELL" and p["trade_date"] == day]
+        if action == "REDUCE_TO":
+            if any(p["sell_key"] == sell_key for p in prior):
+                report["blocked"].append(f"{cyc['symbol']}: NORMAL_SELL_DONE_TODAY")
+                return
+            urgency = "NORMAL"
+        else:
+            if len([p for p in prior if p["action"] == "CLOSE_ALL"]) >= int(self.cfg["force_exit_attempts"]):
+                report["blocked"].append(f"{cyc['symbol']}: FORCE_EXIT_ATTEMPTS")
+                return
+            urgency = "FORCE_EXIT"
+        ref = self._sell_ref(cyc, view, prior, held)
+        if ref is None:
+            report["blocked"].append(f"{cyc['symbol']}: NO_REF_PRICE")
+            return
+        attempt = len(prior)
+        msg = self._order(now, cyc, action, shares, ref, attempt, urgency=urgency)
+        report["emitted"].append(self._emit(now, cyc, msg, attempt, sell_key)["client_order_id"])
+
+    def _sell_ref(self, cyc, view, prior, held):
+        first = next((p for p in prior if p["action"] == "CLOSE_ALL"), None)
+        if first is not None:   # re-issues keep the first attempt's floor basis (no ratchet down)
+            return load(bytes(first["raw"]))["ref_price"]
+        if view and view.get("sell_price"):
+            return view["sell_price"]
+        if view and view.get("last_price"):
+            return view["last_price"]
+        pos = held.get(cyc["symbol"])
+        if pos and int(pos.get("total_shares") or 0) > 0 and pos.get("market_value"):
+            return str(dec(pos["market_value"]) / int(pos["total_shares"]))
+        return None
+
+    def _buys(self, now, day, views, cycles, busy, basis, snap, report):
+        cfg = self.cfg
+        unit = cfg["trade_unit"]
+        capital = dec(basis["capital"])
+        if capital <= 0:
+            report["blocked"].append("NO_CAPITAL")
+            return
+        k = capital / dec(cfg["sim_capital_cny"])
+        count, spent = self.ledger.day_buys(day)
+        reserved = sum((dec(p["amount"]) for p in self.ledger.open_parents() if p["side"] == "BUY" and p["amount"]),
+                       D(0))
+        cash = dec(snap.get("cash_available") or "0") - reserved
+        if (in_session(now, "BUY") - now).total_seconds() < MIN_VALIDITY_SECONDS:
+            return
+        for key, view in sorted(views.items(), key=lambda kv: kv[1].get("opened_at") or ""):
+            if view["status"] != "OPEN" or view["remaining"] <= 0 or key in cycles:
+                continue
+            try:
+                opened = clock(view["opened_at"])
+            except (ValueError, TypeError):
+                report["blocked"].append(f"{view['symbol']}: BAD_OPENED_AT")
+                continue
+            if opened < self.live_start or opened.date().isoformat() != day:
+                continue   # D6: only cycles opened after going live; a missed day is not chased
+            sym = view["symbol"]
+            if not SYMBOL.fullmatch(str(sym)) or sym in busy:
+                report["blocked"].append(f"{sym}: BUSY")
+                continue
+            if view["initial"] <= 0 or not view["buy_price"]:
+                report["blocked"].append(f"{sym}: NO_SIM_FILL")
+                continue
+            shares = lots(view["remaining"] * k, unit)
+            ref = dec(view["buy_price"])
+            per_share = ref * dec(cfg["max_buy_ratio"]) * (1 + dec(cfg["fee_rate"]))
+            single_cap = capital * dec(cfg["single_cap_ratio"])
+            budget = min(single_cap, capital * dec(cfg["daily_buy_ratio"]) - spent, cash)
+            fit = lots(int(budget / per_share), unit) if budget > 0 else 0
+            reason = None
+            if count >= int(cfg["max_daily_buys"]):
+                reason = "FUSE_DAILY_COUNT"
+            elif shares <= 0:
+                reason = "BELOW_UNIT"
+            elif fit < shares:
+                if shares * per_share > single_cap:
+                    reason = "FUSE_SINGLE_CAP"   # the strategy never exceeds 25%: a fault, never trimmed
+                elif fit <= 0:
+                    reason = "NO_CASH"
+                else:
+                    shares = fit                 # cash or daily fuse: buy what fits
+            if reason:
+                report["blocked"].append(f"{sym}: {reason}")
+                self.ledger.log(now, "SKIP_BUY", cycle=key, reason=reason, shares=shares)
+                self.ledger.db.commit()
+                continue
+            self.ledger.db.execute(
+                "insert into live_cycle(cycle_key,symbol,opened_at,sim_initial,k,owned,buy_done,created_at)"
+                " values(?,?,?,?,?,0,0,?)", (key, sym, view["opened_at"], view["initial"], str(k), now.isoformat()))
+            cyc = dict(cycle_key=key, symbol=sym)
+            msg = self._order(now, cyc, "OPEN_BUY", shares, ref, 0)
+            self._emit(now, cyc, msg, 0)
+            report["emitted"].append(msg["client_order_id"])
+            busy.add(sym)
+            count += 1
+            spent += dec(msg["target_amount_cny"])
+            cash -= dec(msg["target_amount_cny"])
+
+    def _write_status(self, report):
+        path = self.cfg.get("status_path")
+        if not path:
+            return
+        doc = dict(report)
+        doc["open_parents"] = len(self.ledger.open_parents())
+        doc["cycles"] = [dict(cycle=c["cycle_key"], symbol=c["symbol"], owned=c["owned"], k=c["k"])
+                         for c in self.ledger.cycles().values() if c["owned"] > 0]
+        tmp = Path(str(path) + ".tmp")
+        tmp.write_text(json.dumps(doc, ensure_ascii=False, default=str), encoding="utf-8")
+        os.replace(tmp, path)
+
+
+def load_config(path):
+    cfg = load(Path(path).read_bytes())
+    proto_scope(cfg)
+    require(cfg["trigger_boundary"] in ("dry_run", "full_auto"), "trigger boundary must be dry_run or full_auto")
+    clock(cfg["live_start_at"])
+    require(0 < int(cfg.get("validity_seconds", 30)) <= 30, "invalid validity")
+    require(D(0) < dec(cfg.get("capital_ratio", "1.0")) <= 1, "invalid capital ratio")
+    return cfg
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--interval", type=float, default=1.0)
+    args = parser.parse_args()
+    cfg = load_config(args.config)
+    store = RedisSnapshotStore(url=cfg.get("redis_url"), prefix=cfg.get("redis_prefix", "stock-v4:prod:"))
+    ledger = LiveLedger(cfg["live_ledger"])
+    follower = LiveFollower(cfg, store, ledger)
+    follower.republish_unsent()
+    try:
+        while True:
+            try:
+                report = follower.run_pass()
+                if report["emitted"] or report["cancels"]:
+                    print(json.dumps(dict(at=report["at"], emitted=report["emitted"], cancels=report["cancels"]),
+                                     ensure_ascii=False), flush=True)
+            except Exception as exc:   # keep looping; the next pass re-reads durable state
+                print("LIVE_FOLLOW_ERROR", type(exc).__name__, str(exc)[:200], flush=True)
+            if args.once:
+                break
+            time.sleep(args.interval)
+    finally:
+        ledger.close()
+
+
+if __name__ == "__main__":
+    main()

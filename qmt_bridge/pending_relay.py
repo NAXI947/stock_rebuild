@@ -1,0 +1,488 @@
+"""Windows relay: SFTP pending/control -> shared memory -> QMT; QMT log -> receipts/heartbeat.
+
+The relay never decides to trade or to cancel. It forwards server parents and server CANCEL
+controls, applies local checks that can only tighten (scope, day, expiry, session, link state,
+fuses), and reports broker facts read from the QMT FormulaOutput log:
+  * HSHM lines from SHM_READER_MODEL (order/cancel calls, rejects, liveness)
+  * HERMES_POS frames from QMT_POSITION_READONLY_MODEL (orders and deals with remark = userOrderId)
+Receipts are qmt_bridge_v2 ORDER_STATE messages, stored in SQLite before upload.
+"""
+import argparse
+import json
+import os
+import re
+import sqlite3
+import time
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal as D, ROUND_HALF_UP
+from pathlib import Path
+
+from .protocol import FINAL, clock, dump, load, require, scope as proto_scope, validate
+from .shm_protocol import user_order_id
+
+SH = timezone(timedelta(hours=8))
+HSHM = re.compile(r"HSHM (ALIVE|ORDER|DRYRUN|REJECT|CANCEL|CANCEL_SKIP|INIT|ALIGN|CRC_FAIL)((?: [a-z_]+=\S*)*)")
+FRAME = re.compile(r"HERMES_POS_SNAP_BEGIN ([0-9a-f]{8}) (\{.*?\}) HERMES_POS_SNAP_END")
+QMT_FINAL = {56: "FILLED", 53: "PARTIAL_CANCELLED", 54: "CANCELLED", 57: "REJECTED"}
+QMT_PARTIAL = {55, 52}
+LINK_FILE_STATES = ("ACTIVE", "EXIT_ONLY", "STOPPED")
+
+DEFAULTS = dict(
+    poll_seconds=1.0,
+    heartbeat_seconds=5,
+    heartbeat_keep=5,
+    model_alive_ttl=15,
+    frame_ttl=30,
+    publish_ack_seconds=15,
+    max_order_ratio="0.26",
+    hard_max_order_cny=30000,
+    max_daily_buys=10,
+)
+
+DDL = """
+create table if not exists meta(k text primary key, v text not null);
+create table if not exists parent(id text primary key, sid text not null unique, raw blob not null,
+    side text not null, symbol text not null, qty integer not null, trade_date text not null,
+    received_at text not null, published_at text, state text not null, rev integer not null default 0,
+    filled integer not null default 0, final integer not null default 0, reason text, sysid text,
+    last_digest text);
+create table if not exists control(id text primary key, parent text not null, raw blob not null,
+    received_at text not null, relayed_at text);
+create table if not exists outbox(name text primary key, raw blob not null, created_at text not null,
+    sent_at text);
+create table if not exists hb_sent(seq integer primary key, name text not null, sent_at text not null,
+    removed integer not null default 0);
+"""
+
+
+def money(v):
+    return D(v).quantize(D(".01"), ROUND_HALF_UP)
+
+
+class LogTail:
+    """Incremental reader of XtClient_FormulaOutput_<day>.log (GB18030)."""
+
+    def __init__(self, log_dir):
+        self.log_dir = Path(log_dir)
+        self.path = None
+        self.offset = 0
+        self.rest = b""
+
+    def current(self, now):
+        return self.log_dir / ("XtClient_FormulaOutput_%s.log" % now.strftime("%Y%m%d"))
+
+    def read(self, now):
+        path = self.current(now)
+        if path != self.path:
+            self.path, self.offset, self.rest = path, 0, b""
+        if not path.is_file():
+            return []
+        size = path.stat().st_size
+        if size < self.offset:
+            self.offset, self.rest = 0, b""
+        with open(path, "rb") as fp:
+            fp.seek(self.offset)
+            chunk = fp.read(size - self.offset)
+        self.offset = size
+        data = self.rest + chunk
+        lines = data.split(b"\n")
+        self.rest = lines.pop()
+        return [l.decode("gb18030", errors="replace") for l in lines]
+
+
+def parse_line(line):
+    """-> ("HSHM", kind, fields) | ("FRAME", frame) | None"""
+    m = HSHM.search(line)
+    if m:
+        fields = dict(p.split("=", 1) for p in m.group(2).split() if "=" in p)
+        return ("HSHM", m.group(1), fields)
+    m = FRAME.search(line)
+    if m:
+        import zlib
+        body = m.group(2)
+        if "%08x" % (zlib.crc32(body.encode("utf-8")) & 0xFFFFFFFF) == m.group(1):
+            try:
+                return ("FRAME", json.loads(body))
+            except ValueError:
+                return None
+    return None
+
+
+def deal_time(deal):
+    day, t = str(deal.get("day") or ""), str(deal.get("time") or "").replace(":", "")
+    try:
+        return datetime.strptime(day + t.zfill(6)[:6], "%Y%m%d%H%M%S").replace(tzinfo=SH).isoformat()
+    except ValueError:
+        return datetime.now(SH).replace(microsecond=0).isoformat()
+
+
+class Relay:
+    def __init__(self, cfg, files, publisher, db_path, *, now_fn=None, log_tail=None):
+        self.cfg = dict(DEFAULTS)
+        self.cfg.update(cfg)
+        self.scope = proto_scope(self.cfg)
+        self.files = files
+        self.pub = publisher
+        self.db = sqlite3.connect(str(db_path))
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(DDL)
+        self.db.commit()
+        self.now_fn = now_fn or (lambda: datetime.now(SH))
+        self.tail = log_tail or LogTail(self.cfg["qmt_log_dir"])
+        self.model_alive_at = None
+        self.model_dry = None
+        self.frame = None
+        self.frame_at = None
+        self.last_hb = 0.0
+        self.last_error = None
+
+    # ---------- local state ----------
+    def meta(self, k, default=None):
+        row = self.db.execute("select v from meta where k=?", (k,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def set_meta(self, k, v):
+        self.db.execute("insert or replace into meta values(?,?)", (k, json.dumps(v)))
+
+    def link_state(self):
+        try:
+            doc = json.loads(Path(self.cfg["link_file"]).read_text(encoding="utf-8"))
+            state = doc.get("state")
+            return state if state in LINK_FILE_STATES else "STOPPED"
+        except (OSError, ValueError, KeyError):
+            return "STOPPED"
+
+    def kill_active(self):
+        return bool(self.cfg.get("kill_file")) and Path(self.cfg["kill_file"]).exists()
+
+    def max_order_cny(self):
+        total = D(str((self.frame or {}).get("total_asset") or "0"))
+        return int(min(D(self.cfg["hard_max_order_cny"]), total * D(self.cfg["max_order_ratio"])))
+
+    def model_alive(self, now):
+        return self.model_alive_at is not None and (now - self.model_alive_at).total_seconds() <= self.cfg["model_alive_ttl"]
+
+    def frame_fresh(self, now):
+        return self.frame_at is not None and (now - self.frame_at).total_seconds() <= self.cfg["frame_ttl"]
+
+    # ---------- receipts ----------
+    def emit(self, par, status, now, *, reason=None, fills=(), fee=None, child_state=None):
+        filled = sum(f["shares"] for f in fills)
+        amount = sum((D(f["amount_cny"]) for f in fills), D(0))
+        final = status in FINAL
+        digest = json.dumps([status, filled, str(amount), reason, str(fee)], sort_keys=True)
+        if digest == par["last_digest"] or par["final"]:
+            return None
+        rev = par["rev"] + 1
+        children = []
+        if child_state:
+            children = [dict(attempt_id="a1", submitted_shares=par["qty"], state=child_state)]
+        msg = dict(schema_version="qmt_bridge_v2", environment=self.scope[0], bridge_mode=self.scope[1],
+                   account_alias=self.scope[2], client_order_id=par["id"], trade_date=par["trade_date"],
+                   symbol=par["symbol"], side=par["side"], event_type="ORDER_STATE", revision=rev, is_final=final,
+                   status=status, reason_code=reason, requested_shares=par["qty"], filled_shares=filled,
+                   filled_amount_cny=str(money(amount)),
+                   filled_avg_price=str((amount / filled).quantize(D(".000000001"))) if filled else None,
+                   fee_cny=str(money(fee if fee is not None else 0)),
+                   fee_source="BROKER" if fee is not None else "ESTIMATED",
+                   children=children, fills=list(fills), reported_at=now.replace(microsecond=0).isoformat())
+        name = validate("receipts", msg, self.scope)
+        self.db.execute("insert or ignore into outbox(name,raw,created_at) values(?,?,?)",
+                        (name, dump(msg), now.isoformat()))
+        self.db.execute("update parent set state=?, rev=?, filled=?, final=?, reason=coalesce(?,reason), last_digest=?"
+                        " where id=?", (status, rev, filled, int(final), reason, digest, par["id"]))
+        self.db.commit()
+        return name
+
+    def _parent(self, pid):
+        return self.db.execute("select * from parent where id=?", (pid,)).fetchone()
+
+    # ---------- inbound ----------
+    def pull(self, now):
+        for queue in ("control", "pending"):
+            try:
+                names = self.files.list(queue)
+            except (OSError, ValueError) as exc:
+                self.last_error = "LIST_%s:%s" % (queue, exc)
+                raise
+            for name in names:
+                table, key = ("control", name[:-5]) if queue == "control" else ("parent", name[:-5])
+                if self.db.execute(f"select 1 from {table} where id=?", (key,)).fetchone():
+                    continue
+                raw = self.files.read(queue, name)
+                try:
+                    msg = load(raw)
+                    require(validate(queue, msg, self.scope) == name, "filename mismatch")
+                    sid = user_order_id(msg["client_order_id"]) if queue == "pending" else None
+                except (ValueError, KeyError, TypeError) as exc:
+                    self.last_error = "BAD_%s:%s:%s" % (queue, name, str(exc)[:80])
+                    continue
+                if queue == "control":
+                    self.db.execute("insert or ignore into control values(?,?,?,?,NULL)",
+                                    (msg["control_id"], msg["client_order_id"], raw, now.isoformat()))
+                else:
+                    self.db.execute("""insert or ignore into parent(id,sid,raw,side,symbol,qty,trade_date,received_at,state)
+                                       values(?,?,?,?,?,?,?,?,'RECEIVED')""",
+                                    (msg["client_order_id"], sid, raw, msg["side"],
+                                     msg["symbol"], msg["target_shares"], msg["trade_date"], now.isoformat()))
+                self.db.commit()
+
+    def _gate(self, msg, now, link):
+        if self.kill_active():
+            return "LOCAL_KILL"
+        if msg["trade_date"] != now.date().isoformat():
+            return "WRONG_DAY"
+        if now >= clock(msg["expire_at"]):
+            return "EXPIRED"
+        if link == "STOPPED" or (msg["side"] == "BUY" and link != "ACTIVE"):
+            return "LINK_" + link
+        if not self.model_alive(now):
+            return "QMT_MODEL_OFFLINE"
+        tail = self.cfg.get("account_tail")
+        if tail and (self.frame or {}).get("account_tail") not in ("", None, tail):
+            return "ACCOUNT_TAIL"
+        if msg["side"] == "BUY":
+            notional = D(msg["limit_price"]) * msg["target_shares"]
+            if notional > self.max_order_cny():
+                return "LOCAL_FUSE_NOTIONAL"
+            day = now.date().isoformat()
+            n = self.db.execute("select count(*) from parent where side='BUY' and trade_date=? and published_at is not null",
+                                (day,)).fetchone()[0]
+            if n >= int(self.cfg["max_daily_buys"]):
+                return "LOCAL_FUSE_DAILY_BUYS"
+        return None
+
+    def dispatch(self, now, link):
+        # cancels first
+        for c in self.db.execute("select * from control where relayed_at is null").fetchall():
+            par = self._parent(c["parent"])
+            if par is None:
+                continue        # the parent may arrive later; keep the control
+            if par["final"]:
+                pass
+            elif par["published_at"] is None:
+                self.emit(par, "CANCELLED", now, reason="CANCELLED_BEFORE_SEND")
+            else:
+                self.pub.publish(dict(t="CANCEL", sid=par["sid"], cid=par["id"], day=par["trade_date"],
+                                      acct=self.cfg.get("account_tail", ""), exp=int(now.timestamp()) + 60))
+            self.db.execute("update control set relayed_at=? where id=?", (now.isoformat(), c["id"]))
+            self.db.commit()
+        # new parents
+        for par in self.db.execute("select * from parent where published_at is null and final=0").fetchall():
+            msg = load(bytes(par["raw"]))
+            reason = self._gate(msg, now, link)
+            if reason:
+                self.emit(par, "EXPIRED" if reason == "EXPIRED" else "REJECTED", now, reason=reason)
+                continue
+            exp = int(min(clock(msg["expire_at"]), now + timedelta(seconds=30)).timestamp())
+            # ledger first: a crash after this commit never re-publishes (QMT may already hold the order)
+            self.db.execute("update parent set published_at=?, state='PUBLISHED' where id=?", (now.isoformat(), par["id"]))
+            self.db.commit()
+            self.pub.publish(dict(t="ORDER", sid=par["sid"], cid=par["id"], sym=msg["symbol"], side=msg["side"],
+                                  qty=msg["target_shares"], px=msg["limit_price"], exp=exp, day=msg["trade_date"],
+                                  acct=self.cfg.get("account_tail", "")))
+            self.emit(self._parent(par["id"]), "ACKED", now)
+
+    # ---------- broker facts ----------
+    def read_log(self, now):
+        for line in self.tail.read(now):
+            parsed = parse_line(line)
+            if not parsed:
+                continue
+            if parsed[0] == "FRAME":
+                self.frame = parsed[1]
+                self.frame_at = now
+                continue
+            _, kind, f = parsed
+            if kind == "ALIVE":
+                self.model_alive_at = now
+                self.model_dry = f.get("dry") == "1"
+                continue
+            sid = f.get("sid")
+            par = self.db.execute("select * from parent where sid=?", (sid,)).fetchone() if sid else None
+            if par is None or par["final"]:
+                continue
+            if kind == "ORDER":
+                rc = f.get("rc")
+                if rc not in ("0", "None", ""):
+                    self.emit(par, "REJECTED", now, reason="PASSORDER_RC_" + str(rc)[:20])
+                else:
+                    self.emit(par, "SUBMITTED", now, child_state="SUBMITTED")
+            elif kind == "DRYRUN":
+                self.emit(par, "REJECTED", now, reason="QMT_DRY_RUN")
+            elif kind == "REJECT":
+                self.emit(par, "REJECTED", now, reason="QMT_" + f.get("reason", "REJECT")[:40])
+
+    def reconcile(self, now):
+        frame = self.frame or {}
+        orders = {o.get("remark"): o for o in frame.get("orders", []) if o.get("remark")}
+        deals = {}
+        for d in frame.get("deals", []):
+            if d.get("remark"):
+                deals.setdefault(d["remark"], []).append(d)
+        for par in self.db.execute("select * from parent where published_at is not null and final=0").fetchall():
+            order = orders.get(par["sid"])
+            fills, fee = [], D(0)
+            seen = set()
+            for d in deals.get(par["sid"], []):
+                if not d.get("id") or d["id"] in seen:
+                    continue
+                seen.add(d["id"])
+                qty, px = int(d.get("quantity") or 0), D(str(d.get("price") or "0"))
+                if qty <= 0 or px <= 0:
+                    continue
+                fills.append(dict(attempt_id="a1", market=par["symbol"][-2:], traded_id=str(d["id"]), shares=qty,
+                                  price=str(px), amount_cny=str(money(px * qty)), traded_at=deal_time(d)))
+                fee += D(str(d.get("fees_cny") or "0"))
+            filled = sum(f["shares"] for f in fills)
+            fee_value = money(fee) if fee > 0 else None
+            if order is None:
+                published = clock(par["published_at"])
+                if filled == 0 and par["state"] in ("ACKED", "PUBLISHED") and self.frame_fresh(now) \
+                        and (now - published).total_seconds() > self.cfg["publish_ack_seconds"] \
+                        and now > clock(load(bytes(par["raw"]))["expire_at"]):
+                    self.emit(par, "EXPIRED", now, reason="QMT_NO_ORDER")
+                continue
+            status = int(order.get("status", -1))
+            traded = int(order.get("traded") or 0)
+            if status in QMT_FINAL and traded == filled:
+                final = QMT_FINAL[status]
+                if final in ("CANCELLED", "REJECTED") and filled:
+                    final = "PARTIAL_CANCELLED"
+                if final == "FILLED" and filled != par["qty"]:
+                    final = "PARTIAL_CANCELLED" if filled else "CANCELLED"
+                self.emit(par, final, now, reason=None if final == "FILLED" else (order.get("msg") or None),
+                          fills=fills, fee=fee_value, child_state=final)
+            elif filled:
+                self.emit(par, "PARTIAL_FILLED", now, fills=fills, fee=fee_value, child_state="PARTIAL_FILLED")
+
+    # ---------- outbound ----------
+    def flush(self, now):
+        for row in self.db.execute("select name, raw from outbox where sent_at is null order by created_at, name").fetchall():
+            self.files.publish("receipts", row["name"], bytes(row["raw"]))
+            self.db.execute("update outbox set sent_at=? where name=?", (now.isoformat(), row["name"]))
+            self.db.commit()
+
+    def heartbeat(self, now, link, force=False):
+        mono = time.monotonic()
+        if not force and mono - self.last_hb < self.cfg["heartbeat_seconds"]:
+            return None
+        self.last_hb = mono
+        seq = int(self.meta("hb_seq", 0)) + 1
+        self.set_meta("hb_seq", seq)
+        self.db.commit()
+        stamp = now.replace(microsecond=0).isoformat()
+        doc = dict(schema_version="qmt_bridge_v2", environment=self.scope[0], bridge_mode=self.scope[1],
+                   account_alias=self.scope[2], sequence=seq, reported_at=stamp, executor_progress_at=stamp,
+                   account_query_ok=False, qmt_connected=bool(self.model_alive(now) and self.frame_fresh(now)),
+                   kill_switch_active=self.kill_active(), position_versions={}, snapshot_at=None,
+                   request_link_state=link, state_source="pending_relay")
+        name = validate("heartbeat", doc, self.scope)
+        self.files.publish("heartbeat", name, dump(doc))
+        self.db.execute("insert or replace into hb_sent(seq,name,sent_at) values(?,?,?)", (seq, name, stamp))
+        self.db.commit()
+        keep = int(self.cfg["heartbeat_keep"])
+        for row in self.db.execute("select seq,name from hb_sent where removed=0 and seq<=? order by seq",
+                                   (seq - keep,)).fetchall():
+            try:
+                self.files.remove("heartbeat", row["name"])
+            except (OSError, ValueError, AttributeError):
+                pass
+            self.db.execute("update hb_sent set removed=1 where seq=?", (row["seq"],))
+        self.db.commit()
+        return name
+
+    def step(self):
+        now = self.now_fn()
+        link = "STOPPED" if self.kill_active() else self.link_state()
+        self.pub.set_status(link, self.max_order_cny(), self.cfg["max_daily_buys"], now.timestamp())
+        self.read_log(now)
+        self.pull(now)
+        self.dispatch(now, link)
+        self.read_log(now)
+        self.reconcile(now)
+        self.flush(now)
+        self.heartbeat(now, link)
+        return self.status(now, link)
+
+    def status(self, now, link):
+        counts = {r[0]: r[1] for r in self.db.execute("select state, count(*) from parent where trade_date=? group by state",
+                                                       (now.date().isoformat(),))}
+        open_n = self.db.execute("select count(*) from parent where final=0 and published_at is not null").fetchone()[0]
+        return dict(at=now.isoformat(), link=link, model_alive=self.model_alive(now), model_dry=self.model_dry,
+                    frame_fresh=self.frame_fresh(now), total_asset=(self.frame or {}).get("total_asset"),
+                    max_order_cny=self.max_order_cny(), open_orders=open_n, today=counts,
+                    kill=self.kill_active(), last_error=self.last_error)
+
+
+def _write_status(path, doc):
+    if not path:
+        return
+    tmp = str(path) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fp:
+        json.dump(doc, fp, ensure_ascii=False, default=str)
+    os.replace(tmp, path)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--config", required=True)
+    ap.add_argument("--once", action="store_true")
+    args = ap.parse_args()
+    cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    from .shm_publisher import SignalPublisher
+    from .transport import SftpFiles
+    import ctypes
+    mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\HermesQmtRelaySingleInstance")
+    if ctypes.windll.kernel32.GetLastError() == 183:
+        print("RELAY_ALREADY_RUNNING", flush=True)
+        return 2
+    state_dir = Path(cfg["state_dir"])
+    state_dir.mkdir(parents=True, exist_ok=True)
+    publisher = SignalPublisher()
+    files = None
+    relay = None
+    backoff = 1.0
+    try:
+        while True:
+            try:
+                if files is None:
+                    files = SftpFiles(cfg["sftp_host"], int(cfg.get("sftp_port", 22)), cfg["sftp_user"],
+                                      cfg["sftp_key"], cfg["known_hosts"], cfg.get("sftp_root", "."))
+                    if relay is None:
+                        relay = Relay(cfg, files, publisher, state_dir / "relay.sqlite")
+                    relay.files = files
+                    backoff = 1.0
+                doc = relay.step()
+                doc["sftp"] = "OK"
+                _write_status(cfg.get("status_file"), doc)
+            except Exception as exc:
+                msg = "%s: %s" % (type(exc).__name__, str(exc)[:160])
+                print("RELAY_ERROR", msg, flush=True)
+                if relay is not None:
+                    relay.last_error = msg
+                    publisher.set_status("STOPPED" if relay.kill_active() else relay.link_state(),
+                                         relay.max_order_cny(), relay.cfg["max_daily_buys"])
+                _write_status(cfg.get("status_file"), dict(at=datetime.now(SH).isoformat(), sftp="ERROR",
+                                                           last_error=msg))
+                if files is not None:
+                    try:
+                        files.close()
+                    except Exception:
+                        pass
+                    files = None
+                time.sleep(backoff)
+                backoff = min(backoff * 2, 15.0)
+                continue
+            if args.once:
+                break
+            time.sleep(float(cfg.get("poll_seconds", 1.0)))
+    finally:
+        publisher.close()
+        if files is not None:
+            files.close()
+        ctypes.windll.kernel32.CloseHandle(mutex)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main() or 0)

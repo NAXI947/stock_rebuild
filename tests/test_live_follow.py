@@ -1,0 +1,312 @@
+import json
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from qmt_bridge.live_follow import LiveFollower, LiveLedger, cycle_token, sim_view
+from qmt_bridge.protocol import dump, load, validate
+
+SH = timezone(timedelta(hours=8))
+SCOPE = dict(environment="prod", bridge_mode="live", account_alias="hermes-auto")
+
+
+def at(h, m, s=0, day=7):
+    return datetime(2026, 12, day, h, m, s, tzinfo=SH)
+
+
+class Store:
+    def __init__(self, positions):
+        self.positions = positions
+
+    def target_positions(self):
+        if self.positions is None:
+            return None
+        return {"metadata": {"report_id": "r1"}, "positions": self.positions}
+
+
+def sim(symbol, opened, initial, remaining, *, status="OPEN", price="1.000", key=None, sells=()):
+    fills = [dict(action="BUY", quantity=initial, raw_price=price, price=price)]
+    for q, px in sells:
+        fills.append(dict(action="SELL", quantity=q, raw_price=px, price=px))
+    return {"id": key or f"v22:{symbol}:{opened.date().isoformat()}", "etf": symbol, "status": status,
+            "opened_at": opened.isoformat(), "book": {"fills": fills, "lots": [{"remaining": remaining}]},
+            "valuation": {"price_cny": price}}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        for d in ("pending", "control", "receipts", "heartbeat", "snapshot/close"):
+            (self.root / d).mkdir(parents=True, exist_ok=True)
+        self.now = at(10, 0)
+        self.positions = []
+        self.hb_seq = 0
+        self.ledger = LiveLedger(self.root / "live.sqlite")
+        self.addCleanup(self.ledger.close)
+        self.cfg = dict(SCOPE, trigger_boundary="full_auto", live_start_at=at(9, 0).isoformat(),
+                        queue_root=str(self.root), actual_snapshot_path=str(self.root / "snapshot" / "latest.json"),
+                        account_tail="9072")
+        self.store = Store(self.positions)
+        self.f = LiveFollower(self.cfg, self.store, self.ledger, now_fn=lambda: self.now)
+
+    # ---- fixtures ----
+    def heartbeat(self, state="ACTIVE", when=None, qmt=True):
+        self.hb_seq += 1
+        when = when or self.now
+        doc = dict(SCOPE, schema_version="qmt_bridge_v2", sequence=self.hb_seq, reported_at=when.isoformat(),
+                   executor_progress_at=when.isoformat(), account_query_ok=False, qmt_connected=qmt,
+                   kill_switch_active=False, position_versions={}, snapshot_at=None, request_link_state=state)
+        validate("heartbeat", doc, ("prod", "live", "hermes-auto"))
+        (self.root / "heartbeat" / f"hb_{self.hb_seq}.json").write_bytes(dump(doc))
+
+    def snap(self, total="100000", cash="100000", positions=(), when=None, close_day=None):
+        doc = dict(snapshot_at=(when or self.now).isoformat(), account_tail="9072",
+                   statuses=dict(ACCOUNT="OK", POSITION="OK", ORDER="OK", DEAL="OK"),
+                   total_asset=total, cash_available=cash, positions=list(positions))
+        path = self.root / "snapshot" / ("close/%s.json" % close_day if close_day else "latest.json")
+        path.write_text(json.dumps(doc), encoding="utf-8")
+
+    def receipt(self, parent_id, status, filled=0, rev=None, price="1.000", when=None):
+        par = self.ledger.db.execute("select * from parent where id=?", (parent_id,)).fetchone()
+        rev = rev or (par["last_rev"] + 1)
+        final = status in ("FILLED", "PARTIAL_CANCELLED", "CANCELLED", "EXPIRED", "REJECTED")
+        child_state = status if final else "SUBMITTED"
+        fills = []
+        if filled:
+            fills = [dict(attempt_id="a1", market=par["symbol"][-2:], traded_id="t-" + parent_id[-6:],
+                          shares=filled, price=price, amount_cny=str((float(price) * filled)).split(".")[0] + ".00"
+                          if float(price) == 1 else "%.2f" % (float(price) * filled), traded_at=(when or self.now).isoformat())]
+        amount = sum(float(f["amount_cny"]) for f in fills)
+        msg = dict(SCOPE, schema_version="qmt_bridge_v2", client_order_id=parent_id, trade_date=par["trade_date"],
+                   symbol=par["symbol"], side=par["side"], event_type="ORDER_STATE", revision=rev, is_final=final,
+                   status=status, reason_code=None, requested_shares=par["shares"], filled_shares=filled,
+                   filled_amount_cny="%.2f" % amount, filled_avg_price=("%.9f" % (amount / filled)) if filled else None,
+                   fee_cny="0.00", fee_source="ESTIMATED",
+                   children=[dict(attempt_id="a1", submitted_shares=par["shares"], state=child_state)],
+                   fills=fills, reported_at=(when or self.now).isoformat())
+        name = validate("receipts", msg, ("prod", "live", "hermes-auto"))
+        (self.root / "receipts" / name).write_bytes(dump(msg))
+
+    def pending(self):
+        return [load(p.read_bytes()) for p in sorted((self.root / "pending").glob("*.json"))]
+
+    def controls(self):
+        return [load(p.read_bytes()) for p in sorted((self.root / "control").glob("*.json"))]
+
+    def go(self, **kw):
+        return self.f.run_pass()
+
+
+class BuyTests(Base):
+    def test_pre_live_cycle_ignored_and_new_cycle_scaled(self):
+        self.positions += [sim("159253.SZ", at(9, 0, day=4), 10700, 10700),       # opened before live start
+                           sim("512480.SH", at(9, 40), 10000, 10000, price="1.200")]
+        self.heartbeat(); self.snap(total="100000", cash="100000")
+        r = self.go()
+        orders = self.pending()
+        self.assertEqual(len(orders), 1, r)
+        o = orders[0]
+        self.assertEqual((o["symbol"], o["side"], o["target_shares"]), ("512480.SH", "BUY", 20000))  # k = 2
+        self.assertEqual(o["max_buy_price"], "1.206")
+        self.assertEqual(o["cycle_id"], cycle_token("v22:512480.SH:2026-12-07"))
+        self.assertEqual(self.go()["emitted"], [])   # in flight: no duplicate
+
+    def test_foreign_holdings_reduce_capital_and_are_never_sold(self):
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        held = [dict(symbol="159805.SZ", total_shares=20000, sellable_shares=20000, market_value="50000")]
+        self.heartbeat(); self.snap(total="100000", cash="50000", positions=held)
+        self.go()
+        self.assertEqual(self.pending()[0]["target_shares"], 10000)    # capital 50,000 -> k = 1
+        self.assertFalse(any(o["symbol"] == "159805.SZ" for o in self.pending()))
+
+    def test_link_gates(self):
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.snap()
+        self.assertIn("LINK:NO_HEARTBEAT", self.go()["blocked"])
+        self.heartbeat("EXIT_ONLY")
+        self.go()
+        self.assertEqual(self.pending(), [])
+        self.heartbeat("ACTIVE", when=self.now - timedelta(seconds=40))
+        self.assertTrue(any(b.startswith("LINK:") for b in self.go()["blocked"]))
+        self.heartbeat("ACTIVE")
+        self.go()
+        self.assertEqual(len(self.pending()), 1)
+
+    def test_zero_asset_and_missing_targets_block(self):
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.heartbeat(); self.snap(total="0", cash="0")
+        self.assertIn("ZERO_ASSET_SNAPSHOT", self.go()["blocked"])
+        self.store.positions = None
+        self.snap()
+        self.assertIn("NO_STRATEGY_TARGETS", self.go()["blocked"])
+        self.assertEqual(self.pending(), [])
+
+    def test_opening_check_blocks_buys(self):
+        self.snap(total="100000", close_day="2026-12-04")
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.heartbeat(); self.snap(total="80000", cash="80000")
+        r = self.go()
+        self.assertIn("OPENING_CHECK:ASSET_DEVIATION", r["blocked"])
+        self.assertEqual(self.pending(), [])
+
+    def test_capital_from_close_snapshot(self):
+        self.snap(total="60000", cash="60000", close_day="2026-12-04")
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.heartbeat(); self.snap(total="61000", cash="61000")
+        self.go()
+        self.assertEqual(self.pending()[0]["target_shares"], 12000)   # k = 60000/50000
+
+    def test_single_fuse_rejects_instead_of_trimming(self):
+        self.positions.append(sim("512480.SH", at(9, 40), 20000, 20000))   # 40% of sim capital: a fault
+        self.heartbeat(); self.snap()
+        self.assertIn("512480.SH: FUSE_SINGLE_CAP", self.go()["blocked"])
+        self.assertEqual(self.pending(), [])
+
+    def test_cash_limits_quantity(self):
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.heartbeat(); self.snap(total="100000", cash="5000")
+        self.go()
+        self.assertEqual(self.pending()[0]["target_shares"], 4900)
+
+    def test_buy_timeout_cancel_and_no_rebuy(self):
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.heartbeat(); self.snap()
+        self.go()
+        pid = self.pending()[0]["client_order_id"]
+        self.receipt(pid, "SUBMITTED")
+        self.go()
+        self.assertEqual(self.controls(), [])
+        self.now += timedelta(seconds=11)
+        self.heartbeat(); self.snap()
+        r = self.go()
+        self.assertEqual(len(r["cancels"]), 1)
+        c = self.controls()[0]
+        self.assertEqual((c["client_order_id"], c["reason_code"]), (pid, "TIMEOUT"))
+        self.receipt(pid, "PARTIAL_CANCELLED", filled=3000)
+        self.now += timedelta(seconds=2)
+        self.heartbeat(); self.snap()
+        self.go()
+        cyc = self.ledger.cycles()["v22:512480.SH:2026-12-07"]
+        self.assertEqual((cyc["owned"], cyc["buy_done"]), (3000, 1))
+        self.assertEqual(self.ledger.db.execute("select count(*) from parent").fetchone()[0], 1)   # never re-bought
+        self.assertTrue((self.root / "pending_archive" / (pid + ".json")).exists())
+
+    def test_strategy_withdrawn_buy_is_cancelled(self):
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.heartbeat(); self.snap()
+        self.go()
+        self.positions[0]["status"] = "CLOSED"
+        r = self.go()
+        self.assertEqual(self.controls()[0]["reason_code"], "STRATEGY_WITHDRAWN")
+
+
+class SellTests(Base):
+    def own(self, shares=20000):
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.heartbeat(); self.snap()
+        self.go()
+        pid = self.pending()[0]["client_order_id"]
+        self.receipt(pid, "FILLED", filled=shares)
+        self.go()
+        (self.root / "pending" / (pid + ".json")).unlink(missing_ok=True)
+        self.now = at(9, 45, day=8)
+        held = [dict(symbol="512480.SH", total_shares=shares + 5000, sellable_shares=shares + 5000, market_value="25000")]
+        self.heartbeat(); self.snap(total="100000", cash="80000", positions=held)
+        return held
+
+    def test_reduce_sells_owned_fraction_once_per_day(self):
+        held = self.own()
+        self.positions[0]["book"]["lots"][0]["remaining"] = 5000      # sim halved
+        self.go()
+        o = self.pending()[0]
+        self.assertEqual((o["side"], o["action_type"], o["target_shares"], o["urgency"]), ("SELL", "REDUCE_TO", 10000, "NORMAL"))
+        self.receipt(o["client_order_id"], "SUBMITTED")
+        self.now += timedelta(seconds=9)
+        self.heartbeat(); self.snap(positions=held)
+        self.go()
+        self.receipt(o["client_order_id"], "CANCELLED")
+        self.now += timedelta(seconds=1)
+        self.heartbeat(); self.snap(positions=held)
+        r = self.go()
+        self.assertIn("512480.SH: NORMAL_SELL_DONE_TODAY", r["blocked"])
+
+    def test_exit_sells_only_owned_and_retries_with_fixed_floor(self):
+        held = self.own()
+        self.positions[0]["status"] = "CLOSED"
+        self.positions[0]["book"]["lots"][0]["remaining"] = 0
+        self.positions[0]["book"]["fills"].append(dict(action="SELL", quantity=10000, raw_price="1.100", price="1.100"))
+        self.go()
+        first = self.pending()[0]
+        self.assertEqual((first["action_type"], first["urgency"], first["target_shares"]), ("CLOSE_ALL", "FORCE_EXIT", 20000))
+        self.assertEqual(first["min_sell_price"], "1.078")
+        self.receipt(first["client_order_id"], "PARTIAL_CANCELLED", filled=5000)
+        (self.root / "pending" / (first["client_order_id"] + ".json")).unlink(missing_ok=True)
+        self.positions[0]["valuation"]["price_cny"] = "1.000"
+        self.now += timedelta(seconds=1)
+        self.heartbeat(); self.snap(positions=held)
+        self.go()
+        second = self.pending()[0]
+        self.assertEqual((second["target_shares"], second["min_sell_price"]), (15000, "1.078"))
+
+    def test_t1_waits(self):
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.heartbeat(); self.snap()
+        self.go()
+        pid = self.pending()[0]["client_order_id"]
+        self.receipt(pid, "FILLED", filled=20000)
+        self.go()
+        self.positions[0]["status"] = "CLOSED"
+        held = [dict(symbol="512480.SH", total_shares=20000, sellable_shares=0, market_value="20000")]
+        self.now += timedelta(seconds=5)
+        self.heartbeat(); self.snap(positions=held)
+        self.assertIn("512480.SH: WAIT_T1", self.go()["blocked"])
+
+    def test_missing_cycle_is_not_sold(self):
+        self.own()
+        self.positions.clear()
+        self.positions.append(sim("515220.SH", at(9, 0, day=1), 100, 0, status="CLOSED"))
+        self.assertIn("512480.SH: CYCLE_MISSING", self.go()["blocked"])
+        self.assertEqual(self.pending(), [])
+
+
+class CancelTests(Base):
+    def test_stopped_and_sweep_cancel_everything(self):
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.heartbeat(); self.snap()
+        self.go()
+        self.heartbeat("STOPPED")
+        r = self.go()
+        self.assertEqual(self.controls()[0]["reason_code"], "LINK_STOPPED")
+        self.assertEqual(r["emitted"], [])
+
+    def test_session_sweep(self):
+        self.now = at(14, 54, 40)
+        self.positions.append(sim("512480.SH", at(14, 50), 10000, 10000))
+        self.heartbeat(); self.snap()
+        self.go()
+        self.assertEqual(len(self.pending()), 1)
+        self.assertLessEqual(self.pending()[0]["expire_at"], at(14, 55).isoformat())
+        self.now = at(14, 57, 1)
+        self.go()
+        self.assertEqual(self.controls()[0]["reason_code"], "SESSION_SWEEP")
+
+    def test_no_receipt_cancel(self):
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.heartbeat(); self.snap()
+        self.go()
+        self.now += timedelta(seconds=61)
+        self.go()
+        self.assertEqual(self.controls()[0]["reason_code"], "NO_RECEIPT")
+
+
+class ViewTests(unittest.TestCase):
+    def test_sim_view(self):
+        v = sim_view(sim("512480.SH", at(9, 40), 10000, 5000, sells=[(5000, "1.05")]))
+        self.assertEqual((v["initial"], v["remaining"], v["buy_price"], v["sell_price"]), (10000, 5000, "1.000", "1.05"))
+
+
+if __name__ == "__main__":
+    unittest.main()

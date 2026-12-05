@@ -142,8 +142,17 @@ class SftpFiles:
             except FileNotFoundError:
                 pass
 
+    def remove(self, queue, name):
+        """Only the Windows side's own heartbeat files may be removed."""
+        if queue != "heartbeat":
+            raise ValueError("only own heartbeats may be removed")
+        try:
+            self.sftp.remove(entry(queue, name))
+        except FileNotFoundError:
+            pass
+
     def publish_snapshot(self, raw, name="latest_snapshot.json", subdir="snapshot"):
-        if subdir not in (None, "snapshot") or not NAME.fullmatch(name):
+        if subdir not in (None, "snapshot", "snapshot/close") or not NAME.fullmatch(name):
             raise ValueError("invalid snapshot name")
         target = posixpath.join(subdir, name) if subdir else name
         temp = posixpath.join(subdir, ".tmp." + uuid4().hex) if subdir else ".tmp." + uuid4().hex

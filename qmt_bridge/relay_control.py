@@ -1,0 +1,169 @@
+# -*- coding: utf-8 -*-
+"""Console-side control of the trading link (channel 2): relay process, link state, close snapshot.
+
+The console is the only place where live trading is switched on or off:
+  连接      -> link ACTIVE    (server may send buys and sells)
+  暂停新开  -> link EXIT_ONLY (sells and cancels only)
+  断开      -> link STOPPED   (server cancels open orders; the relay keeps forwarding cancels)
+The relay keeps running while STOPPED so that cancels and receipts still flow; it is stopped
+only when the console exits and no order is open.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SH = timezone(timedelta(hours=8))
+REPO_ROOT = Path(__file__).resolve().parent.parent
+LINK_STATES = ("ACTIVE", "EXIT_ONLY", "STOPPED")
+
+
+def default_relay_config():
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    return base / "HermesQmtBridge" / "relay" / "config.json"
+
+
+def worker_python():
+    candidate = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
+    return str(candidate) if candidate.is_file() else sys.executable
+
+
+class RelayController:
+    def __init__(self, config_path=None, *, popen=subprocess.Popen, now_fn=None):
+        self.config_path = Path(config_path or default_relay_config())
+        self.cfg = json.loads(self.config_path.read_text(encoding="utf-8")) if self.config_path.is_file() else None
+        self.popen = popen
+        self.process = None
+        self.log_fp = None
+        self.now_fn = now_fn or (lambda: datetime.now(SH))
+
+    @property
+    def configured(self):
+        return self.cfg is not None
+
+    def _path(self, key, default_name):
+        return Path(self.cfg.get(key) or (self.config_path.parent / default_name))
+
+    def link_state(self):
+        try:
+            state = json.loads(self._path("link_file", "link_state.json").read_text(encoding="utf-8")).get("state")
+            return state if state in LINK_STATES else "STOPPED"
+        except (OSError, ValueError):
+            return "STOPPED"
+
+    def set_link(self, state, source="console"):
+        if state not in LINK_STATES:
+            raise ValueError("invalid link state")
+        path = self._path("link_file", "link_state.json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = Path(str(path) + ".tmp")
+        tmp.write_text(json.dumps(dict(state=state, at=self.now_fn().isoformat(), source=source)), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def alive(self):
+        return self.process is not None and self.process.poll() is None
+
+    def start(self):
+        if self.alive() or not self.configured:
+            return
+        log_path = self.config_path.parent / "relay.log"
+        mode = "wb" if log_path.is_file() and log_path.stat().st_size > 2 * 1024 * 1024 else "ab"
+        self.log_fp = open(log_path, mode)
+        self.process = self.popen(
+            [worker_python(), "-B", "-m", "qmt_bridge.pending_relay", "--config", str(self.config_path)],
+            cwd=str(REPO_ROOT), stdout=self.log_fp, stderr=subprocess.STDOUT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def stop(self):
+        if self.alive():
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+        self.process = None
+        if self.log_fp:
+            self.log_fp.close()
+            self.log_fp = None
+
+    def connect(self):
+        self.start()
+        self.set_link("ACTIVE")
+
+    def pause_new(self):
+        self.start()
+        self.set_link("EXIT_ONLY")
+
+    def disconnect(self):
+        self.set_link("STOPPED")   # the relay stays up to forward the server's cancels
+
+    def status(self):
+        if not self.configured:
+            return None
+        try:
+            return json.loads(self._path("status_file", "status.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def can_exit(self):
+        doc = self.status() or {}
+        return self.link_state() == "STOPPED" and int(doc.get("open_orders") or 0) == 0
+
+    def summary(self):
+        doc = self.status()
+        link = self.link_state()
+        names = {"ACTIVE": "已连接（全自动交易中）", "EXIT_ONLY": "暂停新开（只卖出和撤单）", "STOPPED": "已断开"}
+        if not self.configured:
+            return "未配置（缺少 relay\\config.json）", "warn", []
+        if not self.alive():
+            return names[link] + " · 中转程序未运行", "muted" if link == "STOPPED" else "error", []
+        lines = []
+        if doc:
+            lines.append("QMT 下单模型：%s%s" % ("在线" if doc.get("model_alive") else "离线",
+                                             "（空跑模式）" if doc.get("model_dry") else ""))
+            lines.append("持仓帧：%s · 总资产 %s 元 · 单笔保险丝 %s 元" % (
+                "正常" if doc.get("frame_fresh") else "停滞", doc.get("total_asset") or "—", doc.get("max_order_cny")))
+            today = doc.get("today") or {}
+            lines.append("在途委托 %s 笔 · 今日：%s" % (doc.get("open_orders", 0),
+                         "，".join("%s %s" % (k, v) for k, v in sorted(today.items())) or "无"))
+            if doc.get("last_error"):
+                lines.append("最近错误：" + str(doc["last_error"])[:120])
+        tone = "ok" if link == "ACTIVE" and doc and doc.get("model_alive") and doc.get("sftp") == "OK" else \
+            ("warn" if link != "STOPPED" else "muted")
+        return names[link], tone, lines
+
+
+class CloseSnapshotScheduler:
+    """After 15:01 run the position sync once in --close-only mode until it reports success."""
+
+    def __init__(self, pos_config_path, *, popen=subprocess.Popen, now_fn=None):
+        self.pos_config_path = Path(pos_config_path)
+        self.popen = popen
+        self.now_fn = now_fn or (lambda: datetime.now(SH))
+        self.last_try = 0.0
+        self.proc = None
+
+    def marker(self, day):
+        return self.pos_config_path.parent / f"close_{day}.done"
+
+    def due(self):
+        now = self.now_fn()
+        return now.weekday() < 5 and (now.hour, now.minute) >= (15, 1) and now.hour < 20 and \
+            not self.marker(now.date().isoformat()).exists()
+
+    def tick(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        self.proc = None
+        if not self.due() or time.monotonic() - self.last_try < 60:
+            return
+        self.last_try = time.monotonic()
+        script = str(REPO_ROOT / "tools" / "qmt_pos_sftp_sync.py")
+        status = self.pos_config_path.parent / "status.json"
+        self.proc = self.popen([worker_python(), "-B", script, "--config", str(self.pos_config_path),
+                                "--status-file", str(status), "--close-only"],
+                               cwd=str(REPO_ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

@@ -1,0 +1,415 @@
+# -*- coding: utf-8 -*-
+"""Local-only unified desktop console: Hermes 交易链路控制台.
+
+Manages the read-only FormulaOutput -> SFTP position sync worker with:
+  - Single-instance Windows mutex guard (prevents duplicate sync workers)
+  - Safe python.exe subprocess spawning + log file redirection (no pythonw stdout crash)
+  - Single primary toggle button (start/stop sync) + automatic startup
+  - System tray integration (closing window hides to tray while keeping sync alive)
+  - Channel 2: full-auto trading link (connect / pause new / disconnect) via relay_control
+  - Close snapshot once after 15:01 (snapshot/close/<day>.json)
+"""
+import argparse
+import ctypes
+from ctypes import wintypes
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tkinter as tk
+from tkinter import messagebox
+import webbrowser
+
+from .relay_control import CloseSnapshotScheduler, RelayController
+
+BG = "#F3F6F5"
+INK = "#172E29"
+MUTED = "#465F57"
+WHITE = "#FFFFFF"
+GREEN = "#10674E"
+WARN = "#B25900"
+ERROR = "#9D342C"
+FONT = "Microsoft YaHei UI"
+WORKBENCH_URL = "http://36.134.112.19:34234/"
+MUTEX_NAME = "Local\\HermesQmtConsoleSingleInstance"
+ERROR_ALREADY_EXISTS = 183
+MAX_LOG_BYTES = 1024 * 1024
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def default_config_path():
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    return base / "HermesQmtBridge" / "pos-sync" / "config.json"
+
+
+def _worker_python():
+    candidate = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
+    if candidate.is_file():
+        return str(candidate)
+    return sys.executable
+
+
+def _acquire_single_instance_mutex(name=MUTEX_NAME):
+    """Acquire a named Windows mutex. Returns (handle, already_exists)."""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateMutexW.restype = wintypes.HANDLE
+    k.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    k.CloseHandle.restype = wintypes.BOOL
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = k.CreateMutexW(None, False, name)
+    if not handle:
+        raise OSError(f"CreateMutexW failed: {ctypes.get_last_error()}")
+    already = ctypes.get_last_error() == ERROR_ALREADY_EXISTS
+    return handle, already
+
+
+def _release_single_instance_mutex(handle):
+    if handle:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        k.CloseHandle(handle)
+
+
+def summarize_status(status_doc, process_alive, *, now=None, stale_seconds=60):
+    """Compute display-friendly status fields from status.json + process state."""
+    now = now or datetime.now().astimezone()
+    if not process_alive:
+        state_text = "已停止（未运行同步进程）"
+        state_color = MUTED
+    elif not status_doc:
+        state_text = "启动中（等待读取 QMT 日志）"
+        state_color = WARN
+    else:
+        raw_state = status_doc.get("state")
+        if raw_state == "RECONNECTING":
+            state_text = f"重连中（连续失败 {status_doc.get('consecutive_failures', 0)} 次）"
+            state_color = ERROR
+        elif raw_state == "WAITING_QMT":
+            state_text = "等待 QMT 采集帧（请确认 QMT 实盘运行只读模型）"
+            state_color = WARN
+        else:
+            snap_at = status_doc.get("snapshot_at")
+            age = None
+            if snap_at:
+                try:
+                    age = max(0, int((now - datetime.fromisoformat(snap_at)).total_seconds()))
+                except ValueError:
+                    age = None
+            if age is not None and age > stale_seconds:
+                state_text = f"QMT 采集停滞（{age} 秒未更新）"
+                state_color = ERROR
+            else:
+                age_hint = f" · {age}秒前" if age is not None else ""
+                state_text = f"实时同步中{age_hint}"
+                state_color = GREEN
+    return state_text, state_color
+
+
+class SyncPanel:
+    def __init__(self, root, config_path, *, enable_tray=True, auto_start=True):
+        self.root = root
+        self.config_path = Path(config_path)
+        self.cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.status_path = Path(
+            self.cfg.get("status_file") or (self.config_path.parent / "status.json")
+        )
+        self.log_path = self.config_path.parent / "sync.log"
+        self.process = None
+        self.log_fp = None
+        self.refresh_id = None
+        self.tray = None
+        self.closed = False
+
+        root.title("Hermes 交易链路控制台")
+        root.configure(bg=BG)
+        root.minsize(680, 620)
+        root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
+
+        wrap = tk.Frame(root, bg=BG, padx=22, pady=18)
+        wrap.pack(fill="both", expand=True)
+
+        header = tk.Frame(wrap, bg=BG)
+        header.pack(fill="x")
+        tk.Label(header, text="Hermes 交易链路控制台", font=(FONT, 19, "bold"), fg=INK, bg=BG).pack(side="left")
+        scope = f"{self.cfg.get('environment', 'prod')} / {self.cfg.get('account_alias', 'hermes-auto')}"
+        tk.Label(header, text=scope, font=(FONT, 10), fg=MUTED, bg=BG).pack(side="right")
+
+        # Channel 1: Read-only position sync card
+        c1 = tk.Frame(wrap, bg=WHITE, padx=18, pady=14, highlightthickness=1, highlightbackground="#D8E2DF")
+        c1.pack(fill="x", pady=(12, 10))
+        tk.Label(c1, text="通道 ① · QMT 只读持仓同步（FormulaOutput → SFTP）", font=(FONT, 11, "bold"), fg=INK, bg=WHITE).pack(anchor="w")
+        self.state_lbl = tk.Label(c1, text="未启动", font=(FONT, 16, "bold"), fg=MUTED, bg=WHITE)
+        self.state_lbl.pack(anchor="w", pady=(6, 4))
+        self.meta_lbl = tk.Label(c1, text="—", font=(FONT, 9), fg=MUTED, bg=WHITE, justify="left")
+        self.meta_lbl.pack(anchor="w")
+        self.err_lbl = tk.Label(c1, text="", font=(FONT, 9, "bold"), fg=ERROR, bg=WHITE, wraplength=610, justify="left")
+        self.err_lbl.pack(anchor="w", pady=(4, 0))
+
+        btns = tk.Frame(c1, bg=WHITE)
+        btns.pack(fill="x", pady=(10, 2))
+        self.toggle_btn = tk.Button(
+            btns, text="开启持仓同步", command=self.toggle_sync, bg=GREEN, fg=WHITE,
+            font=(FONT, 10, "bold"), relief="flat", padx=18, pady=7, cursor="hand2",
+        )
+        self.toggle_btn.pack(side="left", padx=(0, 10))
+        tk.Button(
+            btns, text="打开线上工作台", command=lambda: webbrowser.open(WORKBENCH_URL),
+            bg="#FFFFFF", fg=INK, font=(FONT, 9), relief="solid", bd=1, padx=12, pady=6, cursor="hand2",
+        ).pack(side="left", padx=(0, 8))
+        tk.Button(
+            btns, text="退出控制台", command=self.quit_panel,
+            bg="#F2DEDA", fg=ERROR, font=(FONT, 9, "bold"), relief="flat", padx=12, pady=6, cursor="hand2",
+        ).pack(side="right")
+
+        # Holdings summary
+        c2 = tk.Frame(wrap, bg=WHITE, padx=18, pady=12, highlightthickness=1, highlightbackground="#D8E2DF")
+        c2.pack(fill="both", expand=True, pady=(0, 10))
+        tk.Label(c2, text="实盘资金与持仓核对（仅只读展示）", font=(FONT, 11, "bold"), fg=INK, bg=WHITE).pack(anchor="w")
+        self.asset_lbl = tk.Label(c2, text="等待同步快照…", font=(FONT, 10), fg=INK, bg=WHITE, justify="left")
+        self.asset_lbl.pack(anchor="w", pady=(6, 6))
+        self.pos_text = tk.Text(c2, height=11, font=("Consolas", 10), bg="#F8FAFA", fg=INK, relief="flat", bd=1)
+        self.pos_text.pack(fill="both", expand=True)
+        self.pos_text.configure(state="disabled")
+
+        # Channel 2: full-auto trading link
+        self.relay = RelayController()
+        self.close_snap = CloseSnapshotScheduler(self.config_path)
+        self.relay.disconnect() if self.relay.configured else None   # every console start begins disconnected
+        c3 = tk.Frame(wrap, bg=WHITE, padx=18, pady=12, highlightthickness=1, highlightbackground="#D8E2DF")
+        c3.pack(fill="x")
+        tk.Label(c3, text="通道 ② · 全自动交易链路（服务器信号 → 共享内存 → QMT 下单）", font=(FONT, 11, "bold"),
+                 fg=INK, bg=WHITE).pack(anchor="w")
+        self.link_lbl = tk.Label(c3, text="—", font=(FONT, 14, "bold"), fg=MUTED, bg=WHITE)
+        self.link_lbl.pack(anchor="w", pady=(6, 2))
+        self.link_meta = tk.Label(c3, text="", font=(FONT, 9), fg=MUTED, bg=WHITE, justify="left", wraplength=620)
+        self.link_meta.pack(anchor="w")
+        lb = tk.Frame(c3, bg=WHITE)
+        lb.pack(fill="x", pady=(8, 0))
+        tk.Button(lb, text="连接", command=self.link_connect, bg=GREEN, fg=WHITE, font=(FONT, 10, "bold"),
+                  relief="flat", padx=16, pady=6, cursor="hand2").pack(side="left", padx=(0, 8))
+        tk.Button(lb, text="暂停新开", command=self.link_pause, bg="#FFF4E5", fg=WARN, font=(FONT, 10, "bold"),
+                  relief="flat", padx=14, pady=6, cursor="hand2").pack(side="left", padx=(0, 8))
+        tk.Button(lb, text="断开", command=self.link_disconnect, bg="#F2DEDA", fg=ERROR, font=(FONT, 10, "bold"),
+                  relief="flat", padx=14, pady=6, cursor="hand2").pack(side="left")
+
+        if enable_tray:
+            try:
+                from .tray import TrayIcon
+                self.tray = TrayIcon(root, self.restore_from_tray, self.quit_panel)
+            except Exception:
+                self.tray = None
+
+        if auto_start:
+            self.start_sync()
+        else:
+            self.refresh()
+
+    def _alive(self):
+        return self.process is not None and self.process.poll() is None
+
+    def _close_log(self):
+        if self.log_fp is not None:
+            try:
+                self.log_fp.close()
+            except OSError:
+                pass
+            self.log_fp = None
+
+    def start_sync(self):
+        if self._alive():
+            return
+        self._close_log()
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        mode = "ab"
+        if self.log_path.is_file() and self.log_path.stat().st_size > MAX_LOG_BYTES:
+            mode = "wb"
+        self.log_fp = open(self.log_path, mode)
+        script = str(REPO_ROOT / "tools" / "qmt_pos_sftp_sync.py")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self.process = subprocess.Popen(
+            [_worker_python(), "-B", script, "--config", str(self.config_path), "--status-file", str(self.status_path)],
+            cwd=str(REPO_ROOT),
+            stdout=self.log_fp,
+            stderr=subprocess.STDOUT,
+            creationflags=flags,
+        )
+        self.refresh()
+
+    def stop_sync(self):
+        if self._alive():
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+        self.process = None
+        self._close_log()
+        self.refresh()
+
+    def link_connect(self):
+        if not self.relay.configured:
+            messagebox.showwarning("交易链路", "缺少 %LOCALAPPDATA%\\HermesQmtBridge\\relay\\config.json")
+            return
+        if not self._alive():
+            self.start_sync()
+        if messagebox.askyesno("连接交易链路", "连接后服务器策略信号将自动在 QMT 实盘下单。确认连接？"):
+            self.relay.connect()
+        self.refresh()
+
+    def link_pause(self):
+        if self.relay.configured:
+            self.relay.pause_new()
+        self.refresh()
+
+    def link_disconnect(self):
+        if self.relay.configured:
+            self.relay.disconnect()
+        self.refresh()
+
+    def toggle_sync(self):
+        if self._alive():
+            self.stop_sync()
+        else:
+            self.start_sync()
+
+    def hide_to_tray(self):
+        if self.tray is not None:
+            self.root.withdraw()
+        else:
+            self.quit_panel()
+
+    def restore_from_tray(self):
+        if not self.closed:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+
+    def quit_panel(self):
+        if self.closed:
+            return
+        if self.relay.configured and self.relay.alive() and not self.relay.can_exit():
+            messagebox.showwarning("退出控制台", "请先点「断开」，并等待在途委托全部结束后再退出。")
+            return
+        if self._alive():
+            if not messagebox.askyesno("退出控制台", "退出将停止本机持仓同步和交易链路进程，是否确认退出？"):
+                return
+            self.stop_sync()
+        self.relay.stop()
+        self.closed = True
+        if self.refresh_id:
+            try:
+                self.root.after_cancel(self.refresh_id)
+            except tk.TclError:
+                pass
+            self.refresh_id = None
+        if self.tray is not None:
+            try:
+                self.tray.close()
+            except Exception:
+                pass
+            self.tray = None
+        self._close_log()
+        self.root.destroy()
+
+    def refresh(self):
+        if self.closed:
+            return
+        doc = None
+        if self.status_path.is_file():
+            try:
+                doc = json.loads(self.status_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                doc = None
+        alive = self._alive()
+        if not alive and self.process is not None:
+            self.process = None
+            self._close_log()
+        state_text, color = summarize_status(doc, alive)
+        self.state_lbl.configure(text=state_text, fg=color)
+        if alive:
+            self.toggle_btn.configure(text="停止持仓同步", bg="#DCE8E3", fg=INK)
+        else:
+            self.toggle_btn.configure(text="开启持仓同步", bg=GREEN, fg=WHITE)
+
+        if doc:
+            self.meta_lbl.configure(
+                text=f"目标：{self.cfg.get('sftp_host')} -> {self.cfg.get('remote_path')}\n"
+                     f"最新序号 seq={doc.get('sequence', '—')} | 快照时间={doc.get('snapshot_at', '—')} | 上次成功上传={doc.get('last_ok_at', '—')}"
+            )
+            self.err_lbl.configure(text=f"异常：{doc['last_error']}" if doc.get("last_error") else "")
+            self.asset_lbl.configure(
+                text=f"总资产：{doc.get('total_asset', '—')} 元  |  策略可用基数：{doc.get('strategy_asset_base', '—')} 元  |  "
+                     f"剔除非策略市值：{doc.get('non_strategy_market_value', '0')} 元  |  可用资金：{doc.get('cash_available', '—')} 元"
+            )
+            lines = ["[策略 ETF 持仓]"]
+            for p in doc.get("strategy_positions", []):
+                lines.append(
+                    f"  {p['symbol']}  总={p['total_shares']}  可卖={p['sellable_shares']}  "
+                    f"市值={p['market_value']}  成本={p.get('unit_cost', '-')}"
+                )
+            if not doc.get("strategy_positions"):
+                lines.append("  (无)")
+            lines.append("")
+            lines.append("[非策略持仓（仅只读展示，不参与策略与基数）]")
+            for p in doc.get("non_strategy_positions", []):
+                lines.append(
+                    f"  {p['symbol']}  总={p['total_shares']}  可卖={p['sellable_shares']}  "
+                    f"市值={p['market_value']}  成本={p.get('unit_cost', '-')}"
+                )
+            if not doc.get("non_strategy_positions"):
+                lines.append("  (无)")
+            self.pos_text.configure(state="normal")
+            self.pos_text.delete("1.0", "end")
+            self.pos_text.insert("1.0", "\n".join(lines))
+            self.pos_text.configure(state="disabled")
+        else:
+            self.meta_lbl.configure(text=f"目标：{self.cfg.get('sftp_host')} -> {self.cfg.get('remote_path')}")
+            self.err_lbl.configure(text="")
+
+        try:
+            text, tone, lines = self.relay.summary()
+        except Exception as exc:   # never let the status view kill the console
+            text, tone, lines = "状态读取失败", "error", [str(exc)[:120]]
+        self.link_lbl.configure(text=text, fg={"ok": GREEN, "warn": WARN, "error": ERROR}.get(tone, MUTED))
+        self.link_meta.configure(text="\n".join(lines))
+        try:
+            self.close_snap.tick()
+        except Exception:
+            pass
+
+        self.refresh_id = self.root.after(1000, self.refresh)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--config", type=Path, default=default_config_path())
+    args = ap.parse_args()
+
+    mutex, already = _acquire_single_instance_mutex()
+    if already:
+        _release_single_instance_mutex(mutex)
+        tmp = tk.Tk()
+        tmp.withdraw()
+        messagebox.showinfo("Hermes 交易链路控制台", "控制台已在运行中，请在任务栏或右下角系统托盘查看。")
+        tmp.destroy()
+        return
+
+    try:
+        if not args.config.is_file():
+            tmp = tk.Tk()
+            tmp.withdraw()
+            messagebox.showerror("配置缺失", f"未找到持仓同步配置文件：\n{args.config}")
+            tmp.destroy()
+            return
+        root = tk.Tk()
+        SyncPanel(root, args.config)
+        root.mainloop()
+    finally:
+        _release_single_instance_mutex(mutex)
+
+
+if __name__ == "__main__":
+    main()

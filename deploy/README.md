@@ -1,14 +1,12 @@
 # Stock V4 手动发布
 
-## 隔离 QMT 演练
-
-使用两台机器各自的 `test/dry_run/<account_alias>`、受限 SFTP 账号及独立数据库，凭据由宿主机提供。代码包从调测分支导出并核对 SHA-256。命令见[运行记录](../docs/qmt-development-log.md)。停止演练时先禁止新授权，维持 Windows 和文件消费，待活动父单与预占清零、核对回执并导出账本后停止演练进程。生产 worker 继续使用现有配置。
+## 构建与审批
 
 推送 `main` 后，GitHub Actions 先运行验收，再构建、冒烟测试并发布 backend 和 Web 镜像。收到执行服务器的发布通知后，在 `main` 手动运行清单审批工作流，选择成功构建的 `build_run_id` 并确认 `approval_confirmed`。下载 `stock-v4-approved-<审批 run ID>-<attempt>` 中的 `release.env`。切换容器须由操作者在约定窗口单独执行。[验收与构建](../.github/workflows/verify-build.yml) · [清单审批](../.github/workflows/deploy.yml)
 
 ## 准备执行环境
 
-生产根目录为 `/opt/1panel/apps/local/stock-system`。三个应用容器共用现有 `1panel-network`，依赖 1Panel 的 PostgreSQL、Redis。启用原生研判还需 OCTOP。保留运行中的私有配置，并从本次构建提交安装 [发布脚本](release.sh)、[基础 Compose](docker-compose.prod.yml) 和启用自动化时的 [覆盖文件](docker-compose.automation.yml)。
+生产根目录为 `/opt/1panel/apps/local/stock-system`。三个应用容器共用现有 `1panel-network`，依赖 1Panel 的 PostgreSQL、Redis。启用原生研判还需 OCTOP。保留运行中的私有配置。[发布脚本](release.sh)、[基础 Compose](docker-compose.prod.yml) 和启用自动化时的 [覆盖文件](docker-compose.automation.yml) 必须取自本次构建提交：可以先安装到部署根目录的 `deploy/`，也可以从导出的 `deploy/` 目录运行脚本并设置 `STOCK_DEPLOY_ROOT=/opt/1panel/apps/local/stock-system`。部署根目录里遗留的旧版脚本可能缺少新设置的校验。
 
 | 路径 | 设置 |
 | --- | --- |
@@ -52,16 +50,8 @@ curl --fail http://127.0.0.1:34234/health
 - `bash deploy/release.sh rollback` 选择上一条成功记录的镜像、Compose 和自动化设置，继续使用已迁移的数据库。保留当前及上一版镜像和私有挂载文件。
 - `bash deploy/release.sh recover` 用于中断或自动恢复失败。先检查暂停原因和容器退出状态，再在维护窗口恢复最后成功的应用版本。首次发布失败时，脚本清理该次创建的应用容器。
 
-### QMT 行情＋交易端 dry-run
+## 发布前后复核
 
-在独立账本注册 require_qmt_model 后，通过 Windows 接收程序和 QMT 模型 HERMESDRY1128 核验本地交接。部署、绑定配置、失败回执与有序回退见[QMT 主文档 §8–9](../docs/hermes_qmt_sftp.md)。既有生产 worker 使用 sim。
+生产安装使用经审核的镜像摘要及当前活动发布记录里的 `automation.env`。发布前后核对 worker、backend、web 的版本和健康状态，以及模拟现金、委托、成交和持仓。worker 只支持 `HERMES_EXECUTION_BACKEND=sim`（未设置即为 `sim`）。
 
-Windows 桌面启动器「启动交易链路控制台.cmd」从本机已绑定配置启动面板与接收程序。新注册账户可用 require_operator_panel=true 强制人工开启；原生模型绑定独立设置。首次接入、启动状态及停止后收尾见[主文档第 10 节](../docs/hermes_qmt_sftp.md)。
-
-**主线发布与复核**
-
-生产安装使用经审核的镜像摘要及当前活动包的自动化设置。发布前后核对 `stock-v4-worker` 的执行后端（未设置时取 `sim`）、模拟现金、委托、成交和持仓。检查 worker、backend、web 的版本和健康状态。三端同步与 2026-11-28 发布结果见[版本记录](https://github.com/NAXI947/stock_rebuild/releases/tag/qmt-dry-run-20261128)。
-
-### QMT 面板演练观察进程
-
-运行入口为 `python -B -m qmt_bridge.link_alerts --queue /queue --account exec-paper --state /state/alerts.db --calendar /calendar/trading-calendar.json --socket /relay/bridge.sock`。仅挂载演练的 heartbeat 与 heartbeat_archive、交易日历及经选择的 QQ relay，用独立持久目录写告警 SQLite，单实例运行。省略 --socket 时仅记录待发通知。本次 exec-paper 使用操作者指定的现有 QQ，所有通知标注演练。回退前停止观察进程，保留状态库。在 Windows 先暂停并核清在途，备份账本、纸面账本和运行配置再升级。旧代码不识别 EXIT_ONLY；如需回退，须退出面板并停止其演练接收程序，按已核对的回执恢复兼容版本和账本。见[面板开发与验收](../docs/hermes_qmt_sftp.md)。
+实盘链路（`hermes-live-follow`、`hermes-qmt-position-sync`）以 systemd 服务独立运行，不随容器发布更新，部署与回退见 [QMT 实盘链路](../docs/qmt-live-shm.md)。

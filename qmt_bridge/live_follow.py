@@ -1,6 +1,6 @@
 """Live follower: Hermes v2.2 simulated decisions -> live broker parents and cancels (SFTP).
 
-Architecture (docs: 全自动交易模块开发文档 v1.1):
+Architecture (docs/qmt-live-shm.md):
   * The executor strategy decides everything (admission, regime, budget, exits). This module
     only scales the simulated position to live capital and owns the live order lifecycle.
   * Only cycles opened after ``live_start_at`` are followed. Live holdings that this module did
@@ -26,7 +26,6 @@ from decimal import Decimal as D, ROUND_CEILING, ROUND_FLOOR
 from pathlib import Path
 
 from .protocol import SYMBOL, clock, dump, load, require, scope as proto_scope, token, validate
-from .signal_bridge import RedisSnapshotStore
 
 BUY_OPEN = (wall_time(9, 30), wall_time(11, 30), wall_time(13, 0), wall_time(14, 55))
 SELL_OPEN = (wall_time(9, 30), wall_time(11, 30), wall_time(13, 0), wall_time(14, 56, 30))
@@ -52,6 +51,36 @@ DEFAULTS = dict(
     opening_asset_tolerance="0.05",
     trade_unit=100,
 )
+
+class RedisSnapshotStore:
+    """Read-only view over the executor's Redis snapshots (target positions, board, revision).
+
+    Without a URL every read returns nothing, so tests can inject their own store.
+    """
+
+    def __init__(self, url=None, prefix="stock-v4:prod:"):
+        self.prefix = prefix
+        self._r = None
+        if url:
+            import redis  # deferred so tests need no redis
+            self._r = redis.from_url(url, decode_responses=True)
+
+    def get_json(self, name):
+        if self._r is None:
+            return None
+        raw = self._r.get(self.prefix + name)
+        return json.loads(raw) if raw else None
+
+    def target_positions(self):
+        return self.get_json("snap:hermes:cycle_positions") or {}
+
+    def board(self):
+        return self.get_json("snap:hermes:penetration_board") or {}
+
+    def revision(self):
+        raw = self.get_json("snap:hermes:account_revision")
+        return int(raw) if raw is not None else None
+
 
 SCHEMA = """
 create table if not exists meta(k text primary key, v text not null);

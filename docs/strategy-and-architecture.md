@@ -1,8 +1,6 @@
 # Stock V4 现行策略与系统架构
 
-隔离 QMT 演练沿用 v2.2 准入，独立持久化意图、预占和最终回执。执行方式开关、作用域和历史数据验收见[QMT 开发主文档](hermes_qmt_sftp.md)及[运行记录](qmt-development-log.md)。
-
-基准日期 **2026-11-28（北京时间）**。执行服务器的 Stock API、worker 与 Web 镜像源码均为 `6abdfc62e352c03d5407f012ac16f3e0ec1ea230`。模拟盘阶段 3 已发布，当前账户启用 `hermes_signal_cycle_v2_2`、`v22-freeze-20261127`。现行参数取自执行容器及 PostgreSQL 账户快照，公式取自该提交。文档变更见[策略与架构变更记录](strategy-architecture-changelog.md)。
+基准日期 **2026-12-05（北京时间）**。执行服务器的 Stock API、worker 与 Web 镜像源码为 `387e4fc`，数据库迁移到 `0028`。当前账户启用 `hermes_signal_cycle_v2_2`、修订 `v22-freeze-20261127`。现行参数取自执行容器及 PostgreSQL 账户快照。历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。
 
 ## 1. 策略版本与时间口径
 
@@ -15,7 +13,7 @@
 | 时钟 | 交易日按沪深日历和 `Asia/Shanghai`。分别保留轮次计划时刻、事实观测时刻、实际可用时刻、报告发布时间、报价/盘口源时刻与处理时刻。回放的输入按当时已知事实冻结。 |
 | 单位 | 金额为人民币元，数量为份，买入交易单位 100 份。公式中的涨跌幅、ATR、费率均为小数比例，例如 `0.025 = 2.5%`；1 bp 为 `0.0001`。 |
 
-切换记录可通过 11 月 27 日的[构建](https://github.com/NAXI947/stock_rebuild/actions/runs/45997641174)和[审批](https://github.com/NAXI947/stock_rebuild/actions/runs/45999464731)追溯。历史 v2/v2.1 见[旧版退出规则](archive/hermes_signal_cycle_v2.md)。
+切换记录可通过 11 月 27 日的[构建](https://github.com/NAXI947/stock_rebuild/actions/runs/45997641174)和[审批](https://github.com/NAXI947/stock_rebuild/actions/runs/45999464731)追溯。旧 v2/v2.1 周期已全部迁移到 v2.2。
 
 ## 2. 五轮研判与板块状态
 
@@ -24,11 +22,21 @@
 1. OCTOP 在交易日 09:35、10:35、13:05、14:05、14:30 触发。调用 `stock_hermes_prepare` → `stock_hermes_status` → `stock_hermes_submit`，由应用冻结交易日、轮次、映射、快照和证据。计划时刻与报告实际发布时间各自保存。
 2. 仅用观测时间为当日且不晚于截点、板块 ID 有效且涨跌幅可用的板块发现新方向。依次取涨幅前 4、强度前 4、再按涨幅排序补位，按首次出现去重，最多 8 个新方向。涨幅降序同分按板块 ID，强度降序同分先按涨幅、再按 ID。另合并活动方向和须跟踪方向。
 3. 证据包含市场背景、板块涨跌及与前轮差异、上涨占比与涨幅中位数、成员覆盖、核心股、行情观测时间、催化及其反证。同期可比证据决定加强或减弱。普跌环境下优先看核心权重和广度的变化。单轮普跌仍可保留为减弱，明确主线结束才退潮。缺当轮行情用 `NOT_COVERED`，只有事件先行用 `EVENT_ONLY`，证据不足或冲突用 `UNKNOWN`。
-4. 每个输入板块提交一个基础状态，引用该板块本轮 `evidence_refs` 和 `fact_refs`。数字及 ETF 事实由程序从冻结输入渲染。最多选 3 只当轮允许且关联该板块的 ETF，选了 ETF 的板块提交全轮唯一的正整数 `buy_priority`。先判断方向，再选择载体。`held_etfs` 用于持仓跟踪，已有仓位不进入新增开仓排位。非法或重复顺位排在有效顺位后，按已有提交顺序保留并写审计原因。顺位只决定买入先后，不决定能否买入；`priority-demotion-v1` 起，发布前的一致性复核会把未给顺位、缺研判理由、理由与结论矛盾或所选 ETF 载体全部偏弱的板块降到队尾，仍按原资格进入账户（见文末 2026-12-04 条目）。
+4. 每个输入板块提交一个基础状态，引用该板块本轮 `evidence_refs` 和 `fact_refs`。数字及 ETF 事实由程序从冻结输入渲染。最多选 3 只当轮允许且关联该板块的 ETF，选了 ETF 的板块提交全轮唯一的正整数 `buy_priority`。先判断方向，再选择载体。`held_etfs` 用于持仓跟踪，已有仓位不进入新增开仓排位。非法或重复顺位排在有效顺位后，按已有提交顺序保留并写审计原因。顺位只决定买入先后，不决定能否买入；`priority-demotion-v1` 起，发布前的一致性复核会把未给顺位、缺研判理由、理由与结论矛盾或所选 ETF 载体全部偏弱的板块降到队尾，仍按原资格进入账户，规则见 2.2。
 
-入口为 [discovery.select_directions](../modules/strategy_hermes/stage2/discovery.py)、[OCTOP 轮次](../modules/strategy_hermes/stage2/native_rounds.py)、[冻结与排序](../modules/strategy_hermes/stage2/compact_research.py)及[现行 Skill](../skills/a-share-hotspot-scout/SKILL.md)。
+5. 研判名单 `research_sector_ids` 最多 10 个，依次取持仓、待买、有 `READY` ETF 的板块和活动方向。READY 指令只发契约与技能的 SHA-256，全文是专家系统提示，由 `tools/configure_octop_native.py` 安装并读回核验。轮次准备默认不查妙想（`HERMES_ROUND_MX_QUERY=off`），催化检索在[新闻窗口](news-pipeline.md)完成。新闻发现的板块默认只记录（`STOCK_NEWS_DISCOVERY=shadow`），设为 `on` 才加入研判名单。
 
-### 2.2 状态如何进入账户
+入口为 [discovery.select_directions](../modules/strategy_hermes/stage2/discovery.py)、[OCTOP 轮次](../modules/strategy_hermes/stage2/native_rounds.py)、[冻结与排序](../modules/strategy_hermes/stage2/compact_research.py)及[现行 Skill](../skills/a-share-hotspot-scout/SKILL.md)（整改版 r1.1）。
+
+### 2.2 开仓顺位一致性复核（`priority-demotion-v1`）
+
+版本记录在报告 `input_meta.octop.buy_priority_guard_version`，之前的报告按原顺位回放。只复核「新增」「加强」且选了 ETF 的板块，结果只调整先后：
+
+- 板块级降级：未给 `buy_priority`（`PRIORITY_NOT_GIVEN`）；没有被采纳的研判理由（`RESEARCH_MISSING`）；理由陈述修复性反弹、非主线、中军回落、载体未同步、纯度偏低、执行资料未齐、明显领先、透支、分化等结论，带“未见”“没有”等否定词的除外（`RATIONALE_CONTRADICTION:<词>`）。
+- 载体提示：所选 ETF 的 `matched_weighted_ret` 与板块涨跌反向（`CARRIER_DIVERGENT`），或 `rising_exposure_share` 低于 0.5（`CARRIER_BREADTH_LOW`）。所选 ETF 全部有提示时整个板块降级，部分有提示只记录。事实缺失不提示。
+- 降级板块按提交顺序排在有效顺位之后，`buy_priority_warnings` 记 `PRIORITY_DEMOTED:<原因>`，明细在 `buy_priority_demoted`、`buy_priority_carrier_notes`。账户准入、去重、容量和资金规则不变。[priority_guard](../modules/strategy_hermes/stage2/priority_guard.py)
+
+### 2.3 状态如何进入账户
 
 | 研判状态 | 账户方向 | 新开仓与主板块持仓 |
 | --- | --- | --- |
@@ -230,11 +238,12 @@ flowchart LR
 | --- | --- |
 | Nginx / 工作台 | 提供静态资源并代理 API。大盘、轮动、回测、持仓、模拟订单和收益读已保存记录。页面刷新、GET、WebSocket 重连和历史回放复用结果。 |
 | Stock API / 原生 MCP | `python -m modules.strategy_hermes.runtime api`。鉴权、OCTOP 轮次协议、工作台查询与队列提交。采集/QQ/调度在 API 容器关闭，由唯一 worker 处理。 |
-| Stock worker | `python -m modules.strategy_hermes.runtime worker`。负责行情、调度、研判发布、自动模拟、维护和队列。复核报告只在工作台点击「生成报告」（`POST /api/v2/workspace/review-report`）后生成：API 在 `snapshot_state` 登记 `review_report_request`，worker 每 5 秒检查一次，把当时最新一份已发布报告写成 `runtime/tmp/worker/reports/latest-report.json`，不再按周一 16:00 定时生成。新闻窗口在独立的新闻线程里采集（自己的桥接连接和数据库锁），见[新闻窗口](news-pipeline.md)。正式 ETF 行情在交易时段按 5 秒节拍，深度计划只覆盖当时需要撮合的订单并冻结订单 ID，盘口单批最多 100 只。夜间、盘后、回测及供应商请求使用各自的任务容量和预算。 |
-| PostgreSQL | 正式使用 `stock_v4_stage2` schema。`round_tasks` 管理轮次、任务状态与租约；`v22_accounts` 保存账户配置和账本，`v22_receipts` 保存事件 ID 和摘要，`v22_quotes` 保存有价证据。报告与关联账户变更、回执及待投递事件事务提交；市场快照和对应 Outbox 也事务保存。 |
+| Stock worker | `python -m modules.strategy_hermes.runtime worker`。负责行情、调度、研判发布、自动模拟、维护和队列，只运行模拟账户（`HERMES_EXECUTION_BACKEND=sim`）。复核报告只在工作台点击「生成报告」（`POST /api/v2/workspace/review-report`）后生成：API 在 `snapshot_state` 登记 `review_report_request`，worker 每 5 秒检查一次，把当时最新一份已发布报告写成 `runtime/tmp/worker/reports/latest-report.json`。新闻窗口在独立的新闻线程采集（自己的桥接连接和数据库锁），见[新闻窗口](news-pipeline.md)。收盘后把已发布报告投影为候选并补 T+1 标签，见[研判对比](candidate-validation.md)。正式 ETF 行情在交易时段按 5 秒节拍，深度计划只覆盖当时需要撮合的订单并冻结订单 ID，盘口单批最多 100 只。夜间、盘后、回测及供应商请求使用各自的任务容量和预算。 |
+| PostgreSQL | 正式使用 `stock_v4_stage2` schema。`round_tasks` 管理轮次、任务状态与租约；`v22_accounts` 保存账户配置和账本，`v22_receipts` 保存事件 ID 和摘要，`v22_quotes` 保存有价证据。报告与关联账户变更、回执及待投递事件事务提交；市场快照和对应 Outbox 也事务保存。报告全文在 `events`，工作台和研判前序读取由触发器维护的 `report_summaries` 轻量投影。 |
+| 实盘链路 | 独立于容器运行。`hermes-live-follow` 读 Redis 中的模拟周期，按实盘资金换算份额，经 SFTP 向 Windows 发指令与撤单；Windows 经共享内存交给 QMT 执行。`hermes-qmt-position-sync` 把 QMT 持仓快照写入 `qmt_live_snapshots`，「实盘记账」页做策略目标、实盘持仓和实盘账本的三方对账。见 [QMT 实盘链路](qmt-live-shm.md)。 |
 | Outbox / Redis / QQ | Redis 投影由专门子进程消费已提交 Outbox，多次投递按幂等键及版本处理，保留投递/积压状态。QQ 通过受控 OCTOP 桥接投递，重试使用原通知。全市场行情读取和长维护任务与前台查询容量分离。 |
 | 供应商 | TickFlow 提供 ETF 行情与盘口，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供盘后和 ETF 日线、成分权重等资料，Findesk 补 IOPV。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。共享传输默认请求 gzip 并在解压后按同一 4 MiB 上限校验；TickFlow 5 秒 ETF 行情与盘口由唯一 worker 复用一条空闲不超过 20 秒的连接，每次调用仍是一次物理请求，失败即丢弃连接、不隐式重试。 |
-| 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0027`。 |
+| 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0028`。 |
 
 一次轮次按 `round_tasks` 的日期、slot 和 `report_id` 定位，查报告中的映射版本、快照 ID、事实截点和候选，沿同 ID 的账户事件和接续订单核对盘口时钟、成交、FIFO 与等待原因。Redis 与 QQ 回执通过 `outbox.event_key` 及投影修订复核。事件同 ID 同摘要可重试，冲突要回滚。实体状态以 PostgreSQL 为准，Redis 补投读取已经提交的回执。[调度](octop-native-automation.md) · [写入事务](../modules/strategy_hermes/stage2/postgres.py) · [账本与重放](../modules/strategy_hermes/stage2/v22_replay.py) · [Outbox](../modules/strategy_hermes/stage2/outbox.py) · [Compose](../deploy/docker-compose.prod.yml)
 
@@ -259,98 +268,3 @@ python -B -m modules.strategy_hermes.runtime smoke --offline
 python -B -m modules.strategy_hermes.stage2.v22_replay --env-file "$PRIVATE_TEST_ENV" --namespace "stock-v4:test:v22:formula-review" "$FROZEN_BUNDLE"
 ```
 
-验收数据分为正式库只读复核、真实资料冻结回放、构造边界三类。11 月 28 日执行机复读确认账户使用已发布修订和费用，11 月 27 日五轮均为 `PUBLISHED`，账本 14 张订单、7 笔成交、2 个活仓，已登记配置迁移和持仓补刷回执。阶段 3 生效后的首个交易日新订单、次日复核和新 NET 周期仍待真实盘中事件验证。
-
-### QMT 客户端演练接入
-
-冻结 worker 将授权交给受限 SFTP。Windows 使用 SQLite 接管，独立测试账本可在注册时要求 QMT 内置模型先确认同一指令摘要，再由 Windows 按当前时钟执行纸面撮合。内置模型缺席时限制新增风险并按期收尾。2026-11-28 在客户端实测本地绑定文件读权限受限。[接口与验收入口](hermes_qmt_sftp.md)
-
-Windows 操作员通过本机控制台开启、暂停或停止请求，当前 dry-run 在唯一纸面发送入口再次核验；后台独立跟踪在途子单。受管账户的服务端新授权按心跳中的 request_link_state 判断。[状态与并发边界](hermes_qmt_sftp.md#10-本地-pc-交易链路控制台)
-
-调测桥接收到从减仓升级为清仓的信号时，先记录触发原因、事件时间和价格，并等原委托终态。收到终态后按该策略周期实际剩仓登记退出；晚到回报继续经过交易时段、次日复核和新盘口检查。启动恢复只处理同一持仓周期尚无后续退出的记录。对账窗口从独立纸面执行器读取委托与成交，与服务端已应用回执逐笔比较。差异锁定新开仓，并随对账序号保存。[调测修复与验收](hermes_qmt_sftp.md#12-清仓接续与委托对账)
-
-### QMT 本地面板与执行机告警（2026-11-29）
-
-本机账本对买入和持仓卖出分别保存开启时间。EXIT_ONLY 保留持仓退出；PAUSED 和 STOPPED 阻止新买卖。Windows 托盘和退出确认继续续租，确认退出后后台跟踪在途。只读的执行机观察进程按账户和转移序号记录心跳，经所选 QQ 通道报告状态回退和交易时段心跳中断。部署范围为隔离演练。详见[开发文档第 14 节](hermes_qmt_sftp.md)。
-
-隔离 QMT dry-run 可使用 Windows SQLite 持久收件、本机 HTTP 模型读单和 SFTP 观察回执。实现与实测见 [开发文档第 18 节](hermes_qmt_sftp.md#184-收件演练开发与执行记录)。
-
-收件演练账户可按 Windows 回执可见的心跳序号对账。适用范围为显式启用连续观察的独立 test/dry_run 账户，模型回执、终态检查及批量测量详见[开发文档第 18.6 节](hermes_qmt_sftp.md#186-连续快照消费与多笔买卖-dry-run2026-11-30)。
-
-常驻模型可在一次放行的会话中自动领取隔离买卖指令。Windows SQLite 先记发送授权，QMT 定时器调用内置接口，回报经 SFTP 回执行机。正式策略使用原模拟后端，柜台单笔放行和验收进度见[开发文档第 18.8 节](hermes_qmt_sftp.md#188-常驻模型自动处理买卖2026-11-30)。
-
-## 2026-11-30 首次实盘单笔验收入口
-
-新增独立、默认未登记的首笔验收账本和执行机入口，Windows 在模型交易会话中先做鉴权只读采集。人工审核的同一份单笔条款绑定到两端，沿用原 SFTP、面板门禁、成交核对与本地持久化。本次只开通独立传输权限。12 月 1 日操作清单、运行命令和实测范围见[第 18.9 节](hermes_qmt_sftp.md#189-首笔实盘验证准备2026-11-30)。
-
-首单可显式登记为按实时卖一限价买入，并绑定人工批准的价格上限、整手数量与单笔次数。若佣金待交割，登记独立的费用缓冲，成交回执标注估算，执行机按交割凭证校正。[首单约定与验收](hermes_qmt_sftp.md#1814-限价内按实时卖一验收费用待交割单2026-12-01北京时间)
-
-
-## 2026-12-02 QMT 只读实盘持仓同步与三方对账
-
-- **职责与隔离**：新增服务端只读持仓同步模块 `modules/strategy_hermes/qmt_position_sync.py` 与迁移 `modules/strategy_hermes/stage2/migrations/0022.sql`（表 `qmt_live_snapshots`），用于持久化标准格式实盘持仓快照、幂等回写策略白名单 ETF 实盘成交至 `actual_trades`，并在 Web「实盘记账」页提供「策略目标持仓 vs QMT 实盘持仓 vs 实盘账本」三方只读对账。生产自动策略继续使用 `sim` 模拟账户，`qmt_bridge/signal_bridge.py` 保持 `dry_run`（零自动下单）。
-- **非策略持仓口径**：不在 `allowed_etfs` 白名单内的实盘持仓（如手工股票持仓）在 `qmt_position_sync.py` 与 `signal_bridge.py` 中统一归入 `non_strategy_positions`：仅只读展示、不参与策略差分化、不写入 `actual_trades`，且其市值从 `total_asset` 中扣除得到策略可用仓位基数 `strategy_asset_base = max(0, total_asset - non_strategy_market_value)`。
-- **接口与只读约束**：`workspace_web.py` 提供 `GET/POST /api/v2/workspace/qmt-sync`、`GET/POST /api/v2/workspace/trades/fee-rules`、`POST /api/v2/workspace/trades/fee-adjust`，并在 `/api/v2/workspace/overview` 返回轻量 `qmt_summary`（仅读数据库持久化的 `qmt_live_snapshots`、`actual_trades`、`actual_fee_rules` 与策略周期快照，不直连外部，受暂停保护且单调时间戳写入）；同步 CLI 入口为 `python -m modules.strategy_hermes.qmt_position_sync`。
-- **费率与对账核销（迁移 `0023.sql`）**：新增独立表 `actual_fee_rules` 存储各命名空间实盘 ETF 费率规则（默认佣金 `0.00025`、最低佣金 `0`、过户费率 `0`、ETF 卖出印花税率 `0`）。`qmt_position_sync` 通过 `actual_trades.record_from_sync` 对 `QMT_SYNC` 成交优先采信券商实扣佣金（`BROKER_ACTUAL`），否则按 `actual_fee_rules` 自动估算（`ESTIMATED`）；人工通过 `fee-adjust` 核销的费用标记为 `MANUAL_CONFIRMED`，后续同成交重复同步不会覆盖已核实费用。缺失历史买入导致的 FIFO 断链会标明 `MISSING_PRIOR_BUY` 并提供一键预填补录；休市时段按交易日历识别为 `MARKET_CLOSED`（而非“已过期”）。
-
-
-## 2026-12-02 首页与回测工作台读取路径优化
-
-- **报告轻量摘要投影（迁移 `0024.sql`）**：`events` 表存储的单条 `kind='report'` 完整载荷中，`input_meta`（约 90 MB）占 99.9% 以上，而工作台 `/api/v2/workspace/overview` 仅展示报告正文与 `rotation_window`（约 60 kB）。新增 `report_summaries` 独立表及 `events` 行级触发器 `sync_report_summary()`，在写入/更新/删除报告时自动同步剥离 `input_meta` 后的轻量 `body` 与 `rotation_window`，并按 `(ns, at DESC, id DESC)` 建索引；`workspace_web._report_rows` 优先读取 `report_summaries`，完全避开大字段 TOAST 解压和全表排序。
-- **同事务连接与快照复用**：`workspace_archive.snapshot()` 在遍历活跃轮动方向时改为复用当前只读事务的 `BoundConnection(conn)`，消除 29 次额外数据库连接建立开销；`workspace_web._overview()` 将已生成的 `snapshot` 视图透传给 `qmt_position_sync.read_sync_summary(..., snapshot_view=view)`，避免在同一请求内重复计算一遍策略持仓投影。
-- **前端请求去重**：`web/app.js` 在登录表单验证通过后调用 `navigate("overview", {reuseView: true})` 直接渲染已有视图；在 `OVERVIEW_REUSE_MS`（15 秒）窗口内切换至「回测工作台」及在「自动周期 / 手动组合」子标签和草稿编辑间切换时复用已获取的 `state.view`，仅保留「刷新账本」按钮强制拉取最新数据；WebSocket 连接建链收到的首个初始 `snapshot`（非 `reset` 且未跳过游标）不再额外重复触发 `/overview`。
-
-## 2026-12-03 盘中研判前序读取优化与报告载荷去重瘦身
-
-- **扩展 `report_summaries` 摘要表（迁移 `0025.sql`）**：`OctopAnalyst._prior()`、`entry_observation.read()` 与 `etf_statistics` 此前仍直接读取 `events.payload`；随着单条已发布报告的 `input_meta` 膨胀至约 90 MB（TOAST 压缩约 30 MB），`_prior()` 拉取最近 8 条报告在 PostgreSQL 20 秒 `statement_timeout` 下触发 `QueryCanceled`。迁移 `0025.sql` 在 `report_summaries` 新增 `market_evidence`、`market_scope`、`source_observed_at`、`recommended_etfs` 四个轻量投影字段，并同步更新 `sync_report_summary()` 触发器及历史回填；上述读取路径与 `outbox.py` 回退查询优先读取 `report_summaries`，彻底避开 `events` 大字段 TOAST 解压。
-- **报告 `input_meta` 去重与观察类产品精简**：`worker.publish_round()` 不再将同一份 `etf_recommendations` 重复写入 `penetration` 键（`outbox.py` 与 `execution_units.py` 保留对历史 `penetration` 字段的兼容兜底）；同时通过 `compact_recommendations_for_storage()` 对 `entry_allowed=False` 且未入选、非 `CONFIRMED/PENDING/REJECTED` 的 `OBSERVE` 关联观察 ETF 剥离冗余的 `checks`、`execution_checks`、`matched`、`quality`、`reference_reasons`、`coverage` 等大字段，保留准入/已选/非观察项的完整逐项核验数据与回放必需字段。`web/app.js` 在 `product.checks` 为空时跳过空 `<details>` 节点渲染。
-
-## 2026-12-03 TickFlow 行情传输压缩与连接复用
-
-- **背景**：上游采集仍是唯一 worker 每 5 秒 `POST /v1/quotes`（`universes=["CN_ETF"]`，约 1648 只）批量拉取，结果写入共享 ETF 快照和 Redis `market:stream`，工作台经 `/api/v2/market/ws` 推送，其他模块只读共享快照。TickFlow 当前套餐 WebSocket 返回 `403 NO_WS_PERMISSION`，上游只能 REST 轮询。`api.tickflow.org` 经 Cloudflare 接入，执行机实测落在 HKG/SJC 节点；未压缩响应约 595 KB，传输 0.5–12 秒波动，超出 10 秒请求期限即记为 `CONNECTION_FAILED`（12-02 89 次、12-03 上午 90 次）。期间无 429。
-- **压缩**：`stage2/http_json.py` 默认发送 `Accept-Encoding: gzip`，调用方可覆盖；`gzip`/`x-gzip` 在解压后仍按 `MAX_BYTES`（4 MiB）校验，截断、非法 gzip、未知编码分别返回 `INCOMPLETE_RESPONSE`、`INVALID_JSON`、`FIELD_MISMATCH`。TickFlow 全量 ETF 响应压缩后约 172 KB。
-- **连接复用**：新增 `ProviderSession`，`v22_worker.TICKFLOW_SESSION` 供 5 秒 ETF 行情和按需盘口共用。会话加锁串行；连接空闲超过 20 秒、服务端要求关闭、请求失败或超时都会丢弃连接；不增加重试，一次调用仍只发一次请求。其余采集（Tushare、开盘啦、研判轮次批量）保持每次新建连接。
-- **影响范围**：不改变行情字段、采样节拍、失败阈值、退避、预算计数和策略判定；仅降低传输耗时和失败率。
-
-## 2026-12-04 开仓顺位一致性降级与研判输入精简（P0）
-
-- **生效版本**：`priority-demotion-v1`，记录在报告 `input_meta.octop.buy_priority_guard_version`。之前冻结的报告不带此字段，按原顺位回放。
-- **规则**：只对「新增」「加强」且有已选 ETF 的板块复核，结果只调整先后：
-  - 板块级降级：未给 `buy_priority`（`PRIORITY_NOT_GIVEN`）；没有被采纳的 AI 研判理由（`RESEARCH_MISSING`）；理由陈述了修复性反弹、而非主线、中军回落、载体未同步、纯度偏低、执行资料未齐、明显领先、透支、分化等结论，前面带“未见”“没有”等否定词的除外（`RATIONALE_CONTRADICTION:<词>`）。
-  - 载体提示：所选 ETF 的 `matched_weighted_ret` 与板块涨跌反向（`CARRIER_DIVERGENT`），或 `rising_exposure_share` 低于 0.5（`CARRIER_BREADTH_LOW`）。所选 ETF 全部有提示时，整个板块降级；只有部分有提示时只记录，不改顺位。事实缺失不提示。
-  - 降级的板块按提交顺序排在有效顺位之后，`buy_priority_warnings` 记 `PRIORITY_DEMOTED:<原因>`，`buy_priority_demoted` 和 `buy_priority_carrier_notes` 保存明细。账户的准入、去重、容量和资金规则不变，降级板块仍可能买入。
-- **研判输入**：
-  - `research_sector_ids` 上限从 6 改为 10，排序依次为持仓、待买、有 `READY` ETF 的板块、活动方向。
-  - READY 的 `instructions` 只发契约和技能 SHA-256，不再重复全文；全文是专家的系统提示，由 `tools/configure_octop_native.py` 安装并读回核验。
-  - 轮次 prepare 默认不再查妙想（`HERMES_ROUND_MX_QUERY` 默认 `off`，设为 `on` 恢复旧行为），催化检索移到新闻窗口（P2）。
-- **技能**：`skills/a-share-hotspot-scout/SKILL.md` 更新为整改版 r1.1，内容包括结论一致性、加强的三项条件、载体同步的四项条件，以及无新闻时不判退潮和事件先行；并写明“顺位只决定先后”。
-- **影响**：已有订单、持仓、退出规则和历史回放不变。用 11-30 至 12-04 共 18 轮真实报告离线回放：41 个进入买入队列的板块全部保留；35 个会被降级，其中缺研判理由 29 个、理由矛盾 5 个、载体偏弱 1 个。由于同轮板块多数一并降级，只有 3 轮（均在 12-02）的前 3 名顺序发生变化。缺理由的板块以前大多不在 6 个研判名单内，r1.1 和扩到 10 个的名单上线后，这类降级预计减少。
-- **代码**：`stage2/priority_guard.py`、`stage2/octop_analyst.py`、`stage2/compact_research.py`、`stage2/research_contract.py`、`stage2/native_rounds.py`、`web/app.js`；测试见 `tests/test_priority_guard.py`、`tests/test_native_configuration.py`、`tests/test_stage2_postgres.py`。
-
-## 2026-12-04 候选记录与 T+1 校验（新闻驱动改造 P1）
-
-- **目的**：验证 AI 的选择和买入顺位能否提高胜率，为 P3 的规则打分提供校准数据。
-- **数据流**：
-  - 收盘后，worker 维护线程把已发布报告投影到 `candidate_rounds` 和 `candidate_scores`，内容为「新增」「加强」板块中被选中、进入队列或可执行的 ETF。
-  - 用 Tushare `fund_daily` 按交易日补齐日线，存入 `supplier_market_batches`。
-  - 按 `touch-2.2-2.0-3d` 写入 `candidate_outcomes`。
-- **口径**：参考价为报告冻结时的报价；T+1 起看 3 个交易日；先触达 +2.2% 或 −2.0% 的一边；同一根日线两边都触达，单列为同日双触。
-- **影响范围**：不改变研判、下单、退出和发布路径；交易日只在 15:10 后运行。每个交易日新增 2 次 Tushare 请求。
-- **说明**：[研判对比口径](candidate-validation.md)。代码见 `stage2/candidate_outcomes.py`、迁移 `0026.sql`、`workspace_web.py`、`runtime.py`、`web/app.js`、`web/index.html`。
-
-## 2026-12-04 新闻窗口与板块新闻热度（新闻驱动改造 P2）
-
-- **目的**：把新闻放回“选赛道”环节。先只记录和展示，用候选 ETF 的 T+1 结果验证新闻热度是否有用，再决定 P3 的权重。
-- **数据流**：OCTOP 专家「热点新闻研判」在 08:50、09:28、10:28、12:58、13:58、14:23 调用 `stock_news_prepare(window)`；worker 新闻线程抓开盘啦 096（翻页）、095、097，按每日上限查妙想，预筛并按板块代码或 046 成员对应板块，冻结为 READY；专家按 `news-score-v1` 打分后 `stock_news_submit`；API 校验落库并按 `news-heat-v1` 计算 `sector_news_heat`。
-- **公式**：`heat_pos = Σ w_rel × s × w_nov × 0.5^(交易分钟/120)`，`w_rel` 为 DIRECT 1.0 / STOCK 0.6 / QUERY 0.6 / AI 0.4，`w_nov` 为 F 1.0 / U 0.6 / S 0.1，隔夜新闻按 09:30 计时，午间按 13:00 计时。
-- **影响范围**：研判、开仓顺位、下单和卖出均不读取新闻热度；不改变已有订单、持仓和历史回放。新增迁移 `0027.sql`；新闻数据保留 180 天。妙想系统自用每日硬上限 40 次。
-- **说明**：[新闻窗口与板块新闻热度](news-pipeline.md)。
-
-## 2026-12-04 规则引擎影子对照（新闻驱动改造 P3）
-
-- 收盘后用每轮冻结输入和报告发布前最近一次新闻热度，按 `rule-engine-v1` 重算顺位草案，作为引擎 `RULE` 存入 `candidate_scores`，与 AI 候选同口径打标签。只用于「研判对比」页对照，不进入发布、下单和卖出。公式与阈值见[研判对比](candidate-validation.md)。
-
-## 2026-12-04 新闻发现板块与时效指标（新闻驱动改造 F3 / P2 观察）
-
-- 轮次准备时按当天最近一次已发布的新闻热度，记录至多 4 个价格发现未选中的新闻热点板块。默认 `shadow` 只记录；`STOCK_NEWS_DISCOVERY=on` 时加入研判板块（`market-discovery-v3`），改变 AI 和规则引擎看到的板块集合，但不改变准入、顺位规则、下单和卖出。
-- 「研判对比」页计算新闻领先价格比例和盘前批价值。口径见[新闻窗口](news-pipeline.md)。

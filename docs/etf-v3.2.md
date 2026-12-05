@@ -16,7 +16,7 @@ OCTOP 准备新轮次时冻结一份策略，包括映射版本、产业归属�
 
 ## 维护与验证
 
-- 候选池激活工具先核验 158012.SZ、159176.SZ、159325.SZ、159582.SZ 四只产品及至少六只合格产品，再追加映射。同一策略已启用时返回 `CURRENT`。测试服务器 11 月 24 日的七只产品及其证据见 [D1–D4 验收记录](archive/candidate-pool-d1-d4.md)。
+- 候选池激活工具先核验 158012.SZ、159176.SZ、159325.SZ、159582.SZ 四只产品及至少六只合格产品，再追加映射。同一策略已启用时返回 `CURRENT`。测试服务器 11 月 24 日验收了七只产品。
 - 当前归属查已发布映射，材料与登记流程见 [产品核验](etf-product-verification.md)、[产业归属登记](etf-taxonomy-registration.md) 和 [资料维护](etf-reference-maintenance.md)。
 - 冻结和配对计算见 [etf_representativeness.py](../modules/strategy_hermes/stage2/etf_representativeness.py)，成交额取样见 [etf_statistics.py](../modules/strategy_hermes/stage2/etf_statistics.py)，强制激活入口见 [native_rounds.py](../modules/strategy_hermes/stage2/native_rounds.py)。
 

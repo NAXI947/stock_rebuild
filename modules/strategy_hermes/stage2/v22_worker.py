@@ -34,6 +34,13 @@ from .v22_monitor import QuoteMonitor
 from .v22_replay import FrozenAccount, LiveAccount
 
 
+def _require_sim_backend():
+    # Live orders are placed by the separate hermes-live-follow service (docs/qmt-live-shm.md);
+    # the worker only runs the simulated account.
+    if os.environ.get("HERMES_EXECUTION_BACKEND", "sim") != "sim":
+        raise ValueError("HERMES_EXECUTION_BACKEND only supports sim")
+
+
 class FrozenWorker:
     is_live = False
 
@@ -42,11 +49,8 @@ class FrozenWorker:
         if ledger.settings.env != "test" or ledger.origin != "FROZEN":
             raise ValueError("v2.2 worker configuration requires the frozen test service")
         account_ledger = PostgresLedger(replace(ledger.settings, namespace=config["namespace"]), "FROZEN")
-        if os.environ.get("HERMES_EXECUTION_BACKEND", "sim") == "sim":
-            self.store = FrozenAccount(account_ledger)
-        else:
-            from qmt_bridge.integration import select_store
-            self.store = select_store(account_ledger, False)
+        _require_sim_backend()
+        self.store = FrozenAccount(account_ledger)
         self.calendar = Calendar(config["calendar"])
         self.strategy_revision = config.get("strategy_revision")
         self.store.initialize(config["capital"], config["calendar"], config.get("ratchet_parameters"),
@@ -261,11 +265,8 @@ class LiveV22Worker:
         self.threshold = raw_threshold
         days = runtime_calendar(ledger, calendar_path, datetime.now(CHINA))
         self.calendar = Calendar(days)
-        if os.environ.get("HERMES_EXECUTION_BACKEND","sim") == "sim":
-            self.store = LiveAccount(ledger, qq_enabled=self.qq_enabled)
-        else:
-            from qmt_bridge.integration import select_store
-            self.store = select_store(ledger,self.qq_enabled)
+        _require_sim_backend()
+        self.store = LiveAccount(ledger, qq_enabled=self.qq_enabled)
         self.store.initialize(self.capital, days, costs=self.costs, strategy_revision=self.strategy_revision)
         self._maintenance_day = None
         self._done = set()

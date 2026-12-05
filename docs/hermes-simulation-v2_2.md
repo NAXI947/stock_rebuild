@@ -1,6 +1,6 @@
 # Hermes v2.2 模拟账户
 
-默认执行后端为 `sim`。调测时显式选择 `qmt_sftp` 和独立测试 namespace 后，策略在原准入处登记父单，收到终态回执后按实成份额、金额及费用入演练账。实现位于 `qmt_bridge/integration.py`，部署与验收见[开发主文档](hermes_qmt_sftp.md)。
+worker 只运行模拟账户（`HERMES_EXECUTION_BACKEND` 仅支持 `sim`）。实盘下单由独立的 `hermes-live-follow` 按模拟周期换算份额完成，见 [QMT 实盘链路](qmt-live-shm.md)。
 
 `hermes_signal_cycle_v2_2` 把已发布的板块判断、ETF 候选和行情送入一个共享资金账户。正式行情模拟使用 `LiveAccount`，冻结回放使用 `FrozenAccount`，两者共用撮合与风控逻辑，使用各自的账本表。
 
@@ -32,7 +32,7 @@
 | 主板块报告 | 明确退潮申请全清。同日多次减弱只计一天，首次且尚未减仓时申请减半，第二个减弱交易日申请全清。独立的新 `UP` 清零计数，`HOLD` 保留。 |
 | 隔夜待卖 | 全清单先查价格是否急跌。现行修订的隔夜硬止损单最晚于 09:40 根据次日走势、VWAP 和已发布早盘方向按条件撤销一次。目标减半单自 09:40 复核，浮盈仍达目标线的 60% 时继续撮合。硬止损后同日禁买及次日净额豁免详见现行策略。 |
 
-各档 ATR 倍数、上下限、滞涨天数、持有上限以及 20% 涨跌幅产品的参数直接维护在[退出规则表和判定函数](../modules/strategy_hermes/ratchet_v22.py)。旧 v2、v2.1 周期及一次性迁移见[历史规则记录](archive/hermes_signal_cycle_v2.md)。
+各档 ATR 倍数、上下限、滞涨天数、持有上限以及 20% 涨跌幅产品的参数直接维护在[退出规则表和判定函数](../modules/strategy_hermes/ratchet_v22.py)。旧 v2、v2.1 周期已全部迁移，不再保留单独说明。
 
 ## 行情与持久化
 

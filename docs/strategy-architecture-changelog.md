@@ -1,5 +1,17 @@
 # 策略与架构变更记录
 
+## 2026-12-05 · 清理弃用方案与文档
+
+- **阶段**：仓库整理，生产容器与实盘服务不变。
+- **删除的代码**：
+  - 旧 QMT 执行通道：worker 内的 `qmt_sftp` 执行后端（`qmt_bridge/integration.py`、`server.py`、`service.py`、`strategy.py`）、Windows SFTP 接收与原生模型演练链（`runner`、`local`、`paper`、`native`、`native_runner`、`embedded_*`、`first_trial`、`trial_windows`、`auto_windows`、`operator_link`）、旧面板与观察/演练工具（`panel`、`observation*`、`rehearse`、`protect_rehearse`、`batch_*`、`link_alerts`、`probe`、`shm_demo`）、已停用的信号桥 `signal_bridge.py` 及其示例配置，以及对应测试和夹具。`RedisSnapshotStore` 移入 `live_follow.py`。
+  - `v22_worker.py` 只接受 `HERMES_EXECUTION_BACKEND=sim`，其他取值启动即报错。
+  - 根目录旧面板启动器 `启动交易链路控制台.cmd`、`启动自动联调控制台.cmd`；现行控制台为 `启动全自动交易控制台.cmd` / 安装包。
+  - 已完成阶段的一次性脚本：`tools/` 下的首笔实盘、QMT 演练回放、v2.2 切换演练、退出影子回放、P2 成本核对、ATR 重建、Stage2 OCTOP 中继、三日触达导出。
+- **删除的文档**：`docs/archive/`、`hermes_qmt_sftp.md`（旧通道主文档）、`qmt-development-log.md`、`qmt_access_review_20261128.md`、`native_runner_auto对接改造方案.md`、`全自动交易蓝图.md` 和 6 份 QMT 验收 JSON。现行协议并入 [QMT 实盘链路](qmt-live-shm.md)。
+- **更新的文档**：[现行策略与系统架构](strategy-and-architecture.md)（去掉按日期追加的段落，顺位复核并入 2.2，架构表增加实盘链路）、[发布手册](../deploy/README.md)、[v2.2 模拟账户](hermes-simulation-v2_2.md)、[ETF 代表性](etf-v3.2.md)、`README.md`、`AGENTS.md`、`CLAUDE.md`。本记录中指向已删除文档的链接改为纯文本，原文可在 Git 历史查阅。
+- **未改动**：执行服务器上已停用的 `hermes-signal-bridge.service` 和 `/opt/hermes-signal-bridge/qmt_bridge/signal_bridge.py` 仍在，现运行的 `hermes-live-follow` 仍从该目录导入它；下次按 [QMT 实盘链路 §5](qmt-live-shm.md) 安装新版 `live_follow.py` 后即不再依赖。
+
 ## 2026-12-05 · 复核报告改为手动生成
 
 - **阶段**：开发完成，发布到执行服务器。
@@ -123,7 +135,7 @@
 - **原因**：AI 判断与自身理由矛盾，顺位缺理由；在不削弱现有开仓机制的前提下记录这些问题，为 P1 的「按顺位统计 T+1 胜率」提供标签。
 - **影响范围**：新冻结的轮次。历史报告、已有订单与持仓、退出规则不变。
 - **入口**：`modules/strategy_hermes/stage2/priority_guard.py`、`compact_research.py`、`octop_analyst.py`、`research_contract.py`、`native_rounds.py`、`web/app.js`、`skills/a-share-hotspot-scout/SKILL.md`。
-- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md#2026-12-04-开仓顺位一致性降级与研判输入精简p0)、[研判到买卖](hermes-研判到买卖链路.md)、[OCTOP 自动化](octop-native-automation.md)。
+- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md)、[研判到买卖](hermes-研判到买卖链路.md)、[OCTOP 自动化](octop-native-automation.md)。
 - **验证**：
   - 调测机隔离 PostgreSQL / Redis 上跑通全量单测与前端检查。
   - 18 轮真实报告离线回放：41 个排队板块全部保留，35 个降级，3 轮前 3 名顺序变化。
@@ -139,23 +151,23 @@
 
 ## 2026-11-30 首次实盘单笔验收入口
 
-新增独立、默认未登记的首笔验收账本和执行机入口，Windows 在模型交易会话中先做鉴权只读采集。人工审核的同一份单笔条款绑定到两端，沿用原 SFTP、面板门禁、成交核对与本地持久化。本次只开通独立传输权限。12 月 1 日操作清单、运行命令和实测范围见[第 18.9 节](hermes_qmt_sftp.md#189-首笔实盘验证准备2026-11-30)。
+新增独立、默认未登记的首笔验收账本和执行机入口，Windows 在模型交易会话中先做鉴权只读采集。人工审核的同一份单笔条款绑定到两端，沿用原 SFTP、面板门禁、成交核对与本地持久化。本次只开通独立传输权限。12 月 1 日操作清单、运行命令和实测范围见第 18.9 节。
 
 
 ## 2026-11-30 常驻 QMT 模型自动处理两笔指令
 
-同一次模型研究会话、一次面板放行，执行机发出的买单与保护卖单分别触发一次 QMT 内置委托函数。执行机已归档两份调试终态回执，真实柜台报撤待验。参数、代码、命令和逐笔结果见[开发文档第 18.8 节](hermes_qmt_sftp.md#188-常驻模型自动处理买卖2026-11-30)及[核对记录](qmt-native-resident-jbsjkqk.json)。
+同一次模型研究会话、一次面板放行，执行机发出的买单与保护卖单分别触发一次 QMT 内置委托函数。执行机已归档两份调试终态回执，真实柜台报撤待验。参数、代码、命令和逐笔结果见开发文档第 18.8 节及核对记录。
 
 
 ## 2026-11-29 · 调测桥接清仓接续和委托对账
 
-基于生产模拟发布版本 `e9f521ff` 修复两项桥接缺陷。减仓升级清仓后，终态改按策略周期剩仓接续，尾盘延至次日复核；恢复时对旧记录按周期去重。原对账只检查资金、持仓和成交，现对独立执行器的委托逐项核对，保存差异并熔断。调整位于 `account_v22.py`、`qmt_bridge/integration.py`、`server.py`、`runner.py`、`local.py` 及 `paper.py`。调测已复现并修正减仓全成、尾盘撤余和未匹配在途委托三个异常。真实报告与券商接口的分阶段验收口径见[专项说明](hermes_qmt_sftp.md#12-清仓接续与委托对账)。
+基于生产模拟发布版本 `e9f521ff` 修复两项桥接缺陷。减仓升级清仓后，终态改按策略周期剩仓接续，尾盘延至次日复核；恢复时对旧记录按周期去重。原对账只检查资金、持仓和成交，现对独立执行器的委托逐项核对，保存差异并熔断。调整位于 `account_v22.py`、`qmt_bridge/integration.py`、`server.py`、`runner.py`、`local.py` 及 `paper.py`。调测已复现并修正减仓全成、尾盘撤余和未匹配在途委托三个异常。真实报告与券商接口的分阶段验收口径见专项说明。
 
 ## 2026-11-28 · QMT 隔离演练
 
-新增可选执行分派、事务 outbox、Windows 演练执行器、SFTP 和回执对账。生产模拟路径沿用原配置。版本基线、历史来源、测试结果和待验项目见[开发记录](qmt-development-log.md)。
+新增可选执行分派、事务 outbox、Windows 演练执行器、SFTP 和回执对账。生产模拟路径沿用原配置。版本基线、历史来源、测试结果和待验项目见开发记录。
 
-按日期从新到旧追踪策略版本、架构演进和验证进度。维护规则见 [CLAUDE.md](../CLAUDE.md#策略与架构变更记录)，此前的方案和验收记录见[历史档案](archive/README.md)。
+按日期从新到旧追踪策略版本、架构演进和验证进度。维护规则见 [CLAUDE.md](../CLAUDE.md#策略与架构变更记录)，此前的方案和验收记录见历史档案。
 
 ## 2026-11-28 · 建立变更记录
 
@@ -166,11 +178,11 @@
 
 ### 2026-11-28 · QMT 内置模型交接试验
 
-测试工作树引入 1.25 秒起点轮询、模拟提交边界复核、隔离模型接收凭据及心跳。历史纸面账户的委托语义沿用原配置。调测数据来自 11 月 25 日冻结报告；QMT 普通运行返回 Forbidden FileIO，缺模型凭据路径按过期结算。[当前阶段和执行机记录](hermes_qmt_sftp.md)
+测试工作树引入 1.25 秒起点轮询、模拟提交边界复核、隔离模型接收凭据及心跳。历史纸面账户的委托语义沿用原配置。调测数据来自 11 月 25 日冻结报告；QMT 普通运行返回 Forbidden FileIO，缺模型凭据路径按过期结算。当前阶段和执行机记录
 
 ### 2026-11-28 · 本地交易链路控制台
 
-新增账户绑定的面板、持久开启状态、独立在途查撤及心跳状态。首次接入默认停止，暂停拦截新报单，停止登记撤余，恢复仅接收新授权。演练首报与重报均受控。旧独立纸面账户沿用原入口；真实账户启用须另行验收。[测试入口与运行规则](hermes_qmt_sftp.md)
+新增账户绑定的面板、持久开启状态、独立在途查撤及心跳状态。首次接入默认停止，暂停拦截新报单，停止登记撤余，恢复仅接收新授权。演练首报与重报均受控。旧独立纸面账户沿用原入口；真实账户启用须另行验收。测试入口与运行规则
 
 ### 2026-11-28 · QMT 主线交付，生产沿用模拟执行
 
@@ -178,30 +190,30 @@
 
 ### 2026-11-29 · QMT 演练面板退出保护
 
-本机和服务器授权新增 EXIT_ONLY，窗口关闭改收至托盘，确认退出进入全暂停。新增心跳转移记录及执行机 QQ 观察进程，沿用既有持仓的退出规则。代码入口为 qmt_bridge/panel.py、operator_link.py、runner.py、server.py、strategy.py、link_alerts.py。迁移、回归和部署记录见[开发文档第 14 节](hermes_qmt_sftp.md)。
+本机和服务器授权新增 EXIT_ONLY，窗口关闭改收至托盘，确认退出进入全暂停。新增心跳转移记录及执行机 QQ 观察进程，沿用既有持仓的退出规则。代码入口为 qmt_bridge/panel.py、operator_link.py、runner.py、server.py、strategy.py、link_alerts.py。迁移、回归和部署记录见开发文档第 14 节。
 
-该面板版本已纳入 main，Windows 与执行机使用 exec-paper 隔离演练配置。此次同步沿用原生产模拟容器。具体版本、验证和服务器目录见[开发文档第 15 节](hermes_qmt_sftp.md#15-面板合入-main-与运行范围2026-11-29)。
+该面板版本已纳入 main，Windows 与执行机使用 exec-paper 隔离演练配置。此次同步沿用原生产模拟容器。具体版本、验证和服务器目录见开发文档第 15 节。
 
-2026-11-30 新增隔离 QMT 仅收件入口。跨机继续走 SFTP，Windows 本机向模型提供 HTTP 原文并持久化实际映射回执。默认模拟策略、账户和在途单沿用原执行入口。[测试及回退](hermes_qmt_sftp.md#184-收件演练开发与执行记录)
+2026-11-30 新增隔离 QMT 仅收件入口。跨机继续走 SFTP，Windows 本机向模型提供 HTTP 原文并持久化实际映射回执。默认模拟策略、账户和在途单沿用原执行入口。测试及回退
 
 ### 2026-11-30 · 仅收件账户的连续快照与批量联调
 
-观察账户从按消费时刻对比终态改为按本地举证的心跳序号对比对应回执。执行入口为 qmt_bridge.observation_account、batch_observe 和 batch_evidence。该模式只用于隔离空队列新注册会话，回退可停用该会话，保留原 SQLite 和 PostgreSQL 归档。调测机复核了两份既有备份，执行机与 Windows/QMT 的 40 笔收盘后样本通过；盘中与重连另验。[步骤与结果](hermes_qmt_sftp.md#186-连续快照消费与多笔买卖-dry-run2026-11-30)
+观察账户从按消费时刻对比终态改为按本地举证的心跳序号对比对应回执。执行入口为 qmt_bridge.observation_account、batch_observe 和 batch_evidence。该模式只用于隔离空队列新注册会话，回退可停用该会话，保留原 SQLite 和 PostgreSQL 归档。调测机复核了两份既有备份，执行机与 Windows/QMT 的 40 笔收盘后样本通过；盘中与重连另验。步骤与结果
 
 ### 2026-12-01 · QMT 境内 ETF 盘口状态
 
-首单模型读取实际账户时，159805.SZ 的合约静态可交易标志为空。模型结合实时连续交易状态和合约状态确认盘口；明确停牌、未知实时状态以及无效盘口继续拒收。原签名与首单授权流程沿用。调测机和 Windows 均验证 5 项首单契约，QMT 在同一回环端口取得正式只读快照。恢复上一版本模型可回退；本轮没有签发实盘单。[逐步验证记录](hermes_qmt_sftp.md#1812-同端口复核etf-连续交易状态与正式只读快照2026-12-01)
+首单模型读取实际账户时，159805.SZ 的合约静态可交易标志为空。模型结合实时连续交易状态和合约状态确认盘口；明确停牌、未知实时状态以及无效盘口继续拒收。原签名与首单授权流程沿用。调测机和 Windows 均验证 5 项首单契约，QMT 在同一回环端口取得正式只读快照。恢复上一版本模型可回退；本轮没有签发实盘单。逐步验证记录
 
 ### 2026-12-01 单笔验收支持限价内实时卖一和费用暂估
 
-`trial_windows review` 新增显式单笔买入选项及费用预留。首单清单绑定价格上限，Windows 在发送前复核实时卖一，成交费用在交割核对前标记 `ESTIMATED`。已登记的单笔沿用原定价模式。调测机隔离账本覆盖成交和撤回，实盘进度见[第 18.14 节](hermes_qmt_sftp.md#1814-限价内按实时卖一验收费用待交割单2026-12-01北京时间)。
+`trial_windows review` 新增显式单笔买入选项及费用预留。首单清单绑定价格上限，Windows 在发送前复核实时卖一，成交费用在交割核对前标记 `ESTIMATED`。已登记的单笔沿用原定价模式。调测机隔离账本覆盖成交和撤回，实盘进度见第 18.14 节。
 
 
 ### 2026-12-02 · QMT 只读实盘持仓同步与非策略持仓隔离
 
 - **阶段与范围**：测试服务器全链路只读持仓同步验收；不改动生产 `sim` 模拟策略，不启用自动交易（`signal_bridge` 保持 `dry_run`）。
 - **变更内容**：新增迁移 `0022.sql`（`qmt_live_snapshots`）、`modules/strategy_hermes/qmt_position_sync.py`、`qmt_bridge/signal_bridge.py` 非策略持仓市值剔除（`strategy_asset_base`）、`workspace_web.py` 的 `GET/POST /api/v1/workspace/qmt-sync` 接口以及 `web/app.js`「实盘记账」页三方对账与非策略只读持仓展示。
-- **代码与文档入口**：`modules/strategy_hermes/qmt_position_sync.py`、`qmt_bridge/signal_bridge.py`、`modules/strategy_hermes/workspace_web.py`、`web/app.js`、`tests/test_qmt_position_sync.py`；说明见[现行策略与系统架构](strategy-and-architecture.md#2026-12-02-qmt-只读实盘持仓同步与三方对账)。
+- **代码与文档入口**：`modules/strategy_hermes/qmt_position_sync.py`、`qmt_bridge/signal_bridge.py`、`modules/strategy_hermes/workspace_web.py`、`web/app.js`、`tests/test_qmt_position_sync.py`；说明见[现行策略与系统架构](strategy-and-architecture.md)。
 
 
 ### 2026-12-02 · 优化工作台概览接口与前端登录/回测工作台加载耗时
@@ -212,7 +224,7 @@
   - 新增迁移 `0024.sql` 建立 `report_summaries` 摘要表与 `events_sync_report_summary` 触发器，`_report_rows` 改查轻量索引表；`workspace_archive.snapshot` 复用只读事务连接；`qmt_position_sync` 复用 `_overview` 已生成的 `snapshot_view`；前端 `web/app.js` 去除登录、回测工作台子标签及初始 WS snapshot 的重复 `/overview` 请求。
 - **代码与配置入口**：`modules/strategy_hermes/stage2/migrations/0024.sql`、`modules/strategy_hermes/workspace_web.py`、`modules/strategy_hermes/workspace_archive.py`、`modules/strategy_hermes/qmt_position_sync.py`、`web/app.js`、`tests/test_workspace_web.py`、`tests/test_migration_upgrade.py`、`tests/test_data_coverage_ui.mjs`。
 - **迁移与回退兼容性**：`0024.sql` 仅新增只读投影表与同步触发器，不修改 `events` 表结构，旧版本如需回退可继续直接读写 `events`。
-- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md#2026-12-02-首页与回测工作台读取路径优化)。
+- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md)。
 
 ### 2026-12-03 · 修复板块轮动 PREPARE 阶段 `QueryCanceled` 并精简报告载荷
 
@@ -223,7 +235,7 @@
   - **第二步（写入去重与非准入观察项瘦身）**：移除 `worker.py` 中重复的 `input_meta["penetration"]` 键（`outbox.py`/`execution_units.py` 保留旧报告兜底）；新增 `penetration.compact_recommendations_for_storage()` 精简 `entry_allowed=False` 的 `OBSERVE` 产品冗余检查明细，`web/app.js` 跳过空核验明细渲染。
 - **代码与配置入口**：`modules/strategy_hermes/stage2/migrations/0025.sql`、`modules/strategy_hermes/stage2/postgres.py`、`modules/strategy_hermes/stage2/octop_analyst.py`、`modules/strategy_hermes/stage2/entry_observation.py`、`modules/strategy_hermes/stage2/etf_statistics.py`、`modules/strategy_hermes/stage2/outbox.py`、`modules/strategy_hermes/stage2/penetration.py`、`modules/strategy_hermes/stage2/worker.py`、`modules/strategy_hermes/stage2/execution_units.py`、`web/app.js`、`tests/test_stage2_postgres.py`、`tests/test_migration_upgrade.py`、`tests/test_workspace_web.py`、`tests/test_etf_recommendations.py`。
 - **迁移与回退兼容性**：`0025.sql` 仅向 `report_summaries` 追加可空列并更新触发器，不破坏已有列与 `events` 历史数据；读侧均保留 `events` 回退分支，支持平滑回退。
-- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md#2026-12-03-盘中研判前序读取优化与报告载荷去重瘦身)。
+- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md)。
 - **验证结果**：调测机隔离容器验证 `test_migration_upgrade.py`（1/1 OK）、`unittest discover -s tests -q`（1242 ran, OK, skipped=8）、`tools.etf_v32_acceptance`（42/42 OK）与前端 `node --check`/`node --test`（32/32 pass）。
 
 ### 2026-12-03 · TickFlow 行情传输启用 gzip 并复用 5 秒行情连接
@@ -232,5 +244,5 @@
 - **变更前后差异与原因**：此前每 5 秒新建 HTTPS 连接并接收未压缩的全量 ETF 行情（约 595 KB），经 Cloudflare 境外节点传输耗时波动，超出 10 秒期限即 `CONNECTION_FAILED`，12-03 上午 90 次、12-02 89 次。现默认请求 gzip（约 172 KB，解压后仍受 4 MiB 上限），并由 `ProviderSession` 复用空闲不超过 20 秒的连接；失败或超时丢弃连接，不做隐式重试。
 - **代码与配置入口**：`modules/strategy_hermes/stage2/http_json.py`、`modules/strategy_hermes/stage2/market_bootstrap.py`、`modules/strategy_hermes/stage2/v22_worker.py`、`tests/test_provider_http.py`。无配置或迁移。
 - **迁移与回退兼容性**：无数据库迁移；回退到上一镜像即恢复每次新建连接、不压缩的行为。
-- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md#2026-12-03-tickflow-行情传输压缩与连接复用)。
+- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md)。
 - **验证结果**：调测机隔离 PostgreSQL/Redis 容器验证 `test_migration_upgrade.py`（1/1 OK）、`unittest discover -s tests -q`（1248 ran, OK, skipped=8，含新增 6 项）、`tools.etf_v32_acceptance`（42/42 OK）。执行机生产镜像只读冒烟（不写库）：10 次全量 ETF 行情 + 1 次盘口共用 1 条连接，每次 1648 行，耗时中位 0.59 秒、最大 1.01 秒（盘后实测）。改前同环境未压缩新建连接 10 次为 1.0–13.5 秒，2 次超 10 秒（盘中午间实测）。

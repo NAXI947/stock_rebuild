@@ -11,7 +11,7 @@
 
 ## 模拟交易与回放
 
-- 当前配置为 `MODEL_EVALUATION_RULE=v2.2`、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop`。自动交易使用本地模拟账户。实盘成交由人工通过鉴权接口记账。
+- 当前配置为 `MODEL_EVALUATION_RULE=v2.2`、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop`。worker 只运行模拟账户。实盘由独立的 `hermes-live-follow` 按模拟周期换算份额下单，QMT 成交经持仓同步写入实盘账本，人工也可通过鉴权接口补录。[QMT 实盘链路](docs/qmt-live-shm.md)
 - 同一运行空间每只 ETF 最多一份活动持仓或待买单。恢复须保留原订单、现金预占、剩余可卖份额、转弱交易日和已成交减仓。策略参数变更新建版本。历史报告、旧周期及其执行规则留作查询和回放。
 - 自动模拟、手动场景、三日触达和人工实盘分别统计。展示等待报价、T+1、未成交和未完成的样本。手动修改新建场景或版本。账本使用统一单位、时间、Decimal/NUMERIC 和固定舍入规则，以持久成交明细计算收益。[v2.2 模拟账户](docs/hermes-simulation-v2_2.md)
 
@@ -26,6 +26,7 @@
 ## 策略与架构变更记录
 
 - 每次策略变更都必须同步更新受影响的[现行策略与系统架构](docs/strategy-and-architecture.md)及对应专项说明，包括仅通过配置调整参数或阈值的变更。研判与信号见 [Hermes 研判到买卖](docs/hermes-研判到买卖链路.md)，ETF 准入与筛选见 [ETF 代表性](docs/etf-v3.2.md)，仓位、买卖、风控与回放见 [v2.2 模拟账户](docs/hermes-simulation-v2_2.md)。记录生效版本、公式、参数与单位、适用范围和对已有订单、持仓或历史回放的影响。
-- 变更系统架构时，同步更新上述架构总览和受影响的运行文档，说明新的组件职责、数据流、接口或部署拓扑，以及适用的迁移和回退步骤。按影响范围维护 [数据更新与补采](docs/data-updates.md)、[OCTOP 自动化](docs/octop-native-automation.md)、[发布手册](deploy/README.md)或其他对应说明。
+- 变更系统架构时，同步更新上述架构总览和受影响的运行文档，说明新的组件职责、数据流、接口或部署拓扑，以及适用的迁移和回退步骤。按影响范围维护 [数据更新与补采](docs/data-updates.md)、[OCTOP 自动化](docs/octop-native-automation.md)、[QMT 实盘链路](docs/qmt-live-shm.md)、[发布手册](deploy/README.md)或其他对应说明。
 - 在 [策略与架构变更记录](docs/strategy-architecture-changelog.md) 追加条目，记录日期、策略或系统版本（如适用）、实际阶段、变更前后差异与原因、影响范围、代码或配置入口、说明文档链接，以及实际验证结果和待办。保留历史条目，以便按时间追踪。
+- 方案弃用时，同一次提交删除对应代码、测试、脚本和文档，并在变更记录写明删除范围和替代方案。说明文档只描述现行实现，阶段记录、验收证据和历史方案留在 Git 历史与变更记录。
 - 代码或配置、受影响的说明和变更记录随同一次提交或 PR 交付。交付前核对说明与实际实现一致，并在交付结果中列出已更新文档。

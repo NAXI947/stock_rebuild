@@ -46,10 +46,8 @@ def default_config_path():
 
 
 def _worker_python():
-    candidate = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
-    if candidate.is_file():
-        return str(candidate)
-    return sys.executable
+    from .relay_control import worker_python
+    return worker_python()
 
 
 def _acquire_single_instance_mutex(name=MUTEX_NAME):

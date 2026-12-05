@@ -27,8 +27,13 @@ def default_relay_config():
 
 
 def worker_python():
-    candidate = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
-    return str(candidate) if candidate.is_file() else sys.executable
+    """python.exe (never pythonw.exe) for child workers: repo venv, parent venv, or next to the console."""
+    for candidate in (REPO_ROOT / ".venv" / "Scripts" / "python.exe",
+                      REPO_ROOT.parent / ".venv" / "Scripts" / "python.exe",
+                      Path(sys.executable).with_name("python.exe")):
+        if candidate.is_file():
+            return str(candidate)
+    return sys.executable
 
 
 class RelayController:

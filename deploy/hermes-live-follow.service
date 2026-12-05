@@ -1,0 +1,17 @@
+[Unit]
+Description=Hermes QMT live follower (v2.2 decisions -> SFTP pending/control)
+After=network.target
+
+[Service]
+Type=simple
+User=hermes_bridge
+Group=hermes_bridge
+SupplementaryGroups=sftp_qmt_auto
+WorkingDirectory=/opt/hermes-signal-bridge
+ExecStart=/opt/hermes-signal-bridge/.venv/bin/python -m qmt_bridge.live_follow --config /opt/hermes-signal-bridge/live_follow.json --interval 1
+UMask=0027
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

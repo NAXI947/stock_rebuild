@@ -1,5 +1,21 @@
 # 策略与架构变更记录
 
+## 2026-12-05 · 共享内存实盘链路（live_follow / pending_relay / SHM v2）
+
+- **阶段**：开发完成、离线验证；执行服务器保持 dry_run，实盘由控制台「连接」启用。
+- **变更前**：信号桥 `hermes-signal-bridge` 按模拟份额 × 0.01 差分、固定 6 只白名单、从不发撤单、买单失败后可重发；共享内存代码只在本机；控制台通道②锁定。
+- **变更后**：
+  - 新组件 `qmt_bridge/live_follow.py`：只跟上线后新开的周期；`k = 上一交易日收盘快照的策略可用资产 / 50,000`，周期首次买入冻结；只卖本链路自有份额；撤单由服务器计时发出（买 10 秒、普通卖 8 秒、14:57 清扫、控制台断开）；买单终结后不补买；开盘与收盘快照核对；单笔/单日保险丝。
+  - 新组件 `qmt_bridge/pending_relay.py`（Windows）：SFTP → 共享内存 v2 → QMT；QMT 日志 → v2 回执与心跳。
+  - 共享内存协议 v2（段名 `hermes_signal_v2`，头部含中转心跳、链路状态、保险丝）；QMT 下单模型 `HSHM-2.0.0` 支持撤单；只读模型 `HPOS-2.0.0` 增加委托明细；持仓同步每日上传收盘快照。
+  - 控制台通道②：连接 / 暂停新开 / 断开。
+  - `AGENTS.md` 硬约束第 3、7、8 条改为共享内存链路与服务器撤单。
+- **影响范围**：不改变 v2.2 研判、准入、档位、预算、止盈止损和模拟账本；策略准入不再受信号桥白名单限制。
+- **入口**：`qmt_bridge/live_follow.py`、`qmt_bridge/pending_relay.py`、`qmt_bridge/relay_control.py`、`qmt_bridge/shm_*.py`、`qmt_bridge/qmt_position_readonly_model.py`、`qmt_bridge/sync_panel.py`、`tools/qmt_pos_sftp_sync.py`、`deploy/hermes-live-follow.service`。
+- **说明文档**：[共享内存实盘链路](qmt-live-shm.md)。
+- **验证**：本机 Windows 单元与端到端用例（含真实共享内存与 QMT 模型）通过；调测服务器全量用例与 `main` 相同（85 个既有环境错误，新增 0）。
+- **待办**：券商直连后核对只读模型委托字段与撤单回报；周一首笔买单、首笔撤单实盘验证。
+
 ## 2026-12-05 · 「研判对比」页提速与改版
 
 - **问题**：页面打开要等 8 秒以上。原因是新闻接口统计「新闻发现的板块」时逐份读取报告全文（32 份报告共 467 MB），其余接口均在 0.3 秒内。

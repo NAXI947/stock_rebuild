@@ -1,0 +1,23 @@
+{
+  "environment": "prod",
+  "bridge_mode": "live",
+  "account_alias": "hermes-auto",
+  "account_tail": "9072",
+  "trigger_boundary": "dry_run",
+  "live_start_at": "2026-12-07T09:00:00+08:00",
+  "redis_url": "redis://:<password>@127.0.0.1:63794/0",
+  "redis_prefix": "stock-v4:prod:",
+  "queue_root": "/srv/hermes-qmt-bridge/prod/live/auto",
+  "actual_snapshot_path": "/srv/hermes-qmt-bridge/prod/live/auto/snapshot/latest_snapshot.json",
+  "live_ledger": "/var/lib/hermes-signal-bridge/live_follow.sqlite",
+  "status_path": "/var/lib/hermes-signal-bridge/live_follow_status.json",
+  "sim_capital_cny": "50000.00",
+  "capital_ratio": "1.0",
+  "single_cap_ratio": "0.255",
+  "daily_buy_ratio": "0.90",
+  "max_daily_buys": 10,
+  "validity_seconds": 30,
+  "buy_cancel_seconds": 10,
+  "sell_cancel_seconds": 8,
+  "force_exit_attempts": 6
+}

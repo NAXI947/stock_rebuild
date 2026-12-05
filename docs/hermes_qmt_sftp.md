@@ -2,6 +2,8 @@
 
 **版本 2.8 · 首笔实盘验收准备更新于 2026-11-30**
 
+> **2026-12-05 说明**：QMT 侧传输已由本机 HTTP 回环改为命名共享内存，服务端执行组件改为 `live_follow`。现行运行与协议以[共享内存实盘链路](qmt-live-shm.md)为准；本文中 HTTP 回环、`native_runner` 相关章节保留作历史记录，文件协议 `qmt_bridge_v2`（pending / control / receipts / heartbeat）继续有效。
+
 本文是 Hermes 服务端、Windows 桥接端和联调人员共同使用的开发主文档。服务端产生订单意图，Windows 通过 SFTP 主动领取，原设计以券商委托和成交回报驱动桥接账本。项目级约束见[QMT 接入硬约束](../AGENTS.md)。[v1.0 审查记录](qmt_access_review_20261128.md)中的行号对应送审时的原稿。
 
 **当前可准备首笔实盘验收。** 执行机签发单笔，Windows 经 SFTP 接收，常驻的 QMT 内置 Python 通过本机 HTTP 取得指令并返回结果。首次验收操作见第 18.9 节；生产策略默认使用模拟后端。第 18.5 至 18.8 节保留面板、连续收件和内置交易函数演练证据。[分阶段开发记录](qmt-development-log.md) · [执行机验收数据](qmt-execution-acceptance.json)

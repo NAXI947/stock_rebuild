@@ -45,6 +45,13 @@ systemctl disable --now hermes-signal-bridge && systemctl enable --now hermes-li
 
 本机：从仓库目录运行控制台；`%LOCALAPPDATA%\HermesQmtBridge\relay\config.json` 由 `qmt_bridge/pending_relay.example.json` 填写；QMT 两个模型从仓库文件粘贴。
 
+## 4A. 打包与换电脑
+
+- **打包**（开发机）：`powershell -ExecutionPolicy Bypass -File deploy\windows\build_package.ps1 -Python <装有 PyInstaller 的 venv>\Scripts\python.exe`，输出 `HermesQmtBridge-<版本>-<提交>.zip`：`app\HermesQmtConsole.exe`（内含 Python、tkinter、paramiko、pywin32，新电脑无需装 Python）、`qmt_models\` 两个 QMT 模型、`install.cmd`、`export_state.ps1`、`uninstall.ps1`、安装说明、`SHA256SUMS`。包内不含私钥、账号密码和本地账本。
+- **旧电脑**：控制台「断开」→ 在途为 0 →「退出控制台」；需要保留本地账本时运行 `export_state.ps1`。私钥 `%LOCALAPPDATA%\HermesQmtBridge\hermes-auto\sftp_ed25519` 用 U 盘单独拷贝。
+- **新电脑**：安装 QMT 并登录 → 解压安装包 → 双击 `install.cmd`（输入 QMT 目录、私钥路径；可加 `-ImportState <状态包>`）→ 自动创建桌面「Hermes 交易链路控制台」按钮并弹出环境自检 → QMT 粘贴运行两个模型 → 打开控制台 →「连接」。
+- **同一时间只允许一台电脑连接**：心跳带电脑名，服务器在 60 秒内看到两台电脑的心跳即停止新开仓（`LINK:MULTIPLE_PCS`）；新电脑的心跳序号接在服务器上已有的最大序号之后。
+
 ## 5. 回退
 
 控制台「断开」→ 服务器 `trigger_boundary=dry_run` 并重启 `hermes-live-follow` → QMT 停止下单模型。持仓同步继续运行直到在途委托全部终结。旧 `hermes-signal-bridge` 保持 dry_run，可随时恢复。

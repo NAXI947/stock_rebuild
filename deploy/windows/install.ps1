@@ -6,10 +6,12 @@ param(
     [string]$AccountTail = "9072",
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "Programs\HermesQmtBridge"),
     [string]$ImportState = "",
-    [switch]$Force
+    [switch]$Force,
+    [switch]$NoShortcut,
+    [switch]$SkipCheck
 )
 $ErrorActionPreference = "Stop"
-$pkg = $PSScriptRoot
+$pkg = Split-Path -Parent $MyInvocation.MyCommand.Path
 $data = Join-Path $env:LOCALAPPDATA "HermesQmtBridge"
 function Step($t) { Write-Host ""; Write-Host "== $t" -ForegroundColor Cyan }
 
@@ -68,6 +70,7 @@ WriteConfig "relay.config.json" (Join-Path $data "relay\config.json")
 
 Step "5/6 桌面与开始菜单按钮"
 $shell = New-Object -ComObject WScript.Shell
+if (-not $NoShortcut) {
 foreach ($dir in [Environment]::GetFolderPath("Desktop"), [Environment]::GetFolderPath("Programs")) {
     $lnk = $shell.CreateShortcut((Join-Path $dir "Hermes 交易链路控制台.lnk"))
     $lnk.TargetPath = $exe
@@ -77,8 +80,9 @@ foreach ($dir in [Environment]::GetFolderPath("Desktop"), [Environment]::GetFold
     $lnk.Save()
 }
 Write-Host "已创建「Hermes 交易链路控制台」按钮"
+}
 
 Step "6/6 环境自检"
-Start-Process -Wait $exe -ArgumentList "--check"
+if (-not $SkipCheck) { Start-Process -Wait $exe -ArgumentList "--check" }
 Write-Host ""
 Write-Host "完成。下一步：QMT 模型交易中粘贴并运行 $InstallDir\qmt_models 下两个模型，然后双击桌面「Hermes 交易链路控制台」→「连接」。" -ForegroundColor Green

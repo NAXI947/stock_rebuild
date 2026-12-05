@@ -211,6 +211,10 @@ async function navigate(page, {reuseView = false} = {}) {
     await renderBacktests({forceRefresh: !freshEnough});
   }
   else if (page==="status") await renderRuntimeStatus();
+  else if (page==="exit-thresholds") {
+    const token=state.token;
+    await window.renderExitThresholds({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page===page});
+  }
   else if (page==="validation") await renderValidation();
   else if (page==="data-updates" || page==="collections") {
     const token=state.token;

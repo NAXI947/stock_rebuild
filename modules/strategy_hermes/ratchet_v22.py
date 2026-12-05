@@ -1,7 +1,9 @@
 """Price rules for frozen and simulated v2.2 positions. All ratios are fractions."""
 
 from datetime import time
-from decimal import Decimal as D
+from decimal import Decimal as D, InvalidOperation
+import re
+
 from .simulator import decimal, moment
 
 VERSION = "hermes_signal_cycle_v2_2"
@@ -40,6 +42,85 @@ PARAMETERS = {
         7,
     ),
 }
+
+
+LINE_NAMES = ("stop", "arm", "target", "drawdown")
+# Accepted ranges for thresholds edited in the workbench (fractions; days are trading days).
+BOUNDS = dict(multiple=("0.20", "2.00"), floor=("0.005", "0.050"), cap=("0.005", "0.10"),
+              high=("0.03", "0.20"), stagnant_return=("0", "0.03"), max_days=(1, 20))
+_RATIO = re.compile(r"[0-9]{0,2}(?:\.[0-9]{1,6})?")
+
+
+class ParameterError(ValueError):
+    """A submitted threshold is malformed or outside BOUNDS; ``code`` names the field."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _ratio(value, field, bounds):
+    if not isinstance(value, str) or not value or value == "." or not _RATIO.fullmatch(value):
+        raise ParameterError("PARAMETER_FORMAT:" + field)
+    try:
+        number = D(value)
+    except InvalidOperation:
+        raise ParameterError("PARAMETER_FORMAT:" + field) from None
+    low, high = map(D, bounds)
+    if not low <= number <= high:
+        raise ParameterError("PARAMETER_OUT_OF_RANGE:" + field)
+    return number
+
+
+def _text(number):
+    text = format(number.normalize(), "f")
+    return text if "." in text or text == "0" else text + ".0"
+
+
+def normalize_parameters(raw):
+    """Validate a full three-regime threshold table and return its canonical JSON form."""
+    if not isinstance(raw, dict) or set(raw) != set(PARAMETERS):
+        raise ParameterError("PARAMETER_REGIMES")
+    result = {}
+    for regime in PARAMETERS:
+        row = raw[regime]
+        if not isinstance(row, (list, tuple)) or len(row) != 8:
+            raise ParameterError("PARAMETER_SHAPE:" + regime)
+        canonical = []
+        for name, line in zip(LINE_NAMES, row[:4]):
+            field = f"{regime}.{name}"
+            if not isinstance(line, (list, tuple)) or len(line) != 3:
+                raise ParameterError("PARAMETER_SHAPE:" + field)
+            multiple = _ratio(line[0], field + ".multiple", BOUNDS["multiple"])
+            floor = _ratio(line[1], field + ".floor", BOUNDS["floor"])
+            cap = _ratio(line[2], field + ".cap", BOUNDS["cap"])
+            if cap < floor:
+                raise ParameterError("PARAMETER_CAP_BELOW_FLOOR:" + field)
+            canonical.append([_text(multiple), _text(floor), _text(cap)])
+        high = _ratio(row[4], regime + ".high", BOUNDS["high"])
+        stagnant, maximum = row[5], row[7]
+        low_days, high_days = BOUNDS["max_days"]
+        if type(maximum) is not int or not low_days <= maximum <= high_days:
+            raise ParameterError("PARAMETER_OUT_OF_RANGE:" + regime + ".max_days")
+        if type(stagnant) is not int or not 1 <= stagnant < maximum:
+            raise ParameterError("PARAMETER_OUT_OF_RANGE:" + regime + ".stagnant_days")
+        minimum = _ratio(row[6], regime + ".stagnant_return", BOUNDS["stagnant_return"])
+        canonical += [_text(high), stagnant, _text(minimum), maximum]
+        result[regime] = canonical
+        levels(regime, None, ".1", result)
+        levels(regime, None, ".2", result)
+    return result
+
+
+def same_parameters(left, right):
+    """Compare two threshold tables by value (".80" equals "0.8")."""
+    try:
+        def flat(table):
+            return {(regime, i): (tuple(map(D, cell)) if isinstance(cell, (list, tuple)) else D(str(cell)))
+                    for regime, row in table.items() for i, cell in enumerate(row)}
+        return flat(left) == flat(right)
+    except (InvalidOperation, AttributeError, TypeError):
+        return False
 
 
 def stored_decimal(value):
@@ -152,6 +233,42 @@ def reprice(pos, day, regime, parameters=PARAMETERS):
     pos["daily"].append(
         dict(
             day=day,
+            previous_regime=previous_regime,
+            regime=regime,
+            before=old,
+            after=new,
+            prices_before=prior,
+            prices_after=[pos[k] for k in ("stop_loss_price", "breakeven_price", "trailing_price")],
+        )
+    )
+
+
+def apply_parameters(pos, day, regime, parameters, version):
+    """Reset one position to a newly activated threshold table (workbench change, D7).
+
+    Unlike the daily regime reprice, lines are not limited to the tighter of old and new: the hard
+    stop is cost x (1 - new stop) whether it widens or narrows, an armed trailing line is rebuilt
+    from the peak with the new drawdown, and an armed breakeven stays armed at its fixed factor.
+    A stop that overnight review already raised to cost x 0.995 keeps that floor. A completed
+    half reduction is not repeated.
+    """
+    old = pos["lines"]
+    new = levels(regime, pos["atr"], pos["limit_ratio"], parameters, revision=pos.get("strategy_revision"))
+    prior = [pos[k] for k in ("stop_loss_price", "breakeven_price", "trailing_price")]
+    previous_regime = pos["regime"]
+    pos.update(lines=new, regime=regime, last_reprice=day, parameters_version=version)
+    cost = decimal(pos["cost"])
+    stop = cost * (1 - decimal(new["stop"]))
+    if pos.get("cancelled_stop"):
+        stop = max(stop, cost * D(".995"))
+    pos["stop_loss_price"] = stored_decimal(stop)
+    if pos["trailing_price"] is not None:
+        pos["trailing_price"] = stored_decimal(trailing(pos))
+    pos["daily"].append(
+        dict(
+            day=day,
+            kind="EXIT_PARAMETERS",
+            parameters_version=version,
             previous_regime=previous_regime,
             regime=regime,
             before=old,

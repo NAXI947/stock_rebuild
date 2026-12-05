@@ -17,6 +17,7 @@
 !web/style.css
 !web/data-updates.js
 !web/data-updates.css
+!web/exit-thresholds.js
 !web/template-layout.js
 !web/template-layout.css
 !tests/

@@ -293,6 +293,127 @@ class WorkspaceWebTest(unittest.TestCase):
                 "SELECT count(*) FROM events WHERE ns=%s AND kind='report'", (self.ns,)
             ).fetchone()[0], len(reports))
 
+    def test_exit_thresholds_wait_for_the_premarket_and_reset_open_positions(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from decimal import Decimal
+
+        from modules.strategy_hermes import exit_thresholds, ratchet_v22
+        from modules.strategy_hermes.stage2.v22_replay import LiveAccount
+        from modules.strategy_hermes.stage2.v22_worker import LiveV22Worker
+
+        ledger = PostgresLedger(replace(self.ledger.settings, env="development"), "LIVE")
+        account = LiveAccount(ledger)
+        account.initialize("50000.00", DAYS)
+        self.app = application(ledger, self.token, calendar=DAYS)
+
+        def cleanup_account():
+            with ledger._connect() as conn:
+                for name in ("exit_parameter_sets", "v22_receipts", "v22_accounts", "maintained_mappings", "outbox"):
+                    conn.execute(f"DELETE FROM {name} WHERE ns=%s", (ledger.ns,))
+
+        self.addCleanup(cleanup_account)
+        code = "159253.SZ"
+        status, raw = self.request("GET", API + "/exit-thresholds")
+        self.assertEqual(status, 200, raw)
+        empty = json.loads(raw)
+        self.assertEqual((empty["available"], empty["active"]["version"], empty["positions"], empty["scheduled"]),
+                         (True, 0, 0, None))
+        self.assertTrue(ratchet_v22.same_parameters(empty["defaults"], ratchet_v22.PARAMETERS))
+
+        from test_entry_admission import product
+        mapping = dict(schema_version="stock-v4-etf-mapping-v1", version="v1", sectors={}, weights={},
+                       products={code: product()})
+        with ledger._connect() as conn:
+            conn.execute("INSERT INTO maintained_mappings VALUES (%s,%s,%s,%s,'{}')",
+                         (ledger.ns, "v1", "2026-11-10T09:00:00+08:00", encode(mapping)))
+        account.process(dict(
+            id="report-entry", kind="report", published=True, at="2026-11-10T14:06:01+08:00",
+            data_at="2026-11-10T14:05:00+08:00", slot="14:05", regime="BEAR_DEFENSE",
+            sectors={"chip": dict(state="UP", buy_priority=1)},
+            choices=[dict(etf=code, sector="chip", verified=True, limit_ratio="0.10", exposure="0.60",
+                          turnover="100000000", reference_price="1.000", atr=None)],
+        ))
+        for clock, source, price in (("14:06:42", "14:06:30", "1.000"), ("14:57:00", "14:56:36", "1.020")):
+            account.process(dict(
+                id="quotes:2026-11-10T" + clock, kind="snapshot", at="2026-11-10T" + clock + "+08:00",
+                data_at="2026-11-10T" + source + "+08:00",
+                quotes={code: dict(observed_at="2026-11-10T" + source + "+08:00", price_cny=price, tradeable=True)},
+                books={code: dict(book_observed_at="2026-11-10T" + source + "+08:00", ask1_cny="1.001",
+                                  bid1_cny="1.000", ask1_depth_cny="120000.00", bid1_depth_cny="140000.00")},
+            ))
+        cost = Decimal(account.read()["positions"][code]["cost"])
+        proposal = exit_thresholds.read(ledger)["defaults"]
+        proposal["BEAR_DEFENSE"][0] = ["0.8", "0.01", "0.038"]
+
+        status, raw = self.request("POST", API + "/exit-thresholds/preview", dict(parameters=proposal))
+        self.assertEqual(status, 200, raw)
+        preview = json.loads(raw)
+        row, = preview["positions"]
+        self.assertTrue(preview["changed"])
+        self.assertEqual(Decimal(row["after"]["stop_loss_price"]), cost * Decimal("0.99"))
+        self.assertEqual(Decimal(row["before"]["stop_loss_price"]), cost * Decimal("0.98"))
+        self.assertEqual(row["triggers"], [])
+        trigger = json.loads(json.dumps(proposal))
+        trigger["BEAR_DEFENSE"][0] = ["2.0", "0.005", "0.005"]
+        trigger["BEAR_DEFENSE"][1] = ["0.2", "0.005", "0.005"]
+        trigger["BEAR_DEFENSE"][2] = ["0.2", "0.005", "0.005"]
+        status, raw = self.request("POST", API + "/exit-thresholds/preview", dict(parameters=trigger))
+        self.assertIn("TARGET_PROFIT_REDUCE", json.loads(raw)["positions"][0]["triggers"])
+        self.assertEqual(account.read()["parameters"], json.loads(json.dumps(ratchet_v22.PARAMETERS)))
+
+        bad = json.loads(json.dumps(proposal))
+        bad["BEAR_DEFENSE"][0][1] = "0.2"
+        self.assertEqual(self.request("POST", API + "/exit-thresholds", dict(parameters=bad, reason="x")),
+                         (400, b'{"error":"PARAMETER_OUT_OF_RANGE:BEAR_DEFENSE.stop.floor"}'))
+        self.assertEqual(self.request("POST", API + "/exit-thresholds", dict(parameters=proposal, reason=" "))[0], 400)
+        self.assertEqual(self.request("POST", API + "/exit-thresholds",
+                                      dict(parameters=empty["defaults"], reason="same"))[1],
+                         b'{"error":"NO_CHANGE"}')
+
+        class Clock:
+            value = datetime(2026, 11, 10, 20, 0, tzinfo=CHINA)
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.value
+
+        with patch.object(exit_thresholds, "datetime", Clock):
+            status, raw = self.request("POST", API + "/exit-thresholds", dict(parameters=trigger, reason="first"))
+            self.assertEqual(status, 201, raw)
+            first = json.loads(raw)["scheduled"]
+            status, raw = self.request("POST", API + "/exit-thresholds", dict(parameters=proposal, reason="收紧止损"))
+            second = json.loads(raw)["scheduled"]
+        self.assertEqual((first["version"], second["version"], second["effective_date"]), (1, 2, "2026-11-11"))
+        view = exit_thresholds.read(ledger, Clock.value)
+        self.assertEqual([(h["version"], h["status"]) for h in view["history"]], [(2, "SCHEDULED"), (1, "CANCELLED")])
+        self.assertEqual(view["scheduled"]["version"], 2)
+        self.assertEqual(Decimal(account.read()["positions"][code]["stop_loss_price"]), cost * Decimal("0.98"))
+
+        worker = SimpleNamespace(source=ledger, store=account)
+        state = LiveV22Worker._premarket(worker, dict(
+            id="regime:2026-11-11", kind="premarket", at="2026-11-11T09:00:00+08:00",
+            data_at="2026-11-10T15:00:00+08:00", regime="BEAR_DEFENSE"))
+        pos = state["positions"][code]
+        self.assertEqual((state["parameters_version"], pos["parameters_version"]), (2, 2))
+        self.assertEqual(Decimal(pos["stop_loss_price"]), cost * Decimal("0.99"))
+        self.assertEqual(account.read()["parameters"]["BEAR_DEFENSE"][0], ["0.8", "0.01", "0.038"])
+        status, raw = self.request("GET", API + "/exit-thresholds")
+        after = json.loads(raw)
+        self.assertEqual((after["active"]["version"], after["scheduled"]), (2, None))
+        self.assertEqual([(h["version"], h["status"]) for h in after["history"]], [(2, "APPLIED"), (1, "CANCELLED")])
+        self.assertIsNotNone(after["active"]["applied_at"])
+        self.assertEqual(self.request("POST", API + "/exit-thresholds/cancel", dict(version=2)),
+                         (409, b'{"error":"NOT_SCHEDULED"}'))
+        # A restart keeps the original account configuration; the active table lives in the account body.
+        LiveAccount(ledger).initialize("50000.00", DAYS)
+        self.assertEqual(account.read()["parameters_version"], 2)
+        # The next day's regime reprice runs as before and only tightens.
+        later = LiveV22Worker._premarket(worker, dict(
+            id="regime:2026-11-12", kind="premarket", at="2026-11-12T09:00:00+08:00",
+            data_at="2026-11-11T15:00:00+08:00", regime="BEAR_DEFENSE"))
+        self.assertEqual(later["positions"][code]["stop_loss_price"], pos["stop_loss_price"])
+
     def test_archived_report_adds_current_v22_orders_without_rewriting_publication(self):
         from modules.strategy_hermes.stage2.v22_replay import LiveAccount
 

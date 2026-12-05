@@ -37,6 +37,7 @@ ASSETS = {"":("index.html","text/html"), "/":("index.html","text/html"),
           "/app.js":("app.js","text/javascript"), "/style.css":("style.css","text/css"),
           "/data-updates.js":("data-updates.js","text/javascript"),
           "/data-updates.css":("data-updates.css","text/css"),
+          "/exit-thresholds.js":("exit-thresholds.js","text/javascript"),
           "/template-layout.js":("template-layout.js","text/javascript"),
           "/template-layout.css":("template-layout.css","text/css")}
 WEB = Path(__file__).resolve().parents[2] / "web"
@@ -407,6 +408,21 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
         _body(env,allowed=set())
         body,created=request_report(ledger)
         return (202 if created else 200),{"request":body}
+    if path in (API+"/exit-thresholds",API+"/exit-thresholds/preview",API+"/exit-thresholds/cancel"):
+        from . import exit_thresholds
+        try:
+            if method=="GET" and path==API+"/exit-thresholds":
+                return 200,exit_thresholds.read(ledger)
+            if method=="POST" and path==API+"/exit-thresholds/preview":
+                return 200,exit_thresholds.preview(ledger,_body(env,allowed={"parameters"})["parameters"])
+            if method=="POST" and path==API+"/exit-thresholds":
+                body=_body(env,allowed={"parameters","reason"})
+                return 201,{"scheduled":exit_thresholds.schedule(ledger,body["parameters"],body.get("reason"))}
+            if method=="POST" and path==API+"/exit-thresholds/cancel":
+                return 200,{"cancelled":exit_thresholds.cancel(ledger,_body(env,allowed={"version"}).get("version"))}
+        except exit_thresholds.ThresholdError as exc:
+            raise APIError(exc.status,exc.code) from None
+        raise APIError(405,"METHOD_NOT_ALLOWED")
     if method=="GET" and path==API+"/status":
         return 200,runtime_status(ledger,paused(),calendar,maintenance=maintenance)
     if method=="GET" and path==API+"/macro-background":

@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/data-updates.css">
   <script src="/template-layout.js" defer></script>
   <script src="/data-updates.js" defer></script>
+  <script src="/exit-thresholds.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body class="shell research-shell">
@@ -46,6 +47,8 @@
       <nav class="shell-nav" id="admin-navigation" aria-label="管理导航" hidden>
         <p class="shell-nav-group">数据与采集</p>
           <button type="button" data-page="data-updates"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v5h5M20 20v-5h-5M5.5 9A7 7 0 0 1 18 7.5M18.5 15A7 7 0 0 1 6 16.5" /></svg><span>数据更新与补采</span></button>
+          <p class="shell-nav-group">策略参数</p>
+          <button type="button" data-page="exit-thresholds"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M14 4v6M8 14v6" /></svg><span>止盈止损门限</span></button>
           <button type="button" data-page="status"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg><span>运行状态</span></button>
       </nav>
       <div class="shell-note shell-environment"><span id="environment">调测工作台</span></div>

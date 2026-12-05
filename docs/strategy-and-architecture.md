@@ -1,6 +1,6 @@
 # Stock V4 现行策略与系统架构
 
-基准日期 **2026-12-05（北京时间）**。执行服务器的 Stock API、worker 与 Web 镜像源码为 `387e4fc`，数据库迁移到 `0028`。当前账户启用 `hermes_signal_cycle_v2_2`、修订 `v22-freeze-20261127`。现行参数取自执行容器及 PostgreSQL 账户快照。历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。
+基准日期 **2026-12-05（北京时间）**。执行服务器的 Stock API、worker 与 Web 镜像来自 GitHub `main` 的已审批构建，数据库迁移到 `0029`。当前账户启用 `hermes_signal_cycle_v2_2`、修订 `v22-freeze-20261127`。现行参数取自执行容器及 PostgreSQL 账户快照。历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。
 
 ## 1. 策略版本与时间口径
 
@@ -174,6 +174,16 @@ realized_pnl_fill = amount − fee − allocated_FIFO_cost
 
 弱势 10% ETF 缺实测时用 `A=.0290`，四线为 `2.320% / 1.800% / 2.200% / 1.200%`。若 `cost=10`，初始硬止损为 `9.7680`。震荡 20% ETF 使用 `A=.0490` 时四线为 `4.410% / 2.695% / 3.920% / 2.205%`。六格和买价上下沿均有隔离测试。[ratchet_v22 参数与计算](../modules/strategy_hermes/ratchet_v22.py) · [六格边界测试](../tests/test_v22_fallback_table.py)
 
+上表是代码默认值（门限版本 0）。账户实际使用账户里保存的 `parameters`，可在工作台「系统管理 → 止盈止损门限」修改：
+
+- **版本与生效**：每次提交一份完整的三档表，存为 `exit_parameter_sets` 中按账户命名空间编号的版本（迁移 `0029`），状态依次为待生效、生效中、已被替换或已撤销。交易日 08:55 前提交的当天生效，之后提交的在下一交易日生效；生效前可以撤销，再次提交会替换待生效版本。worker 在生效日 09:00 的盘前事件里，与当天档位一起在同一个账户事务中应用，版本号记入 `parameters_version`。
+- **已有持仓直接重算**：硬止损价 = `成本 × (1 − 新 stop)`，放宽和收紧都直接采用，隔夜复核已抬到 `成本 × 0.995` 的不低于该值；已启用的移动止盈按 `峰值 × (1 − 新回撤)` 重算；已启用的保本价不变（固定系数）；新的保本、目标门槛从开盘后的行情起判断；已经完成的减半不重复。生效当天用新表按当天档位重算，不再与旧线取较小值；之后每天的盘前重算照旧只收紧。待卖订单不受影响。
+- **校验范围**：ATR 倍数 0.20–2.00；下限 0.5%–5.0%；上限不低于下限且不超过 10%；高浮盈门槛 3%–20%；滞涨收益线 0%–3%；持有上限 1–20 个交易日；滞涨天数至少 1 且小于持有上限。
+- **预览与统计**：提交前按当前档位和最新报价，在账户副本上试算每个持仓的新旧价位，并标出按最新价会立即触发的卖出。已平仓周期按平仓时生效的门限版本分组统计胜率。
+- **对实盘的影响**：实盘按模拟账户的减仓、清仓跟随，门限改动经模拟账户的卖出传到实盘。每个账户各有自己的门限版本，以后新增策略账户可以单独配置。
+
+[门限模块](../modules/strategy_hermes/exit_thresholds.py) · [重算规则 apply_parameters](../modules/strategy_hermes/ratchet_v22.py) · [盘前应用](../modules/strategy_hermes/risk_v22.py) · [页面](../web/exit-thresholds.js)
+
 ### 6.2 保护价的更新及触发优先级
 
 ```text
@@ -243,7 +253,7 @@ flowchart LR
 | 实盘链路 | 独立于容器运行。`hermes-live-follow` 读 Redis 中的模拟周期，按实盘资金换算份额，经 SFTP 向 Windows 发指令与撤单；Windows 经共享内存交给 QMT 执行。`hermes-qmt-position-sync` 把 QMT 持仓快照写入 `qmt_live_snapshots`，「实盘记账」页做策略目标、实盘持仓和实盘账本的三方对账。见 [QMT 实盘链路](qmt-live-shm.md)。 |
 | Outbox / Redis / QQ | Redis 投影由专门子进程消费已提交 Outbox，多次投递按幂等键及版本处理，保留投递/积压状态。QQ 通过受控 OCTOP 桥接投递，重试使用原通知。全市场行情读取和长维护任务与前台查询容量分离。 |
 | 供应商 | TickFlow 提供 ETF 行情与盘口，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供盘后和 ETF 日线、成分权重等资料，Findesk 补 IOPV。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。共享传输默认请求 gzip 并在解压后按同一 4 MiB 上限校验；TickFlow 5 秒 ETF 行情与盘口由唯一 worker 复用一条空闲不超过 20 秒的连接，每次调用仍是一次物理请求，失败即丢弃连接、不隐式重试。 |
-| 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0028`。 |
+| 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0029`。 |
 
 一次轮次按 `round_tasks` 的日期、slot 和 `report_id` 定位，查报告中的映射版本、快照 ID、事实截点和候选，沿同 ID 的账户事件和接续订单核对盘口时钟、成交、FIFO 与等待原因。Redis 与 QQ 回执通过 `outbox.event_key` 及投影修订复核。事件同 ID 同摘要可重试，冲突要回滚。实体状态以 PostgreSQL 为准，Redis 补投读取已经提交的回执。[调度](octop-native-automation.md) · [写入事务](../modules/strategy_hermes/stage2/postgres.py) · [账本与重放](../modules/strategy_hermes/stage2/v22_replay.py) · [Outbox](../modules/strategy_hermes/stage2/outbox.py) · [Compose](../deploy/docker-compose.prod.yml)
 

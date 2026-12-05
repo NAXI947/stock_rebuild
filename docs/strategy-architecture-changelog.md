@@ -1,5 +1,20 @@
 # 策略与架构变更记录
 
+## 2026-12-05 · 止盈止损门限可在工作台修改（门限版本）
+
+- **阶段**：开发完成，发布到执行服务器；尚未提交任何门限修改，账户仍使用版本 0（代码默认值）。
+- **变更前**：三档 16 项退出参数写死在 `ratchet_v22.PARAMETERS`，只能改代码发布；每天盘前按档位重算且只收紧。
+- **变更后**：
+  - 工作台「系统管理 → 止盈止损门限」编辑三档参数，预览对每个持仓的影响（新旧止损价、移动止盈价、目标线、持有上限，按最新价是否立即触发），勾选确认后提交。
+  - 提交存为 `exit_parameter_sets` 中的版本（迁移 `0029`，按账户命名空间编号）。交易日 08:55 前提交当天生效，之后提交在下一交易日生效；生效前可撤销，再提交会替换待生效版本。
+  - worker 在生效日 09:00 盘前事件里应用：换掉账户里的 `parameters`，记 `parameters_version`，并按新表直接重算已有持仓（硬止损放宽、收紧都直接采用，隔夜复核抬高的 `成本×0.995` 保留；已启用的移动止盈按峰值重算；保本价不变；已完成的减半不重复）。之后每天的盘前重算照旧只收紧。
+  - 新开仓和重算后的持仓带门限版本号，已平仓周期按版本分组统计胜率。
+  - 接口：`GET /api/v2/workspace/exit-thresholds`、`POST …/exit-thresholds/preview`、`POST …/exit-thresholds`、`POST …/exit-thresholds/cancel`。
+- **影响范围**：不提交新版本时行为与之前相同。实盘按模拟账户卖出跟随，门限修改通过模拟账户影响实盘。待卖订单、研判、准入和资金规则不变。账户启动配置不变，重启不受影响。
+- **入口**：`modules/strategy_hermes/exit_thresholds.py`、`ratchet_v22.py`（`normalize_parameters`、`apply_parameters`）、`risk_v22.py`、`account_v22.py`、`stage2/v22_worker.py`、`workspace_web.py`、迁移 `0029.sql`、`web/exit-thresholds.js`。
+- **说明文档**：[现行策略 6.1](strategy-and-architecture.md)、[v2.2 模拟账户](hermes-simulation-v2_2.md)、[QMT 实盘链路](qmt-live-shm.md)、`CLAUDE.md`（门限修改由系统按版本记录，不必每次改文档）。
+- **计划**：实盘策略切换暂缓，写入[未来开发计划](plans/live-strategy-switch.md)。
+
 ## 2026-12-05 · 清理弃用方案与文档
 
 - **阶段**：仓库整理，生产容器与实盘服务不变。

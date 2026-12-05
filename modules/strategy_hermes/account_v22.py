@@ -437,6 +437,8 @@ def book_buy_fill(state, event, o, q, quantity, ask, day, next_day, *, actual=No
         str(ask), day.isoformat(), state["regime"], c.get("atr"), c["limit_ratio"], state["parameters"],
         revision=revision,
     )
+    if "parameters_version" in state:
+        p["parameters_version"] = state["parameters_version"]
     if revision:
         p["evidence_keys"] = [c["entry_evidence_key"]] if c.get("entry_evidence_key") else []
         p["atr_facts"] = c.get("atr_facts", {"atr20": c.get("atr"),

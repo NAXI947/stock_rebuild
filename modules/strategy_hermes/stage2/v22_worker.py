@@ -336,7 +336,7 @@ class LiveV22Worker:
                 )
         state = None
         for event in sorted(due, key=lambda e: moment(e["at"])):
-            state = self.store.process(event)
+            state = self._premarket(event) if event["kind"] == "premarket" else self.store.process(event)
             self._done.add(event["id"])
         if time(14, 45) <= now.time() < time(15, 1) and "failed1430:" + day not in self._done:
             current = state if state is not None else self.store.read()
@@ -358,6 +358,20 @@ class LiveV22Worker:
                         )
                     )
                     self._done.add("failed1430:" + day)
+
+    def _premarket(self, event):
+        """Apply the day's regime and, when one is due, the scheduled exit thresholds in one transaction."""
+        from ..exit_thresholds import due as due_thresholds, mark_applied
+
+        with self.source._connect() as conn, conn.transaction():
+            self.store._acquire_locks(conn)
+            change = due_thresholds(conn, self.source.ns, event["at"][:10])
+            if change:
+                event = dict(event, exit_parameters=change)
+            state = self.store.process_locked(conn, event)
+            if change and state.get("parameters_version") == change["version"]:
+                mark_applied(conn, self.source.ns, change["version"], datetime.now(CHINA))
+            return state
 
     def deliver_alerts(self):
         if self.qq_enabled:

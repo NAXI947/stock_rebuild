@@ -81,8 +81,25 @@ def premarket(state, event):
     if at.time() >= time(9, 30):
         raise ValueError("premarket input arrived after open")
     state["regime"] = event["regime"]
+    day = at.date().isoformat()
+    change = event.get("exit_parameters")
+    if change:
+        # A workbench threshold set takes effect here, before the open, and resets every position
+        # (ratchet_v22.apply_parameters) instead of the tighter-of-two daily reprice.
+        version = change["version"]
+        if type(version) is not int or version <= state.get("parameters_version", 0):
+            raise ValueError("exit parameter version must increase")
+        parameters = exits.normalize_parameters(change["parameters"])
+        state["parameters"] = parameters
+        state["parameters_version"] = version
+        state.setdefault("parameter_history", []).append(
+            dict(version=version, applied_at=event["at"], sha256=change["sha256"])
+        )
+        for pos in state["positions"].values():
+            exits.apply_parameters(pos, day, state["regime"], parameters, version)
+        return
     for pos in state["positions"].values():
-        exits.reprice(pos, at.date().isoformat(), state["regime"], state["parameters"])
+        exits.reprice(pos, day, state["regime"], state["parameters"])
 
 
 def action(state, event):

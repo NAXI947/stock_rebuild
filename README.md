@@ -14,7 +14,7 @@ OCTOP 驱动 Hermes 五轮研判。系统保存板块判断和 ETF 证据，由 
 | 查行情覆盖、补采或盘后信号 | [数据覆盖日历](docs/data-coverage-calendar.md) · [数据更新与补采](docs/data-updates.md) · [LEFT/RIGHT 与热门板块](docs/left-right-hot-sectors.md) · [大盘全景](docs/大盘全景_实现与验收.md) |
 | 运行 QMT 实盘链路、Windows 控制台和打包换机 | [QMT 实盘链路](docs/qmt-live-shm.md) · [新电脑安装](deploy/windows/README-安装说明.md) |
 | 配置五轮自动化、通知或生产发布 | [OCTOP 配置](docs/octop-native-automation.md) · [QQ 模板](docs/qq-message-templates.md) · [采集与通知配置](deploy/AUTOMATION.md) · [发布与回退](deploy/README.md) |
-| 新闻窗口与研判对比 | [新闻窗口](docs/news-pipeline.md) · [研判对比](docs/candidate-validation.md) · [新闻驱动改造计划](docs/plans/news-etf-plan.md) |
+| 新闻窗口与研判对比 | [新闻窗口](docs/news-pipeline.md) · [研判对比](docs/candidate-validation.md) · [新闻驱动改造计划](docs/plans/news-etf-plan.md) · [实盘策略切换（未来计划）](docs/plans/live-strategy-switch.md) |
 | 修改代码或追查历史决策 | [开发约束](CLAUDE.md) · [编码与验收入口](AGENTS.md) · [策略与架构变更记录](docs/strategy-architecture-changelog.md) |
 
 ## 运行与验证
@@ -32,6 +32,7 @@ python -B -m modules.strategy_hermes.runtime smoke --offline
 | 查自动账户 | 工作台 → **回测工作台 → 自动周期**。五轮报告确定方向与 ETF，订单、成交和可卖份额按账本核对。 |
 | 重放手动场景 | 工作台 → **回测工作台 → 手动组合**，导入 `stock-v4-manual-v1` 证据包或选择已保存报价，另存修订。CLI 见[手动回测入口](modules/strategy_hermes/manual_backtest.py)，输入格式见[冻结样例](tests/fixtures/stage3_manual_v14.json)。 |
 | 录入实际成交 | 工作台 → **实盘记账**，登记已经发生的 ETF 成交，并与 QMT 同步的持仓、成交三方对账。人工账本与自动模拟、手动回测各自保存。 |
+| 修改止盈止损门限 | 工作台 → **系统管理 → 止盈止损门限**，编辑三档参数、预览对持仓的影响后提交，下一个盘前 09:00 生效。规则见[现行策略 6.1](docs/strategy-and-architecture.md)。 |
 | 生成复核报告 | 工作台 → **轮动与机会 → 复核报告 → 生成报告**，worker 把最新一份已发布报告写入 `runtime/tmp/worker/reports/latest-report.json`。 |
 | 运行完整回归 | 按[验收构建](.github/workflows/verify-build.yml)准备隔离的 PostgreSQL、Redis 和冻结证据，运行迁移、Python 与前端测试。临时目录和下载核验见[临时工作区验收](docs/临时工作区验收.md)。 |
 

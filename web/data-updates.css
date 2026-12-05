@@ -471,3 +471,9 @@
 @media (prefers-reduced-motion:reduce) {
   .data-updates-page .coverage-body * { animation:none;transition:none; }
 }
+
+/* 止盈止损门限 */
+.exit-thresholds-page .exit-threshold-input{width:6.5rem;padding:.3rem .45rem;border:1px solid var(--line,#d6d9de);border-radius:6px;font:inherit;text-align:right}
+.exit-thresholds-page .exit-threshold-input.is-changed{border-color:#bc782e;background:#fff6ea}
+.exit-thresholds-page .exit-threshold-reason{width:100%;max-width:32rem;margin:.5rem 0;padding:.4rem .55rem;border:1px solid var(--line,#d6d9de);border-radius:6px;font:inherit}
+.exit-thresholds-page .exit-threshold-confirm{display:block;margin:.25rem 0 .75rem}

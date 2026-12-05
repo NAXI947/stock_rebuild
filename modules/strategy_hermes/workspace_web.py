@@ -395,10 +395,18 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
     if path in (API+"/left-right-backfill", API+"/left-right-backfill/cancel"):
         return _backfill_route(env, ledger, calendar)
     if method=="GET" and path==API+"/overview":
-        from .weekly_report import status as weekly_report_status
+        from .review_report import status as review_report_status
         view = _overview(ledger,fallback,calendar)
-        view["weekly_report"] = weekly_report_status(maintenance.manager if maintenance else None)
+        view["review_report"] = review_report_status(maintenance.manager if maintenance else None,
+                                                     ledger if maintenance else None)
         return 200,view
+    if method=="POST" and path==API+"/review-report":
+        from .review_report import request_report
+        if maintenance is None:
+            raise APIError(409,"REVIEW_REPORT_UNAVAILABLE")
+        _body(env,allowed=set())
+        body,created=request_report(ledger)
+        return (202 if created else 200),{"request":body}
     if method=="GET" and path==API+"/status":
         return 200,runtime_status(ledger,paused(),calendar,maintenance=maintenance)
     if method=="GET" and path==API+"/macro-background":

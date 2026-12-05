@@ -230,7 +230,7 @@ flowchart LR
 | --- | --- |
 | Nginx / 工作台 | 提供静态资源并代理 API。大盘、轮动、回测、持仓、模拟订单和收益读已保存记录。页面刷新、GET、WebSocket 重连和历史回放复用结果。 |
 | Stock API / 原生 MCP | `python -m modules.strategy_hermes.runtime api`。鉴权、OCTOP 轮次协议、工作台查询与队列提交。采集/QQ/调度在 API 容器关闭，由唯一 worker 处理。 |
-| Stock worker | `python -m modules.strategy_hermes.runtime worker`。负责行情、调度、研判发布、自动模拟、维护和队列。新闻窗口在独立的新闻线程里采集（自己的桥接连接和数据库锁），见[新闻窗口](news-pipeline.md)。正式 ETF 行情在交易时段按 5 秒节拍，深度计划只覆盖当时需要撮合的订单并冻结订单 ID，盘口单批最多 100 只。夜间、盘后、回测及供应商请求使用各自的任务容量和预算。 |
+| Stock worker | `python -m modules.strategy_hermes.runtime worker`。负责行情、调度、研判发布、自动模拟、维护和队列。复核报告只在工作台点击「生成报告」（`POST /api/v2/workspace/review-report`）后生成：API 在 `snapshot_state` 登记 `review_report_request`，worker 每 5 秒检查一次，把当时最新一份已发布报告写成 `runtime/tmp/worker/reports/latest-report.json`，不再按周一 16:00 定时生成。新闻窗口在独立的新闻线程里采集（自己的桥接连接和数据库锁），见[新闻窗口](news-pipeline.md)。正式 ETF 行情在交易时段按 5 秒节拍，深度计划只覆盖当时需要撮合的订单并冻结订单 ID，盘口单批最多 100 只。夜间、盘后、回测及供应商请求使用各自的任务容量和预算。 |
 | PostgreSQL | 正式使用 `stock_v4_stage2` schema。`round_tasks` 管理轮次、任务状态与租约；`v22_accounts` 保存账户配置和账本，`v22_receipts` 保存事件 ID 和摘要，`v22_quotes` 保存有价证据。报告与关联账户变更、回执及待投递事件事务提交；市场快照和对应 Outbox 也事务保存。 |
 | Outbox / Redis / QQ | Redis 投影由专门子进程消费已提交 Outbox，多次投递按幂等键及版本处理，保留投递/积压状态。QQ 通过受控 OCTOP 桥接投递，重试使用原通知。全市场行情读取和长维护任务与前台查询容量分离。 |
 | 供应商 | TickFlow 提供 ETF 行情与盘口，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供盘后和 ETF 日线、成分权重等资料，Findesk 补 IOPV。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。共享传输默认请求 gzip 并在解压后按同一 4 MiB 上限校验；TickFlow 5 秒 ETF 行情与盘口由唯一 worker 复用一条空闲不超过 20 秒的连接，每次调用仍是一次物理请求，失败即丢弃连接、不隐式重试。 |

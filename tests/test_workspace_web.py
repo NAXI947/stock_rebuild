@@ -204,14 +204,14 @@ class WorkspaceWebTest(unittest.TestCase):
         self.assertEqual([(row["id"], row["name"], row["rounds"]["14:05"]["judged"]) for row in result["round_sectors"]],
                          [(sid, "芯片", "NEW")])
 
-    def test_weekly_review_rotates_one_complete_copy_and_reports_its_metadata(self):
+    def test_review_report_is_saved_only_on_manual_request_and_reports_its_metadata(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
 
         from modules.strategy_hermes.temp_maintenance import TempMaintenance
-        from modules.strategy_hermes.weekly_report import save_due_report
-        from shared_kernel.temp_manager import BudgetError, TempManager
+        from modules.strategy_hermes.review_report import process_request
+        from shared_kernel.temp_manager import TempManager
 
         reports = {
             "friday": "2026-11-13T14:30:00+08:00",
@@ -236,28 +236,58 @@ class WorkspaceWebTest(unittest.TestCase):
             self.app = application(self.ledger, self.token, calendar=DAYS, maintenance=TempMaintenance(manager))
             directory = Path(root) / "worker" / "reports"
             copy = directory / "latest-report.json"
-            save = lambda at: save_due_report(self.ledger, manager, moment(at))
-            save("2026-11-16T15:59:59+08:00")
+            run = lambda at: process_request(self.ledger, manager, moment(at))
+
+            def ask(expected):
+                status, body = self.request("POST", API + "/review-report")
+                self.assertEqual(status, expected, body)
+                return json.loads(body)["request"]
+
+            # Nothing is written on a schedule; the worker only answers a request.
+            self.assertIsNone(run("2026-11-23T16:00:00+08:00"))
             self.assertFalse(copy.exists())
-            save("2026-11-18T08:00:00+08:00")
-            first = copy.read_bytes()
-            self.assertEqual(json.loads(first)["report"], payloads["tuesday"])
-            save("2026-11-22T08:00:00+08:00")
-            self.assertEqual(copy.read_bytes(), first)
+            self.assertEqual(self.request("POST", API + "/review-report", body=dict(week="x"))[0], 400)
+
+            early = ask(202)
+            self.assertEqual(early["status"], "PENDING")
+            failed = run("2026-11-01T08:00:00+08:00")
+            self.assertEqual((failed["request_id"], failed["status"], failed["error"]),
+                             (early["request_id"], "FAILED", "NO_REPORT"))
+            self.assertFalse(copy.exists())
+
+            first = ask(202)
+            self.assertNotEqual(first["request_id"], early["request_id"])
+            self.assertEqual(ask(200)["request_id"], first["request_id"])
+            saved = run("2026-11-18T08:00:00+08:00")
+            self.assertEqual((saved["status"], saved["report_id"]), ("SAVED", "tuesday"))
+            content = copy.read_bytes()
+            self.assertEqual(json.loads(content)["report"], payloads["tuesday"])
+            self.assertEqual(json.loads(content)["metadata"]["request_id"], first["request_id"])
+            self.assertIsNone(run("2026-11-24T08:00:00+08:00"))
+            self.assertEqual(copy.read_bytes(), content)
+
+            ask(202)
             with patch.object(manager, "per_task", 32768):
-                with self.assertRaises(BudgetError):
-                    save("2026-11-23T16:00:00+08:00")
-            self.assertEqual(copy.read_bytes(), first)
-            save("2026-11-23T16:05:00+08:00")
+                budget = run("2026-11-23T16:00:00+08:00")
+            self.assertEqual((budget["status"], budget["error"]), ("FAILED", "BudgetError"))
+            self.assertEqual(copy.read_bytes(), content)
+
+            latest = ask(202)
+            done = run("2026-11-23T16:05:00+08:00")
             self.assertEqual(list(directory.iterdir()), [copy])
             self.assertEqual(json.loads(copy.read_bytes())["report"], payloads["next-monday"])
             with patch.dict(os.environ, {"APP_REPORT_HOST_DIR": "/host/reports"}):
                 result, body = self.request("GET", API + "/overview")
             self.assertEqual(result, 200, body)
-            self.assertEqual(json.loads(body)["weekly_report"], dict(
-                directory="/host/reports", filename=copy.name, report_id="next-monday",
-                report_at=reports["next-monday"], saved_at="2026-11-23T16:05:00+08:00",
+            self.assertEqual(json.loads(body)["review_report"], dict(
+                directory="/host/reports", filename=copy.name, trigger="MANUAL", report_id="next-monday",
+                report_at=reports["next-monday"], saved_at="2026-11-23T16:05:00+08:00", request=dict(
+                    request_id=latest["request_id"], status="SAVED", error=None,
+                    requested_at=latest["requested_at"], started_at="2026-11-23T16:05:00+08:00",
+                    finished_at="2026-11-23T16:05:00+08:00", report_id="next-monday",
+                    report_at=reports["next-monday"]),
             ))
+            self.assertEqual(done["status"], "SAVED")
         with self.ledger._connect() as conn:
             self.assertEqual(conn.execute(
                 "SELECT count(*) FROM events WHERE ns=%s AND kind='report'", (self.ns,)

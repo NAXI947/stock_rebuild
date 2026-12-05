@@ -1,5 +1,18 @@
 # 策略与架构变更记录
 
+## 2026-12-05 · 复核报告改为手动生成
+
+- **阶段**：开发完成，发布到执行服务器。
+- **变更前**：worker 每 5 分钟检查一次，北京时间每周一 16:00 之后自动把最新一份已发布报告写入 `runtime/tmp/worker/reports/latest-report.json`，每周只写一次。
+- **变更后**：
+  - 取消定时生成。「轮动与机会」页的「复核报告」卡片新增「生成报告」按钮，点击后调用 `POST /api/v2/workspace/review-report`（不接受请求体，发布暂停时返回 503）。
+  - API 只登记请求：`snapshot_state` 中 `dataset='review_report_request'` 的一行，状态为 PENDING / RUNNING / SAVED / FAILED。已有等待或生成中的请求时直接返回该请求（200），新请求返回 202。
+  - worker 每 5 秒检查请求，把当时最新一份已发布报告写入原文件，元数据增加 `trigger=MANUAL` 和 `request_id`。没有报告记 `NO_REPORT`；临时空间不足等失败记录错误类型并保留原文件。worker 重启时会用原请求编号重做 RUNNING 状态的请求。
+  - `GET /overview` 的 `weekly_report` 改名为 `review_report`，增加 `trigger` 和最近一次请求 `request`。页面在请求未完成时每 3 秒刷新一次。
+- **影响范围**：只改复核副本的触发方式；文件路径、格式和报告内容不变。研判、下单、卖出和账本不变。无数据库迁移，沿用已有 `snapshot_state` 表。
+- **入口**：`modules/strategy_hermes/review_report.py`（原 `weekly_report.py`）、`runtime.py`、`workspace_web.py`、`web/app.js`。
+- **回退**：回退到上一版镜像即恢复每周一 16:00 自动生成；遗留的 `review_report_request` 行不被旧版读取。
+
 ## 2026-12-05 · 共享内存实盘链路（live_follow / pending_relay / SHM v2）
 
 - **阶段**：开发完成、离线验证；执行服务器保持 dry_run，实盘由控制台「连接」启用。

@@ -443,10 +443,10 @@ test("active directions are grouped by phase with sector names and the longest s
   assert.ok(openOverview(overview()).root.textContent.includes("当前暂无已确认的活动方向"));
 });
 
-test("five-round card unfolds idle sectors, shows report summaries and the weekly review file",async()=>{
-  const {card,grid,calls,root}=openOverview(overview({weekly_report:{
-    directory:"/server/reports",filename:"latest-report.json",
-    report_at:"2026-11-23T14:30:01+08:00",saved_at:"2026-11-23T16:00:00+08:00",
+test("five-round card unfolds idle sectors, shows report summaries and the saved review file",async()=>{
+  const {card,grid,calls,root}=openOverview(overview({review_report:{
+    directory:"/server/reports",filename:"latest-report.json",trigger:"MANUAL",
+    report_at:"2026-11-23T14:30:01+08:00",saved_at:"2026-11-23T16:00:00+08:00",request:null,
   }}));
   const idle=button(card(),"非活动板块 1");
   assert.equal(idle.attributes["aria-pressed"],"false");
@@ -465,6 +465,44 @@ test("five-round card unfolds idle sectors, shows report summaries and the weekl
   assert.match(root.textContent,/文件更新时间 2026-11-23 16:00:00/);
   assert.equal(calls.length,0);
   assert.ok(root.textContent.includes("活动轮动方向"));
+});
+
+test("review report is saved only when requested and the card follows the worker until it is saved",async()=>{
+  const saved={directory:"/server/reports",filename:"latest-report.json",trigger:"MANUAL",
+    report_at:null,saved_at:null,request:null};
+  const pending={request_id:"r1",status:"PENDING",requested_at:"2026-12-05T16:00:00+08:00"};
+  let current=overview({review_report:saved});
+  const page=harness(url=>url.endsWith("/review-report")?{request:pending}:current);
+  const timers=[];
+  page.context.setTimeout=callback=>{timers.push(callback);return timers.length;};
+  page.context.clearTimeout=()=>{};
+  page.context.overviewFixture=current;
+  vm.runInContext("state.page='overview';state.view=overviewFixture;roundsUI.source=false;roundsUI.idle=false;renderOverview()",page.context);
+  assert.match(page.root.textContent,/尚未生成/);
+  assert.match(page.root.textContent,/手动触发/);
+  assert.doesNotMatch(page.root.textContent,/每周一/);
+  assert.equal(timers.length,0);
+  current=overview({review_report:{...saved,request:pending}});
+  await button(page.root,"生成报告").dispatch("click");
+  await settle();
+  assert.deepEqual(page.calls.map(call=>[call.url,call.options.method]),
+    [["/api/v2/workspace/review-report","POST"],["/api/v2/workspace/overview","GET"]]);
+  assert.equal(button(page.root,"生成中…").disabled,true);
+  assert.match(page.root.textContent,/最近一次手动生成：等待后台生成 · 2026-12-05 16:00:00/);
+  assert.equal(timers.length,1);
+  current=overview({review_report:{...saved,report_at:"2026-11-20T14:05:40+08:00",saved_at:"2026-12-05T16:00:06+08:00",
+    request:{...pending,status:"SAVED",started_at:"2026-12-05T16:00:03+08:00",finished_at:"2026-12-05T16:00:06+08:00",
+      report_id:"report-14:05",report_at:"2026-11-20T14:05:40+08:00"}}});
+  await timers[0]();
+  await settle();
+  assert.equal(button(page.root,"生成报告").disabled,false);
+  assert.match(page.root.textContent,/最新留存报告 2026-11-20 14:05:40/);
+  assert.match(page.root.textContent,/最近一次手动生成：已生成 · 2026-12-05 16:00:06/);
+  assert.equal(timers.length,1);
+  current=overview({review_report:{...saved,request:{...pending,status:"FAILED",error:"NO_REPORT",
+    finished_at:"2026-12-05T16:01:00+08:00"}}});
+  await page.context.pollReviewReport();
+  assert.match(page.root.textContent,/生成失败（暂无已发布的报告）/);
 });
 
 test("five-round card tolerates a day without reports, missing fields and a failed round",()=>{

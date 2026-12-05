@@ -434,6 +434,48 @@ function overviewColumns(rounds,timeline,holding,review,chain) {
   grid.append(primary,side);
   return grid;
 }
+const reviewRequestStates={PENDING:"等待后台生成",RUNNING:"正在生成",SAVED:"已生成",FAILED:"生成失败"};
+const reviewRequestErrors={NO_REPORT:"暂无已发布的报告",BudgetError:"临时空间不足",OperationalError:"数据库暂不可用"};
+function reviewReportBusy(saved) {
+  return ["PENDING","RUNNING"].includes(saved?.request?.status);
+}
+async function pollReviewReport() {
+  stopPoll();
+  if (state.page!=="overview" || !await refresh() || state.page!=="overview") return;
+  renderOverview();
+}
+function reviewReportCard(saved) {
+  if (!saved) {
+    const review=card("复核报告");
+    review.append(empty("当前环境未配置报告留存"));
+    return review;
+  }
+  const busy=reviewReportBusy(saved), request=saved.request;
+  const trigger=button(busy?"生成中…":"生成报告",async()=>{
+    trigger.disabled=true;
+    try { await api(apiRoot+"/review-report","POST"); }
+    catch (error) { trigger.disabled=false; throw error; }
+    note("已提交复核报告生成，完成后自动刷新");
+    await pollReviewReport();
+  },"primary");
+  trigger.disabled=busy;
+  const review=elt("section",undefined,"card"), head=elt("div",undefined,"head");
+  head.append(elt("h2","复核报告"),trigger);
+  review.append(head,elt("p","报告目录 "+saved.directory),elt("p","文件 "+saved.filename));
+  if (saved.report_at) {
+    review.append(elt("p","最新留存报告 "+time(saved.report_at)),elt("p","文件更新时间 "+time(saved.saved_at)));
+  } else {
+    review.append(elt("p",saved.error ? "暂时无法读取留存信息" : "尚未生成","muted"));
+  }
+  if (request) {
+    const at=request.finished_at || request.started_at || request.requested_at;
+    const error=request.status==="FAILED" ? "（"+(reviewRequestErrors[request.error] || request.error || "未知原因")+"）" : "";
+    review.append(elt("p","最近一次手动生成："+(reviewRequestStates[request.status] || request.status)+error+(at?" · "+time(at):""),
+      request.status==="FAILED"?"muted error":"muted"));
+  }
+  review.append(elt("p","手动触发：点击「生成报告」留存当前最新一份已发布报告","muted"));
+  return review;
+}
 function renderOverview() {
   const view=state.view, market=view.market, screen=$("screen");
   const header=title("轮动与机会","查看五轮研判、板块状态与已有模拟持仓",button("刷新",async()=>{if(await refresh())renderOverview();}));
@@ -445,19 +487,7 @@ function renderOverview() {
   const rounds=elt("section",undefined,"card round-card");
   const paintRounds=()=>rounds.replaceChildren(elt("h2","五轮报告"),roundMatrix(view,dayReports,paintRounds));
   paintRounds();
-  const review=card("复核报告");
-  const saved=view.weekly_report;
-  if (saved) {
-    review.append(elt("p","报告目录 "+saved.directory),elt("p","文件 "+saved.filename));
-    if (saved.report_at) {
-      review.append(elt("p","最新留存报告 "+time(saved.report_at)),elt("p","文件更新时间 "+time(saved.saved_at)));
-    } else {
-      review.append(elt("p",saved.error ? "暂时无法读取留存信息" : "等待首次留存","muted"));
-    }
-    review.append(elt("p","北京时间每周一 16:00 更新","muted"));
-  } else {
-    review.append(empty("当前环境未配置报告留存"));
-  }
+  const review=reviewReportCard(view.review_report);
   const directions=card("活动轮动方向");
   directions.append(rotationGroups(view.rotation));
   const timeline=card("1.5 日轮动轨迹");
@@ -476,6 +506,7 @@ function renderOverview() {
   if (liveCard) blocks.push(liveCard);
   blocks.push(tradeChain,overviewColumns(rounds,timeline,holding,review,directions),archiveSearch("reports"));
   screen.replaceChildren(...blocks);
+  if (reviewReportBusy(view.review_report) && !state.timer) state.timer=setTimeout(()=>action(pollReviewReport),3000);
 }
 function syncStateText(info) {
   const state=info?.sync_state;

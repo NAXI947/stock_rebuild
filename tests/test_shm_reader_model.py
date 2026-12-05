@@ -2,12 +2,14 @@
 import datetime as dt
 import importlib
 import io
+import os
 import time
 import unittest
 from contextlib import redirect_stdout
 from types import SimpleNamespace
 
-from qmt_bridge.shm_publisher import SignalPublisher
+if os.name == "nt":
+    from qmt_bridge.shm_publisher import SignalPublisher
 
 
 class FakeCtx:
@@ -21,6 +23,7 @@ class FakeCtx:
         pass
 
 
+@unittest.skipUnless(os.name == "nt", "named shared memory and the QMT model need Windows")
 class Model(unittest.TestCase):
     def setUp(self):
         import qmt_bridge.shm_reader_model as m

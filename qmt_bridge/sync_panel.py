@@ -38,6 +38,25 @@ ERROR_ALREADY_EXISTS = 183
 MAX_LOG_BYTES = 1024 * 1024
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ICON_PATH = Path(__file__).resolve().parent / "assets" / "hermes_console.ico"
+APP_ID = "Hermes.QmtConsole"
+
+
+def _startup_log():
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    return base / "HermesQmtBridge" / "console_error.log"
+
+
+def _apply_icon(root):
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)   # own taskbar icon
+    except Exception:
+        pass
+    if ICON_PATH.is_file():
+        try:
+            root.iconbitmap(default=str(ICON_PATH))
+        except tk.TclError:
+            pass
 
 
 def default_config_path():
@@ -123,7 +142,8 @@ class SyncPanel:
 
         root.title("Hermes 交易链路控制台")
         root.configure(bg=BG)
-        root.minsize(680, 620)
+        root.minsize(700, 800)
+        root.geometry("720x860")
         root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
 
         wrap = tk.Frame(root, bg=BG, padx=22, pady=18)
@@ -168,7 +188,7 @@ class SyncPanel:
         tk.Label(c2, text="实盘资金与持仓核对（仅只读展示）", font=(FONT, 11, "bold"), fg=INK, bg=WHITE).pack(anchor="w")
         self.asset_lbl = tk.Label(c2, text="等待同步快照…", font=(FONT, 10), fg=INK, bg=WHITE, justify="left")
         self.asset_lbl.pack(anchor="w", pady=(6, 6))
-        self.pos_text = tk.Text(c2, height=11, font=("Consolas", 10), bg="#F8FAFA", fg=INK, relief="flat", bd=1)
+        self.pos_text = tk.Text(c2, height=7, font=("Consolas", 10), bg="#F8FAFA", fg=INK, relief="flat", bd=1)
         self.pos_text.pack(fill="both", expand=True)
         self.pos_text.configure(state="disabled")
 
@@ -177,7 +197,7 @@ class SyncPanel:
         self.close_snap = CloseSnapshotScheduler(self.config_path)
         self.relay.disconnect() if self.relay.configured else None   # every console start begins disconnected
         c3 = tk.Frame(wrap, bg=WHITE, padx=18, pady=12, highlightthickness=1, highlightbackground="#D8E2DF")
-        c3.pack(fill="x")
+        c3.pack(fill="x", pady=(0, 10), before=c2)   # trading link right under the sync card
         tk.Label(c3, text="通道 ② · 全自动交易链路（服务器信号 → 共享内存 → QMT 下单）", font=(FONT, 11, "bold"),
                  fg=INK, bg=WHITE).pack(anchor="w")
         self.link_lbl = tk.Label(c3, text="—", font=(FONT, 14, "bold"), fg=MUTED, bg=WHITE)
@@ -403,8 +423,28 @@ def main():
             tmp.destroy()
             return
         root = tk.Tk()
+        _apply_icon(root)
         SyncPanel(root, args.config)
         root.mainloop()
+    except Exception:
+        # pythonw has no console: record the traceback and show it instead of vanishing silently
+        import traceback
+        detail = traceback.format_exc()
+        log = _startup_log()
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with open(log, "a", encoding="utf-8") as fp:
+                fp.write(f"\n[{datetime.now().isoformat(timespec='seconds')}]\n{detail}")
+        except OSError:
+            pass
+        try:
+            tmp = tk.Tk()
+            tmp.withdraw()
+            messagebox.showerror("Hermes 交易链路控制台 启动失败", f"{detail[-900:]}\n\n完整记录：{log}")
+            tmp.destroy()
+        except Exception:
+            pass
+        raise
     finally:
         _release_single_instance_mutex(mutex)
 

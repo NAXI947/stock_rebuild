@@ -31,6 +31,13 @@ class TrayIcon:
         registered = False
         try:
             self.icon = gui.LoadIcon(0, wc.IDI_APPLICATION)
+        try:
+            import os
+            ico = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "hermes_console.ico")
+            if os.path.isfile(ico):
+                self.icon = gui.LoadImage(0, ico, wc.IMAGE_ICON, 16, 16, wc.LR_LOADFROMFILE)
+        except Exception:
+            pass
             cls = gui.WNDCLASS()
             cls.hInstance = instance
             cls.lpszClassName = classname

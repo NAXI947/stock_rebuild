@@ -337,6 +337,14 @@ def _backfill_route(env, ledger, calendar):
 def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused, maintenance, macro_file, mapping_file=None,
            lr_history_file=None, hot_history_file=None):
     method,path=env["REQUEST_METHOD"],env["PATH_INFO"]
+    if path == API+"/candidate-validation/export":
+        if method != "GET":
+            raise APIError(404, "NOT_FOUND")
+        from .stage2.candidate_outcomes import export_validation
+        try:
+            return 200, export_validation(ledger, env.get("QUERY_STRING", ""))
+        except ValueError:
+            raise APIError(400, "INVALID_VALIDATION_QUERY") from None
     if path == API+"/candidate-validation":
         if method != "GET":
             raise APIError(404, "NOT_FOUND")

@@ -105,11 +105,17 @@ class RuleProjection(unittest.TestCase):
         rule = {row["etf"]: row for row in co.summary(self.store, "2031-03-01", "2031-03-31", engine="RULE")["rows"]}
         self.assertEqual(rule["A"]["queue_position"], 1)
         self.assertEqual((rule["B"]["queue_position"], rule["B"]["demotion"]), (2, "CARRIER_DIVERGENT"))
-        view = co.read_validation(self.store, "start=2031-03-01&end=2031-03-31&engine=RULE")
-        self.assertEqual(view["engine"], "RULE")
+        view = co.read_validation(self.store, "start=2031-03-01&end=2031-03-31")
+        self.assertEqual(set(view["engines"]), {"AI", "RULE"})
         self.assertEqual(view["agreement"]["rounds"], 1)
-        self.assertEqual(view["agreement"]["recent"][0]["ai_top"], "s3")
-        self.assertEqual(view["agreement"]["recent"][0]["rule_top"], "s1")
+        self.assertNotIn("rows", view["engines"]["RULE"])
+        exported = co.export_validation(self.store, "start=2031-03-01&end=2031-03-31")
+        self.assertEqual({row["engine"] for row in exported["candidates"]}, {"AI", "RULE"})
+        self.assertEqual(exported["rounds"][0]["ai_top"], "s3")
+        self.assertEqual(exported["rounds"][0]["rule_top"], "s1")
+        self.assertEqual({row["news_group"] for row in exported["candidates"]}, {"NO_SNAPSHOT"})
+        with self.assertRaises(ValueError):
+            co.read_validation(self.store, "engine=RULE")
         days = ["2031-03-03", "2031-03-04"]
         from modules.strategy_hermes.stage2.market_bootstrap import save
         save(self.store, "tushare", co.BAR_ENDPOINT, dict(purpose="candidate-outcomes", trade_date="2031-03-04", page=0),
@@ -117,8 +123,13 @@ class RuleProjection(unittest.TestCase):
                                           for c in ("A", "A2", "B", "C")]), raw_rows=4), 4, None, datetime.now(CHINA))
         self.addCleanup(self.clean_bars)
         self.assertGreaterEqual(co.refresh_labels(self.store, days, datetime(2031, 3, 4, 17, 0, tzinfo=CHINA)), 4)
-        labelled = co.summary(self.store, "2031-03-01", "2031-03-31", engine="RULE")["by_queue"]["Q1"]
-        self.assertEqual(labelled["target_first"], "1.0000")
+        labelled = co.summary(self.store, "2031-03-01", "2031-03-31", engine="RULE")
+        self.assertEqual(labelled["by_queue"]["Q1"]["target_first"], "1.0000")
+        self.assertEqual(labelled["daily"][0]["trade_date"], "2031-03-03")
+        self.assertEqual(labelled["daily"][0]["top_n"], 1)
+        with self.store._connect() as conn:
+            stored = conn.execute("SELECT discovery FROM candidate_rounds WHERE ns=%s AND engine='AI'", (self.ns,)).fetchone()
+        self.assertIsNone(stored[0])  # this seeded report has no discovery record
 
     def clean_bars(self):
         with self.store._connect() as conn:

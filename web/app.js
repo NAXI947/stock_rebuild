@@ -2647,135 +2647,195 @@ async function renderRuntimeStatus() {
       ["临时盘可用",gib(disk?.filesystem_free_bytes)],["应用临时预算",gib(disk?.budget_bytes)],
       ["文件系统硬配额",disk?disk.hard_limit?"已确认":"按应用预算":"—"]]),
     schedule,octop,rounds,delivery,storage);
+  const news = await api(apiRoot+"/news-windows").catch(() => null);
+  if (!state.token || state.page!=="status") return;
+  const names = Object.fromEntries((state.view?.sectors || []).map(s=>["kaipanla:"+s.kaipanla_plate_id,s.sector_name]));
+  $("screen").append(...newsOpsCards(news, sid => names[sid] || String(sid).replace("kaipanla:","")));
 }
 
-// News plan P1: buy-queue position against what the ETF did over the following sessions.
-const validationUI = {start:"", end:"", engine:"AI"};
-const VALIDATION_GROUPS = {Q1:"队列第 1", Q2:"队列第 2", Q3:"队列第 3", "Q4+":"队列第 4 及以后",
-  SELECTED_NOT_QUEUED:"已选但未进队列（未过准入）", READY_NOT_SELECTED:"同板块可执行但未选（对照组）"};
-const VALIDATION_DEMOTION = {NOT_DEMOTED:"未降级", PRIORITY_NOT_GIVEN:"未给顺位", RESEARCH_MISSING:"缺研判理由",
-  RATIONALE_CONTRADICTION:"理由与结论矛盾", CARRIER_DIVERGENT:"ETF 成分与板块反向",
-  CARRIER_BREADTH_LOW:"ETF 成分上涨权重不足一半", CARRIER_FLAGS:"所选 ETF 均有载体提示"};
-const TOUCH_LABELS = {TARGET:"先触达止盈", STOP:"先触达止损", BOTH:"同日双触", TIMEOUT:"3 日未触及"};
-function validationRow(label, stats) {
-  return [label, stats.samples, stats.labelled, stats.decided, pct(stats.target_first,100), pct(stats.stop_first,100),
-    pct(stats.both,100), pct(stats.timeout,100), pct(stats.t1_up,100), pct(stats.mean_t1_close,100),
-    pct(stats.mean_3d_max,100), pct(stats.mean_3d_min,100)];
-}
-const VALIDATION_COLUMNS = ["分组","样本","已有行情","已判定","先止盈","先止损","同日双触","3日未触及",
-  "T+1 收涨","T+1 均值","3日最高均值","3日最低均值"];
-async function renderValidation() {
+// News plan P1-P3: what the AI queue and the shadow rule draft earned over the following sessions.
+const validationUI = {start:"", end:"", series:"top"};
+const VALIDATION_GROUPS = {Q1:"队列第 1", Q2:"队列第 2", Q3:"队列第 3", "Q4+":"队列第 4 及以后"};
+const NEWS_GROUPS = {HEAT_TOP10:"板块新闻热度前 10", HEAT_OTHER:"有正向热度（10 名以后）", NO_HEAT:"无正向热度",
+  NO_SNAPSHOT:"当时还没有已发布的新闻窗口"};
+const ENGINE_NAMES = {AI:"AI 研判", RULE:"规则引擎（影子）"};
+const signedPct = x => x === null || x === undefined || !Number.isFinite(Number(x)) ? "—" :
+  (Number(x) > 0 ? "+" : "")+(Number(x)*100).toFixed(2)+"%";
+const toneOf = x => x === null || x === undefined || !Number.isFinite(Number(x)) || Number(x) === 0 ? "" : Number(x) > 0 ? "up" : "down";
+function validationQuery() {
   const query = new URLSearchParams();
   if (validationUI.start) query.set("start", validationUI.start);
   if (validationUI.end) query.set("end", validationUI.end);
-  const suffix = query.toString() ? "?"+query : "";
-  const engineQuery = new URLSearchParams(query); if (validationUI.engine !== "AI") engineQuery.set("engine", validationUI.engine);
-  const [data, news] = await Promise.all([api(apiRoot+"/candidate-validation"+(engineQuery.toString() ? "?"+engineQuery : "")),
+  return query.toString() ? "?"+query : "";
+}
+function csvDownload(name, columns, rows) {
+  const cell = v => { const text = v === null || v === undefined ? "" : String(v); return /[",\n]/.test(text) ? '"'+text.replace(/"/g,'""')+'"' : text; };
+  const body = "\ufeff"+[columns.map(c=>cell(c[0])).join(","), ...rows.map(r=>columns.map(c=>cell(c[1](r))).join(","))].join("\n");
+  const url = URL.createObjectURL(new Blob([body],{type:"text/csv;charset=utf-8"}));
+  const link = elt("a"); link.href = url; link.download = name; link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+async function exportValidation(kind) {
+  const data = await api(apiRoot+"/candidate-validation/export"+validationQuery());
+  const names = Object.fromEntries((state.view?.sectors || []).map(s=>["kaipanla:"+s.kaipanla_plate_id,s.sector_name]));
+  const sector = sid => sid ? (names[sid] || String(sid).replace("kaipanla:","")) : "";
+  const suffix = data.range.start+"_"+data.range.end+".csv";
+  if (kind === "rounds") return csvDownload("轮次对照_"+suffix, [
+    ["交易日",r=>r.trade_date],["轮次",r=>r.slot],["报告编号",r=>r.report_id],["AI 第1顺位",r=>sector(r.ai_top)],
+    ["规则第1顺位",r=>sector(r.rule_top)],["AI 队列",r=>r.ai_queue.map(sector).join("、")],
+    ["规则队列",r=>r.rule_queue.map(sector).join("、")],["队列重合度",r=>r.overlap]], data.rounds);
+  csvDownload("候选明细_"+suffix, [
+    ["交易日",r=>r.trade_date],["轮次",r=>r.slot],["引擎",r=>ENGINE_NAMES[r.engine] || r.engine],["报告编号",r=>r.report_id],
+    ["板块",r=>sector(r.sector_id)],["板块ID",r=>r.sector_id],["ETF",r=>r.etf],["状态",r=>r.phase],
+    ["进入队列",r=>r.queued?"是":"否"],["队列位置",r=>r.queue_position],["降级原因",r=>r.demotion],
+    ["新闻分组",r=>NEWS_GROUPS[r.news_group] || r.news_group],["新闻热度排名",r=>r.heat_rank],["新闻窗口",r=>r.window_name],
+    ["参考价",r=>r.reference_price],["T+1 开盘",r=>r.r_t1_open],["T+1 收盘",r=>r.r_t1_close],["3日最高",r=>r.r_3d_max],
+    ["3日最低",r=>r.r_3d_min],["结果",r=>TOUCH_LABELS[r.touch_first] || (r.status==="NO_BAR"?"缺行情":r.status?"待更多交易日":"待行情")],
+    ["账户",r=>r.account_status]], data.candidates);
+}
+const TOUCH_LABELS = {TARGET:"先触达止盈", STOP:"先触达止损", BOTH:"同日双触", TIMEOUT:"3 日未触及"};
+function validationRow(label, stats) {
+  return [label, stats.samples, stats.decided, pct(stats.target_first,100), pct(stats.stop_first,100),
+    pct(stats.t1_up,100), signedPct(stats.mean_t1_close), signedPct(stats.mean_3d_max), signedPct(stats.mean_3d_min)];
+}
+const VALIDATION_COLUMNS = ["分组","样本","已判定","先止盈","先止损","T+1 收涨","T+1 均值","3日最高均值","3日最低均值"];
+function validationMetrics(data) {
+  const strip = elt("div",undefined,"turnover-metrics validation-metrics");
+  const ai = data.engines.AI.queued, rule = data.engines.RULE.queued, agree = data.agreement;
+  for (const [label, value, detail, tone] of [
+    ["AI 买入队列 · 先止盈率", pct(ai.target_first,100), ai.decided+" 个已判定 · T+1 均值 "+signedPct(ai.mean_t1_close), ""],
+    ["规则引擎队列 · 先止盈率", pct(rule.target_first,100), rule.decided+" 个已判定 · T+1 均值 "+signedPct(rule.mean_t1_close), ""],
+    ["两者第 1 顺位相同", (agree.same_top ?? 0)+" / "+(agree.rounds ?? 0)+" 轮",
+     "进入队列的板块平均重合 "+(agree.mean_overlap == null ? "—" : pct(agree.mean_overlap,100)), ""]]) {
+    const item = elt("div",undefined,"turnover-metric");
+    item.append(elt("span",label,"muted"),elt("strong",value,"numeric "+tone),elt("small",detail,"muted"));
+    strip.append(item);
+  }
+  return strip;
+}
+function validationChart(data) {
+  const {section,heading} = panoramaSection("收益对比","按交易日累计 T+1 收盘涨跌（每天取当日各轮候选的平均值）");
+  const controls = elt("div",undefined,"toolbar panorama-slots"); controls.setAttribute("role","group");
+  for (const [key,label] of [["top","队列第 1"],["queued","全部入队"]]) {
+    const control = button(label,()=>{ validationUI.series = key; section.replaceWith(validationChart(data)); });
+    control.setAttribute("aria-pressed",String(validationUI.series===key)); controls.append(control);
+  }
+  heading.append(controls);
+  const field = validationUI.series === "top" ? "top_mean" : "queued_mean";
+  const days = [...new Set(["AI","RULE"].flatMap(e => data.engines[e].daily.map(d=>d.trade_date)))].sort();
+  const series = ["AI","RULE"].map(engine => {
+    const byDay = Object.fromEntries(data.engines[engine].daily.map(d=>[d.trade_date,d]));
+    let total = 0, seen = false;
+    return {engine, points: days.map(day => {
+      const value = byDay[day]?.[field];
+      if (value != null) { total += Number(value); seen = true; }
+      return seen ? {day, total, daily: value} : null;
+    })};
+  });
+  if (!days.length) { section.append(empty("所选区间还没有带 T+1 行情的候选")); return section; }
+  const width = 720, height = 240, pad = {l:52, r:16, t:14, b:30};
+  const values = series.flatMap(s => s.points.filter(Boolean).map(p=>p.total)).concat([0]);
+  let lo = Math.min(...values), hi = Math.max(...values);
+  if (hi - lo < 0.01) { hi += 0.005; lo -= 0.005; }
+  const x = i => pad.l + (days.length === 1 ? (width-pad.l-pad.r)/2 : i*(width-pad.l-pad.r)/(days.length-1));
+  const y = v => pad.t + (hi - v)/(hi - lo)*(height-pad.t-pad.b);
+  const svg = panoramaSvg("svg",{viewBox:"0 0 "+width+" "+height,role:"img",class:"validation-chart",
+    "aria-label":"AI 与规则引擎累计 T+1 收盘涨跌"});
+  for (const tick of [lo, (lo+hi)/2, hi]) {
+    svg.append(panoramaSvg("line",{x1:pad.l,x2:width-pad.r,y1:y(tick),y2:y(tick),class:"validation-grid"}));
+    const label = panoramaSvg("text",{x:pad.l-6,y:y(tick)+4,"text-anchor":"end",class:"validation-axis"}); label.textContent = signedPct(tick); svg.append(label);
+  }
+  svg.append(panoramaSvg("line",{x1:pad.l,x2:width-pad.r,y1:y(0),y2:y(0),class:"validation-zero"}));
+  const every = Math.max(1, Math.ceil(days.length/8));
+  days.forEach((day,i) => { if (i % every === 0 || i === days.length-1) {
+    const label = panoramaSvg("text",{x:x(i),y:height-8,"text-anchor":"middle",class:"validation-axis"}); label.textContent = day.slice(5); svg.append(label);
+  }});
+  for (const s of series) {
+    const pts = s.points.map((p,i)=>p?[x(i),y(p.total)]:null).filter(Boolean);
+    if (pts.length > 1) svg.append(panoramaSvg("polyline",{points:pts.map(p=>p.join(",")).join(" "),class:"validation-line validation-"+s.engine}));
+    s.points.forEach((p,i) => { if (!p) return;
+      const dot = panoramaSvg("circle",{cx:x(i),cy:y(p.total),r:3.5,class:"validation-dot validation-"+s.engine});
+      const tip = panoramaSvg("title"); tip.textContent = ENGINE_NAMES[s.engine]+" "+p.day+"：当日 "+signedPct(p.daily)+"，累计 "+signedPct(p.total);
+      dot.append(tip); svg.append(dot);
+    });
+  }
+  const legend = elt("div",undefined,"validation-legend");
+  for (const s of series) {
+    const last = s.points.filter(Boolean).at(-1);
+    const item = elt("span",undefined,"validation-legend-item");
+    item.append(elt("i",undefined,"validation-swatch validation-"+s.engine), elt("span",ENGINE_NAMES[s.engine]),
+      elt("b",last ? signedPct(last.total) : "—","numeric "+toneOf(last?.total)));
+    legend.append(item);
+  }
+  const figure = elt("figure",undefined,"validation-figure"); figure.append(legend, svg);
+  section.append(figure, elt("p","累计值为每日平均 T+1 收盘涨跌之和，只用来比较两种排序的相对表现，不代表账户收益。","panorama-note"));
+  return section;
+}
+function engineTable(data) {
+  const node = card("按队列位置对比");
+  const ai = data.engines.AI.by_queue, rule = data.engines.RULE.by_queue;
+  node.append(table(["队列位置","AI 样本","AI 先止盈","AI T+1 均值","规则 样本","规则 先止盈","规则 T+1 均值"],
+    ["Q1","Q2","Q3","Q4+"].map(key => [VALIDATION_GROUPS[key], ai[key]?.decided ?? 0, pct(ai[key]?.target_first,100),
+      signedPct(ai[key]?.mean_t1_close), rule[key]?.decided ?? 0, pct(rule[key]?.target_first,100), signedPct(rule[key]?.mean_t1_close)]),
+    "所选区间暂无候选记录"));
+  return node;
+}
+function newsCompareTable(news) {
+  const node = card("按板块新闻热度对比（仅买入队列）");
+  if (!news) { node.append(elt("p","新闻接口暂不可用。","muted")); return node; }
+  node.append(table(VALIDATION_COLUMNS, Object.entries(news.compare_queued).map(([key, stats]) =>
+    validationRow(NEWS_GROUPS[key] || key, stats)), "暂无"));
+  return node;
+}
+async function renderValidation() {
+  const suffix = validationQuery();
+  const [data, news] = await Promise.all([api(apiRoot+"/candidate-validation"+suffix),
     api(apiRoot+"/news-windows"+suffix).catch(() => null)]);
   if (!state.token || state.page!=="validation") return;
-  const names = Object.fromEntries((state.view?.sectors || []).map(s=>["kaipanla:"+s.kaipanla_plate_id,s.sector_name]));
-  const sector = sid => names[sid] || String(sid).replace("kaipanla:","");
   const start = input("date","start",false), end = input("date","end",false);
   start.value = data.range.start; end.value = data.range.end;
   const controls = elt("div",undefined,"actions");
-  const engine = elt("select");
-  for (const [value, label] of [["AI","AI 研判"],["RULE","规则引擎（影子）"]]) {
-    const option = elt("option", label); option.value = value; option.selected = value === validationUI.engine; engine.append(option);
-  }
-  controls.append(start, end, engine, button("查询", async () => {
-    validationUI.start = start.value; validationUI.end = end.value; validationUI.engine = engine.value; await renderValidation();
-  }, "primary"));
+  controls.append(start, end, button("查询", async () => {
+    validationUI.start = start.value; validationUI.end = end.value; await renderValidation();
+  }, "primary"), button("导出候选明细", () => exportValidation("candidates")), button("导出轮次对照", () => exportValidation("rounds")));
   const rule = data.label;
-  const intro = card("口径");
-  intro.append(elt("p","以报告发布时的 ETF 报价为买入参考价，从 T+1 起按日线检查：先触达 +"+pct(rule.target,100)+
-    " 记止盈，先触达 "+pct(rule.stop,100)+" 记止损，同一根日线两边都触达记同日双触，"+rule.sessions+
-    " 个交易日都没触达记未触及。标签版本 "+data.label_version+"。","muted"),
-    elt("p","顺位只决定买入先后；“对照组”是同一板块里可执行但 AI 未选的 ETF，用来比较 AI 选择和排序是否提高胜率。","muted"));
-  const byQueue = card("按买入队列位置（"+(data.engine === "RULE" ? "规则引擎影子 "+data.version : "AI 研判")+"）");
-  byQueue.append(table(VALIDATION_COLUMNS, Object.entries(data.by_queue).map(([key, stats]) =>
-    validationRow(VALIDATION_GROUPS[key] || key, stats)), "所选区间暂无候选记录"));
-  const byDemotion = card("降级与未降级（仅进入买入队列的候选）");
-  byDemotion.append(table(VALIDATION_COLUMNS, Object.entries(data.by_demotion).map(([key, stats]) =>
-    validationRow(VALIDATION_DEMOTION[key] || key, stats)), "暂无"));
-  const byAccount = card("账户是否实际成交（仅进入买入队列的候选）");
-  byAccount.append(table(VALIDATION_COLUMNS, [["已成交", data.by_account.FILLED], ["未成交", data.by_account.NOT_FILLED]]
-    .map(([label, stats]) => validationRow(label, stats)), "暂无"));
-  const recent = card("最近候选（最多 "+data.rows.length+" / "+data.total_rows+" 条）");
-  recent.append(table(["日期","轮次","板块","ETF","分组","降级","账户","参考价","T+1 收","3日最高","3日最低","结果"],
-    data.rows.map(r => [r.trade_date, r.slot, sector(r.sector_id), r.etf,
-      r.queued ? "队列第 "+r.queue_position : r.selected ? "已选未入队" : "对照",
-      r.demotion ? priorityBlockLabel(r.demotion)+(r.demotion_source==="SHADOW" ? "（回放）" : "") : "—",
-      r.account_status || "—", r.reference_price, pct(r.r_t1_close,100), pct(r.r_3d_max,100), pct(r.r_3d_min,100),
-      TOUCH_LABELS[r.touch_first] || (r.status==="NO_BAR" ? "缺行情" : r.status ? "待更多交易日" : "待行情")]),
-    "暂无"));
-  $("screen").replaceChildren(title("研判对比","买入顺位与后续 T+1 / 3 日结果",controls), intro, byQueue,
-    engineCard(data, sector), byDemotion, byAccount, ...newsCards(news, sector), recent);
+  const note = elt("p","以报告发布时的 ETF 报价为参考价，T+1 起看 "+rule.sessions+" 个交易日：先触达 +"+pct(rule.target,100)+
+    " 记止盈，先触达 "+pct(rule.stop,100)+" 记止损。规则引擎是收盘后用同一份冻结数据补算的影子顺位，不参与买卖。标签版本 "+
+    data.label_version+"，规则版本 "+(data.rule_params?.version || "")+"。","muted validation-note");
+  $("screen").replaceChildren(title("研判对比","AI 与规则引擎的买入顺位收益对比",controls), validationMetrics(data),
+    validationChart(data), engineTable(data), newsCompareTable(news), note);
 }
 
-// News plan P3: the shadow rule engine against the AI queue, from the same frozen round inputs.
-function engineCard(data, sector) {
-  const node = card("AI 与规则引擎对照（P3 影子，不参与买卖）");
-  const mine = data.by_queue, other = data.other_engine?.by_queue || {};
-  const ai = data.engine === "AI" ? mine : other, rule = data.engine === "AI" ? other : mine;
-  const agree = data.agreement || {};
-  node.append(elt("p","规则引擎 "+(data.rule_params?.version || "")+" 在收盘后用 AI 当轮看到的同一份冻结数据重算顺位草案，"+
-    "加上报告发布前最近一次新闻热度。对照 "+(agree.rounds ?? 0)+" 轮：第 1 顺位相同 "+(agree.same_top ?? 0)+" 轮，"+
-    "进入队列的板块平均重合 "+(agree.mean_overlap == null ? "—" : pct(agree.mean_overlap,100))+"。","muted"),
-    table(["队列位置","AI 样本","AI 先止盈","AI T+1 均值","规则 样本","规则 先止盈","规则 T+1 均值"],
-      ["Q1","Q2","Q3","Q4+"].map(key => [VALIDATION_GROUPS[key], ai[key]?.samples ?? 0, pct(ai[key]?.target_first,100),
-        pct(ai[key]?.mean_t1_close,100), rule[key]?.samples ?? 0, pct(rule[key]?.target_first,100), pct(rule[key]?.mean_t1_close,100)]),
-      "暂无"),
-    elt("h4","最近轮次"),
-    table(["日期","轮次","AI 第 1","规则第 1","AI 队列","规则队列","重合"],
-      (agree.recent || []).slice(0,20).map(r => [r.trade_date, r.slot, r.ai_top ? sector(r.ai_top) : "—", r.rule_top ? sector(r.rule_top) : "—",
-        r.ai_queue.map(sector).join("、") || "—", r.rule_queue.map(sector).join("、") || "—", r.overlap == null ? "—" : pct(r.overlap,100)]),
-      "暂无影子记录（收盘后生成）"));
-  return node;
-}
-
-// News plan P2: news windows and sector news heat. Heat is recorded and compared only; no buy or sell reads it.
-const NEWS_GROUPS = {HEAT_TOP10:"板块新闻热度前 10", HEAT_OTHER:"有正向热度（10 名以后）", NO_HEAT:"无正向热度",
-  NO_SNAPSHOT:"当时还没有已发布的新闻窗口"};
+// News plan P2: news window operations, shown on the runtime status page.
 const NEWS_STATES = {QUEUED:"排队", COLLECTING:"采集中", READY:"待打分", PUBLISHED:"已发布", FAILED:"失败"};
 const NEWS_SCORING = {MODEL:"模型打分", PROGRAM_ONLY:"未打分（程序发布）", EMPTY:"无新条目"};
-function newsCards(news, sector) {
-  if (!news) { const down = card("新闻热度（P2）"); down.append(elt("p","新闻接口暂不可用。","muted")); return [down]; }
-  const compare = card("按板块新闻热度分组（P2 只记录对比，不参与买卖）");
-  compare.append(elt("p","每条候选取同一交易日、报告发布前最近一个已发布新闻窗口里该板块的热度。热度版本 "+news.heat_version+
-    "，打分契约 "+news.prompt_version+"。","muted"),
-    elt("h4","全部候选"), table(VALIDATION_COLUMNS, Object.entries(news.compare_all).map(([key, stats]) =>
-      validationRow(NEWS_GROUPS[key] || key, stats)), "暂无"),
-    elt("h4","仅买入队列"), table(VALIDATION_COLUMNS, Object.entries(news.compare_queued).map(([key, stats]) =>
-      validationRow(NEWS_GROUPS[key] || key, stats)), "暂无"));
+function newsOpsCards(news, sector) {
+  if (!news) { const down = card("新闻窗口"); down.append(elt("p","新闻接口暂不可用。","muted")); return [down]; }
   const usage = news.mx_usage;
   const windows = card("新闻窗口 "+(news.day || "—"));
   windows.append(elt("p","妙想（系统自用）："+(usage ? usage.requests+" 次请求，成功 "+usage.ok+"，失败 "+usage.failures+
     (usage.disabled_reason ? "，已停用（"+usage.disabled_reason+"）" : "") : "0 次")+"；每日上限 "+news.mx_daily_cap+" 次。","muted"),
-    table(["窗口","状态","打分","抓取","入选","已打分","未打分","驳回","能对应板块","096 页数","最新一条距抓取","CID 断档","妙想","异常"],
+    table(["窗口","状态","打分","抓取","入选","已打分","未打分","驳回","能对应板块","096 页数","最新一条距抓取","妙想","异常"],
       news.windows.map(w => [w.window, NEWS_STATES[w.state] || w.state, NEWS_SCORING[w.scoring] || w.scoring || "—",
         w.fetched ?? "—", w.kept ?? "—", w.scored ?? "—", w.unscored ?? "—", w.rejected ?? "—",
-        w.mapped_ratio == null ? "—" : pct(w.mapped_ratio,100),
-        w.pages ?? "—", w.newest_age_seconds == null ? "—" : Math.round(w.newest_age_seconds/60)+" 分钟",
-        w.cid_gap_ratio == null ? "—" : pct(w.cid_gap_ratio,100),
+        w.mapped_ratio == null ? "—" : pct(w.mapped_ratio,100), w.pages ?? "—",
+        w.newest_age_seconds == null ? "—" : Math.round(w.newest_age_seconds/60)+" 分钟",
         w.mx ? w.mx.ok+"/"+w.mx.calls+(w.mx.skipped ? "（"+w.mx.skipped+"）" : "") : "—",
         [w.error, ...(w.errors || []), w.source_down ? "NEWS_SOURCE_DOWN" : ""].filter(Boolean).join("、") || "—"]),
-      "当日还没有新闻窗口（OCTOP 新闻定时任务启用后出现）"));
-  const timely = card("新闻时效（所选区间）");
+      "当日还没有新闻窗口"));
+  const timely = card("新闻时效（近 30 天）");
   const lead = news.timeliness?.lead || {}, n0 = news.timeliness?.n0 || {};
   timely.append(table(["指标","结果","说明"], [
     ["新闻领先价格", lead.ratio == null ? "—" : pct(lead.ratio,100),
-     "热度跳升后，下一轮板块涨幅仍不到 1%、当天后续轮次涨到 1% 以上的比例；领先 "+(lead.NEWS_LED ?? 0)+"，价格先动 "+(lead.PRICE_FIRST ?? 0)+
-     "，未跟涨 "+(lead.NO_FOLLOW ?? 0)+"，无行情 "+(lead.UNOBSERVED ?? 0)+"。低于 30% 时新闻分权重从 0.20 降到 0.10"],
+     "领先 "+(lead.NEWS_LED ?? 0)+"，价格先动 "+(lead.PRICE_FIRST ?? 0)+"，未跟涨 "+(lead.NO_FOLLOW ?? 0)+"，无行情 "+(lead.UNOBSERVED ?? 0)+"；低于 30% 时新闻分权重降到 0.10"],
     ["盘前批热度前 10 板块", n0.mean_percentile == null ? "—" : pct(n0.mean_percentile,100),
-     "当日最后一轮涨幅在所有已观测板块中的平均分位；"+(n0.days ?? 0)+" 天 "+(n0.samples ?? 0)+" 个，收涨占比 "+
-     (n0.up_share == null ? "—" : pct(n0.up_share,100))],
-    ["新闻发现的板块", (news.news_led?.with_candidates ?? 0)+" / "+(news.news_led?.rounds ?? 0)+" 轮",
-     "价格发现之外、新闻热度前列且当天有行情的板块（至多 4 个）。默认只记录，不加入研判"]], "暂无"));
+     "当日最后一轮涨幅分位；"+(n0.days ?? 0)+" 天 "+(n0.samples ?? 0)+" 个，收涨占比 "+(n0.up_share == null ? "—" : pct(n0.up_share,100))],
+    ["新闻发现的板块", (news.news_led?.with_candidates ?? 0)+" / "+(news.news_led?.rounds ?? 0)+" 轮", "默认只记录，不加入研判"]], "暂无"));
   const heat = card("板块新闻热度"+(news.heat_window ? "（"+news.heat_window+"）" : ""));
   heat.append(table(["排名","板块","正向热度","负向热度","较上一窗口","条目","主要新闻"],
-    news.heat.map(h => [h.heat_rank ?? "—", h.name || sector(h.sector_id), h.heat_pos, h.heat_neg, h.heat_change ?? "—",
-      h.items, (h.refs || []).slice(0,3).map(r => r.p+r.s+" "+r.title).join("；")]), "暂无"));
-  return [compare, windows, timely, heat];
+    news.heat.slice(0,15).map(h => [h.heat_rank ?? "—", h.name || sector(h.sector_id), h.heat_pos, h.heat_neg, h.heat_change ?? "—",
+      h.items, (h.refs || []).slice(0,2).map(r => r.p+r.s+" "+r.title).join("；")]), "暂无"));
+  return [windows, timely, heat];
 }
 
 const marketStream = {socket:null, timer:null, updateTimer:null, cursor:"0-0", retry:2000, generation:0};

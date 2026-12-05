@@ -78,7 +78,8 @@ SELECT j.report_id, j.trade_date, j.slot, e.at, j.decisions,
       'choices', e.payload#>'{input_meta,octop,etf_choices}',
       'explanations', (SELECT jsonb_object_agg(k, jsonb_build_object(
             'source', v->'source', 'qualitative_rationale', v->'qualitative_rationale'))
-          FROM jsonb_each(e.payload#>'{input_meta,octop,research_explanations}') x(k, v)))
+          FROM jsonb_each(e.payload#>'{input_meta,octop,research_explanations}') x(k, v))),
+  e.payload#>'{input_meta,octop,discovery}'
 FROM native_round_jobs j
 JOIN events e ON e.ns = j.ns AND e.kind = 'report' AND e.id = j.report_id
 WHERE j.ns = %s AND j.state = 'PUBLISHED'
@@ -162,15 +163,17 @@ def project(ledger, *, limit=ROUNDS_PER_TICK):
     with ledger._connect() as conn:
         fetched = conn.execute(ROUND_SQL, (ledger.ns, BUY_PRIORITY_CONTRACT, ENGINE, limit)).fetchall()
     stored = 0
-    for report_id, day, slot, at, decisions, sectors, phases, octop in fetched:
+    for report_id, day, slot, at, decisions, sectors, phases, octop, discovery in fetched:
         rows = candidate_rows(dict(decisions=_json(decisions) or [], sectors=_json(sectors) or {},
                                    phases=_json(phases) or {}, octop=_json(octop) or {}))
         published = moment(at)
         with ledger._connect() as conn, conn.transaction():
             inserted = conn.execute(
-                """INSERT INTO candidate_rounds (ns, report_id, engine, trade_date, slot, published_at, version, candidates)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING report_id""",
-                (ledger.ns, report_id, ENGINE, day, slot, published, VERSION, len(rows))).fetchone()
+                """INSERT INTO candidate_rounds (ns, report_id, engine, trade_date, slot, published_at, version, candidates,
+                       discovery)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb) ON CONFLICT DO NOTHING RETURNING report_id""",
+                (ledger.ns, report_id, ENGINE, day, slot, published, VERSION, len(rows),
+                 None if discovery is None else json.dumps(_json(discovery), ensure_ascii=False))).fetchone()
             if not inserted:
                 continue
             for row in rows:
@@ -523,6 +526,22 @@ def group_stats(rows):
                 mean_3d_min=mean(labelled, "r_3d_min"))
 
 
+def daily_series(rows):
+    """Per trade date: mean T+1 close of queued candidates and of queue position 1."""
+    days = {}
+    for row in rows:
+        if not row["queued"] or row["r_t1_close"] is None:
+            continue
+        day = days.setdefault(row["trade_date"], dict(queued=[], top=[]))
+        value = Decimal(str(row["r_t1_close"]))
+        day["queued"].append(value)
+        if row["queue_position"] == 1:
+            day["top"].append(value)
+    mean = lambda items: str((sum(items) / len(items)).quantize(Decimal("0.000001"))) if items else None
+    return [dict(trade_date=day, queued_mean=mean(values["queued"]), queued_n=len(values["queued"]),
+                 top_mean=mean(values["top"]), top_n=len(values["top"])) for day, values in sorted(days.items())]
+
+
 def summary(ledger, start, end, *, limit=200, engine=ENGINE):
     with ledger._connect() as conn:
         raw = conn.execute(SUMMARY_SQL, (LABEL_VERSION, ledger.ns, engine, start, end)).fetchall()
@@ -544,27 +563,55 @@ def summary(ledger, start, end, *, limit=200, engine=ENGINE):
     from . import rule_engine
     return dict(engine=engine, version=VERSION if engine == ENGINE else rule_engine.VERSION, label_version=LABEL_VERSION,
                 label=dict(target=str(TARGET), stop=str(STOP), sessions=SESSIONS),
-                range=dict(start=start, end=end), by_queue=by_bucket, by_demotion=by_demotion,
-                by_account=by_account, rows=rows[:limit], total_rows=len(rows))
+                range=dict(start=start, end=end), queued=group_stats(queued), by_queue=by_bucket,
+                by_demotion=by_demotion, by_account=by_account, daily=daily_series(rows),
+                rows=rows[:limit], total_rows=len(rows))
 
 
-def read_validation(ledger, query, *, today=None):
-    """``start``/``end`` as ISO dates; defaults to the last 30 calendar days."""
+def _range(query, extra=()):
     from urllib.parse import parse_qs
     params = {key: values[-1] for key, values in parse_qs(query or "", strict_parsing=bool(query)).items()}
-    if set(params) - {"start", "end", "engine"}:
+    if set(params) - {"start", "end", *extra}:
         raise ValueError("unsupported validation query")
-    engine = params.get("engine") or ENGINE
-    if engine not in (ENGINE, "RULE"):
-        raise ValueError("unsupported validation engine")
+    return params
+
+
+def _dates(params, today):
     end = date.fromisoformat(params["end"]) if params.get("end") else (today or datetime.now(CHINA).date())
     start = date.fromisoformat(params["start"]) if params.get("start") else end - timedelta(days=30)
     if start > end or (end - start).days > 400:
         raise ValueError("invalid validation range")
+    return start.isoformat(), end.isoformat()
+
+
+def read_validation(ledger, query, *, today=None):
+    """Return comparison of the AI queue and the shadow rule draft; ``start``/``end`` default to 30 days."""
     from . import rule_engine
-    result = summary(ledger, start.isoformat(), end.isoformat(), engine=engine)
-    shadow = summary(ledger, start.isoformat(), end.isoformat(), engine="RULE" if engine == ENGINE else ENGINE, limit=0)
-    result["other_engine"] = dict(engine=shadow["engine"], by_queue=shadow["by_queue"], total_rows=shadow["total_rows"])
-    result["agreement"] = rule_engine.agreement(ledger, start.isoformat(), end.isoformat())
-    result["rule_params"] = dict(version=rule_engine.VERSION, **rule_engine.PARAMS)
-    return result
+    start, end = _dates(_range(query), today)
+    engines = {}
+    for engine in (ENGINE, rule_engine.ENGINE):
+        result = summary(ledger, start, end, engine=engine, limit=0)
+        result.pop("rows")
+        engines[engine] = result
+    agreement = rule_engine.agreement(ledger, start, end, limit=0)
+    agreement.pop("recent")
+    return dict(range=dict(start=start, end=end), label=engines[ENGINE]["label"], label_version=LABEL_VERSION,
+                engines=engines, agreement=agreement, rule_params=dict(version=rule_engine.VERSION, **rule_engine.PARAMS))
+
+
+def export_validation(ledger, query, *, today=None):
+    """Every candidate of both engines with its outcome and news heat, and the round-by-round queue comparison."""
+    from . import rule_engine
+    from .news_rounds import COMPARE_SQL, news_group
+    start, end = _dates(_range(query), today)
+    candidates = []
+    with ledger._connect() as conn:
+        for engine in (ENGINE, rule_engine.ENGINE):
+            sql = COMPARE_SQL + " ORDER BY s.published_at, s.queue_position NULLS LAST, s.sector_id, s.etf"
+            for values in conn.execute(sql, (LABEL_VERSION, ledger.ns, engine, start, end)).fetchall():
+                row = dict(zip(FIELDS + ("window_name", "heat_rank", "heat_pos"), values))
+                row = {key: (str(value) if isinstance(value, Decimal) else value) for key, value in row.items()}
+                row.update(engine=engine, news_group=news_group(row))
+                candidates.append(row)
+    rounds = rule_engine.agreement(ledger, start, end, limit=100000)["recent"]
+    return dict(range=dict(start=start, end=end), label_version=LABEL_VERSION, candidates=candidates, rounds=rounds)

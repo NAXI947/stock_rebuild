@@ -665,10 +665,10 @@ def timeliness(conn, ns, start, end):
 
 def news_led_rounds(conn, ns, start, end):
     """Rounds whose discovery recorded news-led candidates (shadow) or added them (on)."""
-    rows = conn.execute("""SELECT at, id, payload#>'{input_meta,octop,discovery}' FROM events WHERE ns=%s AND kind='report'
-        AND substr(at::text,1,10) BETWEEN %s AND %s
-        AND payload#>'{input_meta,octop,discovery,news_mode}' IS NOT NULL ORDER BY at DESC""",
-                        (ns, str(start), str(end))).fetchall()
+    # Copied into candidate_rounds after the close; reading report payloads here took seconds per request.
+    rows = conn.execute("""SELECT published_at, report_id, discovery FROM candidate_rounds WHERE ns=%s AND engine='AI'
+        AND trade_date BETWEEN %s AND %s AND discovery ? 'news_mode' ORDER BY published_at DESC""",
+                        (ns, start, end)).fetchall()
     result = []
     for at, report_id, discovery in rows:
         discovery = _json(discovery) or {}

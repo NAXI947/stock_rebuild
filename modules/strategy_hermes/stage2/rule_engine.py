@@ -182,7 +182,7 @@ def project(ledger, *, limit=1):
     with ledger._connect() as conn:
         fetched = conn.execute(co.ROUND_SQL, (ledger.ns, co.BUY_PRIORITY_CONTRACT, ENGINE, limit)).fetchall()
     stored = 0
-    for report_id, day, slot, at, _decisions, sectors, phases, _octop in fetched:
+    for report_id, day, slot, at, _decisions, sectors, phases, _octop, _discovery in fetched:
         published = moment(at)
         with ledger._connect() as conn:
             heat = {sid: dict(pos=float(pos), neg=float(neg), rank=rank, change=None if change is None else float(change))

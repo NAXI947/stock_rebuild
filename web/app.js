@@ -2658,7 +2658,9 @@ const validationUI = {start:"", end:"", series:"top"};
 const VALIDATION_GROUPS = {Q1:"队列第 1", Q2:"队列第 2", Q3:"队列第 3", "Q4+":"队列第 4 及以后"};
 const NEWS_GROUPS = {HEAT_TOP10:"板块新闻热度前 10", HEAT_OTHER:"有正向热度（10 名以后）", NO_HEAT:"无正向热度",
   NO_SNAPSHOT:"当时还没有已发布的新闻窗口"};
-const ENGINE_NAMES = {AI:"AI 研判", RULE:"规则引擎（影子）"};
+// Old rule: the live OCTOP AI queue, market data only. New rule: program scoring with news heat, shadow only.
+const ENGINE_NAMES = {AI:"旧规则 · AI 研判（现行下单）", RULE:"新规则 · 规则打分（影子）"};
+const ENGINE_SHORT = {AI:"旧规则", RULE:"新规则"};
 const signedPct = x => x === null || x === undefined || !Number.isFinite(Number(x)) ? "—" :
   (Number(x) > 0 ? "+" : "")+(Number(x)*100).toFixed(2)+"%";
 const toneOf = x => x === null || x === undefined || !Number.isFinite(Number(x)) || Number(x) === 0 ? "" : Number(x) > 0 ? "up" : "down";
@@ -2681,11 +2683,11 @@ async function exportValidation(kind) {
   const sector = sid => sid ? (names[sid] || String(sid).replace("kaipanla:","")) : "";
   const suffix = data.range.start+"_"+data.range.end+".csv";
   if (kind === "rounds") return csvDownload("轮次对照_"+suffix, [
-    ["交易日",r=>r.trade_date],["轮次",r=>r.slot],["报告编号",r=>r.report_id],["AI 第1顺位",r=>sector(r.ai_top)],
-    ["规则第1顺位",r=>sector(r.rule_top)],["AI 队列",r=>r.ai_queue.map(sector).join("、")],
-    ["规则队列",r=>r.rule_queue.map(sector).join("、")],["队列重合度",r=>r.overlap]], data.rounds);
+    ["交易日",r=>r.trade_date],["轮次",r=>r.slot],["报告编号",r=>r.report_id],["旧规则第1顺位",r=>sector(r.ai_top)],
+    ["新规则第1顺位",r=>sector(r.rule_top)],["旧规则队列",r=>r.ai_queue.map(sector).join("、")],
+    ["新规则队列",r=>r.rule_queue.map(sector).join("、")],["队列重合度",r=>r.overlap]], data.rounds);
   csvDownload("候选明细_"+suffix, [
-    ["交易日",r=>r.trade_date],["轮次",r=>r.slot],["引擎",r=>ENGINE_NAMES[r.engine] || r.engine],["报告编号",r=>r.report_id],
+    ["交易日",r=>r.trade_date],["轮次",r=>r.slot],["规则",r=>ENGINE_NAMES[r.engine] || r.engine],["报告编号",r=>r.report_id],
     ["板块",r=>sector(r.sector_id)],["板块ID",r=>r.sector_id],["ETF",r=>r.etf],["状态",r=>r.phase],
     ["进入队列",r=>r.queued?"是":"否"],["队列位置",r=>r.queue_position],["降级原因",r=>r.demotion],
     ["新闻分组",r=>NEWS_GROUPS[r.news_group] || r.news_group],["新闻热度排名",r=>r.heat_rank],["新闻窗口",r=>r.window_name],
@@ -2703,9 +2705,9 @@ function validationMetrics(data) {
   const strip = elt("div",undefined,"turnover-metrics validation-metrics");
   const ai = data.engines.AI.queued, rule = data.engines.RULE.queued, agree = data.agreement;
   for (const [label, value, detail, tone] of [
-    ["AI 买入队列 · 先止盈率", pct(ai.target_first,100), ai.decided+" 个已判定 · T+1 均值 "+signedPct(ai.mean_t1_close), ""],
-    ["规则引擎队列 · 先止盈率", pct(rule.target_first,100), rule.decided+" 个已判定 · T+1 均值 "+signedPct(rule.mean_t1_close), ""],
-    ["两者第 1 顺位相同", (agree.same_top ?? 0)+" / "+(agree.rounds ?? 0)+" 轮",
+    ["旧规则（AI 研判，现行下单）· 先止盈率", pct(ai.target_first,100), ai.decided+" 个已判定 · T+1 均值 "+signedPct(ai.mean_t1_close), ""],
+    ["新规则（规则打分，影子）· 先止盈率", pct(rule.target_first,100), rule.decided+" 个已判定 · T+1 均值 "+signedPct(rule.mean_t1_close), ""],
+    ["新旧规则第 1 顺位相同", (agree.same_top ?? 0)+" / "+(agree.rounds ?? 0)+" 轮",
      "进入队列的板块平均重合 "+(agree.mean_overlap == null ? "—" : pct(agree.mean_overlap,100)), ""]]) {
     const item = elt("div",undefined,"turnover-metric");
     item.append(elt("span",label,"muted"),elt("strong",value,"numeric "+tone),elt("small",detail,"muted"));
@@ -2713,8 +2715,17 @@ function validationMetrics(data) {
   }
   return strip;
 }
+function ruleDefinitions() {
+  const node = card("新旧规则的区别");
+  node.append(table(["","旧规则（现行）","新规则（影子）"], [
+    ["谁来排买入顺位","OCTOP AI 专家逐板块研判后给顺位","程序按固定公式打分排序（rule-engine-v1）"],
+    ["用到的数据","行情、板块成分、ETF 资料（纯数据，不读新闻）","同一份冻结数据 + 板块新闻热度（新闻分占 20%）"],
+    ["新闻数据","不读","12-07 起每天 6 个新闻窗口提供；此前新闻分为 0，等同纯数据打分"],
+    ["是否下单","是，账户按它买入","否，收盘后补算，只用来对照"]], ""));
+  return node;
+}
 function validationChart(data) {
-  const {section,heading} = panoramaSection("收益对比","按交易日累计 T+1 收盘涨跌（每天取当日各轮候选的平均值）");
+  const {section,heading} = panoramaSection("收益对比：旧规则 vs 新规则","按交易日累计 T+1 收盘涨跌（每天取当日各轮候选的平均值）");
   const controls = elt("div",undefined,"toolbar panorama-slots"); controls.setAttribute("role","group");
   for (const [key,label] of [["top","队列第 1"],["queued","全部入队"]]) {
     const control = button(label,()=>{ validationUI.series = key; section.replaceWith(validationChart(data)); });
@@ -2740,7 +2751,7 @@ function validationChart(data) {
   const x = i => pad.l + (days.length === 1 ? (width-pad.l-pad.r)/2 : i*(width-pad.l-pad.r)/(days.length-1));
   const y = v => pad.t + (hi - v)/(hi - lo)*(height-pad.t-pad.b);
   const svg = panoramaSvg("svg",{viewBox:"0 0 "+width+" "+height,role:"img",class:"validation-chart",
-    "aria-label":"AI 与规则引擎累计 T+1 收盘涨跌"});
+    "aria-label":"旧规则与新规则累计 T+1 收盘涨跌"});
   for (const tick of (lo < 0 && hi > 0 ? [lo, 0, hi] : [lo, (lo+hi)/2, hi])) {
     svg.append(panoramaSvg("line",{x1:pad.l,x2:width-pad.r,y1:y(tick),y2:y(tick),class:"validation-grid"}));
     const label = panoramaSvg("text",{x:pad.l-6,y:y(tick)+4,"text-anchor":"end",class:"validation-axis"}); label.textContent = signedPct(tick); svg.append(label);
@@ -2772,17 +2783,18 @@ function validationChart(data) {
   return section;
 }
 function engineTable(data) {
-  const node = card("按队列位置对比");
+  const node = card("按队列位置对比：旧规则 vs 新规则");
   const ai = data.engines.AI.by_queue, rule = data.engines.RULE.by_queue;
-  node.append(table(["队列位置","AI 已判定","AI 先止盈","AI T+1 均值","规则 已判定","规则 先止盈","规则 T+1 均值"],
+  node.append(table(["队列位置","旧规则 已判定","旧规则 先止盈","旧规则 T+1 均值","新规则 已判定","新规则 先止盈","新规则 T+1 均值"],
     ["Q1","Q2","Q3","Q4+"].map(key => [VALIDATION_GROUPS[key], ai[key]?.decided ?? 0, pct(ai[key]?.target_first,100),
       signedPct(ai[key]?.mean_t1_close), rule[key]?.decided ?? 0, pct(rule[key]?.target_first,100), signedPct(rule[key]?.mean_t1_close)]),
     "所选区间暂无候选记录"));
   return node;
 }
 function newsCompareTable(news) {
-  const node = card("按板块新闻热度对比（仅买入队列）");
+  const node = card("新闻热度是否有用：旧规则买入队列按板块新闻热度分组");
   if (!news) { node.append(elt("p","新闻接口暂不可用。","muted")); return node; }
+  node.append(elt("p","这里只看现行下单的旧规则队列：按买入时该板块的新闻热度分组，比较后续结果。热度高的组明显更好，说明新规则里的新闻分有效。12-07 之前没有新闻数据，全部落在最后一组。","muted"));
   node.append(table(VALIDATION_COLUMNS, Object.keys(NEWS_GROUPS).filter(key => news.compare_queued[key]).map(key =>
     validationRow(NEWS_GROUPS[key], news.compare_queued[key])), "暂无"));
   return node;
@@ -2800,10 +2812,10 @@ async function renderValidation() {
   }, "primary"), button("导出候选明细", () => exportValidation("candidates")), button("导出轮次对照", () => exportValidation("rounds")));
   const rule = data.label;
   const note = elt("p","以报告发布时的 ETF 报价为参考价，T+1 起看 "+rule.sessions+" 个交易日：先触达 +"+pct(rule.target,100)+
-    " 记止盈，先触达 "+pct(rule.stop,100)+" 记止损。规则引擎是收盘后用同一份冻结数据补算的影子顺位，不参与买卖。标签版本 "+
+    " 记止盈，先触达 "+pct(rule.stop,100)+" 记止损。新规则在收盘后用旧规则当轮的同一份冻结数据补算，不参与买卖。标签版本 "+
     data.label_version+"，规则版本 "+(data.rule_params?.version || "")+"。","muted validation-note");
-  $("screen").replaceChildren(title("研判对比","AI 与规则引擎的买入顺位收益对比",controls), validationMetrics(data),
-    validationChart(data), engineTable(data), newsCompareTable(news), note);
+  $("screen").replaceChildren(title("研判对比","旧规则（AI 研判，现行下单）与新规则（规则打分 + 新闻，影子）的收益对比",controls),
+    validationMetrics(data), ruleDefinitions(), validationChart(data), engineTable(data), newsCompareTable(news), note);
 }
 
 // News plan P2: news window operations, shown on the runtime status page.

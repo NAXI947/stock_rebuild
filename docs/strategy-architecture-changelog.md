@@ -12,6 +12,12 @@
 - **入口**：`stage2/candidate_outcomes.py`、`stage2/news_rounds.py`、`stage2/rule_engine.py`、迁移 `0028.sql`、`workspace_web.py`、`web/app.js`、`web/style.css`。
 - **说明文档**：[研判对比](candidate-validation.md)、[新闻窗口](news-pipeline.md)。
 
+## 2026-12-05 · 「研判对比」页统一新旧规则称呼
+
+- **变更**：「AI 研判 / 规则引擎」改称「旧规则（AI 研判，现行下单，纯数据不读新闻）/ 新规则（规则打分 + 新闻热度，影子）」，新增「新旧规则的区别」表；新闻热度表注明只看旧规则买入队列，用来检验新闻分是否有效。导出文件的列名同步修改。
+- **影响范围**：只改页面文字和导出列名。
+- **入口**：`web/app.js`；说明见[研判对比](candidate-validation.md)。
+
 ## 2026-12-04 · 新闻发现板块（影子）、时效指标，删除 098 链接
 
 - **阶段**：新闻驱动改造 F3（影子）与 P2 观察指标。

@@ -26,6 +26,23 @@ def default_relay_config():
     return base / "HermesQmtBridge" / "relay" / "config.json"
 
 
+FROZEN = bool(getattr(sys, "frozen", False))
+
+
+def worker_command(kind, *args, log=None):
+    """Command line for a background worker: the packaged exe in --worker mode, or python in the repo."""
+    if FROZEN:
+        cmd = [sys.executable, "--worker", kind]
+        if log:
+            cmd += ["--log", str(log)]
+        return cmd + [str(a) for a in args]
+    if kind == "relay":
+        return [worker_python(), "-B", "-m", "qmt_bridge.pending_relay"] + [str(a) for a in args]
+    if kind == "pos-sync":
+        return [worker_python(), "-B", str(REPO_ROOT / "tools" / "qmt_pos_sftp_sync.py")] + [str(a) for a in args]
+    raise ValueError("unknown worker")
+
+
 def worker_python():
     """python.exe (never pythonw.exe) for child workers: repo venv, parent venv, or next to the console."""
     for candidate in (REPO_ROOT / ".venv" / "Scripts" / "python.exe",
@@ -78,7 +95,7 @@ class RelayController:
         mode = "wb" if log_path.is_file() and log_path.stat().st_size > 2 * 1024 * 1024 else "ab"
         self.log_fp = open(log_path, mode)
         self.process = self.popen(
-            [worker_python(), "-B", "-m", "qmt_bridge.pending_relay", "--config", str(self.config_path)],
+            worker_command("relay", "--config", self.config_path, log=log_path),
             cwd=str(REPO_ROOT), stdout=self.log_fp, stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
@@ -166,9 +183,8 @@ class CloseSnapshotScheduler:
         if not self.due() or time.monotonic() - self.last_try < 60:
             return
         self.last_try = time.monotonic()
-        script = str(REPO_ROOT / "tools" / "qmt_pos_sftp_sync.py")
         status = self.pos_config_path.parent / "status.json"
-        self.proc = self.popen([worker_python(), "-B", script, "--config", str(self.pos_config_path),
-                                "--status-file", str(status), "--close-only"],
+        self.proc = self.popen(worker_command("pos-sync", "--config", self.pos_config_path, "--status-file", status,
+                                              "--close-only", log=self.pos_config_path.parent / "close.log"),
                                cwd=str(REPO_ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

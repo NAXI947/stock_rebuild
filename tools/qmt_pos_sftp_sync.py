@@ -219,7 +219,7 @@ def main():
         return target
 
     if args.close_only:
-        frames = [f for f in read_log_frames(log_override or default_log_path()) if is_complete_ok(f)]
+        frames = [f for f in read_log_frames(log_override or default_log_path(cfg.get("qmt_log_dir"))) if is_complete_ok(f)]
         if not frames:
             print("CLOSE_SNAPSHOT_NO_FRAME", flush=True)
             sys.exit(1)
@@ -237,7 +237,7 @@ def main():
     failures = 0
 
     while True:
-        log_path = log_override or default_log_path()
+        log_path = log_override or default_log_path(cfg.get("qmt_log_dir"))
         try:
             frames = [f for f in read_log_frames(log_path) if is_complete_ok(f)]
             if not frames:

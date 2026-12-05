@@ -178,6 +178,10 @@ class SyncPanel:
             bg="#FFFFFF", fg=INK, font=(FONT, 9), relief="solid", bd=1, padx=12, pady=6, cursor="hand2",
         ).pack(side="left", padx=(0, 8))
         tk.Button(
+            btns, text="环境自检", command=self.self_check,
+            bg="#FFFFFF", fg=INK, font=(FONT, 9), relief="solid", bd=1, padx=12, pady=6, cursor="hand2",
+        ).pack(side="left", padx=(0, 8))
+        tk.Button(
             btns, text="退出控制台", command=self.quit_panel,
             bg="#F2DEDA", fg=ERROR, font=(FONT, 9, "bold"), relief="flat", padx=12, pady=6, cursor="hand2",
         ).pack(side="right")
@@ -245,10 +249,11 @@ class SyncPanel:
         if self.log_path.is_file() and self.log_path.stat().st_size > MAX_LOG_BYTES:
             mode = "wb"
         self.log_fp = open(self.log_path, mode)
-        script = str(REPO_ROOT / "tools" / "qmt_pos_sftp_sync.py")
+        from .relay_control import worker_command
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self.process = subprocess.Popen(
-            [_worker_python(), "-B", script, "--config", str(self.config_path), "--status-file", str(self.status_path)],
+            worker_command("pos-sync", "--config", self.config_path, "--status-file", self.status_path,
+                           log=self.log_path),
             cwd=str(REPO_ROOT),
             stdout=self.log_fp,
             stderr=subprocess.STDOUT,
@@ -266,6 +271,12 @@ class SyncPanel:
         self.process = None
         self._close_log()
         self.refresh()
+
+    def self_check(self):
+        from .self_check import report_text, run
+        rows = run()
+        (messagebox.showinfo if all(r[0] is not False for r in rows) else messagebox.showwarning)(
+            "Hermes 环境自检", report_text(rows))
 
     def link_connect(self):
         if not self.relay.configured:

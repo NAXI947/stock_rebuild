@@ -28,9 +28,9 @@ FRAME_RE = re.compile(
 )
 
 
-def default_log_path():
+def default_log_path(log_dir=None):
     day = datetime.now().strftime("%Y%m%d")
-    return os.path.join(DEFAULT_LOG_DIR, f"XtClient_FormulaOutput_{day}.log")
+    return os.path.join(log_dir or DEFAULT_LOG_DIR, f"XtClient_FormulaOutput_{day}.log")
 
 
 def parse_frames(text):

@@ -1,0 +1,19 @@
+{
+  "environment": "prod",
+  "bridge_mode": "live",
+  "account_alias": "hermes-auto",
+  "account_tail": "{{TAIL}}",
+  "sftp_host": "36.134.112.19",
+  "sftp_port": 22,
+  "sftp_user": "sftp_qmt_auto",
+  "sftp_key": "{{DATA}}\\hermes-auto\\sftp_ed25519",
+  "known_hosts": "{{DATA}}\\hermes-auto\\known_hosts",
+  "sftp_root": "/",
+  "state_dir": "{{DATA}}\\relay",
+  "link_file": "{{DATA}}\\relay\\link_state.json",
+  "status_file": "{{DATA}}\\relay\\status.json",
+  "kill_file": "{{DATA}}\\relay\\KILL",
+  "qmt_log_dir": "{{LOGDIR}}",
+  "hard_max_order_cny": 30000,
+  "max_daily_buys": 10
+}

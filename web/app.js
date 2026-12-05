@@ -2741,7 +2741,7 @@ function validationChart(data) {
   const y = v => pad.t + (hi - v)/(hi - lo)*(height-pad.t-pad.b);
   const svg = panoramaSvg("svg",{viewBox:"0 0 "+width+" "+height,role:"img",class:"validation-chart",
     "aria-label":"AI 与规则引擎累计 T+1 收盘涨跌"});
-  for (const tick of [lo, (lo+hi)/2, hi]) {
+  for (const tick of (lo < 0 && hi > 0 ? [lo, 0, hi] : [lo, (lo+hi)/2, hi])) {
     svg.append(panoramaSvg("line",{x1:pad.l,x2:width-pad.r,y1:y(tick),y2:y(tick),class:"validation-grid"}));
     const label = panoramaSvg("text",{x:pad.l-6,y:y(tick)+4,"text-anchor":"end",class:"validation-axis"}); label.textContent = signedPct(tick); svg.append(label);
   }
@@ -2774,7 +2774,7 @@ function validationChart(data) {
 function engineTable(data) {
   const node = card("按队列位置对比");
   const ai = data.engines.AI.by_queue, rule = data.engines.RULE.by_queue;
-  node.append(table(["队列位置","AI 样本","AI 先止盈","AI T+1 均值","规则 样本","规则 先止盈","规则 T+1 均值"],
+  node.append(table(["队列位置","AI 已判定","AI 先止盈","AI T+1 均值","规则 已判定","规则 先止盈","规则 T+1 均值"],
     ["Q1","Q2","Q3","Q4+"].map(key => [VALIDATION_GROUPS[key], ai[key]?.decided ?? 0, pct(ai[key]?.target_first,100),
       signedPct(ai[key]?.mean_t1_close), rule[key]?.decided ?? 0, pct(rule[key]?.target_first,100), signedPct(rule[key]?.mean_t1_close)]),
     "所选区间暂无候选记录"));
@@ -2783,8 +2783,8 @@ function engineTable(data) {
 function newsCompareTable(news) {
   const node = card("按板块新闻热度对比（仅买入队列）");
   if (!news) { node.append(elt("p","新闻接口暂不可用。","muted")); return node; }
-  node.append(table(VALIDATION_COLUMNS, Object.entries(news.compare_queued).map(([key, stats]) =>
-    validationRow(NEWS_GROUPS[key] || key, stats)), "暂无"));
+  node.append(table(VALIDATION_COLUMNS, Object.keys(NEWS_GROUPS).filter(key => news.compare_queued[key]).map(key =>
+    validationRow(NEWS_GROUPS[key], news.compare_queued[key])), "暂无"));
   return node;
 }
 async function renderValidation() {
@@ -2794,7 +2794,7 @@ async function renderValidation() {
   if (!state.token || state.page!=="validation") return;
   const start = input("date","start",false), end = input("date","end",false);
   start.value = data.range.start; end.value = data.range.end;
-  const controls = elt("div",undefined,"actions");
+  const controls = elt("div",undefined,"actions validation-controls");
   controls.append(start, end, button("查询", async () => {
     validationUI.start = start.value; validationUI.end = end.value; await renderValidation();
   }, "primary"), button("导出候选明细", () => exportValidation("candidates")), button("导出轮次对照", () => exportValidation("rounds")));

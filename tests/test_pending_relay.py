@@ -242,6 +242,14 @@ class RelayUnit(Harness):
             self.relay.step()
         self.assertEqual(len(list((self.root / "heartbeat").glob("hb_*.json"))), 5)
 
+    def test_heartbeat_continues_after_server_sequence(self):
+        (self.root / "heartbeat" / "hb_41.json").write_bytes(b"{}")      # left by the old PC
+        self.relay.last_hb = 0
+        self.relay.step()
+        self.assertTrue((self.root / "heartbeat" / "hb_42.json").exists())
+        doc = load((self.root / "heartbeat" / "hb_42.json").read_bytes())
+        self.assertTrue(doc["state_source"].startswith("relay-"))
+
     def test_parse_line(self):
         self.assertEqual(parse_line("x HSHM REJECT reason=EXPIRED sid=H1"), ("HSHM", "REJECT", dict(reason="EXPIRED", sid="H1")))
 

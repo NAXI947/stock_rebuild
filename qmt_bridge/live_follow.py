@@ -189,8 +189,26 @@ class LiveFollower:
         fresh = -2 <= age <= self.cfg["heartbeat_ttl_seconds"]
         state = doc.get("request_link_state") or "STOPPED"
         healthy = fresh and doc["qmt_connected"] and not doc["kill_switch_active"]
-        return dict(state=state, fresh=healthy, age=age, sequence=best[0],
-                    reason=None if healthy else ("STALE_HEARTBEAT" if not fresh else "QMT_OR_KILL"))
+        sources = self._recent_sources(hb_dir, now)
+        reason = None if healthy else ("STALE_HEARTBEAT" if not fresh else "QMT_OR_KILL")
+        if len(sources) > 1:
+            healthy, reason = False, "MULTIPLE_PCS:" + ",".join(sorted(sources))[:60]
+        return dict(state=state, fresh=healthy, age=age, sequence=best[0], source=doc.get("state_source"),
+                    reason=reason)
+
+    def _recent_sources(self, hb_dir, now, window=60):
+        """Distinct PCs that sent a heartbeat in the last minute; more than one blocks new orders."""
+        sources = set()
+        for name in os.listdir(hb_dir):
+            if not (name.startswith("hb_") and name.endswith(".json")):
+                continue
+            doc = self._read_json(hb_dir / name)
+            try:
+                if doc and abs((now - clock(doc["reported_at"])).total_seconds()) <= window:
+                    sources.add(doc.get("state_source") or "unknown")
+            except (ValueError, KeyError, TypeError):
+                continue
+        return sources
 
     def snapshot(self, now):
         doc = self._read_json(self.cfg["actual_snapshot_path"])

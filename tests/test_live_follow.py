@@ -135,6 +135,16 @@ class BuyTests(Base):
         self.go()
         self.assertEqual(len(self.pending()), 1)
 
+    def test_two_pcs_block_new_orders(self):
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.snap()
+        self.heartbeat()
+        doc = load((self.root / "heartbeat" / "hb_1.json").read_bytes())
+        doc.update(sequence=2, state_source="relay-OTHER")
+        (self.root / "heartbeat" / "hb_2.json").write_bytes(dump(doc))
+        self.assertTrue(any(b.startswith("LINK:MULTIPLE_PCS") for b in self.go()["blocked"]))
+        self.assertEqual(self.pending(), [])
+
     def test_zero_asset_and_missing_targets_block(self):
         self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
         self.heartbeat(); self.snap(total="0", cash="0")

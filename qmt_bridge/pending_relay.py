@@ -21,6 +21,13 @@ from .protocol import FINAL, clock, dump, load, require, scope as proto_scope, v
 from .shm_protocol import user_order_id
 
 SH = timezone(timedelta(hours=8))
+HB_NAME = re.compile(r"hb_([0-9]+)\.json$")
+
+
+def machine_source():
+    """state_source token identifying this PC (protocol token: [A-Za-z0-9_-])."""
+    name = re.sub(r"[^A-Za-z0-9_-]", "-", os.environ.get("COMPUTERNAME") or "pc")[:40] or "pc"
+    return "relay-" + name
 HSHM = re.compile(r"HSHM (ALIVE|ORDER|DRYRUN|REJECT|CANCEL|CANCEL_SKIP|INIT|ALIGN|CRC_FAIL)((?: [a-z_]+=\S*)*)")
 FRAME = re.compile(r"HERMES_POS_SNAP_BEGIN ([0-9a-f]{8}) (\{.*?\}) HERMES_POS_SNAP_END")
 QMT_FINAL = {56: "FILLED", 53: "PARTIAL_CANCELLED", 54: "CANCELLED", 57: "REJECTED"}
@@ -135,6 +142,8 @@ class Relay:
         self.frame_at = None
         self.last_hb = 0.0
         self.last_error = None
+        self.hb_synced = False
+        self.source = self.cfg.get("state_source") or machine_source()
 
     # ---------- local state ----------
     def meta(self, k, default=None):
@@ -368,6 +377,12 @@ class Relay:
         if not force and mono - self.last_hb < self.cfg["heartbeat_seconds"]:
             return None
         self.last_hb = mono
+        if not self.hb_synced:
+            # continue after the highest sequence already on the server (another PC or a reinstall)
+            remote = [int(m.group(1)) for m in (HB_NAME.fullmatch(n) for n in self.files.list("heartbeat")) if m]
+            if remote and max(remote) > int(self.meta("hb_seq", 0)):
+                self.set_meta("hb_seq", max(remote))
+            self.hb_synced = True
         seq = int(self.meta("hb_seq", 0)) + 1
         self.set_meta("hb_seq", seq)
         self.db.commit()
@@ -376,9 +391,13 @@ class Relay:
                    account_alias=self.scope[2], sequence=seq, reported_at=stamp, executor_progress_at=stamp,
                    account_query_ok=False, qmt_connected=bool(self.model_alive(now) and self.frame_fresh(now)),
                    kill_switch_active=self.kill_active(), position_versions={}, snapshot_at=None,
-                   request_link_state=link, state_source="pending_relay")
+                   request_link_state=link, state_source=self.source)
         name = validate("heartbeat", doc, self.scope)
-        self.files.publish("heartbeat", name, dump(doc))
+        try:
+            self.files.publish("heartbeat", name, dump(doc))
+        except ValueError:
+            self.hb_synced = False      # someone else used this sequence: resync next beat
+            raise
         self.db.execute("insert or replace into hb_sent(seq,name,sent_at) values(?,?,?)", (seq, name, stamp))
         self.db.commit()
         keep = int(self.cfg["heartbeat_keep"])

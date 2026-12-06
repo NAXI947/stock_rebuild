@@ -19,6 +19,33 @@ from pathlib import Path
 SH = timezone(timedelta(hours=8))
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LINK_STATES = ("ACTIVE", "EXIT_ONLY", "STOPPED")
+REASONS = {
+    "NO_STRATEGY_TARGETS": "暂无策略目标（等待模拟账户发布，通常在盘前重算或开盘首笔行情后出现）",
+    "TRIGGER_BOUNDARY:dry_run": "服务器处于空跑模式",
+    "STALE_SNAPSHOT": "持仓快照过期（检查通道①持仓同步和 QMT 只读持仓模型）",
+    "NO_SNAPSHOT": "服务器没有持仓快照",
+    "ZERO_ASSET_SNAPSHOT": "持仓快照资产为 0（QMT 账户未就绪）",
+    "SNAPSHOT_STATUS": "QMT 资金或持仓查询失败",
+    "ACCOUNT_TAIL_MISMATCH": "账户尾号不符",
+    "SERVER_KILL": "服务器刹车已启用",
+    "NO_CAPITAL": "实盘策略本金为 0",
+    "LINK:STALE_HEARTBEAT": "服务器未收到本机心跳",
+    "LINK:NO_HEARTBEAT": "服务器未收到本机心跳",
+    "LINK:STOPPED": "链路已断开",
+    "LINK:QMT_OR_KILL": "QMT 未连接或本机刹车",
+}
+
+
+def reason_text(code):
+    if code in REASONS:
+        return REASONS[code]
+    if code.startswith("LINK:MULTIPLE_PCS"):
+        return "两台电脑同时连接（请只保留一台）"
+    if code.startswith("OPENING_CHECK"):
+        return "开盘核对未通过：资产或持仓与收盘快照不一致（" + code.split(":", 1)[-1] + "）"
+    if code.startswith("LINK:"):
+        return "链路状态：" + code[5:]
+    return code
 
 
 def default_relay_config():
@@ -130,6 +157,46 @@ class RelayController:
         except (OSError, ValueError):
             return None
 
+    def banner(self):
+        """One prominent line for the console: (text, tone) where tone is ok / warn / error / muted."""
+        if not self.configured:
+            return "✘ 交易链路未配置（缺少 relay\\config.json）", "error"
+        link = self.link_state()
+        if link == "STOPPED":
+            return "■ 已断开 · 不会自动下单", "muted"
+        if not self.alive():
+            return "✘ 交易链路程序未运行 · 请点「连接」", "error"
+        doc = self.status()
+        if not doc:
+            return "… 正在启动交易链路", "warn"
+        if doc.get("sftp") != "OK":
+            return "✘ 连不上执行服务器 · " + str(doc.get("last_error") or "")[:60], "error"
+        models = doc.get("models") or []
+        if len(models) > 1:
+            return "✘ QMT 同时运行了 %d 个下单模型 · 已停止下单，只保留 ACTION" % len(models), "error"
+        if not doc.get("model_alive"):
+            return "✘ QMT 下单模型未运行 · 请在 QMT 启动 SHM_READER_MODEL_ACTION（实盘模式）", "error"
+        if doc.get("model_dry"):
+            return "▲ QMT 下单模型是空跑模式（DRY_RUN=True）· 不会真实下单", "warn"
+        if not doc.get("frame_fresh"):
+            return "✘ QMT 持仓帧停滞 · 请检查 QMT_POSITION_READONLY_MODEL", "error"
+        srv = doc.get("server")
+        if not srv:
+            return "… 等待服务器状态", "warn"
+        if srv.get("can_trade"):
+            if link == "EXIT_ONLY":
+                return "▲ 暂停新开 · 只执行卖出和撤单", "warn"
+            return "✔ 全自动交易运行中 · 服务器可下单", "ok"
+        reasons = [reason_text(b) for b in srv.get("blocked") or []]
+        return "▲ 服务器暂停下单：" + "；".join(reasons or ["原因未知"]), "warn"
+
+    def server_short(self):
+        doc = self.status() or {}
+        srv = doc.get("server") or {}
+        if not srv or self.link_state() == "STOPPED" or not self.alive():
+            return "—", "muted"
+        return ("可下单", "ok") if srv.get("can_trade") else ("暂停下单", "warn")
+
     def can_exit(self):
         doc = self.status() or {}
         return self.link_state() == "STOPPED" and int(doc.get("open_orders") or 0) == 0
@@ -155,11 +222,8 @@ class RelayController:
                 "正常" if doc.get("frame_fresh") else "停滞", doc.get("total_asset") or "—", doc.get("max_order_cny")))
             srv = doc.get("server") or {}
             if srv:
-                reason_names = {"NO_STRATEGY_TARGETS": "暂无策略目标（等待模拟账户发布）", "TRIGGER_BOUNDARY:dry_run": "服务器空跑模式",
-                         "STALE_SNAPSHOT": "持仓快照过期", "ZERO_ASSET_SNAPSHOT": "快照资产为 0", "SERVER_KILL": "服务器刹车"}
-                reasons = [reason_names.get(b, b) for b in srv.get("blocked") or []]
-                lines.append("服务器：%s%s" % ("可下单" if srv.get("can_trade") else "暂停下单",
-                                             "（" + "；".join(reasons) + "）" if reasons else ""))
+                lines.append("服务器：%s（%s）" % ("可下单" if srv.get("can_trade") else "暂停下单",
+                                              "全自动" if srv.get("trigger_boundary") == "full_auto" else "空跑"))
                 if srv.get("capital"):
                     lines.append("实盘策略本金：%s 元 · 服务器在途 %s 笔" % (srv["capital"], srv.get("open_parents", 0)))
             today = doc.get("today") or {}

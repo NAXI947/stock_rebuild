@@ -174,7 +174,9 @@ class SyncPanel:
         self.strip_sync = tk.Label(strip, text="● 持仓同步：—", font=(FONT, 9, "bold"), fg=MUTED, bg=BG)
         self.strip_sync.pack(side="left", padx=(0, 16))
         self.strip_link = tk.Label(strip, text="● 交易链路：—", font=(FONT, 9, "bold"), fg=MUTED, bg=BG)
-        self.strip_link.pack(side="left")
+        self.strip_link.pack(side="left", padx=(0, 16))
+        self.strip_server = tk.Label(strip, text="● 服务器：—", font=(FONT, 9, "bold"), fg=MUTED, bg=BG)
+        self.strip_server.pack(side="left")
 
         self.tabs = ttk.Notebook(wrap, style="H.TNotebook")
         self.tabs.pack(fill="both", expand=True)
@@ -212,11 +214,14 @@ class SyncPanel:
         self.pos_text.pack(side="left", fill="both", expand=True)
 
         # Tab 2: full-auto trading link
-        self.link_lbl = tk.Label(t2, text="—", font=(FONT, 13, "bold"), fg=MUTED, bg=WHITE, anchor="w", justify="left")
-        self.link_lbl.pack(fill="x")
-        self.link_meta = tk.Label(t2, text="", font=(FONT, 9), fg=MUTED, bg=WHITE, justify="left", anchor="w")
-        self.link_meta.pack(fill="x", pady=(4, 0))
-        self.wrapped += [self.link_lbl, self.link_meta]
+        self.banner = tk.Label(t2, text="—", font=(FONT, 12, "bold"), fg=INK, bg="#EEF1F0", anchor="w",
+                               justify="left", padx=12, pady=10)
+        self.banner.pack(fill="x")
+        self.link_lbl = tk.Label(t2, text="—", font=(FONT, 10, "bold"), fg=INK, bg=WHITE, anchor="w", justify="left")
+        self.link_lbl.pack(fill="x", pady=(8, 0))
+        self.link_meta = tk.Label(t2, text="", font=(FONT, 10), fg=INK, bg=WHITE, justify="left", anchor="w")
+        self.link_meta.pack(fill="x", pady=(2, 0))
+        self.wrapped += [self.banner, self.link_lbl, self.link_meta]
         lb = tk.Frame(t2, bg=WHITE)
         lb.pack(fill="x", pady=(10, 8))
         tk.Button(lb, text="连接", command=self.link_connect, bg=GREEN, fg=WHITE, font=(FONT, 10, "bold"),
@@ -225,7 +230,7 @@ class SyncPanel:
                   relief="flat", padx=14, pady=6, cursor="hand2").pack(side="left", padx=(0, 8))
         tk.Button(lb, text="断开", command=self.link_disconnect, bg="#F2DEDA", fg=ERROR, font=(FONT, 10, "bold"),
                   relief="flat", padx=14, pady=6, cursor="hand2").pack(side="left")
-        hint = tk.Label(t2, font=(FONT, 9), fg=MUTED, bg=WHITE, justify="left", anchor="w", text=(
+        hint = tk.Label(t2, font=(FONT, 9), fg=INK, bg=WHITE, justify="left", anchor="w", text=(
             "连接：服务器策略信号自动在 QMT 实盘下单\n"
             "暂停新开：只执行卖出和撤单，不再买入\n"
             "断开：服务器撤掉在途委托，链路停止下单"))
@@ -435,7 +440,19 @@ class SyncPanel:
             text, tone, lines = "状态读取失败", "error", [str(exc)[:120]]
         link_color = {"ok": GREEN, "warn": WARN, "error": ERROR}.get(tone, MUTED)
         self.link_lbl.configure(text=text, fg=link_color)
-        self.strip_link.configure(text="● 交易链路：" + text, fg=link_color)
+        self.strip_link.configure(text="● 交易链路：" + text.split("（")[0].split(" · ")[0], fg=link_color)
+        try:
+            btext, btone = self.relay.banner()
+            stext, stone = self.relay.server_short()
+        except Exception as exc:
+            btext, btone, stext, stone = "状态读取失败：" + str(exc)[:80], "error", "—", "muted"
+        palette = {"ok": ("#E1F3EA", GREEN), "warn": ("#FFF1DC", WARN), "error": ("#FBE2DE", ERROR),
+                   "muted": ("#EEF1F0", INK)}
+        bg, fg = palette.get(btone, palette["muted"])
+        self.banner.configure(text=btext, bg=bg, fg=fg)
+        self.strip_server.configure(text="● 服务器：" + stext, fg=palette.get(stone, palette["muted"])[1])
+        if btone == "error" and self.relay.link_state() != "STOPPED":
+            self.strip_link.configure(fg=ERROR)
         self.link_meta.configure(text="\n".join(lines))
         try:
             self.close_snap.tick()

@@ -3,7 +3,7 @@
 Hermes SHM order model v2 (QMT embedded, READ-ONLY shared memory).
 
 Paste into the QMT model editor, bind the live stock account, run in live trading mode.
-Version: HSHM-2.0.0
+Version: HSHM-2.0.1
 
 Data flow: executor server -> SFTP -> Windows relay -> shared memory "hermes_signal_v2" -> this model
 -> passorder / cancel. The model never writes the segment, never opens a socket or a file.
@@ -35,7 +35,7 @@ import zlib
 from ctypes import wintypes
 from decimal import Decimal, ROUND_HALF_UP
 
-VERSION = "HSHM-2.0.0"
+VERSION = "HSHM-2.0.1"
 DRY_RUN = False             # True only for drills: prints HSHM DRYRUN instead of calling passorder
 ACCOUNT = ""                # empty: use the account bound to the model run
 HARD_MAX_ORDER_CNY = 30000  # absolute per-order ceiling; raise only when live capital grows
@@ -110,6 +110,8 @@ def _price(px):
 
 
 def _in_session(side, now):
+    if now.weekday() >= 5:
+        return False
     t = now.time()
     if datetime.time(9, 30) <= t < datetime.time(11, 30):
         return True

@@ -145,6 +145,13 @@ class BuyTests(Base):
         self.assertTrue(any(b.startswith("LINK:MULTIPLE_PCS") for b in self.go()["blocked"]))
         self.assertEqual(self.pending(), [])
 
+    def test_weekend_sends_nothing(self):
+        self.now = datetime(2026, 12, 6, 10, 0, tzinfo=SH)          # Sunday
+        self.positions.append(sim("512480.SH", self.now - timedelta(minutes=5), 10000, 10000))
+        self.heartbeat(); self.snap()
+        self.go()
+        self.assertEqual(self.pending(), [])
+
     def test_zero_asset_and_missing_targets_block(self):
         self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
         self.heartbeat(); self.snap(total="0", cash="0")

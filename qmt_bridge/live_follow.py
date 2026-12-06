@@ -110,6 +110,8 @@ def lots(shares, unit=100):
 
 def in_session(now, side):
     """Return the session cutoff datetime when ``side`` may be sent now, else None."""
+    if now.weekday() >= 5:
+        return None   # weekends; exchange holidays are rejected by the broker
     a, b, c, d = BUY_OPEN if side == "BUY" else SELL_OPEN
     t = now.time()
     if a <= t < b:

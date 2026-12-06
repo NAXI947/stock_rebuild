@@ -108,6 +108,12 @@ class Model(unittest.TestCase):
         self.assertEqual(self.cancels[0][:3], ("S77", "135209072", "STOCK"))
         self.assertIn("HSHM CANCEL", log)
 
+    def test_weekend_session_closed(self):
+        import importlib
+        m = importlib.reload(self.m)
+        self.assertFalse(m._in_session("BUY", dt.datetime(2026, 12, 6, 10, 0)))   # Sunday
+        self.assertTrue(m._in_session("BUY", dt.datetime(2026, 12, 7, 10, 0)))    # Monday
+
     def test_dry_run(self):
         self.m.DRY_RUN = True
         self.order(sid="R1")

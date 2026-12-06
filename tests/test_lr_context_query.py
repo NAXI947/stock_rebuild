@@ -55,6 +55,10 @@ class MembershipQueryTests(TestCase):
             (cal_date date,is_open boolean,batch_id text,exchange text)''')
         self.conn.execute('''CREATE TEMP TABLE supplier_reference_rows
             (entity_key text,body jsonb,batch_id text,observed_at timestamptz,business_date date,dataset text)''')
+        self.conn.execute('''CREATE TEMP TABLE supplier_daily_bars
+            (code text,trade_date date,close numeric,batch_id text)''')
+        self.conn.execute('''CREATE TEMP TABLE supplier_lr_features
+            (api text,code text,trade_date date,body jsonb,batch_id text)''')
         self.metadata_query, self.query = candidate_queries()
 
     def save(self, identifier, rows=None, *, body=None, day=DAY, observed=AS_OF,
@@ -174,25 +178,44 @@ class MembershipQueryTests(TestCase):
         with patch.object(eod, '_load_membership_rows',
                           side_effect=lambda conn, raw_codes, day, prior_day, as_of, checkpoint=None:
                           conn.execute(ORIGINAL, (raw_codes, as_of, day.isoformat())).fetchall()):
-            old = eod._database_context(LegacyLedger(), DAY, codes, AS_OF)
+            self._seed_tushare_shenwan(['000001.SZ', '000002.SZ'])
+        old = eod._database_context(LegacyLedger(), DAY, codes, AS_OF)
         new = eod._database_context(NewLedger(), DAY, codes, AS_OF)
         self.assertEqual(new, old)
         self.assertEqual(new['names']['000001.SZ'], '甲')
         self.assertNotIn('000003.SZ', new['names'])
         self.assertEqual(new['links']['000001.SZ'][0]['membership_date'], str(prior))
         self.assertIn('000001.SZ', new['sector_values'])
+        self.assertEqual(new['sector_values']['000001.SZ']['sector_id'], 'sw_l2:股份制银行Ⅱ')
 
-    def _seed_calendar_and_boards(self):
+    def _seed_calendar_and_boards(self, *, with_kaipanla=True):
         self.conn.execute('INSERT INTO supplier_batches VALUES(%s,%s)', ('calendar', AS_OF))
         with self.conn.cursor() as cursor:
             cursor.executemany('INSERT INTO supplier_trade_calendar VALUES(%s,TRUE,%s,%s)',
                 [(DAY - timedelta(days=delta), 'calendar', 'SSE') for delta in range(10)])
-        for delta in range(6):
-            when = DAY - timedelta(days=delta)
-            scope = dict(Date=str(when), RStart='0925', REnd='1500')
-            body = dict(trade_days=[str(when)], rows=[['123456', '板块', '80', '2']])
-            self.conn.execute('INSERT INTO supplier_market_batches VALUES(%s::jsonb,%s::jsonb,%s,%s,%s,%s,NULL)',
-                (json.dumps(scope), json.dumps(body), AS_OF, 'board-' + str(delta), 'kaipanla', '042'))
+        if with_kaipanla:
+            for delta in range(6):
+                when = DAY - timedelta(days=delta)
+                scope = dict(Date=str(when), RStart='0925', REnd='1500')
+                body = dict(trade_days=[str(when)], rows=[['123456', '板块', '80', '2']])
+                self.conn.execute('INSERT INTO supplier_market_batches VALUES(%s::jsonb,%s::jsonb,%s,%s,%s,%s,NULL)',
+                    (json.dumps(scope), json.dumps(body), AS_OF, 'board-' + str(delta), 'kaipanla', '042'))
+
+    def _seed_tushare_shenwan(self, codes):
+        base_day = DAY - timedelta(days=5)
+        self.conn.execute('INSERT INTO supplier_batches VALUES(%s,%s) ON CONFLICT DO NOTHING', ('ts-bar', AS_OF))
+        self.conn.execute('INSERT INTO supplier_market_batches VALUES(%s,%s,%s,%s,%s,%s,NULL) ON CONFLICT DO NOTHING',
+            ('{}', '{}', AS_OF, 'ts-adj', 'tushare', 'adj_factor'))
+        for code in codes:
+            self.conn.execute('''INSERT INTO supplier_reference_rows VALUES(%s,%s,%s,%s,%s,%s)''',
+                (code, json.dumps({'ts_code': code, 'l1_name': '银行', 'l2_name': '股份制银行Ⅱ', 'in_date': '2000-01-01', 'out_date': None}),
+                 'ts-sw', AS_OF, DAY, 'index_member_all'))
+            self.conn.execute('INSERT INTO supplier_daily_bars VALUES(%s,%s,10,%s)', (code, base_day, 'ts-bar'))
+            self.conn.execute('INSERT INTO supplier_daily_bars VALUES(%s,%s,11,%s)', (code, DAY, 'ts-bar'))
+            self.conn.execute('INSERT INTO supplier_lr_features VALUES(%s,%s,%s,%s,%s)',
+                ('adj_factor', code, base_day, json.dumps({'adj_factor': '1.0'}), 'ts-adj'))
+            self.conn.execute('INSERT INTO supplier_lr_features VALUES(%s,%s,%s,%s,%s)',
+                ('adj_factor', code, DAY, json.dumps({'adj_factor': '1.0'}), 'ts-adj'))
 
     def _compare_with_original(self, codes, *, checkpoint=None):
         real = self.conn
@@ -200,14 +223,14 @@ class MembershipQueryTests(TestCase):
             @contextmanager
             def _connect(self): yield real
         with patch.object(eod, '_load_membership_rows',
-                          side_effect=lambda conn, raw_codes, day, prior_day, as_of, checkpoint=None:
+                          side_effect=lambda conn, raw_codes, day, as_of, checkpoint=None:
                           conn.execute(ORIGINAL, (raw_codes, as_of, day.isoformat())).fetchall()):
             old = eod._database_context(Ledger(), DAY, codes, AS_OF)
         new = eod._database_context(Ledger(), DAY, codes, AS_OF, checkpoint=checkpoint)
         self.assertEqual(new, old)
         return new
 
-    def test_context_only_expands_top_two_dates_per_plate_when_complete(self):
+    def test_context_only_expands_latest_date_per_plate_when_complete(self):
         self._seed_calendar_and_boards()
         for delta in range(5):
             when = DAY - timedelta(days=delta)
@@ -223,16 +246,16 @@ class MembershipQueryTests(TestCase):
             @contextmanager
             def _connect(self): yield TrackingConn()
         new = eod._database_context(TrackingLedger(), DAY, ['000001.SZ'], AS_OF)
-        self.assertEqual(sorted(expanded_batches), ['p-0', 'p-1'])
+        self.assertEqual(expanded_batches, ['p-0'])
         self._compare_with_original(['000001.SZ'])
         self.assertEqual(new['names']['000001.SZ'], '日0')
 
-    def test_context_falls_back_to_older_dates_when_top_two_dates_are_incomplete(self):
+    def test_context_falls_back_to_older_dates_when_latest_date_is_incomplete(self):
         self._seed_calendar_and_boards()
-        # Most recent 2 dates are incomplete; 3rd date is complete.
+        # Most recent date is incomplete; 2nd date is complete.
         self.save('d0-incomplete', [['000001', '残0']], day=DAY, total=2)
-        self.save('d1-incomplete', [['000001', '残1']], day=DAY - timedelta(days=1), total=2)
-        self.save('d2-complete', [['000001', '完2']], day=DAY - timedelta(days=2), total=1)
+        self.save('d1-complete', [['000001', '完1']], day=DAY - timedelta(days=1), total=1)
+        self.save('d2-older', [['000001', '旧2']], day=DAY - timedelta(days=2), total=1)
         expanded_batches = []
         real_execute = self.conn.execute
         class TrackingConn:
@@ -244,9 +267,9 @@ class MembershipQueryTests(TestCase):
             @contextmanager
             def _connect(self): yield TrackingConn()
         new = eod._database_context(TrackingLedger(), DAY, ['000001.SZ'], AS_OF)
-        self.assertEqual(sorted(expanded_batches), ['d0-incomplete', 'd1-incomplete', 'd2-complete'])
+        self.assertEqual(sorted(expanded_batches), ['d0-incomplete', 'd1-complete', 'd2-older'])
         self._compare_with_original(['000001.SZ'])
-        self.assertEqual(new['names']['000001.SZ'], '完2')
+        self.assertEqual(new['names']['000001.SZ'], '完1')
 
     def test_context_chunks_batch_expansion_and_calls_checkpoint(self):
         self._seed_calendar_and_boards()
@@ -272,3 +295,16 @@ class MembershipQueryTests(TestCase):
         self.assertEqual(batch_sizes, [2, 2, 1])
         self.assertGreaterEqual(checkpoints, 3)
         self.assertEqual(len(new['links']['000001.SZ']), 5)
+
+    def test_scoring_succeeds_without_any_kaipanla_data(self):
+        self._seed_calendar_and_boards(with_kaipanla=False)
+        self._seed_tushare_shenwan(['000001.SZ'])
+        real = self.conn
+        class Ledger:
+            @contextmanager
+            def _connect(self): yield real
+        ctx = eod._database_context(Ledger(), DAY, ['000001.SZ'], AS_OF)
+        self.assertEqual(ctx['links'], {})
+        self.assertEqual(ctx['sector_names'], {})
+        self.assertEqual(ctx['sector_values']['000001.SZ']['sector_id'], 'sw_l2:股份制银行Ⅱ')
+        self.assertEqual(ctx['sector_values']['000001.SZ']['value'], '0.100000000000')

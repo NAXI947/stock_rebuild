@@ -493,6 +493,17 @@ class BackfillQueueTest(unittest.TestCase):
             for endpoint, action in (("042", "RealRankingInfo"), ("046", "ZhiShuStockList_W8")):
                 (root / (endpoint + "_frozen.json")).write_text(json.dumps({"专属接口链接":
                     "https://apphis.longhuvip.com/w1/api/index.php?a=" + action + "&c=ZhiShuRanking"}), encoding="utf-8")
+            sw_batch = "test-sw-" + self.ns.rsplit(":", 1)[-1]
+            with self.ledger._connect() as conn, conn.transaction():
+                conn.execute("INSERT INTO supplier_market_batches(batch_id,provider,endpoint,scope,collected_at,row_count,body) VALUES(%s,'tushare','index_member_all','{}',%s,1,'{}')",
+                             (sw_batch, NOW))
+                conn.execute("INSERT INTO supplier_reference_rows(dataset,entity_key,business_date,observed_at,body,batch_id) VALUES('index_member_all',%s,%s,%s,%s,%s)",
+                             (code, date(2026, 11, 13), NOW, json.dumps({"ts_code": code, "l1_name": "银行", "l2_name": "股份制银行Ⅱ", "in_date": "2000-01-01", "out_date": None}), sw_batch))
+            def cleanup_sw():
+                with self.ledger._connect() as conn, conn.transaction():
+                    conn.execute("DELETE FROM supplier_reference_rows WHERE batch_id=%s", (sw_batch,))
+                    conn.execute("DELETE FROM supplier_market_batches WHERE batch_id=%s", (sw_batch,))
+            self.addCleanup(cleanup_sw)
             with patch("modules.strategy_hermes.left_right_backfill_collectors.post_json", side_effect=post), \
                  patch("modules.strategy_hermes.stage2.tushare_bootstrap.post_json", side_effect=post), \
                  patch("modules.strategy_hermes.left_right_backfill_collectors.get_json", side_effect=get):

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from modules.strategy_hermes.simulator import decimal, moment
 from modules.strategy_hermes.stage2.left_right_eod import (
-    INPUT_SCHEMA, produce, _weekly_inputs, _membership_links, _sector_inputs, _database_input, _number,
+    INPUT_SCHEMA, produce, _weekly_inputs, _membership_links, _board_display_names, _tushare_sector_inputs, _database_input, _number,
 )
 from modules.strategy_hermes.stage2.left_right_refresh import (
     LeftRightRefresh, refresh, persist_archive, build_manual_archives,
@@ -60,7 +60,7 @@ class LeftRightArchive(TestCase):
         saved = produce(DAY, calendar, AS_OF, evidence)
         self.assertEqual(saved["observed_at"], "2026-11-13T15:00:00+08:00")
         self.assertEqual(saved["input_as_of"], AS_OF.isoformat())
-        self.assertEqual(saved["model_versions"], {"LEFT": "left_v3.1.2_adj", "RIGHT": "right_v3.1.2_adj"})
+        self.assertEqual(saved["model_versions"], {"LEFT": "left_v3.2_tushare_adj", "RIGHT": "right_v3.1.2_adj"})
         left, right = saved["items"]
         self.assertEqual([row["status"] for row in (left, right)], ["READY", "READY"])
         self.assertEqual((left["score"], right["score"]), (51.1215, 83.5593))
@@ -225,41 +225,69 @@ class SavedInputTests(TestCase):
                 AS_OF, "member-page-"+str(offset)))
         self.assertEqual(dict(_membership_links(oversized, ["610000.SH"], DAY)[0]), {})
 
-    def test_five_day_sector_returns_compound_and_choose_previous_day_strength(self):
+    def test_board_display_names_ignore_intraday_and_incomplete_windows(self):
         days = ["2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13"]
-        links, _ = _membership_links(self.pages(), [CODE], DAY)
         rows = [("042", dict(Date=day, RStart="0925", REnd="1500"),
                  dict(trade_days=[day], rows=[["801027", "银行", 100, "1"]]), AS_OF, AS_OF, "source-"+day)
                 for day in days]
-        values, names = _sector_inputs(rows, links, days, days[-2])
-        self.assertEqual(values[CODE]["value"], "0.0510100501")
-        self.assertEqual(values[CODE]["trade_date"], str(DAY))
+        names = _board_display_names(rows, days)
         self.assertEqual(names["kaipanla:801027"], "银行")
-        self.assertEqual(len(values[CODE]["source_batches"]), 7)
-        self.assertEqual(_sector_inputs(rows[:-1], links, days, days[-2])[0], {})
         intraday = [("041", {}, body, at, AS_OF.replace(hour=14), batch)
                     for _, _, body, at, _, batch in rows]
-        self.assertEqual(_sector_inputs(intraday, links, days, days[-2])[0], {})
+        self.assertEqual(_board_display_names(intraday, days), {})
         bad = copy.deepcopy(rows)
         bad[-1][1]["REnd"] = "1430"
-        self.assertEqual(_sector_inputs(bad, links, days, days[-2])[0], {})
-        bad = copy.deepcopy(rows)
-        bad[-1][1]["RStart"] = "1300"
-        self.assertEqual(_sector_inputs(bad, links, days, days[-2])[0], {})
+        self.assertEqual(_board_display_names([bad[-1]], days), {})
 
-    def test_fractional_sector_compound_is_accepted_by_the_actual_score_builder(self):
-        days = ["2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13"]
-        links, _ = _membership_links(self.pages(), [CODE], DAY)
-        changes = ("1.2345", "-0.9876", "0.4321", "2.3456", "-0.1234")
-        rows = [("042", dict(Date=day, RStart="0925", REnd="1500"),
-                 dict(trade_days=[day], rows=[["801027", "银行", 100, change]]),
-                 AS_OF, AS_OF, "source-"+day) for day, change in zip(days, changes)]
-        values, _ = _sector_inputs(rows, links, days, days[-2])
-        expected = Decimal(1)
-        for change in changes:
-            expected *= 1+Decimal(change)/100
-        self.assertEqual(values[CODE]["value"], str(expected-1))
-        self.assertGreater(abs((expected-1).as_tuple().exponent), 12)
+    def test_tushare_shenwan_sector_return_equal_weight_and_point_in_time(self):
+        opened = ["2026-11-06", "2026-11-09", "2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13"]
+        base_day, end_day = date(2026, 11, 6), date(2026, 11, 13)
+        sw_rows = [
+            # Active L2 industry peers
+            ("000001.SZ", "股份制银行Ⅱ", "银行", "1991-04-03", None, AS_OF, "sw-b1"),
+            ("600036.SH", "股份制银行Ⅱ", "银行", "2002-04-09", None, AS_OF, "sw-b2"),
+            # Exited before end_day -> must be excluded
+            ("601999.SH", "股份制银行Ⅱ", "银行", "2005-01-01", "2026-11-13", AS_OF, "sw-old"),
+            # Missing L2 -> falls back to L1
+            ("000002.SZ", None, "房地产", "2000-01-01", None, AS_OF, "sw-b3"),
+        ]
+        bars_rows = [
+            ("000001.SZ", base_day, Decimal("10.0"), AS_OF, "bar-base"),
+            ("000001.SZ", end_day, Decimal("11.0"), AS_OF, "bar-end"),
+            ("600036.SH", base_day, Decimal("20.0"), AS_OF, "bar-base"),
+            ("600036.SH", end_day, Decimal("20.0"), AS_OF, "bar-end"),
+            ("000002.SZ", base_day, Decimal("10.0"), AS_OF, "bar-base"),
+            ("000002.SZ", end_day, Decimal("9.5"), AS_OF, "bar-end"),
+        ]
+        adj_rows = [
+            ("000001.SZ", base_day, "1.0", AS_OF, "adj-base"),
+            ("000001.SZ", end_day, "1.1", AS_OF, "adj-end"),
+            ("600036.SH", base_day, "2.0", AS_OF, "adj-base"),
+            ("600036.SH", end_day, "2.0", AS_OF, "adj-end"),
+            ("000002.SZ", base_day, "1.0", AS_OF, "adj-base"),
+            ("000002.SZ", end_day, "1.0", AS_OF, "adj-end"),
+        ]
+        class FakeConn:
+            def execute(self, sql, _params=()):
+                class Res:
+                    def __init__(self, rows): self._rows = rows
+                    def fetchall(self): return self._rows
+                if "dataset='index_member_all'" in sql:
+                    return Res(sw_rows)
+                if "FROM supplier_daily_bars" in sql:
+                    return Res(bars_rows)
+                if "FROM supplier_lr_features" in sql:
+                    return Res(adj_rows)
+                raise AssertionError(sql)
+        # Short calendar (< 6 days) returns empty
+        self.assertEqual(_tushare_sector_inputs(FakeConn(), [CODE], opened[:5], AS_OF), {})
+        values = _tushare_sector_inputs(FakeConn(), [CODE, "000002.SZ"], opened, AS_OF)
+        # 000001.SZ ret = (11*1.1)/(10*1.0)-1 = 0.21, 600036.SH ret = 0 -> avg = 0.105
+        self.assertEqual(values[CODE]["sector_id"], "sw_l2:股份制银行Ⅱ")
+        self.assertEqual(values[CODE]["member_count"], 2)
+        self.assertEqual(Decimal(values[CODE]["value"]), Decimal("0.105"))
+        self.assertEqual(values["000002.SZ"]["sector_id"], "sw_l1:房地产")
+        self.assertEqual(Decimal(values["000002.SZ"]["value"]), Decimal("-0.05"))
         calendar, evidence = fixture()
         evidence["symbols"][CODE]["sector_return_5d"] = values[CODE]
         archive = produce(DAY, calendar, AS_OF, evidence)

@@ -16,7 +16,7 @@ MAX_DAYS = 120
 MAX_ITEMS = 10000
 STOCK = re.compile(r"[0-9]{6}\.(?:SH|SZ|BJ)\Z")
 SECTOR = re.compile(r"kaipanla:[0-9]{6}\Z")
-VERSIONS = {"left_v3.1.2_adj": LeftSetup, "right_v3.1.2_adj": RightSetup}
+VERSIONS = {"left_v3.1.2_adj": LeftSetup, "left_v3.2_tushare_adj": LeftSetup, "right_v3.1.2_adj": RightSetup}
 
 
 def _day(value):

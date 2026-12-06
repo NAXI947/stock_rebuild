@@ -15,6 +15,22 @@
 - **说明文档**：[现行策略 6.1](strategy-and-architecture.md)、[v2.2 模拟账户](hermes-simulation-v2_2.md)、[QMT 实盘链路](qmt-live-shm.md)、`CLAUDE.md`（门限修改由系统按版本记录，不必每次改文档）。
 - **计划**：实盘策略切换暂缓，写入[未来开发计划](plans/live-strategy-switch.md)。
 
+## 2026-12-06 · LEFT 评分与开盘啦彻底解耦（left_v3.2_tushare_adj）
+
+- **阶段**：开发与隔离验收完成，待镜像构建与生产发布。
+- **变更前**：
+  - `left_v3.1.2_adj` 的 `relative_strength`（占 LEFT 总分 15%）依赖开盘啦 `046` 前一日主板块与 `041`/`042` 五日涨跌幅，若开盘啦缺数或延迟则导致对应个股 LEFT 评分缺项置空；`_database_context` 需额外读取 `prior` 日期的 `046` 成员。
+- **变更后**：
+  - 启用新版 `left_v3.2_tushare_adj`（`left_right_info.py` 保留 `left_v3.1.2_adj` 历史读取兼容，RIGHT 保持 `right_v3.1.2_adj`）。
+  - 删除弃用的开盘啦板块打分函数 `_sector_inputs` 及 `prior_links` 逻辑，新增 `_tushare_sector_inputs`：使用 Tushare 已入库申万行业成员（`index_member_all`，优先申万二级 `l2_name`，空时回退一级 `l1_name`，按 `in_date`/`out_date`/`observed_at` 时点过滤）与成分股 5 日复权收盘价（`supplier_daily_bars` × `supplier_lr_features.adj_factor`）计算等权平均收益。
+  - 开盘啦 `046` 仅按每个板块最新 1 个日期加载并搭配 `_board_display_names` 填充 `links`，供「热门板块」页展示高分股票关联；开盘啦缺失不再阻塞 LEFT/RIGHT 评分。
+- **影响范围**：LEFT 评分切换至 `left_v3.2_tushare_adj`（个股 30 日历史曲线在切换日按既定规则断线）；热门板块股票关联功能保留；研判、ETF 准入与模拟/实盘账本不变；无数据库迁移。
+- **入口**：`modules/strategy_hermes/stage2/left_right_eod.py`、`modules/strategy_hermes/left_right_info.py`、`tests/test_left_right_eod.py`、`tests/test_lr_context_query.py`、`tests/test_left_right_backfill.py`。
+- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md)、[LEFT/RIGHT 盘后评分与热门板块](left-right-hot-sectors.md)。
+- **验证**：
+  - 调测机隔离 PG+Redis 运行 `test_lr*.py`（65/65）、`test_left_right*.py`（81/81）、`test_hot_sectors_info.py`（12/12）、`test_data_updates*.py`（47/47）与 `tools.etf_v32_acceptance`（42/42）全部通过。
+  - 生产库只读基准验证：`index_member_all`（131 个申万二级行业）覆盖 2026-12-04 成交股 `5,577/5,578`（有效成分股 `5,920/5,920`），5 日复权等权计算 SQL 耗时 `2.986s`。
+
 ## 2026-12-06 · 优化 LR 盘后 046 板块成员查询，消除 20s statement_timeout（QueryCanceled）
 
 - **阶段**：开发与隔离验收完成，待镜像构建与生产发布。

@@ -23,7 +23,7 @@ from .settings import Settings
 
 INPUT_SCHEMA = "stock-v4-left-right-input-v1"
 OUTPUT_SCHEMA = "stock-v4-left-right-eod-v1"
-VERSIONS = {"LEFT": "left_v3.1.2_adj", "RIGHT": "right_v3.1.2_adj"}
+VERSIONS = {"LEFT": "left_v3.2_tushare_adj", "RIGHT": "right_v3.1.2_adj"}
 STOCK = re.compile(r"[0-9]{6}\.(?:SH|SZ|BJ)\Z")
 BARS_WINDOW = 80
 WEEKLY_LIMIT = 40
@@ -306,7 +306,7 @@ def _membership_links(pages, codes, day):
     return links, names
 
 
-def _load_membership_rows(conn, raw_codes, day, prior, as_of, *, checkpoint=None):
+def _load_membership_rows(conn, raw_codes, day, as_of, *, checkpoint=None):
     """Load only needed 046 pages in bounded primary-key batches instead of detoasting 3,000 pages at once."""
     metadata = conn.execute(_MEMBERSHIP_METADATA_QUERY, (as_of, day.isoformat())).fetchall()
     if not metadata:
@@ -332,7 +332,7 @@ def _load_membership_rows(conn, raw_codes, day, prior, as_of, *, checkpoint=None
 
     initial_ids, loaded_by_plate_day = [], set()
     for plate, by_day in plate_days.items():
-        for member_day in sorted(by_day, reverse=True)[:2]:
+        for member_day in sorted(by_day, reverse=True)[:1]:
             loaded_by_plate_day.add((plate, member_day))
             initial_ids.extend(by_day[member_day])
 
@@ -348,36 +348,42 @@ def _load_membership_rows(conn, raw_codes, day, prior, as_of, *, checkpoint=None
 
     fetch_batches(initial_ids)
     resolved_day = set(_complete_membership_groups(loaded, day))
-    prior_day = date.fromisoformat(prior) if prior else None
-    resolved_prior = set(_complete_membership_groups(loaded, prior_day)) if prior_day else set()
-
     extra_ids = []
     for plate, by_day in plate_days.items():
-        need_day = plate not in resolved_day
-        need_prior = prior is not None and plate not in resolved_prior
-        if not (need_day or need_prior):
+        if plate in resolved_day:
             continue
         for member_day in sorted(by_day, reverse=True):
-            if (plate, member_day) in loaded_by_plate_day:
-                continue
-            if need_day or (need_prior and member_day <= prior):
+            if (plate, member_day) not in loaded_by_plate_day:
                 extra_ids.extend(by_day[member_day])
     fetch_batches(extra_ids)
     loaded.sort(key=lambda row: order_index[row[3]])
     return loaded
 
 
-def _sector_inputs(rows, links, days, prior):
+def _safe_day(value):
+    if value is None or value == "":
+        return None
+    text = str(value).strip()
+    if len(text) == 8 and text.isdigit():
+        return date(int(text[:4]), int(text[4:6]), int(text[6:8]))
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _board_display_names(rows, days):
+    """Extract Kaipanla board display names for UI hot-sector association links."""
     facts, names = {}, {}
+    day_set = set(days)
     for endpoint, raw_scope, raw_body, collected, source_clock, batch in rows:
         scope, body = _object(raw_scope), _object(raw_body)
         dates = body.get("trade_days")
-        if not isinstance(dates, list) or len(dates) != 1 or dates[0] not in days:
+        if not isinstance(dates, list) or len(dates) != 1 or dates[0] not in day_set:
             continue
         day = dates[0]
         if endpoint == "042":
-            if (scope.get("Date") != day or scope.get("RStart") != "0925"
-                    or scope.get("REnd") != "1500"):
+            if scope.get("Date") != day or scope.get("RStart") != "0925" or scope.get("REnd") != "1500":
                 continue
         elif endpoint == "041":
             if (source_clock is None or source_clock.astimezone(CHINA).date().isoformat() != day
@@ -388,37 +394,106 @@ def _sector_inputs(rows, links, days, prior):
         for row in body.get("rows", []):
             if not isinstance(row, list) or len(row) < 4 or not re.fullmatch(r"[0-9]{6}", str(row[0])):
                 continue
-            sector = "kaipanla:"+str(row[0])
-            change, strength = _safe_decimal(row[3]), _safe_decimal(row[2])
-            if change is None or change < -100:
-                continue
-            key, rank = (sector, day), (endpoint == "042", collected, batch)
-            if key not in facts or rank > facts[key][0]:
-                facts[key] = (rank, change/100, strength, batch, collected)
+            sector = "kaipanla:" + str(row[0])
+            rank = (endpoint == "042", collected, batch)
+            if sector not in facts or rank > facts[sector]:
+                facts[sector] = rank
                 names[sector] = str(row[1])
-    result = {}
-    if len(days) != 5 or prior is None:
-        return result, names
-    for code, memberships in links.items():
-        candidates = []
-        for link in memberships:
-            sid = link["id"]
-            previous = facts.get((sid, prior))
-            values = [facts.get((sid, day)) for day in days]
-            if previous and previous[2] is not None and all(values):
-                candidates.append((sid, previous[2], values, link))
-        if not candidates:
+    return names
+
+
+def _tushare_sector_inputs(conn, codes, opened, as_of):
+    """Compute equal-weighted 5-day adjusted Shenwan industry returns from Tushare data only."""
+    if not codes or len(opened) < 6:
+        return {}
+    window_days = opened[-6:]
+    base_day = date.fromisoformat(window_days[0])
+    end_day = date.fromisoformat(window_days[-1])
+    sw_rows = conn.execute("""SELECT DISTINCT ON (entity_key)
+            entity_key,body->>'l2_name',body->>'l1_name',body->>'in_date',body->>'out_date',observed_at,batch_id
+        FROM supplier_reference_rows
+        WHERE dataset='index_member_all' AND observed_at<=%s
+        ORDER BY entity_key,observed_at DESC,business_date DESC,batch_id DESC""", (as_of,)).fetchall()
+    active_sw = {}
+    for code, l2_name, l1_name, in_raw, out_raw, observed, batch_id in sw_rows:
+        in_day = _safe_day(in_raw)
+        out_day = _safe_day(out_raw)
+        if (in_day is not None and in_day > end_day) or (out_day is not None and out_day <= end_day):
             continue
-        sid, _, values, link = min(candidates, key=lambda row: (-row[1], row[0]))
-        value = Decimal(1)
-        for fact in values:
-            value *= 1+fact[1]
-        available = max([fact[4] for fact in values] + [moment(link["available_at"])])
-        result[code] = dict(trade_date=days[-1], value=str(value-1), sector_id=sid,
-            available_at=available.astimezone(CHINA).isoformat(), source="kaipanla.041_close_or_042_history.main_sector_previous_day.v1",
-            source_batches=sorted({fact[3] for fact in values} | set(link["source_batches"])),
-            trading_days=days, membership_date=link["membership_date"])
-    return result, names
+        l2 = l2_name.strip() if isinstance(l2_name, str) and l2_name.strip() else None
+        l1 = l1_name.strip() if isinstance(l1_name, str) and l1_name.strip() else None
+        if l2:
+            sid, industry = "sw_l2:" + l2, l2
+        elif l1:
+            sid, industry = "sw_l1:" + l1, l1
+        else:
+            continue
+        active_sw[code] = (sid, industry, observed, batch_id)
+    target_industries = {active_sw[code][0] for code in codes if code in active_sw}
+    if not target_industries:
+        return {}
+    peer_codes = sorted(code for code, (sid, _, _, _) in active_sw.items() if sid in target_industries)
+    bars_rows = conn.execute("""SELECT d.code,d.trade_date,d.close,b.collected_at,d.batch_id
+        FROM supplier_daily_bars d JOIN supplier_batches b ON b.batch_id=d.batch_id
+        WHERE d.code=ANY(%s) AND d.trade_date=ANY(%s) AND b.collected_at<=%s""",
+        (peer_codes, [base_day, end_day], as_of)).fetchall()
+    adj_rows = conn.execute("""SELECT f.code,f.trade_date,f.body->>'adj_factor',b.collected_at,f.batch_id
+        FROM supplier_lr_features f JOIN supplier_market_batches b ON b.batch_id=f.batch_id
+        WHERE f.api='adj_factor' AND f.code=ANY(%s) AND f.trade_date=ANY(%s) AND b.collected_at<=%s""",
+        (peer_codes, [base_day, end_day], as_of)).fetchall()
+    bars = {}
+    for code, trade_date, close_val, collected, batch_id in bars_rows:
+        close_num = _safe_decimal(close_val)
+        if close_num is not None and close_num > 0:
+            bars[(code, trade_date)] = (close_num, collected, batch_id)
+    adjs = {}
+    for code, trade_date, adj_val, collected, batch_id in adj_rows:
+        adj_num = _safe_decimal(adj_val)
+        if adj_num is not None and adj_num > 0:
+            adjs[(code, trade_date)] = (adj_num, collected, batch_id)
+    industry_returns = defaultdict(list)
+    for code in peer_codes:
+        sid, _ind, sw_obs, sw_batch = active_sw[code]
+        b0, b1 = bars.get((code, base_day)), bars.get((code, end_day))
+        a0, a1 = adjs.get((code, base_day)), adjs.get((code, end_day))
+        if not (b0 and b1 and a0 and a1):
+            continue
+        adj_base = b0[0] * a0[0]
+        adj_end = b1[0] * a1[0]
+        if adj_base <= 0 or adj_end <= 0:
+            continue
+        ret = (adj_end / adj_base) - Decimal(1)
+        avail = max(sw_obs, b0[1], b1[1], a0[1], a1[1])
+        batches = {sw_batch, b0[2], b1[2], a0[2], a1[2]}
+        industry_returns[sid].append((ret, avail, batches))
+    industry_summary = {}
+    for sid, items in industry_returns.items():
+        avg_ret = (sum(item[0] for item in items) / Decimal(len(items))).quantize(Decimal("0.000000000001"))
+        avail = max(item[1] for item in items)
+        used_batches = sorted({batch for item in items for batch in item[2]})
+        industry_summary[sid] = (avg_ret, avail, used_batches, len(items))
+    result = {}
+    for code in codes:
+        sw_info = active_sw.get(code)
+        if not sw_info:
+            continue
+        sid, industry, _obs, _bat = sw_info
+        summary = industry_summary.get(sid)
+        if not summary:
+            continue
+        avg_ret, avail, used_batches, member_count = summary
+        result[code] = dict(
+            trade_date=end_day.isoformat(),
+            value=str(avg_ret),
+            sector_id=sid,
+            sector_name=industry,
+            available_at=avail.astimezone(CHINA).isoformat(),
+            source="tushare.index_member_all_daily_adj.sw_l2_equal_weight_5d.v1",
+            source_batches=used_batches,
+            trading_days=window_days,
+            member_count=member_count,
+        )
+    return result
 
 
 def _database_context(ledger, day, codes, as_of, *, checkpoint=None):
@@ -432,7 +507,10 @@ def _database_context(ledger, day, codes, as_of, *, checkpoint=None):
             AND c.cal_date BETWEEN %s AND %s AND b.collected_at<=%s ORDER BY c.cal_date""",
             (day-timedelta(days=330), day+timedelta(days=6-day.weekday()), as_of)).fetchall()
         opened = [when.isoformat() for when, is_open, _ in calendar_rows if is_open and when <= day]
-        days, prior = opened[-5:], opened[-2] if len(opened) > 1 else None
+        days = opened[-5:]
+        if checkpoint:
+            checkpoint()
+        sector_values = _tushare_sector_inputs(conn, codes, opened, as_of)
         if checkpoint:
             checkpoint()
         board_rows = conn.execute("""SELECT endpoint,scope,body,collected_at,source_clock,batch_id
@@ -442,7 +520,7 @@ def _database_context(ledger, day, codes, as_of, *, checkpoint=None):
         if checkpoint:
             checkpoint()
         membership_rows = _load_membership_rows(
-            conn, [code.split('.')[0] for code in codes], day, prior, as_of, checkpoint=checkpoint,
+            conn, [code.split('.')[0] for code in codes], day, as_of, checkpoint=checkpoint,
         )
         if checkpoint:
             checkpoint()
@@ -462,8 +540,7 @@ def _database_context(ledger, day, codes, as_of, *, checkpoint=None):
             names[code] = name.strip()
             name_sources[code] = dict(source="Tushare stock_basic 已保存股票资料",
                 source_batch=batch, available_at=observed.astimezone(CHINA).isoformat())
-    prior_links, _ = _membership_links(membership_rows, codes, date.fromisoformat(prior)) if prior else ({}, {})
-    sector_values, sector_names = _sector_inputs(board_rows, prior_links, days, prior)
+    sector_names = _board_display_names(board_rows, days)
     return dict(calendar={when: opened for when, opened, _ in calendar_rows},
                 calendar_batches={batch for _, _, batch in calendar_rows}, links=links, names=names,
                 name_sources=name_sources,
@@ -579,7 +656,9 @@ def _database_input(ledger, day, codes, as_of, *, checkpoint=None, context=None)
                                            available_at=available.astimezone(CHINA).isoformat())
             batches.add(batch)
     batches.update(context["calendar_batches"])
-    return dict(schema_version=INPUT_SCHEMA, source="Tushare / 开盘啦已保存盘后资料",
+    has_display_links = any(asset["sectors"] for asset in evidence.values())
+    source_label = "Tushare 已保存盘后资料（含开盘啦热门板块展示关联）" if has_display_links else "Tushare 已保存盘后资料"
+    return dict(schema_version=INPUT_SCHEMA, source=source_label,
                 symbols=evidence, source_batches=sorted(batches))
 
 

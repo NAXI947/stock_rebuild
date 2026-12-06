@@ -29,6 +29,7 @@ def machine_source():
     name = re.sub(r"[^A-Za-z0-9_-]", "-", os.environ.get("COMPUTERNAME") or "pc")[:40] or "pc"
     return "relay-" + name
 HSHM = re.compile(r"HSHM (ALIVE|ORDER|DRYRUN|REJECT|CANCEL|CANCEL_SKIP|INIT|ALIGN|CRC_FAIL)((?: [a-z_]+=\S*)*)")
+MODEL_NAME = re.compile(r"([^\\/\s]+)\.py_[0-9]+")      # QMT log: ...\\SHM_READER_MODEL_ACTION.py_00030044, output = ...
 FRAME = re.compile(r"HERMES_POS_SNAP_BEGIN ([0-9a-f]{8}) (\{.*?\}) HERMES_POS_SNAP_END")
 QMT_FINAL = {56: "FILLED", 53: "PARTIAL_CANCELLED", 54: "CANCELLED", 57: "REJECTED"}
 QMT_PARTIAL = {55, 52}
@@ -138,6 +139,7 @@ class Relay:
         self.tail = log_tail or LogTail(self.cfg["qmt_log_dir"])
         self.model_alive_at = None
         self.model_dry = None
+        self.models = {}          # QMT model name -> (last ALIVE, dry flag)
         self.frame = None
         self.frame_at = None
         self.last_hb = 0.0
@@ -168,8 +170,14 @@ class Relay:
         total = D(str((self.frame or {}).get("total_asset") or "0"))
         return int(min(D(self.cfg["hard_max_order_cny"]), total * D(self.cfg["max_order_ratio"])))
 
+    def live_models(self, now):
+        ttl = self.cfg["model_alive_ttl"]
+        return sorted(name for name, (at, _) in self.models.items() if (now - at).total_seconds() <= ttl)
+
     def model_alive(self, now):
-        return self.model_alive_at is not None and (now - self.model_alive_at).total_seconds() <= self.cfg["model_alive_ttl"]
+        """Exactly one order model must be running; two would handle every signal twice."""
+        return self.model_alive_at is not None and \
+            (now - self.model_alive_at).total_seconds() <= self.cfg["model_alive_ttl"] and len(self.live_models(now)) <= 1
 
     def frame_fresh(self, now):
         return self.frame_at is not None and (now - self.frame_at).total_seconds() <= self.cfg["frame_ttl"]
@@ -245,6 +253,8 @@ class Relay:
             return "EXPIRED"
         if link == "STOPPED" or (msg["side"] == "BUY" and link != "ACTIVE"):
             return "LINK_" + link
+        if len(self.live_models(now)) > 1:
+            return "QMT_MULTIPLE_ORDER_MODELS"
         if not self.model_alive(now):
             return "QMT_MODEL_OFFLINE"
         tail = self.cfg.get("account_tail")
@@ -306,6 +316,8 @@ class Relay:
             if kind == "ALIVE":
                 self.model_alive_at = now
                 self.model_dry = f.get("dry") == "1"
+                m = MODEL_NAME.search(line)
+                self.models[m.group(1) if m else "SHM_MODEL"] = (now, self.model_dry)
                 continue
             sid = f.get("sid")
             par = self.db.execute("select * from parent where sid=?", (sid,)).fetchone() if sid else None
@@ -429,6 +441,7 @@ class Relay:
                                                        (now.date().isoformat(),))}
         open_n = self.db.execute("select count(*) from parent where final=0 and published_at is not null").fetchone()[0]
         return dict(at=now.isoformat(), link=link, model_alive=self.model_alive(now), model_dry=self.model_dry,
+                    models=self.live_models(now),
                     frame_fresh=self.frame_fresh(now), total_asset=(self.frame or {}).get("total_asset"),
                     max_order_cny=self.max_order_cny(), open_orders=open_n, today=counts,
                     kill=self.kill_active(), last_error=self.last_error)

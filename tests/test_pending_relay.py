@@ -250,6 +250,16 @@ class RelayUnit(Harness):
         doc = load((self.root / "heartbeat" / "hb_42.json").read_bytes())
         self.assertTrue(doc["state_source"].startswith("relay-"))
 
+    def test_two_order_models_block(self):
+        self.put_parent()
+        self.qmt("2026-12-07 10:00:00 reqid = 0D:\\XTQMT\\python\\SHM_READER_MODEL_ACTION.py_00030044, output = HSHM ALIVE dry=0",
+                 "2026-12-07 10:00:00 reqid = 0D:\\XTQMT\\python\\SHM_READER_MODEL_TEST.py_00030045, output = HSHM ALIVE dry=1",
+                 frame_line(self.frame))
+        status = self.relay.step()
+        self.assertEqual(self.last_receipt()["reason_code"], "QMT_MULTIPLE_ORDER_MODELS")
+        self.assertEqual(status["models"], ["SHM_READER_MODEL_ACTION", "SHM_READER_MODEL_TEST"])
+        self.assertEqual(self.pub.signals, [])
+
     def test_parse_line(self):
         self.assertEqual(parse_line("x HSHM REJECT reason=EXPIRED sid=H1"), ("HSHM", "REJECT", dict(reason="EXPIRED", sid="H1")))
 

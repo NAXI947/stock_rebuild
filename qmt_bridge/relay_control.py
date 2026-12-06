@@ -144,8 +144,13 @@ class RelayController:
             return names[link] + " · 中转程序未运行", "muted" if link == "STOPPED" else "error", []
         lines = []
         if doc:
-            lines.append("QMT 下单模型：%s%s" % ("在线" if doc.get("model_alive") else "离线",
-                                             "（空跑模式）" if doc.get("model_dry") else ""))
+            models = doc.get("models") or []
+            if len(models) > 1:
+                lines.append("⚠ QMT 同时运行了 %d 个下单模型（%s），已停止新下单：只保留一个" % (len(models), "、".join(models)))
+            else:
+                lines.append("QMT 下单模型：%s%s%s" % ("在线" if doc.get("model_alive") else "离线",
+                                                 "（空跑模式）" if doc.get("model_dry") else "",
+                                                 " · " + models[0] if models else ""))
             lines.append("持仓帧：%s · 总资产 %s 元 · 单笔保险丝 %s 元" % (
                 "正常" if doc.get("frame_fresh") else "停滞", doc.get("total_asset") or "—", doc.get("max_order_cny")))
             today = doc.get("today") or {}

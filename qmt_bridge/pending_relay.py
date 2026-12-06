@@ -31,6 +31,7 @@ def machine_source():
     return "relay-" + name
 HSHM = re.compile(r"HSHM (ALIVE|ORDER|DRYRUN|REJECT|CANCEL|CANCEL_SKIP|INIT|ALIGN|CRC_FAIL)((?: [a-z_]+=\S*)*)")
 MODEL_NAME = re.compile(r"([^\\/\s]+)\.py_[0-9]+")      # QMT log: ...\\SHM_READER_MODEL_ACTION.py_00030044, output = ...
+LINE_TS = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
 FRAME = re.compile(r"HERMES_POS_SNAP_BEGIN ([0-9a-f]{8}) (\{.*?\}) HERMES_POS_SNAP_END")
 QMT_FINAL = {56: "FILLED", 53: "PARTIAL_CANCELLED", 54: "CANCELLED", 57: "REJECTED"}
 QMT_PARTIAL = {55, 52}
@@ -141,6 +142,8 @@ class Relay:
         self.model_alive_at = None
         self.model_dry = None
         self.models = {}          # QMT model name -> (last ALIVE, dry flag)
+        self._line_ts = None      # timestamp / model of the last prefixed QMT log line (continuation lines inherit)
+        self._line_model = None
         self.frame = None
         self.frame_at = None
         self.last_hb = 0.0
@@ -320,28 +323,46 @@ class Relay:
             self.emit(self._parent(par["id"]), "ACKED", now)
 
     # ---------- broker facts ----------
+    def _line_context(self, line, now):
+        """Event time and QMT model of a log line; continuation lines inherit the previous prefixed line."""
+        ts = LINE_TS.match(line)
+        m = MODEL_NAME.search(line)
+        if ts:
+            try:
+                self._line_ts = datetime.strptime(ts.group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=SH)
+            except ValueError:
+                self._line_ts = None
+        if ts or m:
+            self._line_model = m.group(1) if m else None
+        return (self._line_ts or now), (self._line_model or "SHM_MODEL")
+
     def read_log(self, now):
         for line in self.tail.read(now):
+            at, model = self._line_context(line, now)
             parsed = parse_line(line)
             if not parsed:
                 continue
             if parsed[0] == "FRAME":
                 self.frame = parsed[1]
-                self.frame_at = now
+                try:
+                    self.frame_at = min(now, clock(self.frame.get("at")))
+                except (ValueError, TypeError):
+                    self.frame_at = at
                 continue
             _, kind, f = parsed
             if kind == "ALIVE":
-                self.model_alive_at = now
-                self.model_dry = f.get("dry") == "1"
-                m = MODEL_NAME.search(line)
-                self.models[m.group(1) if m else "SHM_MODEL"] = (now, self.model_dry)
+                at = min(at, now)
+                if self.model_alive_at is None or at >= self.model_alive_at:
+                    self.model_alive_at = at
+                    self.model_dry = f.get("dry") == "1"
+                self.models[model] = (max(at, self.models.get(model, (at, None))[0]), f.get("dry") == "1")
                 continue
             sid = f.get("sid")
             par = self.db.execute("select * from parent where sid=?", (sid,)).fetchone() if sid else None
-            if kind in ("ORDER", "DRYRUN", "REJECT", "CANCEL", "CANCEL_SKIP", "CRC_FAIL", "ALIGN", "INIT"):
-                model = MODEL_NAME.search(line)
-                self.chain.write("QMT_" + kind, now, cid=par["id"] if par else None, model=model.group(1) if model else None,
-                                 **{k: v for k, v in f.items()})
+            if kind in ("ORDER", "DRYRUN", "REJECT", "CANCEL", "CANCEL_SKIP", "CRC_FAIL", "ALIGN", "INIT") and \
+                    (now - at).total_seconds() <= 120:
+                self.chain.write("QMT_" + kind, now, cid=par["id"] if par else None, model=model,
+                                 qmt_time=at.strftime("%H:%M:%S"), **{k: v for k, v in f.items()})
             if par is None or par["final"]:
                 continue
             if kind == "ORDER":

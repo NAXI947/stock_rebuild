@@ -281,6 +281,18 @@ class RelayUnit(Harness):
         self.assertIn("cid=" + pid, text)
         self.assertIn("model=SHM_READER_MODEL_ACTION", text)
 
+    def test_old_log_lines_do_not_count_as_alive(self):
+        old = (self.now - timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+        fresh = self.now.strftime("%Y-%m-%d %H:%M:%S")
+        self.qmt(old + ",1 reqid = 0D:\\XTQMT\\python\\SHM_READER_MODEL_TEST.py_01, output = HSHM ALIVE dry=1",
+                 fresh + ",1 reqid = 0D:\\XTQMT\\python\\SHM_READER_MODEL_ACTION.py_02, output = HSHM INIT dry=0",
+                 "HSHM ALIVE dry=0",                 # continuation line: inherits ACTION and its time
+                 frame_line(self.frame))
+        status = self.relay.step()
+        self.assertEqual(status["models"], ["SHM_READER_MODEL_ACTION"])
+        self.assertTrue(status["model_alive"])
+        self.assertFalse(status["model_dry"])
+
     def test_parse_line(self):
         self.assertEqual(parse_line("x HSHM REJECT reason=EXPIRED sid=H1"), ("HSHM", "REJECT", dict(reason="EXPIRED", sid="H1")))
 

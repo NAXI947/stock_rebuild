@@ -153,12 +153,22 @@ class RelayController:
                                                  " · " + models[0] if models else ""))
             lines.append("持仓帧：%s · 总资产 %s 元 · 单笔保险丝 %s 元" % (
                 "正常" if doc.get("frame_fresh") else "停滞", doc.get("total_asset") or "—", doc.get("max_order_cny")))
+            srv = doc.get("server") or {}
+            if srv:
+                reason_names = {"NO_STRATEGY_TARGETS": "暂无策略目标（等待模拟账户发布）", "TRIGGER_BOUNDARY:dry_run": "服务器空跑模式",
+                         "STALE_SNAPSHOT": "持仓快照过期", "ZERO_ASSET_SNAPSHOT": "快照资产为 0", "SERVER_KILL": "服务器刹车"}
+                reasons = [reason_names.get(b, b) for b in srv.get("blocked") or []]
+                lines.append("服务器：%s%s" % ("可下单" if srv.get("can_trade") else "暂停下单",
+                                             "（" + "；".join(reasons) + "）" if reasons else ""))
+                if srv.get("capital"):
+                    lines.append("实盘策略本金：%s 元 · 服务器在途 %s 笔" % (srv["capital"], srv.get("open_parents", 0)))
             today = doc.get("today") or {}
             lines.append("在途委托 %s 笔 · 今日：%s" % (doc.get("open_orders", 0),
                          "，".join("%s %s" % (k, v) for k, v in sorted(today.items())) or "无"))
             if doc.get("last_error"):
                 lines.append("最近错误：" + str(doc["last_error"])[:120])
-        tone = "ok" if link == "ACTIVE" and doc and doc.get("model_alive") and doc.get("sftp") == "OK" else \
+        tone = "ok" if link == "ACTIVE" and doc and doc.get("model_alive") and doc.get("sftp") == "OK" and \
+            (doc.get("server") or {}).get("can_trade") else \
             ("warn" if link != "STOPPED" else "muted")
         return names[link], tone, lines
 

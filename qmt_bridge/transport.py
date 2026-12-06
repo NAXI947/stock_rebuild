@@ -7,7 +7,7 @@ import tempfile
 from uuid import uuid4
 
 QUEUES = {"pending","control","receipts","heartbeat","receipts_archive","pending_archive","control_archive","heartbeat_archive","quarantine"}
-QUEUES.update({"observation_meta","model_receipts","model_receipts_archive"})
+QUEUES.update({"observation_meta","model_receipts","model_receipts_archive","status"})
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,120}\.json", re.ASCII)
 
 

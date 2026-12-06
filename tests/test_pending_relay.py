@@ -260,6 +260,13 @@ class RelayUnit(Harness):
         self.assertEqual(status["models"], ["SHM_READER_MODEL_ACTION", "SHM_READER_MODEL_TEST"])
         self.assertEqual(self.pub.signals, [])
 
+    def test_server_status_shown(self):
+        (self.root / "status").mkdir(exist_ok=True)
+        (self.root / "status" / "live_follow.json").write_text(json.dumps(dict(can_trade=False, blocked=["NO_STRATEGY_TARGETS"])), encoding="utf-8")
+        self.relay.last_hb = 0
+        status = self.relay.step()
+        self.assertEqual(status["server"]["blocked"], ["NO_STRATEGY_TARGETS"])
+
     def test_parse_line(self):
         self.assertEqual(parse_line("x HSHM REJECT reason=EXPIRED sid=H1"), ("HSHM", "REJECT", dict(reason="EXPIRED", sid="H1")))
 

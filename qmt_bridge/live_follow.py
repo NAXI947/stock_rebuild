@@ -685,7 +685,16 @@ class LiveFollower:
             spent += dec(msg["target_amount_cny"])
             cash -= dec(msg["target_amount_cny"])
 
+    def _publish_server_status(self, report):
+        """status/live_follow.json in the SFTP scope so the Windows console can show the server side."""
+        try:
+            doc = _server_status(report, self.cfg, len(self.ledger.open_parents()))
+            self._atomic_write("status", "live_follow.json", json.dumps(doc, ensure_ascii=False).encode("utf-8"))
+        except OSError:
+            pass
+
     def _write_status(self, report):
+        self._publish_server_status(report)
         path = self.cfg.get("status_path")
         if not path:
             return
@@ -696,6 +705,16 @@ class LiveFollower:
         tmp = Path(str(path) + ".tmp")
         tmp.write_text(json.dumps(doc, ensure_ascii=False, default=str), encoding="utf-8")
         os.replace(tmp, path)
+
+
+def _server_status(report, cfg, open_parents):
+    blocked = list(report.get("blocked") or [])
+    mode = cfg.get("trigger_boundary")
+    can_buy = not blocked and mode == "full_auto"
+    return dict(at=report["at"], trigger_boundary=mode, live_start_at=cfg.get("live_start_at"),
+                can_trade=can_buy, blocked=blocked, link=(report.get("link") or {}).get("state"),
+                capital=(report.get("basis") or {}).get("capital"), emitted=len(report.get("emitted") or []),
+                cancels=len(report.get("cancels") or []), open_parents=open_parents)
 
 
 def load_config(path):

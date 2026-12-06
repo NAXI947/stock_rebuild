@@ -145,6 +145,7 @@ class Relay:
         self.last_hb = 0.0
         self.last_error = None
         self.hb_synced = False
+        self.server_status = None
         self.source = self.cfg.get("state_source") or machine_source()
 
     # ---------- local state ----------
@@ -433,7 +434,11 @@ class Relay:
         self.read_log(now)
         self.reconcile(now)
         self.flush(now)
-        self.heartbeat(now, link)
+        if self.heartbeat(now, link):
+            try:
+                self.server_status = json.loads(self.files.read("status", "live_follow.json").decode("utf-8"))
+            except (OSError, ValueError, KeyError):
+                pass
         return self.status(now, link)
 
     def status(self, now, link):
@@ -444,7 +449,7 @@ class Relay:
                     models=self.live_models(now),
                     frame_fresh=self.frame_fresh(now), total_asset=(self.frame or {}).get("total_asset"),
                     max_order_cny=self.max_order_cny(), open_orders=open_n, today=counts,
-                    kill=self.kill_active(), last_error=self.last_error)
+                    kill=self.kill_active(), last_error=self.last_error, server=self.server_status)
 
 
 def _write_status(path, doc):

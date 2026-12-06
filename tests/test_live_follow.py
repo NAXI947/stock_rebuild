@@ -145,6 +145,19 @@ class BuyTests(Base):
         self.assertTrue(any(b.startswith("LINK:MULTIPLE_PCS") for b in self.go()["blocked"]))
         self.assertEqual(self.pending(), [])
 
+    def test_server_status_published_for_windows(self):
+        self.snap()
+        self.go()
+        doc = json.loads((self.root / "status" / "live_follow.json").read_text(encoding="utf-8"))
+        self.assertFalse(doc["can_trade"])
+        self.assertIn("LINK:NO_HEARTBEAT", doc["blocked"])
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.heartbeat()
+        self.go()
+        doc = json.loads((self.root / "status" / "live_follow.json").read_text(encoding="utf-8"))
+        self.assertTrue(doc["can_trade"])
+        self.assertEqual(doc["emitted"], 1)
+
     def test_weekend_sends_nothing(self):
         self.now = datetime(2026, 12, 6, 10, 0, tzinfo=SH)          # Sunday
         self.positions.append(sim("512480.SH", self.now - timedelta(minutes=5), 10000, 10000))

@@ -9,7 +9,7 @@
   - 前端在 `api()` 中未映射 `SCREEN_BUSY`/`SCREEN_UNAVAILABLE`/`HTTP_BUSY`，发生互斥冲突时仅显示英文错误码或通用“评分读取失败”。
 - **变更后**：
   - `workspace_web.py` 按 `left_right_info._query` 区分模式：仅 `structure_mode != "ALL"`（`STARTUP`/`PULLBACK`）走 `ScreenReader` 独立子进程；`structure_mode=ALL` 直接走轻量数据库分页查询，不被形态筛选阻塞。
-  - `left_right_views.py` 拆分为 `compute_structure` 与 `finalize_structure`，调整 `SCREEN_CHUNK=1000` 并向 `screen_saved` 复用前置 `score_gate` 判定；`screen_reader.py` 在工作子进程内保留最多 16 项按表水位（`left_right_assessments`、`supplier_batches`、`supplier_market_batches`、`snapshot_state` 及种子文件修改时间）校验的 LRU 缓存，命中时直接切片分页。
+  - `left_right_views.py` 拆分为 `compute_structure` 与 `finalize_structure`，调整 `SCREEN_CHUNK=1000` 并向 `screen_saved` 复用前置 `score_gate` 判定；`screen_reader.py` 在工作子进程内保留最多 16 项按 LR 相关表水位（`left_right_assessments`、`supplier_batches(api='daily')`、`supplier_market_batches(provider='tushare', endpoint IN ('adj_factor','stock_basic'))`、`snapshot_state(left_right_eod*)` 及种子文件修改时间）校验的 LRU 缓存，避免盘中无关开盘啦 `018`/`072` 采集触发缓存失效，命中时直接切片分页。
   - `web/app.js` 增加 `正在全市场筛选形态（首次计算约需数秒）…` 加载文案与 `SCREEN_BUSY`/`SCREEN_UNAVAILABLE`/`HTTP_BUSY` 中文错误提示。
 - **影响范围**：仅优化 `GET /api/v2/workspace/left-right-info` 查询路径与前端提示，不改变 `structure_watch_v2` 筛选条件、评分公式、研判、ETF 准入或模拟/实盘账本，无数据库迁移。
 - **入口**：`modules/strategy_hermes/workspace_web.py`、`modules/strategy_hermes/left_right_views.py`、`modules/strategy_hermes/screen_reader.py`、`web/app.js`、`tests/test_market_stream.py`、`tests/test_left_right_ui.mjs`。

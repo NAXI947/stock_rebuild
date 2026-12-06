@@ -31,10 +31,12 @@ def _screen_watermark(ledger, eod_file, history_file):
         conn.execute("SET LOCAL statement_timeout='5000ms'")
         lr = conn.execute("SELECT count(*),max(published_at),max(trade_date) FROM left_right_assessments WHERE ns=%s",
                           (ledger.ns,)).fetchone()
-        batches = conn.execute("SELECT count(*),max(collected_at) FROM supplier_batches").fetchone()
-        market = conn.execute("SELECT count(*),max(collected_at) FROM supplier_market_batches").fetchone()
-        snaps = conn.execute("SELECT count(*),max(observed_at) FROM snapshot_state WHERE ns=%s",
-                             (ledger.ns,)).fetchone()
+        batches = conn.execute("SELECT count(*),max(collected_at) FROM supplier_batches WHERE api='daily'").fetchone()
+        market = conn.execute("""SELECT count(*),max(collected_at) FROM supplier_market_batches
+            WHERE provider='tushare' AND endpoint IN ('adj_factor','stock_basic')""").fetchone()
+        snaps = conn.execute("""SELECT count(*),max(observed_at) FROM snapshot_state
+            WHERE ns=%s AND (dataset='left_right_eod' OR dataset ~ '^left_right_eod:[0-9]{4}-[0-9]{2}-[0-9]{2}$')""",
+            (ledger.ns,)).fetchone()
     return (lr, batches, market, snaps, _file_watermark(eod_file), _file_watermark(history_file))
 
 

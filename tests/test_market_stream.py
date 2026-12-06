@@ -179,7 +179,7 @@ class MarketStreamTest(unittest.TestCase):
         self.assertEqual(self.request(path + "?" + query + "&q=000001"), (200, read_info(self.ledger, query + "&q=000001")))
         with self.ledger._connect() as conn, conn.transaction():
             conn.execute("""INSERT INTO supplier_market_batches(batch_id,provider,endpoint,scope,collected_at,row_count,body)
-                VALUES(%s,'tushare','test','{}',now(),0,'{}')""", ("wm-" + uuid4().hex,))
+                VALUES(%s,'tushare','stock_basic','{}',now(),0,'{}')""", ("wm-" + uuid4().hex,))
         self.assertEqual(self.request(path + "?" + query), (200, read_info(self.ledger, query)))
 
     def test_live_etf_snapshot_rolls_back_with_outbox_and_retries_delivery(self):

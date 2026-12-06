@@ -41,6 +41,7 @@ class BulkBackfillPipelineTest(unittest.TestCase):
         warmup, code = day - timedelta(days=280), "995124.SH"
         queue = BackfillQueue(ledger, [day.isoformat()])
         calls, source_keys = [], []
+        sw_batch = "bulk-sw-" + uuid4().hex
         with ledger._connect() as conn:
             previous_market = {row[0] for row in conn.execute("SELECT batch_id FROM supplier_market_batches")}
 
@@ -60,7 +61,8 @@ class BulkBackfillPipelineTest(unittest.TestCase):
                 conn.execute("DELETE FROM supplier_tushare_eod_runs WHERE source_key=ANY(%s)", (source_keys,))
                 conn.execute("DELETE FROM supplier_tushare_pages WHERE source_key=ANY(%s)", (source_keys,))
                 conn.execute("DELETE FROM supplier_batches WHERE batch_id=ANY(%s)", (refs,))
-                conn.execute("DELETE FROM supplier_market_batches WHERE batch_id=ANY(%s)", (batches + market,))
+                conn.execute("DELETE FROM supplier_reference_rows WHERE batch_id=%s", (sw_batch,))
+                conn.execute("DELETE FROM supplier_market_batches WHERE batch_id=ANY(%s)", (batches + market + [sw_batch],))
         self.addCleanup(cleanup)
 
         def post(_url, payload, **_kwargs):
@@ -111,6 +113,11 @@ class BulkBackfillPipelineTest(unittest.TestCase):
                 (root / (endpoint + "_fixture.json")).write_text(json.dumps({"专属接口链接":
                     "https://apphis.longhuvip.com/w1/api/index.php?a=" + action + "&c=ZhiShuRanking"}), encoding="utf-8")
             body = dict(scope="ALL", mode="collect", date_from=day.isoformat(), date_to=day.isoformat())
+            with ledger._connect() as conn, conn.transaction():
+                conn.execute("INSERT INTO supplier_market_batches(batch_id,provider,endpoint,scope,collected_at,row_count,body) VALUES(%s,'tushare','index_member_all','{}',%s,1,'{}')",
+                             (sw_batch, datetime.now(CHINA)))
+                conn.execute("INSERT INTO supplier_reference_rows(dataset,entity_key,business_date,observed_at,body,batch_id) VALUES('index_member_all',%s,%s,%s,%s,%s)",
+                             (code, day, datetime.now(CHINA), json.dumps({"ts_code": code, "l1_name": "银行", "l2_name": "股份制银行Ⅱ", "in_date": "2000-01-01", "out_date": None}), sw_batch))
             executor = BackfillExecutor(queue, config=config, captures=root, external_enabled=lambda: True)
             with patch("modules.strategy_hermes.bulk_eod_collect.post_json", side_effect=post), \
                     patch("modules.strategy_hermes.left_right_backfill_collectors.get_json", side_effect=get):

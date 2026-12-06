@@ -15,6 +15,20 @@
 - **说明文档**：[现行策略 6.1](strategy-and-architecture.md)、[v2.2 模拟账户](hermes-simulation-v2_2.md)、[QMT 实盘链路](qmt-live-shm.md)、`CLAUDE.md`（门限修改由系统按版本记录，不必每次改文档）。
 - **计划**：实盘策略切换暂缓，写入[未来开发计划](plans/live-strategy-switch.md)。
 
+## 2026-12-06 · 优化 LR 盘后 046 板块成员查询，消除 20s statement_timeout（QueryCanceled）
+
+- **阶段**：开发与隔离验收完成，待镜像构建与生产发布。
+- **变更前**：
+  - `left_right_eod._database_context` 在单条 SQL 内拉取最近 3,000 页开盘啦 `046` 板块成员页（约 400 MB TOAST JSONB、70.3 万行成员）并全量解压展开，实测耗时 18.8–22.7s，频繁触发 `postgres.py` 的 `20s` `statement_timeout`（`QueryCanceled`），导致日更或年更触发的全市场 `daily_assessment` 重算失败。
+- **变更后**：
+  - 将 `_database_context` 的 046 成员加载拆为两阶段 `_load_membership_rows`：先用 `_MEMBERSHIP_METADATA_QUERY` 读取最多 3,000 条 `(batch_id, scope, collected_at)` 元数据（不触碰 TOAST `body`）；按板块优先选取最近 2 个日期（覆盖 `day` 与 `prior`）的批次，通过主键 `batch_id = ANY(%s)` 每批最多 400 页分块解压（`_MEMBERSHIP_BATCH_QUERY`）。
+  - 复用 `_complete_membership_groups` 完整性规则检查已加载批次；仅当个别板块前 2 个日期不完整时，再补拉该板块更早日期的批次，并保持最终输出顺序与原查询一致。
+- **影响范围**：只优化 `left_right_eod._database_context` 的数据库读取方式，输出结构与业务语义与原查询完全等价；无数据库迁移，研判、下单与模拟/实盘账本不变。
+- **入口**：`modules/strategy_hermes/stage2/left_right_eod.py`（`_MEMBERSHIP_METADATA_QUERY`、`_MEMBERSHIP_BATCH_QUERY`、`_complete_membership_groups`、`_load_membership_rows`）、`tests/test_lr_context_query.py`。
+- **验证**：
+  - 调测机隔离 PG+Redis 运行 `test_migration_upgrade.py`（1/1）、`test_lr*.py`、`test_left_right*.py`、`test_data_updates*.py`（47/47）及 `tools.etf_v32_acceptance`（42/42）全部通过。
+  - 执行机只读基准对比原 3,000 页查询（`20.321s`）与按板块前 2 日分批（514 页，单次解压 `3.932s`），`links`、`names` 与 `prior_links` 逐项完全一致。
+
 ## 2026-12-06 · 数据更新适配月更分页上限与新三板代码过滤
 
 - **阶段**：开发与隔离全链路验收完成，待镜像构建与生产发布。

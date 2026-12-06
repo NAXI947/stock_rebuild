@@ -7,6 +7,7 @@ import inspect
 import json
 import os
 from unittest import TestCase, skipUnless
+from unittest.mock import patch
 from uuid import uuid4
 
 import psycopg
@@ -27,13 +28,8 @@ ORIGINAL = """SELECT scope,jsonb_build_object(
     ORDER BY scope->>'Date' DESC,collected_at DESC,batch_id DESC LIMIT 3000"""
 
 
-def candidate_query():
-    values = [node.value for node in ast.walk(ast.parse(inspect.getsource(eod._database_context)))
-              if isinstance(node, ast.Constant) and isinstance(node.value, str)
-              and 'WITH requested AS MATERIALIZED' in node.value]
-    if len(values) != 1:
-        raise AssertionError('one actual membership query required')
-    return values[0]
+def candidate_queries():
+    return eod._MEMBERSHIP_METADATA_QUERY, eod._MEMBERSHIP_BATCH_QUERY
 
 
 ENV = os.environ.get('STAGE2_TEST_ENV_FILE')
@@ -59,7 +55,7 @@ class MembershipQueryTests(TestCase):
             (cal_date date,is_open boolean,batch_id text,exchange text)''')
         self.conn.execute('''CREATE TEMP TABLE supplier_reference_rows
             (entity_key text,body jsonb,batch_id text,observed_at timestamptz,business_date date,dataset text)''')
-        self.query = candidate_query()
+        self.metadata_query, self.query = candidate_queries()
 
     def save(self, identifier, rows=None, *, body=None, day=DAY, observed=AS_OF,
              plate='123456', offset=0, total=None, provider='kaipanla', endpoint='046'):
@@ -74,7 +70,12 @@ class MembershipQueryTests(TestCase):
         # Savepoints preserve the fixture after an expected malformed-input error.
         try:
             with self.conn.transaction():
-                result = self.conn.execute(query, (codes, AS_OF, str(DAY))).fetchall()
+                if query is ORIGINAL:
+                    result = self.conn.execute(query, (codes, AS_OF, str(DAY))).fetchall()
+                else:
+                    meta = self.conn.execute(self.metadata_query, (AS_OF, str(DAY))).fetchall()
+                    batch_ids = [row[0] for row in meta]
+                    result = self.conn.execute(query, (codes, batch_ids)).fetchall() if batch_ids else []
                 return 'OK', [(json.loads(scope), json.loads(body), at, batch) for scope, body, at, batch in result]
         except psycopg.Error as exc:
             return 'ERROR', exc.sqlstate
@@ -162,17 +163,112 @@ class MembershipQueryTests(TestCase):
                 (json.dumps(scope), json.dumps(body), AS_OF, 'board-'+str(delta), 'kaipanla', '042'))
         codes = ['000001.SZ', '000002.SZ', '000003.SZ', '000003.SH']
         real = self.conn
-        query = self.query
-        class Ledger:
-            def __init__(self, old): self.old = old
+        class LegacyLedger:
             @contextmanager
             def _connect(self): yield self
             def execute(self, statement, args=()):
-                return real.execute(ORIGINAL if self.old and statement == query else statement, args)
-        old = eod._database_context(Ledger(True), DAY, codes, AS_OF)
-        new = eod._database_context(Ledger(False), DAY, codes, AS_OF)
+                return real.execute(statement, args)
+        class NewLedger:
+            @contextmanager
+            def _connect(self): yield real
+        with patch.object(eod, '_load_membership_rows',
+                          side_effect=lambda conn, raw_codes, day, prior_day, as_of, checkpoint=None:
+                          conn.execute(ORIGINAL, (raw_codes, as_of, day.isoformat())).fetchall()):
+            old = eod._database_context(LegacyLedger(), DAY, codes, AS_OF)
+        new = eod._database_context(NewLedger(), DAY, codes, AS_OF)
         self.assertEqual(new, old)
         self.assertEqual(new['names']['000001.SZ'], '甲')
         self.assertNotIn('000003.SZ', new['names'])
         self.assertEqual(new['links']['000001.SZ'][0]['membership_date'], str(prior))
         self.assertIn('000001.SZ', new['sector_values'])
+
+    def _seed_calendar_and_boards(self):
+        self.conn.execute('INSERT INTO supplier_batches VALUES(%s,%s)', ('calendar', AS_OF))
+        with self.conn.cursor() as cursor:
+            cursor.executemany('INSERT INTO supplier_trade_calendar VALUES(%s,TRUE,%s,%s)',
+                [(DAY - timedelta(days=delta), 'calendar', 'SSE') for delta in range(10)])
+        for delta in range(6):
+            when = DAY - timedelta(days=delta)
+            scope = dict(Date=str(when), RStart='0925', REnd='1500')
+            body = dict(trade_days=[str(when)], rows=[['123456', '板块', '80', '2']])
+            self.conn.execute('INSERT INTO supplier_market_batches VALUES(%s::jsonb,%s::jsonb,%s,%s,%s,%s,NULL)',
+                (json.dumps(scope), json.dumps(body), AS_OF, 'board-' + str(delta), 'kaipanla', '042'))
+
+    def _compare_with_original(self, codes, *, checkpoint=None):
+        real = self.conn
+        class Ledger:
+            @contextmanager
+            def _connect(self): yield real
+        with patch.object(eod, '_load_membership_rows',
+                          side_effect=lambda conn, raw_codes, day, prior_day, as_of, checkpoint=None:
+                          conn.execute(ORIGINAL, (raw_codes, as_of, day.isoformat())).fetchall()):
+            old = eod._database_context(Ledger(), DAY, codes, AS_OF)
+        new = eod._database_context(Ledger(), DAY, codes, AS_OF, checkpoint=checkpoint)
+        self.assertEqual(new, old)
+        return new
+
+    def test_context_only_expands_top_two_dates_per_plate_when_complete(self):
+        self._seed_calendar_and_boards()
+        for delta in range(5):
+            when = DAY - timedelta(days=delta)
+            self.save(f'p-{delta}', [['000001', f'日{delta}']], day=when, total=1)
+        expanded_batches = []
+        real_execute = self.conn.execute
+        class TrackingConn:
+            def execute(self, statement, args=()):
+                if statement == eod._MEMBERSHIP_BATCH_QUERY:
+                    expanded_batches.extend(args[1])
+                return real_execute(statement, args)
+        class TrackingLedger:
+            @contextmanager
+            def _connect(self): yield TrackingConn()
+        new = eod._database_context(TrackingLedger(), DAY, ['000001.SZ'], AS_OF)
+        self.assertEqual(sorted(expanded_batches), ['p-0', 'p-1'])
+        self._compare_with_original(['000001.SZ'])
+        self.assertEqual(new['names']['000001.SZ'], '日0')
+
+    def test_context_falls_back_to_older_dates_when_top_two_dates_are_incomplete(self):
+        self._seed_calendar_and_boards()
+        # Most recent 2 dates are incomplete; 3rd date is complete.
+        self.save('d0-incomplete', [['000001', '残0']], day=DAY, total=2)
+        self.save('d1-incomplete', [['000001', '残1']], day=DAY - timedelta(days=1), total=2)
+        self.save('d2-complete', [['000001', '完2']], day=DAY - timedelta(days=2), total=1)
+        expanded_batches = []
+        real_execute = self.conn.execute
+        class TrackingConn:
+            def execute(self, statement, args=()):
+                if statement == eod._MEMBERSHIP_BATCH_QUERY:
+                    expanded_batches.extend(args[1])
+                return real_execute(statement, args)
+        class TrackingLedger:
+            @contextmanager
+            def _connect(self): yield TrackingConn()
+        new = eod._database_context(TrackingLedger(), DAY, ['000001.SZ'], AS_OF)
+        self.assertEqual(sorted(expanded_batches), ['d0-incomplete', 'd1-incomplete', 'd2-complete'])
+        self._compare_with_original(['000001.SZ'])
+        self.assertEqual(new['names']['000001.SZ'], '完2')
+
+    def test_context_chunks_batch_expansion_and_calls_checkpoint(self):
+        self._seed_calendar_and_boards()
+        for idx in range(5):
+            self.save(f'plate-{idx}', [['000001', f'名{idx}']], plate=f'12345{idx}', total=1)
+        batch_sizes = []
+        real_execute = self.conn.execute
+        class TrackingConn:
+            def execute(self, statement, args=()):
+                if statement == eod._MEMBERSHIP_BATCH_QUERY:
+                    batch_sizes.append(len(args[1]))
+                return real_execute(statement, args)
+        class TrackingLedger:
+            @contextmanager
+            def _connect(self): yield TrackingConn()
+        checkpoints = 0
+        def tick():
+            nonlocal checkpoints
+            checkpoints += 1
+        with patch.object(eod, 'MEMBERSHIP_BATCH_SIZE', 2):
+            new = eod._database_context(TrackingLedger(), DAY, ['000001.SZ'], AS_OF, checkpoint=tick)
+            self._compare_with_original(['000001.SZ'])
+        self.assertEqual(batch_sizes, [2, 2, 1])
+        self.assertGreaterEqual(checkpoints, 3)
+        self.assertEqual(len(new['links']['000001.SZ']), 5)

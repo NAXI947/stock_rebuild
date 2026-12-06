@@ -29,6 +29,39 @@ BARS_WINDOW = 80
 WEEKLY_LIMIT = 40
 MAX_CODES = 50
 SOURCE_DAILY_LIMIT = 220
+MEMBERSHIP_PAGE_LIMIT = 3000
+MEMBERSHIP_BATCH_SIZE = 400
+MEMBERSHIP_PLATE = re.compile(r"[0-9]{6}\Z")
+_MEMBERSHIP_METADATA_QUERY = """SELECT batch_id,scope,collected_at
+    FROM supplier_market_batches WHERE provider='kaipanla' AND endpoint='046'
+      AND collected_at<=%s AND scope->>'Date'<=%s
+    ORDER BY scope->>'Date' DESC,collected_at DESC,batch_id DESC LIMIT 3000"""
+# Keep the bounded pages and their complete member-code lists. A distinct
+# lookup avoids comparing every member with the whole universe; ordinality
+# preserves duplicate source rows and their original order.
+_MEMBERSHIP_BATCH_QUERY = """WITH requested AS MATERIALIZED (
+        SELECT coalesce(jsonb_object_agg(code,true),'{}'::jsonb) AS codes
+        FROM (SELECT DISTINCT code FROM unnest(%s::text[]) AS wanted(code) WHERE code IS NOT NULL) unique_codes
+    ), pages AS MATERIALIZED (
+        SELECT scope,body,collected_at,batch_id FROM supplier_market_batches
+        WHERE batch_id=ANY(%s)
+    )
+    SELECT page.scope,jsonb_build_object(
+        'trade_days',fields.trade_days,'reported_total',fields.reported_total,
+        'codes',members.codes,'matches',members.matches),page.collected_at,page.batch_id
+    FROM pages page
+    CROSS JOIN LATERAL jsonb_to_record(jsonb_path_query_first(
+        page.body,'strict $ ? (@.type() == "object")'
+    )) AS fields(trade_days jsonb,reported_total jsonb,rows jsonb)
+    CROSS JOIN LATERAL (
+        SELECT jsonb_agg(member.value->0 ORDER BY member.position) AS codes,
+            jsonb_agg(jsonb_build_array(member.value->>0,member.value->>1)
+                ORDER BY member.position) FILTER (
+                    WHERE (SELECT codes FROM requested) ? (member.value->>0)) AS matches
+        FROM jsonb_array_elements(coalesce(fields.rows,page.body->'rows'))
+            WITH ORDINALITY AS member(value,position)
+    ) members
+    ORDER BY page.scope->>'Date' DESC,page.collected_at DESC,page.batch_id DESC"""
 
 
 def _number(value):
@@ -204,23 +237,16 @@ def _weekly_inputs(daily, saved, calendar, day):
     return list(reversed(consecutive))
 
 
-def _membership_links(pages, codes, day):
-    """Latest complete 046 membership dated at/before the requested day.
-
-    Legacy personal_discovery.py _memberships selected Date <= trade_date;
-    this preserves the actual membership date rather than relabeling it.
-    """
+def _complete_membership_groups(pages, day, *, identities=None):
+    """Collect the latest complete 046 page group per plate at/before ``day``."""
     from ..left_right_backfill_collectors import MEMBER_PAGES, MEMBER_PAGE_SIZE
     member_limit = MEMBER_PAGES * MEMBER_PAGE_SIZE
-    identities = defaultdict(list)
-    for code in codes:
-        identities[code.split(".")[0]].append(code)
     groups = defaultdict(dict)
     for raw_scope, raw_body, collected, batch in pages:
         scope, body = _object(raw_scope), _object(raw_body)
         member_day, plate = scope.get("Date"), scope.get("PlateID")
         if (not isinstance(member_day, str) or member_day > day.isoformat()
-                or not isinstance(plate, str) or not re.fullmatch(r"[0-9]{6}", plate)
+                or not isinstance(plate, str) or not MEMBERSHIP_PLATE.fullmatch(plate)
                 or body.get("trade_days") != [member_day]):
             continue
         try:
@@ -250,12 +276,26 @@ def _membership_links(pages, codes, day):
             offset += len(raw_codes)
             batches.append(batch)
             available.append(collected)
-            for raw_code, name in body.get("matches") or []:
-                if len(identities[raw_code]) == 1:
-                    matches[identities[raw_code][0]] = (name, batch)
+            if identities is not None:
+                for raw_code, name in body.get("matches") or []:
+                    if len(identities[raw_code]) == 1:
+                        matches[identities[raw_code][0]] = (name, batch)
         else:
             if total is not None and offset == total and (plate not in latest or member_day > latest[plate][0]):
                 latest[plate] = (member_day, matches, batches, max(available))
+    return latest
+
+
+def _membership_links(pages, codes, day):
+    """Latest complete 046 membership dated at/before the requested day.
+
+    Legacy personal_discovery.py _memberships selected Date <= trade_date;
+    this preserves the actual membership date rather than relabeling it.
+    """
+    identities = defaultdict(list)
+    for code in codes:
+        identities[code.split(".")[0]].append(code)
+    latest = _complete_membership_groups(pages, day, identities=identities)
     links, names = defaultdict(list), {}
     for plate, (member_day, matches, batches, available) in latest.items():
         for code, (name, batch) in matches.items():
@@ -264,6 +304,67 @@ def _membership_links(pages, codes, day):
                 source="开盘啦 046 已保存板块成员", source_batch=batch, source_batches=batches,
                 available_at=available.astimezone(CHINA).isoformat()))
     return links, names
+
+
+def _load_membership_rows(conn, raw_codes, day, prior, as_of, *, checkpoint=None):
+    """Load only needed 046 pages in bounded primary-key batches instead of detoasting 3,000 pages at once."""
+    metadata = conn.execute(_MEMBERSHIP_METADATA_QUERY, (as_of, day.isoformat())).fetchall()
+    if not metadata:
+        return []
+    order_index = {}
+    plate_days = defaultdict(lambda: defaultdict(list))
+    day_limit = day.isoformat()
+    for pos, (batch_id, raw_scope, _collected) in enumerate(metadata):
+        order_index[batch_id] = pos
+        scope = _object(raw_scope) if raw_scope is not None else {}
+        if not isinstance(scope, dict):
+            continue
+        member_day, plate = scope.get("Date"), scope.get("PlateID")
+        if not isinstance(member_day, str) or member_day > day_limit or not isinstance(plate, str) or not MEMBERSHIP_PLATE.fullmatch(plate):
+            continue
+        try:
+            date.fromisoformat(member_day)
+        except ValueError:
+            continue
+        plate_days[plate][member_day].append(batch_id)
+    if not plate_days:
+        return []
+
+    initial_ids, loaded_by_plate_day = [], set()
+    for plate, by_day in plate_days.items():
+        for member_day in sorted(by_day, reverse=True)[:2]:
+            loaded_by_plate_day.add((plate, member_day))
+            initial_ids.extend(by_day[member_day])
+
+    loaded = []
+    def fetch_batches(batch_ids):
+        if not batch_ids:
+            return
+        ordered_ids = sorted(batch_ids, key=order_index.__getitem__)
+        for start in range(0, len(ordered_ids), MEMBERSHIP_BATCH_SIZE):
+            if checkpoint:
+                checkpoint()
+            loaded.extend(conn.execute(_MEMBERSHIP_BATCH_QUERY, (raw_codes, ordered_ids[start:start+MEMBERSHIP_BATCH_SIZE])).fetchall())
+
+    fetch_batches(initial_ids)
+    resolved_day = set(_complete_membership_groups(loaded, day))
+    prior_day = date.fromisoformat(prior) if prior else None
+    resolved_prior = set(_complete_membership_groups(loaded, prior_day)) if prior_day else set()
+
+    extra_ids = []
+    for plate, by_day in plate_days.items():
+        need_day = plate not in resolved_day
+        need_prior = prior is not None and plate not in resolved_prior
+        if not (need_day or need_prior):
+            continue
+        for member_day in sorted(by_day, reverse=True):
+            if (plate, member_day) in loaded_by_plate_day:
+                continue
+            if need_day or (need_prior and member_day <= prior):
+                extra_ids.extend(by_day[member_day])
+    fetch_batches(extra_ids)
+    loaded.sort(key=lambda row: order_index[row[3]])
+    return loaded
 
 
 def _sector_inputs(rows, links, days, prior):
@@ -340,35 +441,9 @@ def _database_context(ledger, day, codes, as_of, *, checkpoint=None):
             ORDER BY collected_at DESC,batch_id DESC LIMIT 1500""", (as_of, days)).fetchall()
         if checkpoint:
             checkpoint()
-        # Keep the same bounded pages and their complete member-code lists. A
-        # distinct lookup avoids comparing every member with the whole universe;
-        # ordinality preserves duplicate source rows and their original order.
-        membership_rows = conn.execute("""WITH requested AS MATERIALIZED (
-                SELECT coalesce(jsonb_object_agg(code,true),'{}'::jsonb) AS codes
-                FROM (SELECT DISTINCT code FROM unnest(%s::text[]) AS wanted(code) WHERE code IS NOT NULL) unique_codes
-            ), pages AS MATERIALIZED (
-                SELECT scope,body,collected_at,batch_id FROM supplier_market_batches
-                WHERE provider='kaipanla' AND endpoint='046'
-                  AND collected_at<=%s AND scope->>'Date'<=%s
-                ORDER BY scope->>'Date' DESC,collected_at DESC,batch_id DESC LIMIT 3000
-            )
-            SELECT page.scope,jsonb_build_object(
-                'trade_days',fields.trade_days,'reported_total',fields.reported_total,
-                'codes',members.codes,'matches',members.matches),page.collected_at,page.batch_id
-            FROM pages page
-            CROSS JOIN LATERAL jsonb_to_record(jsonb_path_query_first(
-                page.body,'strict $ ? (@.type() == "object")'
-            )) AS fields(trade_days jsonb,reported_total jsonb,rows jsonb)
-            CROSS JOIN LATERAL (
-                SELECT jsonb_agg(member.value->0 ORDER BY member.position) AS codes,
-                    jsonb_agg(jsonb_build_array(member.value->>0,member.value->>1)
-                        ORDER BY member.position) FILTER (
-                            WHERE (SELECT codes FROM requested) ? (member.value->>0)) AS matches
-                FROM jsonb_array_elements(coalesce(fields.rows,page.body->'rows'))
-                    WITH ORDINALITY AS member(value,position)
-            ) members
-            ORDER BY page.scope->>'Date' DESC,page.collected_at DESC,page.batch_id DESC""",
-            ([code.split('.')[0] for code in codes], as_of, day.isoformat())).fetchall()
+        membership_rows = _load_membership_rows(
+            conn, [code.split('.')[0] for code in codes], day, prior, as_of, checkpoint=checkpoint,
+        )
         if checkpoint:
             checkpoint()
         reference_names = conn.execute("""SELECT DISTINCT ON(entity_key)

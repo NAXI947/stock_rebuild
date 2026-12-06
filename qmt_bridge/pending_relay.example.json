@@ -15,5 +15,7 @@
   "kill_file": "C:\\Users\\<user>\\AppData\\Local\\HermesQmtBridge\\relay\\KILL",
   "qmt_log_dir": "D:\\XTQMT\\userdata\\log",
   "hard_max_order_cny": 30000,
-  "max_daily_buys": 10
+  "max_daily_buys": 10,
+  "log_dir": "C:\\Users\\<user>\\AppData\\Local\\HermesQmtBridge\\logs",
+  "log_keep_days": 90
 }

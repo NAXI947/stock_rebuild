@@ -90,7 +90,8 @@ class Harness(unittest.TestCase):
         self.link = self.root / "link.json"
         self.set_link("ACTIVE")
         self.pub, self.tail = Pub(), Tail()
-        self.relay = Relay(dict(SCOPE, account_tail="9072", link_file=str(self.link), qmt_log_dir=str(self.root)),
+        self.relay = Relay(dict(SCOPE, account_tail="9072", link_file=str(self.link), qmt_log_dir=str(self.root),
+                                log_dir=str(self.root / "logs")),
                            DirFiles(self.root), self.pub, self.root / "relay.sqlite",
                            now_fn=lambda: self.now, log_tail=self.tail)
         self.addCleanup(self.relay.db.close)
@@ -266,6 +267,19 @@ class RelayUnit(Harness):
         self.relay.last_hb = 0
         status = self.relay.step()
         self.assertEqual(status["server"]["blocked"], ["NO_STRATEGY_TARGETS"])
+
+    def test_order_chain_log(self):
+        pid = self.put_parent()
+        sid = user_order_id(pid)
+        self.qmt("HSHM ALIVE dry=0", frame_line(self.frame))
+        self.relay.step()
+        self.qmt("x reqid = 0D:\\XTQMT\\python\\SHM_READER_MODEL_ACTION.py_0001, output = HSHM ORDER rc=0 sid=%s" % sid)
+        self.relay.step()
+        text = self.relay.chain.path().read_text(encoding="utf-8")
+        for kind in ("LINK_STATE", "RECV_ORDER", "PUBLISH_ORDER", "QMT_ORDER", "RECEIPT", "RECEIPT_SENT"):
+            self.assertIn(kind, text)
+        self.assertIn("cid=" + pid, text)
+        self.assertIn("model=SHM_READER_MODEL_ACTION", text)
 
     def test_parse_line(self):
         self.assertEqual(parse_line("x HSHM REJECT reason=EXPIRED sid=H1"), ("HSHM", "REJECT", dict(reason="EXPIRED", sid="H1")))

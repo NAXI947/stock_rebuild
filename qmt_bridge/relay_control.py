@@ -197,6 +197,11 @@ class RelayController:
             return "—", "muted"
         return ("可下单", "ok") if srv.get("can_trade") else ("暂停下单", "warn")
 
+    def log_dir(self):
+        if self.cfg and self.cfg.get("log_dir"):
+            return Path(self.cfg["log_dir"])
+        return self.config_path.parent.parent / "logs"
+
     def can_exit(self):
         doc = self.status() or {}
         return self.link_state() == "STOPPED" and int(doc.get("open_orders") or 0) == 0

@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, time as wall_time
 from decimal import Decimal as D, ROUND_CEILING, ROUND_FLOOR
 from pathlib import Path
 
+from .chain_log import ChainLog
 from .protocol import SYMBOL, clock, dump, load, require, scope as proto_scope, token, validate
 
 BUY_OPEN = (wall_time(9, 30), wall_time(11, 30), wall_time(13, 0), wall_time(14, 55))
@@ -159,9 +160,16 @@ class LiveLedger:
     def set_meta(self, key, value):
         self.db.execute("insert or replace into meta values(?,?)", (key, json.dumps(value, ensure_ascii=False)))
 
+    chain = None
+
     def log(self, now, kind, **detail):
         self.db.execute("insert into event(at,kind,detail) values(?,?,?)",
                         (now.isoformat(), kind, json.dumps(detail, ensure_ascii=False, sort_keys=True)))
+        if self.chain is not None:
+            fields = dict(detail)
+            if "parent" in fields:
+                fields["cid"] = fields.pop("parent")
+            self.chain.write(kind, now=now, **fields)
 
     def cycles(self):
         return {r["cycle_key"]: dict(r) for r in self.db.execute("select * from live_cycle")}
@@ -191,6 +199,9 @@ class LiveFollower:
         self.scope = proto_scope(self.cfg)
         self.root = Path(self.cfg["queue_root"])
         self.live_start = clock(self.cfg["live_start_at"])
+        if self.cfg.get("chain_log_dir"):
+            self.ledger.chain = ChainLog(self.cfg["chain_log_dir"], "SRV", keep_days=self.cfg.get("log_keep_days", 90),
+                                         now_fn=self.now_fn)
 
     # ---------- inputs ----------
     def _read_json(self, path):
@@ -516,6 +527,7 @@ class LiveFollower:
             gate.append("SERVER_KILL")
         if gate:
             report["blocked"] = gate
+            self._log_state(now, report, hb)
             self._write_status(report)
             return report
         basis = self.day_basis(now, snap)
@@ -549,8 +561,22 @@ class LiveFollower:
             self._buys(now, day, views, cycles, busy, basis, snap, report)
         elif hb["state"] == "ACTIVE" and not basis["ok"]:
             report["blocked"].append("OPENING_CHECK:" + ",".join(basis["reasons"]))
+        self._log_state(now, report, hb)
         self._write_status(report)
         return report
+
+    def _log_state(self, now, report, hb):
+        """Order-chain log: link and gate transitions (only when they change)."""
+        chain = self.ledger.chain
+        if chain is None:
+            return
+        chain.change("link", "PC_LINK", "%s/%s" % (hb.get("state"), "FRESH" if hb.get("fresh") else "STALE"), now,
+                     source=hb.get("source"), reason=hb.get("reason"))
+        per_symbol = [b for b in report["blocked"] if SYMBOL.match(b) and b[9:10] == ":"]
+        gates = [b for b in report["blocked"] if b not in per_symbol]
+        chain.change("gate", "SERVER_GATE", ",".join(gates) or "OPEN", now, mode=self.cfg["trigger_boundary"])
+        for item in per_symbol:
+            chain.change("blk:" + item[:9], "SYMBOL_BLOCKED", item, now)
 
     def _cancels(self, now, hb, views, targets_ok):
         out = []

@@ -18,6 +18,7 @@ from decimal import Decimal as D, ROUND_HALF_UP
 from pathlib import Path
 
 from .protocol import FINAL, clock, dump, load, require, scope as proto_scope, validate
+from .chain_log import ChainLog
 from .shm_protocol import user_order_id
 
 SH = timezone(timedelta(hours=8))
@@ -146,6 +147,8 @@ class Relay:
         self.last_error = None
         self.hb_synced = False
         self.server_status = None
+        log_dir = self.cfg.get("log_dir") or (Path(self.cfg.get("state_dir") or Path(db_path).parent).parent / "logs")
+        self.chain = ChainLog(log_dir, "PC", keep_days=self.cfg.get("log_keep_days", 90), now_fn=lambda: self.now_fn())
         self.source = self.cfg.get("state_source") or machine_source()
 
     # ---------- local state ----------
@@ -207,6 +210,9 @@ class Relay:
         name = validate("receipts", msg, self.scope)
         self.db.execute("insert or ignore into outbox(name,raw,created_at) values(?,?,?)",
                         (name, dump(msg), now.isoformat()))
+        self.chain.write("RECEIPT", now, cid=par["id"], sid=par["sid"], status=status, rev=rev, filled=filled,
+                         amount=str(money(amount)) if filled else None, reason=reason,
+                         fee=str(money(fee)) if fee is not None else None)
         self.db.execute("update parent set state=?, rev=?, filled=?, final=?, reason=coalesce(?,reason), last_digest=?"
                         " where id=?", (status, rev, filled, int(final), reason, digest, par["id"]))
         self.db.commit()
@@ -234,15 +240,21 @@ class Relay:
                     sid = user_order_id(msg["client_order_id"]) if queue == "pending" else None
                 except (ValueError, KeyError, TypeError) as exc:
                     self.last_error = "BAD_%s:%s:%s" % (queue, name, str(exc)[:80])
+                    self.chain.change("bad:" + queue + name, "BAD_MESSAGE", str(exc)[:120], now, queue=queue, file=name)
                     continue
                 if queue == "control":
                     self.db.execute("insert or ignore into control values(?,?,?,?,NULL)",
                                     (msg["control_id"], msg["client_order_id"], raw, now.isoformat()))
+                    self.chain.write("RECV_CANCEL", now, cid=msg["client_order_id"], control=msg["control_id"],
+                                     reason=msg.get("reason_code"))
                 else:
                     self.db.execute("""insert or ignore into parent(id,sid,raw,side,symbol,qty,trade_date,received_at,state)
                                        values(?,?,?,?,?,?,?,?,'RECEIVED')""",
                                     (msg["client_order_id"], sid, raw, msg["side"],
                                      msg["symbol"], msg["target_shares"], msg["trade_date"], now.isoformat()))
+                    self.chain.write("RECV_ORDER", now, cid=msg["client_order_id"], sid=sid, side=msg["side"],
+                                     action=msg["action_type"], sym=msg["symbol"], qty=msg["target_shares"],
+                                     px=msg["limit_price"], expire=msg["expire_at"][11:19], cycle=msg["cycle_id"])
                 self.db.commit()
 
     def _gate(self, msg, now, link):
@@ -283,8 +295,9 @@ class Relay:
             elif par["published_at"] is None:
                 self.emit(par, "CANCELLED", now, reason="CANCELLED_BEFORE_SEND")
             else:
-                self.pub.publish(dict(t="CANCEL", sid=par["sid"], cid=par["id"], day=par["trade_date"],
-                                      acct=self.cfg.get("account_tail", ""), exp=int(now.timestamp()) + 60))
+                seq = self.pub.publish(dict(t="CANCEL", sid=par["sid"], cid=par["id"], day=par["trade_date"],
+                                            acct=self.cfg.get("account_tail", ""), exp=int(now.timestamp()) + 60))
+                self.chain.write("PUBLISH_CANCEL", now, cid=par["id"], sid=par["sid"], shm_seq=seq)
             self.db.execute("update control set relayed_at=? where id=?", (now.isoformat(), c["id"]))
             self.db.commit()
         # new parents
@@ -292,15 +305,18 @@ class Relay:
             msg = load(bytes(par["raw"]))
             reason = self._gate(msg, now, link)
             if reason:
+                self.chain.write("LOCAL_REJECT", now, cid=par["id"], sid=par["sid"], reason=reason)
                 self.emit(par, "EXPIRED" if reason == "EXPIRED" else "REJECTED", now, reason=reason)
                 continue
             exp = int(min(clock(msg["expire_at"]), now + timedelta(seconds=30)).timestamp())
             # ledger first: a crash after this commit never re-publishes (QMT may already hold the order)
             self.db.execute("update parent set published_at=?, state='PUBLISHED' where id=?", (now.isoformat(), par["id"]))
             self.db.commit()
-            self.pub.publish(dict(t="ORDER", sid=par["sid"], cid=par["id"], sym=msg["symbol"], side=msg["side"],
-                                  qty=msg["target_shares"], px=msg["limit_price"], exp=exp, day=msg["trade_date"],
-                                  acct=self.cfg.get("account_tail", "")))
+            seq = self.pub.publish(dict(t="ORDER", sid=par["sid"], cid=par["id"], sym=msg["symbol"], side=msg["side"],
+                                        qty=msg["target_shares"], px=msg["limit_price"], exp=exp, day=msg["trade_date"],
+                                        acct=self.cfg.get("account_tail", "")))
+            self.chain.write("PUBLISH_ORDER", now, cid=par["id"], sid=par["sid"], side=msg["side"], sym=msg["symbol"],
+                             qty=msg["target_shares"], px=msg["limit_price"], shm_seq=seq)
             self.emit(self._parent(par["id"]), "ACKED", now)
 
     # ---------- broker facts ----------
@@ -322,6 +338,10 @@ class Relay:
                 continue
             sid = f.get("sid")
             par = self.db.execute("select * from parent where sid=?", (sid,)).fetchone() if sid else None
+            if kind in ("ORDER", "DRYRUN", "REJECT", "CANCEL", "CANCEL_SKIP", "CRC_FAIL", "ALIGN", "INIT"):
+                model = MODEL_NAME.search(line)
+                self.chain.write("QMT_" + kind, now, cid=par["id"] if par else None, model=model.group(1) if model else None,
+                                 **{k: v for k, v in f.items()})
             if par is None or par["final"]:
                 continue
             if kind == "ORDER":
@@ -358,6 +378,10 @@ class Relay:
                 fee += D(str(d.get("fees_cny") or "0"))
             filled = sum(f["shares"] for f in fills)
             fee_value = money(fee) if fee > 0 else None
+            if order is not None:
+                self.chain.change("order:" + par["id"], "QMT_ORDER_STATE",
+                                  "%s/%s/%s" % (order.get("status"), order.get("traded"), order.get("volume")), now,
+                                  cid=par["id"], sysid=order.get("sysid"), msg=order.get("msg") or None)
             if order is None:
                 published = clock(par["published_at"])
                 if filled == 0 and par["state"] in ("ACKED", "PUBLISHED") and self.frame_fresh(now) \
@@ -384,6 +408,7 @@ class Relay:
             self.files.publish("receipts", row["name"], bytes(row["raw"]))
             self.db.execute("update outbox set sent_at=? where name=?", (now.isoformat(), row["name"]))
             self.db.commit()
+            self.chain.write("RECEIPT_SENT", now, file=row["name"])
 
     def heartbeat(self, now, link, force=False):
         mono = time.monotonic()
@@ -427,6 +452,7 @@ class Relay:
     def step(self):
         now = self.now_fn()
         link = "STOPPED" if self.kill_active() else self.link_state()
+        self.chain.change("link", "LINK_STATE", link, now)
         self.pub.set_status(link, self.max_order_cny(), self.cfg["max_daily_buys"], now.timestamp())
         self.read_log(now)
         self.pull(now)
@@ -439,6 +465,16 @@ class Relay:
                 self.server_status = json.loads(self.files.read("status", "live_follow.json").decode("utf-8"))
             except (OSError, ValueError, KeyError):
                 pass
+        models = self.live_models(now)
+        self.chain.change("models", "QMT_MODELS", ",".join(models) or "NONE", now,
+                          dry=self.model_dry if models else None)
+        self.chain.change("frame", "QMT_FRAME", "FRESH" if self.frame_fresh(now) else "STALE", now,
+                          total_asset=(self.frame or {}).get("total_asset"))
+        if self.server_status:
+            srv = self.server_status
+            self.chain.change("server", "SERVER_STATE",
+                              ("CAN_TRADE" if srv.get("can_trade") else "BLOCKED") + ":" + ",".join(srv.get("blocked") or []),
+                              now, mode=srv.get("trigger_boundary"), capital=srv.get("capital"))
         return self.status(now, link)
 
     def status(self, now, link):
@@ -498,6 +534,7 @@ def main():
                 print("RELAY_ERROR", msg, flush=True)
                 if relay is not None:
                     relay.last_error = msg
+                    relay.chain.write("ERROR", error=msg)
                     publisher.set_status("STOPPED" if relay.kill_active() else relay.link_state(),
                                          relay.max_order_cny(), relay.cfg["max_daily_buys"])
                 _write_status(cfg.get("status_file"), dict(at=datetime.now(SH).isoformat(), sftp="ERROR",

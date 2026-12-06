@@ -158,6 +158,19 @@ class BuyTests(Base):
         self.assertTrue(doc["can_trade"])
         self.assertEqual(doc["emitted"], 1)
 
+    def test_server_chain_log(self):
+        self.f = LiveFollower(dict(self.cfg, chain_log_dir=str(self.root / "logs")), self.store, self.ledger,
+                              now_fn=lambda: self.now)
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.snap()
+        self.go()
+        self.heartbeat()
+        self.go()
+        text = (self.root / "logs" / "order_chain_20261207.log").read_text(encoding="utf-8")
+        for kind in ("SERVER_GATE", "PC_LINK", "DAY_BASIS", "EMIT"):
+            self.assertIn(kind, text)
+        self.assertIn("cid=lf-", text)
+
     def test_weekend_sends_nothing(self):
         self.now = datetime(2026, 12, 6, 10, 0, tzinfo=SH)          # Sunday
         self.positions.append(sim("512480.SH", self.now - timedelta(minutes=5), 10000, 10000))

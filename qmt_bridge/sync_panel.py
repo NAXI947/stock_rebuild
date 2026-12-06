@@ -242,6 +242,8 @@ class SyncPanel:
         bar.pack(fill="x", pady=(8, 0))
         tk.Button(bar, text="环境自检", command=self.self_check, bg=WHITE, fg=INK, font=(FONT, 9), relief="solid",
                   bd=1, padx=10, pady=3, cursor="hand2").pack(side="left")
+        tk.Button(bar, text="下单日志", command=self.open_logs, bg=WHITE, fg=INK, font=(FONT, 9), relief="solid",
+                  bd=1, padx=10, pady=3, cursor="hand2").pack(side="left", padx=(8, 0))
         tk.Button(bar, text="退出控制台", command=self.quit_panel, bg="#F2DEDA", fg=ERROR, font=(FONT, 9, "bold"),
                   relief="flat", padx=10, pady=4, cursor="hand2").pack(side="right")
         tk.Label(bar, text="关闭窗口会最小化到托盘", font=(FONT, 8), fg=MUTED, bg=BG).pack(side="right", padx=8)
@@ -306,6 +308,12 @@ class SyncPanel:
         width = max(300, self.root.winfo_width() - 70)
         for label in self.wrapped:
             label.configure(wraplength=width)
+
+    def open_logs(self):
+        path = self.relay.log_dir()
+        path.mkdir(parents=True, exist_ok=True)
+        today = path / ("order_chain_%s.log" % datetime.now().strftime("%Y%m%d"))
+        os.startfile(str(today if today.is_file() else path))
 
     def self_check(self):
         from .self_check import report_text, run

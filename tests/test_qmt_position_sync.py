@@ -248,6 +248,10 @@ class QmtPositionSyncIntegrationTests(unittest.TestCase):
         self.assertEqual(recon["515880.SH"]["qmt_current_price"], "0.452")
         self.assertEqual(recon["515880.SH"]["qmt_return_pct"], "0.89")
         self.assertEqual(sync_view["portfolio_summary"]["ledger_realized_pnl_cny"], "-0.26")
+        self.assertEqual(sync_view["portfolio_summary"]["total_pnl_cny"], "0.14")
+        self.assertEqual(sync_view["portfolio_summary"]["non_strategy_float_profit_cny"], "-9.00")
+        self.assertEqual(sync_view["portfolio_summary"]["target_diff_count"], 1)
+        self.assertEqual(sync_view["portfolio_summary"]["ledger_diff_count"], 0)
         self.assertEqual(sync_view["portfolio_summary"]["total_fees_cny"], "0.07")
         self.assertEqual(sync_view["non_strategy_positions"][0]["total_asset_weight_pct"], "1.90")
 

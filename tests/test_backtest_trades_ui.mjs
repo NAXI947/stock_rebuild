@@ -1,0 +1,311 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+import {test} from "node:test";
+
+class Element {
+  constructor(tag,document){
+    this.tagName=tag;this.ownerDocument=document;this.children=[];this.attributes={};
+    this.dataset={};this.style={};this.events={};this.className="";this.value="";
+    this.hidden=false;this.open=false;this.disabled=false;this._text="";
+    this.classList={
+      add:(...names)=>names.forEach(n=>this.toggleClass(n,true)),
+      remove:(...names)=>names.forEach(n=>this.toggleClass(n,false)),
+      toggle:(n,v)=>this.toggleClass(n,v),
+    };
+  }
+  toggleClass(name,value){
+    const values=new Set(this.className.split(/\s+/).filter(Boolean));
+    if(value??!values.has(name))values.add(name);else values.delete(name);
+    this.className=[...values].join(" ");
+  }
+  append(...nodes){
+    for(let node of nodes){
+      if(typeof node==="string")node=this.ownerDocument.createTextNode(node);
+      node.parent=this;this.children.push(node);
+      if(this.tagName==="select"&&!this.value)this.value=node.value;
+    }
+  }
+  prepend(...nodes){const existing=this.children;this.children=[];this.append(...nodes,...existing);}
+  appendElement(tag){const node=this.ownerDocument.createElement(tag);this.append(node);return node;}
+  createTHead(){return this.appendElement("thead");}
+  createTBody(){return this.appendElement("tbody");}
+  insertRow(){return this.appendElement("tr");}
+  insertCell(){return this.appendElement("td");}
+  get tBodies(){return this.children.filter(n=>n.tagName==="tbody");}
+  get rows(){return this.children.filter(n=>n.tagName==="tr");}
+  get cells(){return this.children.filter(n=>n.tagName==="td"||n.tagName==="th");}
+  replaceChildren(...nodes){for(const child of this.children)child.parent=null;this.children=[];this._text="";this.append(...nodes);}
+  set textContent(value){this.replaceChildren();this._text=String(value);}
+  get textContent(){return this._text+this.children.map(child=>child.textContent).join("");}
+  get isConnected(){return this===this.ownerDocument.body||Boolean(this.parent?.isConnected);}
+  setAttribute(name,value){this.attributes[name]=String(value);if(name==="class")this.className=String(value);}
+  addEventListener(name,listener){(this.events[name]??=[]).push(listener);}
+  querySelectorAll(selector){
+    const cls=selector.startsWith(".")?selector.slice(1):null;
+    const attr=/^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(selector);
+    return walk(this,node=>{
+      if(cls) return node.className.split(/\s+/).includes(cls);
+      if(attr){
+        const [,n,exp]=attr;
+        const act=n.startsWith("data-")?node.dataset[n.slice(5)]:node.attributes[n];
+        return act!==undefined&&(exp===undefined||exp===act);
+      }
+      return node.tagName===selector;
+    });
+  }
+  querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
+  closest(){return null;}
+  focus(){this.ownerDocument.activeElement=this;}
+  scrollIntoView(){}
+  showModal(){this.open=true;}
+  close(){this.open=false;}
+  async dispatch(name,extra={}){await Promise.all((this.events[name]||[]).map(fn=>fn({preventDefault(){},target:this,...extra})));}
+}
+
+function walk(root,predicate){return [...(predicate(root)?[root]:[]),...root.children.flatMap(c=>walk(c,predicate))];}
+const css=(root,name)=>walk(root,n=>n.className.split(/\s+/).includes(name));
+const button=(root,label)=>walk(root,n=>n.tagName==="button"&&n.textContent===label)[0];
+const buttons=(root,label)=>walk(root,n=>n.tagName==="button"&&n.textContent===label);
+const named=(root,name)=>walk(root,n=>n.name===name)[0];
+
+function createHarness(responder){
+  const nodes=new Map(), calls=[];
+  const document={
+    createElement(tag){return new Element(tag,this);},
+    createElementNS(_ns,tag){return new Element(tag,this);},
+    createTextNode(text){const n=new Element("#text",this);n.textContent=text;return n;},
+    getElementById(id){if(!nodes.has(id)){const n=new Element("div",this);this.body.append(n);nodes.set(id,n);}return nodes.get(id);},
+    querySelectorAll(){return [];},
+    querySelector(){return null;},
+  };
+  document.body=new Element("body",document);
+  const context=vm.createContext({
+    window:{},document,Node:Element,Intl,Date,URLSearchParams,
+    crypto:{getRandomValues:arr=>arr.fill(7)},
+    setTimeout,clearTimeout,
+    async fetch(url,options){
+      calls.push({url,method:options?.method||"GET",body:options?.body?JSON.parse(options.body):null});
+      return {ok:true,json:async()=>responder(url,options)};
+    },
+  });
+  vm.runInContext(readFileSync(new URL("../web/app.js",import.meta.url),"utf8"),context);
+  vm.runInContext('state.token="tok";',context);
+  return {context,document,calls,screen:document.getElementById("screen")};
+}
+
+function sampleOverview(){
+  const exitRow={stop_loss:["1.0","0.01","0.03"],trail_start:["0.5","0.02","0.04"],trail_drawdown:["0.4","0.01","0.02"],target_reduce:["0.8","0.03","0.06"],stagnant_days:2,stagnant_return:"0.01",max_days:5};
+  const rule={version:"hermes_signal_cycle_v2_2",reduce_ratio:"0.50",regime_mode:"DUAL",time_exit_enabled:true,
+    weak_exit_trade_days:2,breakeven_arm_return:"0.03",breakeven_buffer:"1.002",
+    regime_bull_volume_ratio:"1.10",regime_bear_volume_ratio:"0.90",
+    exit_table:{BEAR_DEFENSE:exitRow,RANGE_ROTATION:exitRow,BULL_OFFENSE:exitRow},
+    allocation:{BULL_OFFENSE:{positions:4,invested_ratio:"0.80"},RANGE_ROTATION:{positions:3,invested_ratio:"0.60"},BEAR_DEFENSE:{positions:2,invested_ratio:"0.40"}}};
+  return {
+    environment:"production",
+    slots:["09:35","10:35","13:05","14:05","14:30"],
+    reports:[],
+    round_sectors:[{id:"kaipanla:801001",name:"半导体"}],
+    rotation:{"kaipanla:801001":{name:"半导体",phase:"STRENGTHEN",streak:2}},
+    rotation_window:[],
+    new_cycle_rule:rule,
+    v22_account:{
+      version:"hermes_signal_cycle_v2_2",
+      capital:"50000.00",cash:"40000.00",used:"10000.00",reserved:"0.00",
+      regime:"RANGE_ROTATION",positions_count:1,pending_orders_count:0,closed_cycles_count:1,
+      failures:1,paused:false,alerts:["单只预算低于一手已忽略"],last_event_at:"2026-12-06T14:35:00+08:00",
+      total_realized:"350.00",total_fees:"12.50",market_value:"10420.00",unrealized:"420.00",
+      equity:"50420.00",total_profit:"770.00",total_return_pct:"1.5400",invested_ratio_pct:"20.00",
+      pnl_curve:[
+        {day:"2026-12-04",day_pnl:"0.00",cumulative_pnl:"0.00",equity:"50000.00",return_pct:"0.0000",closed_count:0,baseline:true},
+        {day:"2026-12-05",day_pnl:"350.00",cumulative_pnl:"350.00",equity:"50350.00",return_pct:"0.7000",closed_count:1,current:false},
+        {day:"2026-12-06",day_pnl:"420.00",cumulative_pnl:"770.00",equity:"50420.00",return_pct:"1.5400",closed_count:0,current:true},
+      ],
+      allocation:rule.allocation,
+      exit_table:rule.exit_table,
+    },
+    evaluation:{entered:2,closed:1,open_or_pending:1,cancelled_before_entry:1,basis:"NET",
+      NET:{closed:1,wins:1,win_pct:"100.0000"},profit_statistics:{NET:{average_profit:"350.00",average_loss:null,payoff_ratio:null}}},
+    evaluation_recent:null,
+    cycles:[
+      {
+        id:"v22:515880.SH:2026-12-05",etf:"515880.SH",display_name:"通信ETF",primary_sector:"kaipanla:801001",
+        status:"OPEN",opened_at:"2026-12-05T10:35:00+08:00",elapsed_trade_days:1,valuation_price_at:"2026-12-06T14:35:00+08:00",
+        rule,valuation:{basis:"NET",cost_basis:"10000.00",price_cny:"1.042",shares:10000,market_value:"10420.00",unrealized:"420.00",realized:"0.00",return_pct:"4.2000"},
+        exit_view:{regime:"RANGE_ROTATION",stop_loss_price:"0.970",arm_ratio:"0.025",drawdown_ratio:"0.015",target_ratio:"0.060",trailing_price:"1.028",weak_days:["2026-12-06"],max_days:5},
+        orders:[{id:"o1",action:"BUY",status:"FILLED",trigger_reason:"REPORT_ENTRY",requested_at:"2026-12-05T10:35:00+08:00",budget:"10000.00"}],
+        book:{fills:[{action:"BUY",order_id:"o1",filled_at:"2026-12-05T10:35:05+08:00",data_at:"2026-12-05T10:35:00+08:00",raw_price:"1.000",price:"1.000",quantity:10000,amount:"10000.00",fee:"5.00"}],
+          lots:[{bought_on:"2026-12-05",sellable_from:"2026-12-06",remaining:10000}]},
+      },
+      {
+        id:"v22:512480.SH:2026-12-04",etf:"512480.SH",display_name:"半导体ETF",primary_sector:"kaipanla:801001",
+        status:"CLOSED",opened_at:"2026-12-04T09:35:00+08:00",closed_at:"2026-12-05T14:05:00+08:00",elapsed_trade_days:1,
+        rule,valuation:{basis:"NET",shares:0,unrealized:"0.00",realized:"350.00",return_pct:"3.5000"},
+        exit_view:{regime:"RANGE_ROTATION",stop_loss_price:"0.960",max_days:5},
+        orders:[{id:"o2",action:"BUY",status:"FILLED",trigger_reason:"REPORT_ENTRY",requested_at:"2026-12-04T09:35:00+08:00"}],
+        book:{fills:[{action:"BUY",order_id:"o2",filled_at:"2026-12-04T09:35:05+08:00",price:"1.000",quantity:10000,amount:"10000.00",fee:"2.50"}],lots:[]},
+      },
+      {
+        id:"v22:pending:o3",etf:"159805.SZ",display_name:"传媒ETF",primary_sector:"kaipanla:801001",
+        status:"CANCELLED",opened_at:"2026-12-05T13:05:00+08:00",pending_reason:"SKIP_LIMIT_UP",
+        rule,valuation:{basis:"NET",shares:0,unrealized:null,realized:"0.00",return_pct:null},
+        exit_view:{},orders:[{id:"o3",action:"BUY",status:"CANCELLED",trigger_reason:"REPORT_ENTRY",close_reason:"SKIP_LIMIT_UP",requested_at:"2026-12-05T13:05:00+08:00"}],
+        book:{fills:[],lots:[]},
+      },
+    ],
+    market:{observed_at:"2026-12-06T14:35:00+08:00",quality:{etf_quote_count:50}},
+  };
+}
+
+test("backtest workbench renders KPI, curve, status tabs, risk defense, modals, and fixes archiveSearch title order",async()=>{
+  const ov=sampleOverview();
+  const {screen,context}=createHarness(url=>{
+    if(url.endsWith("/overview")) return ov;
+    if(url.endsWith("/drafts")) return {drafts:[]};
+    if(url.endsWith("/touch")) return {result:null};
+    return {};
+  });
+  await context.navigate("backtest");
+
+  // Alert banner, single-line status strip, 4 KPI cards, and SVG curve
+  assert.equal(css(screen,"alert-banner").length,1);
+  assert.ok(css(screen,"alert-banner")[0].textContent.includes("单只预算低于一手已忽略"));
+  assert.equal(css(screen,"status-strip").length,1);
+  assert.equal(css(screen,"kpi-card").length,4);
+  assert.ok(screen.textContent.includes("50420.00"));
+  assert.ok(screen.textContent.includes("+770.00"));
+  assert.ok(screen.textContent.includes("+1.54%"));
+  assert.equal(css(screen,"curve-chart").length,1);
+
+  // Switch curve metric to percentage
+  const pctBtn=button(screen,"收益率（%）");
+  await pctBtn.dispatch("click");
+  assert.equal(pctBtn.attributes["aria-pressed"],"true");
+
+  // Default tab shows active cycle only with stop loss & weak day warning
+  const activeTab=button(screen,"当前活动 (1)");
+  assert.equal(activeTab.attributes["aria-pressed"],"true");
+  assert.ok(screen.textContent.includes("止损 0.970"));
+  assert.ok(screen.textContent.includes("转弱1日"));
+
+  // Switch to closed & cancelled tabs
+  await button(screen,"已闭合 (1)").dispatch("click");
+  const mainTableClosed=walk(screen,n=>n.tagName==="tbody")[0];
+  assert.equal(mainTableClosed.children.length,1);
+  assert.ok(mainTableClosed.textContent.includes("512480.SH"));
+
+  await button(screen,"已取消 (1)").dispatch("click");
+  const mainTableCancelled=walk(screen,n=>n.tagName==="tbody")[0];
+  assert.ok(mainTableCancelled.textContent.includes("159805.SZ"));
+  assert.ok(mainTableCancelled.textContent.includes("涨停"));
+
+  // Open detail modal & rules modal
+  await button(screen,"当前活动 (1)").dispatch("click");
+  await button(screen,"详情").dispatch("click");
+  const dialogs=walk(screen,n=>n.tagName==="dialog");
+  assert.equal(dialogs.length,2); // detail + rules
+  assert.equal(dialogs[0].open,true);
+  assert.ok(dialogs[0].textContent.includes("交易链 · 研判到成交"));
+
+  await button(screen,"规则说明").dispatch("click");
+  assert.equal(dialogs[1].open,true);
+  assert.ok(dialogs[1].textContent.includes("资金池与盘口"));
+
+  // Archive search title <h2> comes BEFORE inputs (regression fix check)
+  const archivePanel=walk(screen,n=>n.tagName==="section"&&n.children[0]?.textContent==="历史周期检索")[0];
+  assert.equal(archivePanel.children[0].tagName,"h2");
+  assert.equal(archivePanel.children[1].className.includes("archive-form"),true);
+
+  // Switching to manual mode hides automatic rules banner/dialog
+  await button(screen,"手动组合").dispatch("click");
+  assert.equal(walk(screen,n=>n.className.includes("backtest-rules")).length,0);
+});
+
+test("trades page renders anomaly banner, 4 KPIs, target diff, modal workflows, fill filters, and cross-page jump",async()=>{
+  const ov=sampleOverview();
+  const tradesResp={
+    fee_rules:{etf_commission_rate:"0.00025",etf_min_fee_cny:"0",transfer_fee_rate:"0",stamp_duty_sell_rate:"0",updated_at:null},
+    summary:{open_cost_cny:"10000.00",realized_pnl_cny:"120.50",total_fees_cny:"6.50",unconfirmed_fee_count:1,incomplete_count:1},
+    closed_summary:[{etf:"512480.SH",name:"半导体ETF",buy_quantity:5000,buy_amount_cny:"5000.00",sell_quantity:5000,sell_amount_cny:"5123.00",total_fees_cny:"2.50",realized_pnl_cny:"120.50"}],
+    positions:[],
+    fills:[
+      {request_id:"qmt-1",etf:"515880.SH",side:"BUY",executed_at:"2026-12-06T10:00:00+08:00",price_cny:"1.000",quantity:5000,amount_cny:"5000.00",fees_cny:"1.25",source:"QMT_SYNC",fee_source:"ESTIMATED"},
+      {request_id:"qmt-2",etf:"159805.SZ",side:"SELL",executed_at:"2026-12-06T11:00:00+08:00",price_cny:"1.050",quantity:1000,amount_cny:"1050.00",fees_cny:"2.75",source:"MANUAL",fee_source:"MANUAL_CONFIRMED"},
+    ],
+  };
+  const qmtResp={
+    sync_state:"LIVE_ONLINE",age_seconds:5.2,
+    snapshot:{account_alias:"hermes-auto",account_tail:"9072",snapshot_at:"2026-12-06T14:35:00+08:00",cash_frozen:"0"},
+    portfolio_summary:{
+      total_asset:"52000.00",strategy_asset_base:"50000.00",strategy_market_value:"10420.00",
+      strategy_position_ratio_pct:"20.84",cash_available:"39580.00",cash_ratio_pct:"79.16",
+      non_strategy_market_value:"2000.00",non_strategy_float_profit_cny:"-35.00",
+      qmt_float_profit_cny:"420.00",ledger_realized_pnl_cny:"120.50",total_pnl_cny:"540.50",
+      total_fees_cny:"6.50",target_diff_count:1,ledger_diff_count:0,unconfirmed_fee_count:1,
+    },
+    reconciliation:[
+      {etf:"515880.SH",name:"通信ETF",target_shares:10000,qmt_shares:5000,qmt_sellable:5000,target_minus_qmt:5000,
+        qmt_current_price:"1.042",qmt_unit_cost:"1.000",qmt_market_value:"5210.00",weight_pct:"10.42",
+        qmt_float_profit:"210.00",qmt_return_pct:"4.20",ledger_shares:5000,ledger_basis_cny:"5001.25",ledger_realized_pnl_cny:"0",qmt_minus_ledger:0,status:"TARGET_DIFF"},
+      {etf:"159805.SZ",name:"传媒ETF",target_shares:0,qmt_shares:0,qmt_sellable:0,target_minus_qmt:0,
+        qmt_current_price:null,qmt_unit_cost:null,qmt_market_value:"0",weight_pct:"0",
+        qmt_float_profit:null,qmt_return_pct:null,ledger_issue:"MISSING_PRIOR_BUY",ledger_issue_detail:"卖出 1000 份缺历史买入",
+        suggested_backfill:{etf:"159805.SZ",side:"BUY",quantity:1000,suggested_before:"2026-12-06T11:00:00+08:00"},status:"LEDGER_DIFF"},
+    ],
+    non_strategy_positions:[{symbol:"000833.SZ",name:"测试股",total_shares:100,sellable_shares:100,market_value:"2000.00",total_asset_weight_pct:"3.85",unit_cost:"20.35",float_profit:"-35.00"}],
+    closed_summary:tradesResp.closed_summary,
+  };
+  const {screen,context,calls}=createHarness(url=>{
+    if(url.endsWith("/trades")) return tradesResp;
+    if(url.endsWith("/qmt-sync")) return qmtResp;
+    if(url.endsWith("/overview")) return ov;
+    if(url.endsWith("/trades/fee-adjust")) return {record:{}};
+    return {};
+  });
+  await context.navigate("trades");
+
+  // Must NOT request /left-right anymore
+  assert.ok(!calls.some(c=>c.url.endsWith("/left-right")));
+  assert.ok(!screen.textContent.includes("LEFT/RIGHT 盘后参考"));
+
+  // Status strip, anomaly banner, 4 KPIs, target diff, non-strategy profit
+  assert.equal(css(screen,"status-strip").length,1);
+  assert.equal(css(screen,"alert-banner").length,1);
+  assert.ok(css(screen,"alert-banner")[0].textContent.includes("1 只与策略目标存在偏差"));
+  assert.ok(css(screen,"alert-banner")[0].textContent.includes("1 笔成交待核销费用"));
+  assert.equal(css(screen,"kpi-card").length,4);
+  assert.ok(screen.textContent.includes("+540.50"));
+  assert.ok(screen.textContent.includes("差 +5000 份"));
+  assert.ok(screen.textContent.includes("-35.00"));
+
+  // Backfill button opens entry modal with prefilled fields
+  await button(screen,"补录历史买入").dispatch("click");
+  const dialogs=walk(screen,n=>n.tagName==="dialog");
+  assert.equal(dialogs.length,3); // entry, fee rules, fee adjust
+  assert.equal(dialogs[0].open,true);
+  assert.equal(named(dialogs[0],"etf").value,"159805.SZ");
+  assert.equal(named(dialogs[0],"quantity").value,"1000");
+  await button(dialogs[0],"取消").dispatch("click");
+  assert.equal(dialogs[0].open,false);
+
+  // Fee filter "仅看待核销" filters down to 1 fill, and "核销费用" opens adjust modal
+  const feeSel=named(screen,"fill_fee");
+  feeSel.value="UNCONFIRMED";
+  await feeSel.dispatch("change");
+  const fillsCard=walk(screen,n=>n.tagName==="section"&&n.children[0]?.textContent==="实盘成交明细与费用核销")[0];
+  const fillRows=fillsCard.querySelector("tbody").rows;
+  assert.equal(fillRows.length,1);
+  assert.ok(fillRows[0].textContent.includes("515880.SH"));
+
+  await button(fillsCard,"核销费用").dispatch("click");
+  assert.equal(dialogs[2].open,true);
+  assert.equal(named(dialogs[2],"adj_fees_cny").value,"1.25");
+  await button(dialogs[2],"取消").dispatch("click");
+
+  // Cross-page P2 link: "回测周期" jumps to backtest and opens matching cycle detail modal
+  await buttons(screen,"回测周期")[0].dispatch("click");
+  assert.equal(vm.runInContext("state.page",context),"backtest");
+  const btDialogs=walk(screen,n=>n.tagName==="dialog");
+  assert.equal(btDialogs[0].open,true);
+  assert.ok(btDialogs[0].textContent.includes("515880.SH"));
+});

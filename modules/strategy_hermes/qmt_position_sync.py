@@ -428,14 +428,28 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60,
         ))
 
     non_strategy_positions = []
+    non_strategy_float_total = Decimal("0.00")
+    has_non_strategy_float = False
     for item in (snap or {}).get("non_strategy_positions", []):
         copy_item = dict(item)
         copy_item["name"] = copy_item.get("name") or names.get(copy_item["symbol"])
         copy_item["total_asset_weight_pct"] = _pct_str(decimal(copy_item["market_value"]), total_asset_dec)
+        if copy_item.get("float_profit") not in (None, ""):
+            non_strategy_float_total += decimal(copy_item["float_profit"])
+            has_non_strategy_float = True
         non_strategy_positions.append(copy_item)
 
     closed_summary = [dict(c, name=names.get(c["etf"])) for c in actual_view.get("closed_summary", [])]
     actual_summary = actual_view.get("summary", {})
+    realized_pnl_str = actual_summary.get("realized_pnl_cny")
+    total_pnl_str = (
+        str(money(qmt_float_total + decimal(realized_pnl_str)))
+        if snap and realized_pnl_str is not None else None
+    )
+    non_strategy_float_str = (
+        "0.00" if not non_strategy_positions
+        else str(money(non_strategy_float_total)) if has_non_strategy_float else None
+    )
     portfolio_summary = dict(
         total_asset=snap.get("total_asset") if snap else None,
         strategy_asset_base=snap.get("strategy_asset_base") if snap else None,
@@ -446,11 +460,15 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60,
         strategy_position_ratio_pct=_pct_str(strategy_mv_dec, base_dec) if snap else None,
         cash_ratio_pct=_pct_str(cash_avail_dec, base_dec) if snap else None,
         qmt_float_profit_cny=str(money(qmt_float_total)) if snap else None,
-        ledger_realized_pnl_cny=actual_summary.get("realized_pnl_cny"),
+        ledger_realized_pnl_cny=realized_pnl_str,
+        total_pnl_cny=total_pnl_str,
+        non_strategy_float_profit_cny=non_strategy_float_str,
         total_fees_cny=actual_summary.get("total_fees_cny"),
         incomplete_count=actual_summary.get("incomplete_count", 0),
         unconfirmed_fee_count=actual_summary.get("unconfirmed_fee_count", 0),
         closed_etfs_count=actual_summary.get("closed_etfs_count", 0),
+        target_diff_count=sum(1 for r in reconciliation if r["status"] == "TARGET_DIFF"),
+        ledger_diff_count=sum(1 for r in reconciliation if r["status"] == "LEDGER_DIFF"),
     )
 
     return dict(

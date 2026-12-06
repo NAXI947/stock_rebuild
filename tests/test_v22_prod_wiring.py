@@ -155,6 +155,12 @@ class V22ProdWiringTests(TestCase):
         summary = v22_views.account_summary(state)
         self.assertEqual(summary["capital"], "50000.00")
         self.assertEqual(summary["pending_orders_count"], 1)
+        self.assertEqual(summary["total_realized"], "0.00")
+        self.assertEqual(summary["market_value"], "0.00")
+        self.assertEqual(summary["equity"], "50000.00")
+        self.assertEqual(summary["total_profit"], "0.00")
+        self.assertEqual(summary["total_return_pct"], "0.0000")
+        self.assertIsInstance(summary["pnl_curve"], list)
 
         cycles = v22_views.project_cycles(state, at, cal.days, names={"512480.SH": "半导体ETF"})
         self.assertEqual(len(cycles), 1)

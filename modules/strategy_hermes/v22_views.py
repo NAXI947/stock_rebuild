@@ -38,15 +38,165 @@ def read_etf_names(conn, ns, at):
     }
 
 
+def _cycle_day(cycle):
+    fills = (cycle.get("book") or {}).get("fills") or []
+    stamp = (fills[0].get("at") or fills[0].get("filled_at")) if fills else None
+    return (stamp or cycle.get("day") or "")[:10]
+
+
+def _build_pnl_curve(state, cap_dec, equity_str, total_profit_str, total_return_pct_str, total_realized_dec, unrealized_dec):
+    """Build daily realized + current mark-to-market equity/PnL curve."""
+    closed = state.get("closed_cycles", [])
+    positions = state.get("positions", {})
+    by_day = defaultdict(lambda: [Decimal("0.00"), 0])
+    entry_days = []
+    for item in closed:
+        entry_day = _cycle_day(item)
+        if entry_day:
+            entry_days.append(entry_day)
+        day = ((item.get("closed_at") or "")[:10]) or entry_day
+        if not day:
+            continue
+        realized = decimal((item.get("book") or {}).get("realized", "0.00"))
+        by_day[day][0] += realized
+        by_day[day][1] += 1
+    for pos in positions.values():
+        entry_day = _cycle_day(pos)
+        if entry_day:
+            entry_days.append(entry_day)
+    first_day = min(entry_days) if entry_days else None
+    last_day = (state.get("last_event_at") or "")[:10]
+
+    points = []
+    cum = Decimal("0.00")
+    sorted_days = sorted(by_day)
+    if first_day and (not sorted_days or first_day < sorted_days[0]) and (sorted_days or (positions and equity_str is not None)):
+        points.append(dict(
+            day=first_day,
+            day_pnl="0.00",
+            cumulative_pnl="0.00",
+            equity=str(money(cap_dec)),
+            return_pct="0.0000",
+            closed_count=0,
+            current=False,
+            baseline=True,
+        ))
+
+    for day in sorted_days:
+        day_pnl, count = by_day[day]
+        cum += day_pnl
+        eq = cap_dec + cum
+        ret = ((eq - cap_dec) / cap_dec * Decimal("100")).quantize(Decimal(".0001")) if cap_dec > 0 else Decimal("0.0000")
+        points.append(dict(
+            day=day,
+            day_pnl=str(money(day_pnl)),
+            cumulative_pnl=str(money(cum)),
+            equity=str(money(eq)),
+            return_pct=str(ret),
+            closed_count=count,
+            current=False,
+        ))
+
+    if last_day and equity_str is not None and (positions or closed):
+        if points and points[-1]["day"] == last_day and not points[-1].get("baseline"):
+            points[-1].update(
+                cumulative_pnl=total_profit_str,
+                equity=equity_str,
+                return_pct=total_return_pct_str,
+                unrealized=str(money(unrealized_dec)) if unrealized_dec is not None else None,
+                realized=str(money(total_realized_dec)),
+                current=True,
+            )
+        else:
+            points.append(dict(
+                day=last_day,
+                day_pnl=str(money(unrealized_dec)) if unrealized_dec is not None else "0.00",
+                cumulative_pnl=total_profit_str,
+                equity=equity_str,
+                return_pct=total_return_pct_str,
+                unrealized=str(money(unrealized_dec)) if unrealized_dec is not None else None,
+                realized=str(money(total_realized_dec)),
+                closed_count=0,
+                current=True,
+            ))
+    return points
+
+
 def account_summary(state):
     """Compact account pool summary for workbench overview."""
+    positions = state.get("positions", {})
+    closed_cycles = state.get("closed_cycles", [])
+    orders = state.get("orders", [])
     used = sum(
-        (decimal(lot["basis"]) for pos in state["positions"].values() for lot in pos["book"]["lots"]),
+        (decimal(lot["basis"]) for pos in positions.values() for lot in pos["book"]["lots"]),
         Decimal(0),
     )
-    pending_buys = [o for o in state["orders"] if o["action"] == "BUY" and o["state"] == "PENDING"]
+    pending_buys = [o for o in orders if o["action"] == "BUY" and o["state"] == "PENDING"]
     reserved = sum((decimal(o["budget"]) for o in pending_buys), Decimal(0))
-    pending_orders = [o for o in state["orders"] if o["state"] == "PENDING"]
+    pending_orders = [o for o in orders if o["state"] == "PENDING"]
+
+    total_realized_dec = sum(
+        (decimal((c.get("book") or {}).get("realized", "0.00")) for c in closed_cycles),
+        Decimal("0.00"),
+    ) + sum(
+        (decimal((pos.get("book") or {}).get("realized", "0.00")) for pos in positions.values()),
+        Decimal("0.00"),
+    )
+
+    all_fills = state.get("fills")
+    if all_fills:
+        total_fees_dec = sum((decimal(f.get("fee") or "0.00") for f in all_fills), Decimal("0.00"))
+    else:
+        total_fees_dec = sum(
+            (decimal(f.get("fee") or "0.00") for c in closed_cycles for f in (c.get("book") or {}).get("fills", [])),
+            Decimal("0.00"),
+        ) + sum(
+            (decimal(f.get("fee") or "0.00") for pos in positions.values() for f in (pos.get("book") or {}).get("fills", [])),
+            Decimal("0.00"),
+        )
+
+    quotes = state.get("quotes") or {}
+    market_value_dec = Decimal("0.00")
+    has_all_quotes = True
+    for code, pos in positions.items():
+        qty = shares(pos["book"])
+        if not qty:
+            continue
+        q = quotes.get(code)
+        if not q or not q.get("price_cny"):
+            has_all_quotes = False
+            break
+        market_value_dec += money(decimal(q["price_cny"]) * qty)
+
+    cap_dec = decimal(state["capital"])
+    cash_dec = decimal(state["cash"])
+    if has_all_quotes:
+        market_value_str = str(money(market_value_dec))
+        unrealized_dec = money(market_value_dec - used)
+        unrealized_str = str(unrealized_dec)
+        equity_dec = money(cash_dec + market_value_dec)
+        equity_str = str(equity_dec)
+        total_profit_str = str(money(total_realized_dec + unrealized_dec))
+        total_return_pct_str = (
+            str(((equity_dec - cap_dec) / cap_dec * Decimal("100")).quantize(Decimal(".0001")))
+            if cap_dec > 0 else None
+        )
+    else:
+        market_value_str = None
+        unrealized_dec = None
+        unrealized_str = None
+        equity_str = None
+        total_profit_str = None
+        total_return_pct_str = None
+
+    invested_ratio_pct = (
+        str(((used + reserved) / cap_dec * Decimal("100")).quantize(Decimal(".01")))
+        if cap_dec > 0 else None
+    )
+    pnl_curve = _build_pnl_curve(
+        state, cap_dec, equity_str, total_profit_str, total_return_pct_str, total_realized_dec, unrealized_dec
+    )
+
     return dict(
         version=state["version"],
         capital=state["capital"],
@@ -54,13 +204,22 @@ def account_summary(state):
         used=str(money(used)),
         reserved=str(money(reserved)),
         regime=state.get("regime"),
-        positions_count=len(state["positions"]),
+        positions_count=len(positions),
         pending_orders_count=len(pending_orders),
-        closed_cycles_count=len(state.get("closed_cycles", [])),
+        closed_cycles_count=len(closed_cycles),
         failures=state.get("failures", 0),
         paused=bool(state.get("paused", False)),
         alerts=list(state.get("alerts", [])),
         last_event_at=state.get("last_event_at"),
+        total_realized=str(money(total_realized_dec)),
+        total_fees=str(money(total_fees_dec)),
+        market_value=market_value_str,
+        unrealized=unrealized_str,
+        equity=equity_str,
+        total_profit=total_profit_str,
+        total_return_pct=total_return_pct_str,
+        invested_ratio_pct=invested_ratio_pct,
+        pnl_curve=pnl_curve,
         allocation={key: dict(positions=limit, invested_ratio=str(ratio)) for key,(limit,ratio) in CAPS.items()},
         exit_table={key:dict(stop_loss=row[0], trail_start=row[1], target_reduce=row[2], trail_drawdown=row[3],
                              stagnant_days=row[5], stagnant_return=row[6], max_days=row[7])

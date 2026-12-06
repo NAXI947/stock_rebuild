@@ -13,7 +13,7 @@ from . import left_right_info as info
 from .structure_screen import RULES, VERSION, evaluate_structure, score_gate
 
 MAX_SCREEN_STOCKS = 10000
-SCREEN_CHUNK = 250
+SCREEN_CHUNK = 1000
 
 
 def _calendar(conn, day, count):
@@ -220,7 +220,7 @@ def _summary(items):
                 high_return_count=sum(value >= Decimal('.095') for value in returns))
 
 
-def screen_saved(rows, bars, days, universe, metadata, *, mode, parameters):
+def screen_saved(rows, bars, days, universe, metadata, *, mode, parameters, pre_gates=None):
     """Pure batch adapter, preserving the two frozen pattern decisions."""
     counts = dict(universe=len(universe), excluded=0, evaluated=0, insufficient=0, matched=0,
                   watch=0, confirmed=0, returned=0)
@@ -230,8 +230,12 @@ def screen_saved(rows, bars, days, universe, metadata, *, mode, parameters):
             counts['excluded'] += 1
             continue
         scores = _scores(rows, code, days[-6:])
-        evaluated = evaluate_structure(scores, [bars.get((code, day), {'trade_date': day}) for day in days],
-                                       pattern=mode, **parameters)
+        gate = pre_gates.get(code) if pre_gates is not None else None
+        if gate is not None and gate['status'] != 'MATCH':
+            evaluated = gate
+        else:
+            evaluated = evaluate_structure(scores, [bars.get((code, day), {'trade_date': day}) for day in days],
+                                           pattern=mode, **parameters)
         if evaluated['status'] == 'INSUFFICIENT_DATA':
             counts['insufficient'] += 1
             failures.update(evaluated.get('reasons', [])[:1])
@@ -246,12 +250,11 @@ def screen_saved(rows, bars, days, universe, metadata, *, mode, parameters):
     return matches, counts, failures
 
 
-def read_structure(ledger, *, day, available, mode, parameters, query, page, page_size,
-                   seeds, eod_file=None, history_file=None):
+def compute_structure(ledger, *, day, available, mode, parameters, seeds, eod_file=None, history_file=None):
     counts = dict(universe=0, excluded=0, evaluated=0, insufficient=0, matched=0, watch=0, confirmed=0, returned=0)
     result = dict(available_dates=available, selected_trade_date=day, family='RIGHT', structure_mode=mode,
-        parameters=parameters, strategy_version=VERSION, q=query, page=page, page_size=page_size,
-        items=[], total=0, pages=0, summary=_summary([]), structure_counts=counts, insufficient_reasons=[],
+        parameters=parameters, strategy_version=VERSION, matches=[], summary=_summary([]),
+        structure_counts=counts, insufficient_reasons=[],
         batch=dict(published_at=None, version_id=None, source=None), issues=list(seeds['issues']),
         rules=[value for key, value in RULES[mode].items() if key in ('description', 'price_rule', 'common_rule')])
     if not day:
@@ -279,38 +282,55 @@ def read_structure(ledger, *, day, available, mode, parameters, query, page, pag
             counts['insufficient'] = len(universe)
             result['insufficient_reasons'] = [dict(reason='需完整20个交易日日历', count=len(universe))]
             return result
-        metadata = _metadata(conn, sorted(universe), day, cutoff, cutoffs)
+        ordered_codes = sorted(universe)
+        metadata = _metadata(conn, ordered_codes, day, cutoff, cutoffs)
         matches, failures = [], Counter()
         counts['universe'] = 0
-        for start in range(0, len(universe), SCREEN_CHUNK):
-            codes = sorted(universe)[start:start + SCREEN_CHUNK]
+        for start in range(0, len(ordered_codes), SCREEN_CHUNK):
+            codes = ordered_codes[start:start + SCREEN_CHUNK]
             eligible = [code for code in codes if _main_board(universe[code], metadata, day)]
             rows = _screen_assessments(conn, ledger.ns, days[-6:], eligible, latest,
                                        legacy['archives'], cutoff=cutoff, cutoffs=cutoffs,
                                        indexed_publications=indexed_publications)
-            candidates = [code for code in eligible
-                          if score_gate(_scores(rows, code, days[-6:]), parameters['min_left'],
-                                         parameters['min_right_gain'])['status'] == 'MATCH']
+            gates = {code: score_gate(_scores(rows, code, days[-6:]), parameters['min_left'],
+                                      parameters['min_right_gain']) for code in eligible}
+            candidates = [code for code in eligible if gates[code]['status'] == 'MATCH']
             bars = _bars(conn, candidates, days, cutoff, cutoffs)
             batch, stats, missing = screen_saved(rows, bars, days, {code: universe[code] for code in codes},
-                                                 metadata, mode=mode, parameters=parameters)
+                                                 metadata, mode=mode, parameters=parameters, pre_gates=gates)
             matches.extend(batch)
             failures.update(missing)
             for key, value in stats.items():
                 counts[key] += value
-    # Filter and paginate only after the entire saved universe has been evaluated.
+    # Preserve deterministic full-universe ranking so cached pagination and search only slice.
     matches.sort(key=lambda row: (-Decimal(row['setup_score']), row['ts_code']))
-    filtered = [row for row in matches if not query or query.casefold() in
-                (row['ts_code'] + ' ' + (row.get('name') or '')).casefold()]
-    chosen = filtered[(page - 1) * page_size:page * page_size]
     versions = sorted({row['version_id'] for row in latest.values() if row.get('family') == 'RIGHT' and row.get('version_id')})
     published = [row['published_at'] for row in latest.values() if row.get('published_at')]
-    result.update(items=chosen, summary=_summary(matches), total=len(filtered), pages=(len(filtered) + page_size - 1) // page_size,
+    result.update(matches=matches, summary=_summary(matches),
         batch=dict(published_at=max(published) if published else None, version_id=versions[0] if len(versions) == 1 else None,
                    source=next((row['source'] for row in latest.values() if row.get('source')), None)),
         insufficient_reasons=[dict(reason=reason, count=count) for reason, count in failures.most_common()])
-    counts['returned'] = len(chosen)
     return result
+
+
+def finalize_structure(base, *, query, page, page_size):
+    matches = base['matches']
+    filtered = [row for row in matches if not query or query.casefold() in
+                (row['ts_code'] + ' ' + (row.get('name') or '')).casefold()]
+    chosen = filtered[(page - 1) * page_size:page * page_size]
+    counts = dict(base['structure_counts'], returned=len(chosen))
+    result = {key: value for key, value in base.items() if key != 'matches'}
+    result.update(q=query, page=page, page_size=page_size, items=chosen,
+                  total=len(filtered), pages=(len(filtered) + page_size - 1) // page_size,
+                  structure_counts=counts)
+    return result
+
+
+def read_structure(ledger, *, day, available, mode, parameters, query, page, page_size,
+                   seeds, eod_file=None, history_file=None):
+    base = compute_structure(ledger, day=day, available=available, mode=mode, parameters=parameters,
+                             seeds=seeds, eod_file=eod_file, history_file=history_file)
+    return finalize_structure(base, query=query, page=page, page_size=page_size)
 
 
 def _history_query(query):

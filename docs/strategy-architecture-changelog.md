@@ -1,5 +1,20 @@
 # 策略与架构变更记录
 
+## 2026-12-06 · 解耦 LEFT/RIGHT 原始榜与形态筛选互斥锁并增加形态筛选水印缓存
+
+- **阶段**：开发与隔离验收中，待构建发布并按时间顺序重算近 7 个交易日评分。
+- **变更前**：
+  - 所有 `/api/v2/workspace/left-right-info` 请求（包括默认的 `structure_mode=ALL` 原始榜）共用 `ScreenReader` 单槽位进程锁（`BoundedSemaphore(1)`）；切换 `STARTUP`/`PULLBACK` 进行全市场扫描期间，切回原始榜、翻页或切换 LEFT/RIGHT 标签页均会被拒并返回 `503 SCREEN_BUSY`。
+  - `read_structure` 以 `SCREEN_CHUNK=250` 循环并二次调用 `score_gate`，且翻页、搜索或重复切换同一筛选条件时无结果缓存，每次都完整重算。
+  - 前端在 `api()` 中未映射 `SCREEN_BUSY`/`SCREEN_UNAVAILABLE`/`HTTP_BUSY`，发生互斥冲突时仅显示英文错误码或通用“评分读取失败”。
+- **变更后**：
+  - `workspace_web.py` 按 `left_right_info._query` 区分模式：仅 `structure_mode != "ALL"`（`STARTUP`/`PULLBACK`）走 `ScreenReader` 独立子进程；`structure_mode=ALL` 直接走轻量数据库分页查询，不被形态筛选阻塞。
+  - `left_right_views.py` 拆分为 `compute_structure` 与 `finalize_structure`，调整 `SCREEN_CHUNK=1000` 并向 `screen_saved` 复用前置 `score_gate` 判定；`screen_reader.py` 在工作子进程内保留最多 16 项按表水位（`left_right_assessments`、`supplier_batches`、`supplier_market_batches`、`snapshot_state` 及种子文件修改时间）校验的 LRU 缓存，命中时直接切片分页。
+  - `web/app.js` 增加 `正在全市场筛选形态（首次计算约需数秒）…` 加载文案与 `SCREEN_BUSY`/`SCREEN_UNAVAILABLE`/`HTTP_BUSY` 中文错误提示。
+- **影响范围**：仅优化 `GET /api/v2/workspace/left-right-info` 查询路径与前端提示，不改变 `structure_watch_v2` 筛选条件、评分公式、研判、ETF 准入或模拟/实盘账本，无数据库迁移。
+- **入口**：`modules/strategy_hermes/workspace_web.py`、`modules/strategy_hermes/left_right_views.py`、`modules/strategy_hermes/screen_reader.py`、`web/app.js`、`tests/test_market_stream.py`、`tests/test_left_right_ui.mjs`。
+- **说明文档**：[LEFT/RIGHT 盘后评分与热门板块](left-right-hot-sectors.md)。
+
 ## 2026-12-05 · 止盈止损门限可在工作台修改（门限版本）
 
 - **阶段**：开发完成，发布到执行服务器；尚未提交任何门限修改，账户仍使用版本 0（代码默认值）。

@@ -163,15 +163,24 @@ class MarketStreamTest(unittest.TestCase):
         from modules.strategy_hermes.left_right_info import read_info
         path = "/api/v2/workspace/left-right-info"
         query = "family=RIGHT&structure_mode=STARTUP&page_size=1"
+        all_query = "family=RIGHT&structure_mode=ALL&page_size=1"
         reader = self.server.screen_reader
         self.assertEqual(self.request(path + "?" + query, auth=False)[0], 401)
         self.assertIsNone(reader.pool)
         expected = read_info(self.ledger, query)
         self.assertEqual(self.request(path + "?" + query), (200, expected))
         self.assertNotEqual(reader.pool.submit(os.getpid).result(5), os.getpid())
+        self.assertEqual(self.request(path + "?" + all_query), (200, read_info(self.ledger, all_query)))
         with reader.slot:
             self.assertEqual(self.request(path + "?" + query), (503, {"error": "SCREEN_BUSY"}))
+            self.assertEqual(self.request(path + "?" + all_query), (200, read_info(self.ledger, all_query)))
             self.assertEqual(self.request("/health")[0], 200)
+        # Watermark-validated cache hit on repeated STARTUP pagination/search, invalidated on DB write.
+        self.assertEqual(self.request(path + "?" + query + "&q=000001"), (200, read_info(self.ledger, query + "&q=000001")))
+        with self.ledger._connect() as conn, conn.transaction():
+            conn.execute("""INSERT INTO supplier_market_batches(batch_id,provider,endpoint,scope,collected_at,row_count,body)
+                VALUES(%s,'tushare','test','{}',now(),0,'{}')""", ("wm-" + uuid4().hex,))
+        self.assertEqual(self.request(path + "?" + query), (200, read_info(self.ledger, query)))
 
     def test_live_etf_snapshot_rolls_back_with_outbox_and_retries_delivery(self):
         self.publish("round")

@@ -321,6 +321,31 @@ test("rapid mode changes ignore stale responses",async()=>{
   const table=css(root,"lr-table")[0];assert.ok(table.textContent.includes("第二股票"));assert.ok(!table.textContent.includes("平安银行"));
 });
 
+test("shape screening displays progress wording and translated SCREEN_BUSY message",async()=>{
+  const pending=deferred();
+  const nodes=new Map();
+  const document={createElement(tag){return new Element(tag,this);},createElementNS(ns,tag){return this.createElement(tag);},
+    createTextNode(text){const node=this.createElement("#text");node.textContent=text;return node;},
+    getElementById(id){if(!nodes.has(id)){const node=this.createElement("div");this.body.append(node);nodes.set(id,node);}return nodes.get(id);},
+    querySelectorAll(){return [];},querySelector(selector){return this.body.querySelector(selector);}};
+  document.body=document.createElement("body");
+  let nextResponse=()=>({ok:true,json:()=>info([row()])});
+  const context=vm.createContext({window:{},document,Node:Element,Intl,Date,URLSearchParams,setTimeout,clearTimeout,
+    fetch(){return Promise.resolve(nextResponse());}});
+  vm.runInContext(readFileSync(new URL("../web/app.js",import.meta.url),"utf8"),context);
+  vm.runInContext('state.token="test-token";state.page="left-right"',context);
+  const root=document.getElementById("screen");
+  await context.renderLeftRight();
+  const mode=named(root,"structure_mode");
+  nextResponse=()=>({ok:true,json:()=>pending.promise});
+  mode.value="STARTUP";const waitStartup=mode.dispatch("change");await settle();
+  assert.ok(css(root,"sector-etf-notice")[0].textContent.includes("正在全市场筛选形态（首次计算约需数秒）"));
+  nextResponse=()=>({ok:false,json:async()=>({error:"SCREEN_BUSY"})});
+  mode.value="PULLBACK";await mode.dispatch("change");await settle();
+  assert.equal(css(root,"sector-etf-notice")[0].textContent,"形态筛选正在计算中，请稍候片刻再试");
+  pending.resolve(info([row()]));await waitStartup;await settle();
+});
+
 test("shape results show both scores, progress and complete-universe counts",async()=>{
   const structure={pattern:"STARTUP",label:"整理后刚转强",left_score:72,right_score:81,right_gain_2d:5,left_peak:77,stage:"WATCH",stage_label:"观察中",confirmed_count:3,confirmation_total:4,reasons:["最新收盘上涨"],pending_confirmations:["成交量收敛待确认"]};
   const data={...info([{...row(),structure}]),structure_counts:{universe:5000,evaluated:4500,matched:25,insufficient:500,watch:20,confirmed:5},insufficient_reasons:[{reason:"完整周线不足",count:500}]};

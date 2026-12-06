@@ -163,6 +163,9 @@ async function api(path, method="GET", body) {
       INVALID_REQUEST:"请核对字段、时间与数值格式",WORKSPACE_UNAVAILABLE:"调测数据库暂不可用",
       NO_LOCAL_HISTORY:"所选区间暂无已保存的可用报价",HISTORY_RANGE_TOO_LARGE:"请缩短查询区间",
       FILL_NOT_FOUND:"未找到对应的成交记录",
+      SCREEN_BUSY:"形态筛选正在计算中，请稍候片刻再试",
+      SCREEN_UNAVAILABLE:"形态筛选服务暂时繁忙，请稍候重试",
+      HTTP_BUSY:"服务请求繁忙，请稍候重试",
       TEMP_STORAGE_LIMIT:"临时空间已达上限，请稍后下载"};
     throw new Error(errors[data.error] || data.error || "服务请求失败");
   }
@@ -1411,7 +1414,7 @@ async function renderLeftRight() {
     clearTimeout(lrUI.timer);if(!root.isConnected||token!==state.token)return;const request=++lrUI.request;
     parameters.hidden=lrUI.structure_mode==="ALL";for(const child of tabs.children)child.setAttribute("aria-pressed",String(child.dataset.family===lrUI.family&&lrUI.structure_mode==="ALL"));
     parameterNotice.textContent="已应用：LEFT峰值参考 "+lrUI.parameters.min_left+" · RIGHT两日净增 ≥ "+lrUI.parameters.min_right_gain+" · MA20偏离 ≤ "+researchNumber(lrUI.parameters.max_ma20_distance*100,0)+"%";
-    notice.textContent="正在读取已发布评分…";notice.hidden=false;notice.classList.remove("error");results.setAttribute("aria-busy","true");previous.disabled=next.disabled=reload.disabled=submit.disabled=true;
+    notice.textContent=lrUI.structure_mode==="ALL"?"正在读取已发布评分…":"正在全市场筛选形态（首次计算约需数秒）…";notice.hidden=false;notice.classList.remove("error");results.setAttribute("aria-busy","true");previous.disabled=next.disabled=reload.disabled=submit.disabled=true;
     try{
       const data=await api(apiRoot+"/left-right-info?"+new URLSearchParams({family:lrUI.structure_mode==="ALL"?lrUI.family:"RIGHT",structure_mode:lrUI.structure_mode,...lrUI.parameters,trade_date:lrUI.trade_date,q:lrUI.q,page:String(lrUI.page),page_size:"20"}));if(!active(request))return;
       const s=data.summary || {},upCount=panoramaNumber(s.up_count),returnCount=panoramaNumber(s.valid_return_count),ratio=returnCount>0&&upCount!==null?upCount/returnCount:null;
@@ -1423,7 +1426,7 @@ async function renderLeftRight() {
       lrUI.page=data.page;results.replaceChildren(lrRows(data.items || [],root,lrUI.structure_mode));issues.replaceChildren(researchIssues([...(data.issues || []),...(data.insufficient_reasons || []).map(item=>lrReason(item.reason)+" · "+panoramaCount(item.count)+"只")]));
       const pages=Math.max(1,data.pages || 0);pageLabel.textContent="共 "+panoramaCount(data.total)+" 项 · 第 "+data.page+" / "+pages+" 页";previous.disabled=data.page<=1;next.disabled=data.page>=pages;notice.hidden=true;
       $("freshness").textContent="盘后评分 "+display(data.selected_trade_date);
-    }catch(error){if(!active(request))return;results.replaceChildren();summary.replaceChildren();issues.replaceChildren();batch.textContent="";coverage.textContent="";pageLabel.textContent="";notice.textContent="评分读取失败，请重新搜索或刷新。";notice.classList.add("error");}
+    }catch(error){if(!active(request))return;results.replaceChildren();summary.replaceChildren();issues.replaceChildren();batch.textContent="";coverage.textContent="";pageLabel.textContent="";notice.textContent=error?.message || "评分读取失败，请重新搜索或刷新。";notice.classList.add("error");}
     finally{if(active(request)){reload.disabled=submit.disabled=false;results.setAttribute("aria-busy","false");}}
   }
   researchSearch(search,form,lrUI,load);for(const event of ["input","compositionstart"])search.addEventListener(event,()=>{previous.disabled=next.disabled=true;});date.addEventListener("change",()=>{lrUI.trade_date=date.value;lrUI.page=1;action(load);});mode.addEventListener("change",()=>{lrUI.structure_mode=mode.value;lrUI.page=1;action(load);});await load();

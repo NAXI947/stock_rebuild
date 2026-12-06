@@ -16,13 +16,13 @@
 
 | 入口 | 用途 |
 | --- | --- |
-| `GET /left-right-info` | 按家族、日期、搜索、结构筛选及参数分页。 |
+| `GET /left-right-info` | 按家族、日期、搜索、结构筛选及参数分页（`structure_mode=ALL` 直连只读查询，不占用形态筛选子进程槽位；`STARTUP`/`PULLBACK` 由独立子进程执行并按数据水印缓存）。 |
 | `GET /left-right-history` | 传入 `ts_code`、`trade_date`、`days` 查看个股历史。 |
 | `GET /hot-sectors-info?days=5&limit=10` | 查看已保存的板块榜单和历史评分关联。 |
 | `GET /left-right-backfill` | 查询最近任务及队列限制。 |
 | `POST /left-right-backfill`、`POST /left-right-backfill/cancel` | 提交兼容的手动补采或重算，以及按 `job_id` 取消任务。 |
 
-实现见 [评分计算](../modules/strategy_hermes/stage2/left_right_eod.py)、[分块归档](../modules/strategy_hermes/stage2/left_right_refresh.py)、[结构筛选](../modules/strategy_hermes/structure_screen.py)、[热门板块](../modules/strategy_hermes/hot_sectors_info.py) 和 [查询路由](../modules/strategy_hermes/workspace_web.py)。
+实现见 [评分计算](../modules/strategy_hermes/stage2/left_right_eod.py)、[分块归档](../modules/strategy_hermes/stage2/left_right_refresh.py)、[结构筛选](../modules/strategy_hermes/structure_screen.py)、[形态读视图与子进程缓存](../modules/strategy_hermes/left_right_views.py)、[热门板块](../modules/strategy_hermes/hot_sectors_info.py) 和 [查询路由](../modules/strategy_hermes/workspace_web.py)。
 
 ```sh
 python -B -m unittest discover -s tests -p 'test_left_right*.py' -v

@@ -435,10 +435,11 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
         from .sector_etf_info import read_info
         return 200,read_info(ledger,env.get("QUERY_STRING",""),fallback,mapping_file)
     if method=="GET" and path==API+"/left-right-info":
-        if "stock.screen_reader" in env:
-            return 200,env["stock.screen_reader"].read(ledger,env.get("QUERY_STRING",""),eod_file,lr_history_file)
-        from .left_right_info import read_info
-        return 200,read_info(ledger,env.get("QUERY_STRING",""),eod_file,lr_history_file)
+        from .left_right_info import _query, read_info
+        query=env.get("QUERY_STRING","")
+        if "stock.screen_reader" in env and _query(query)[5]!="ALL":
+            return 200,env["stock.screen_reader"].read(ledger,query,eod_file,lr_history_file)
+        return 200,read_info(ledger,query,eod_file,lr_history_file)
     if method=="GET" and path==API+"/left-right-history":
         from .left_right_views import read_score_history
         return 200,read_score_history(ledger,env.get("QUERY_STRING",""),eod_file,lr_history_file)

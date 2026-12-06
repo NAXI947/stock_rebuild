@@ -21,10 +21,14 @@ SCHEMA = "tushare-reference-restored-v1"
 # Reference archives include retired alphanumeric identifiers (e.g. T600018.SH).
 # Keep those identities verbatim; price collection still uses STOCK_CODE.
 REFERENCE_CODE = re.compile(r"[A-Z0-9]{1,12}\.(?:SH|SZ|BJ)\Z")
+NEEQ_CODE = re.compile(r"(?:40|43|83|87|88)[0-9]{4}(?:\.NQ)?\Z")
+MAX_PROVIDER_OFFSET = 100000
+REFERENCE_PAGE_SIZE = 4000
 FIELDS = {
     "stock_basic": ("ts_code", "symbol", "name", "industry", "market", "list_date", "delist_date", "list_status"),
     "trade_cal": ("exchange", "cal_date", "is_open"),
     "index_member_all": ("l1_name", "l2_name", "ts_code", "name", "in_date", "out_date"),
+    "dc_index": ("ts_code", "trade_date", "name"),
     "dc_member": ("trade_date", "ts_code", "con_code", "name"),
     "share_float": ("ts_code", "ann_date", "float_date", "float_share", "float_ratio", "holder_name", "share_type"),
     "fina_indicator_vip": ("ts_code", "ann_date", "end_date", "roe", "debt_to_assets"),
@@ -83,13 +87,16 @@ class UpdateTushare(BulkTushare):
         return dict(fields=fields, rows=rows, collected_at=datetime.now(CHINA).isoformat())
 
 
-def reference_pages(store, client, api, scope, request, checkpoint):
-    size = 2000 if api == "index_member_all" else 4000
+def _reference_pages_bounded(store, client, api, scope, request, checkpoint, *, max_offset=None):
+    size = 2000 if api == "index_member_all" else REFERENCE_PAGE_SIZE
     source = client.identity(api)
     result, seen, columns, observed = [], set(), None, []
     for page_number in range(100):
         checkpoint()
-        params = dict(scope, limit=size, offset=page_number*size)
+        offset = page_number * size
+        if max_offset is not None and offset > max_offset:
+            return result, max(observed), True
+        params = dict(scope, limit=size, offset=offset)
         key = fingerprint([source, api, client.fields(api), params, SCHEMA])
         page = _cached_page(store, key)
         if page is None:
@@ -113,9 +120,56 @@ def reference_pages(store, client, api, scope, request, checkpoint):
         result.extend(rows)
         observed.append(datetime.fromisoformat(page["collected_at"]))
         if len(rows) < size:
-            return result, max(observed)
+            return result, max(observed), False
         sleep(.15)  # Retained reference-provider pacing between full pages.
     raise ValueError("SOURCE_PAGE_LIMIT_REACHED")
+
+
+def reference_pages(store, client, api, scope, request, checkpoint):
+    rows, stamp, _ = _reference_pages_bounded(store, client, api, scope, request, checkpoint)
+    return rows, stamp
+
+
+def _collect_dc_member(store, client, scope, request, checkpoint):
+    rows, stamp, truncated = _reference_pages_bounded(
+        store, client, "dc_member", scope, request, checkpoint, max_offset=MAX_PROVIDER_OFFSET,
+    )
+    if not truncated:
+        return rows, stamp
+    target_day = day_value(scope["trade_date"])
+    board_rows, board_stamp = reference_pages(
+        store, client, "dc_index", dict(trade_date=scope["trade_date"]), request, checkpoint,
+    )
+    index_boards = sorted({
+        row["ts_code"] for row in board_rows
+        if day_value(row["trade_date"]) == target_day and isinstance(row.get("ts_code"), str) and row["ts_code"]
+    })
+    if not index_boards:
+        raise ValueError("SOURCE_EMPTY_REQUIRED_DATASET")
+    stamps = [stamp, board_stamp]
+    paged_boards = [row.get("ts_code") for row in rows]
+    monotonic = bool(paged_boards) and all(
+        isinstance(b, str) and b for b in paged_boards
+    ) and all(paged_boards[i] <= paged_boards[i + 1] for i in range(len(paged_boards) - 1))
+    if monotonic:
+        last_board = paged_boards[-1]
+        seen_boards = set(paged_boards)
+        missing_boards = [board for board in index_boards if board not in seen_boards]
+        targets = sorted({last_board, *missing_boards})
+        combined = [row for row in rows if row.get("ts_code") != last_board]
+    else:
+        targets = index_boards
+        combined = []
+    for board in targets:
+        part, part_stamp = reference_pages(
+            store, client, "dc_member", dict(scope, ts_code=board), request, checkpoint,
+        )
+        combined.extend(part)
+        stamps.append(part_stamp)
+    deduped = {}
+    for row in combined:
+        deduped[(row.get("trade_date"), row.get("ts_code"), row.get("con_code"))] = row
+    return list(deduped.values()), max(stamps)
 
 
 def reference_scopes(dataset, business_date, body):
@@ -138,7 +192,7 @@ def reference_scopes(dataset, business_date, body):
 
 
 def normalize_reference(dataset, raw, business_date, body, observed):
-    selected, scoped_raw, details, upstream = [], [], {}, len(raw)
+    selected, scoped_raw, details, upstream, excluded_neeq = [], [], {}, len(raw), 0
     for original in raw:
         row = dict(original)
         # Retained providers can return rows beyond their requested period.
@@ -150,6 +204,10 @@ def normalize_reference(dataset, raw, business_date, body, observed):
         if dataset == "share_float":
             scopes = reference_scopes(dataset,business_date,body)[0][1]
             if not day_value(scopes["start_date"]) <= day_value(row["float_date"]) <= day_value(scopes["end_date"]):
+                continue
+            code = row.get("ts_code")
+            if isinstance(code, str) and NEEQ_CODE.fullmatch(code):
+                excluded_neeq += 1
                 continue
         if dataset == "trade_cal":
             exchange, when, flag = row["exchange"], day_value(row["cal_date"]), str(row["is_open"]).lower()
@@ -211,6 +269,8 @@ def normalize_reference(dataset, raw, business_date, body, observed):
         details["report_year"] = body["year"]
     if len(selected) != upstream:
         details.update(upstream_rows=upstream, excluded_out_of_scope=upstream-len(selected))
+    if excluded_neeq:
+        details["excluded_neeq"] = excluded_neeq
     return selected, details, scoped_raw
 
 
@@ -271,7 +331,10 @@ def collect_reference(store, client, dataset, day, body, request, checkpoint):
         return object_value(existing[0])["receipt"]
     raw, observed = [], []
     for api,scope in scopes:
-        values, stamp = reference_pages(store,client,api,scope,request,checkpoint)
+        if api == "dc_member":
+            values, stamp = _collect_dc_member(store,client,scope,request,checkpoint)
+        else:
+            values, stamp = reference_pages(store,client,api,scope,request,checkpoint)
         raw.extend(values);observed.append(stamp)
     available = max(observed)
     normalized,details,scoped_raw = normalize_reference(dataset,raw,day,body,available)

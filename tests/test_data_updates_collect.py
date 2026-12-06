@@ -330,3 +330,106 @@ class OriginalUpdateStorage(unittest.TestCase):
             result=execute_update(self.store,body("basic"),self.config,None,self.request,lambda:None,self.record)
         self.assertEqual((result["completed"],result["failed"]),(2,1))
         self.assertEqual(self.records[1][2]["error_code"],"SOURCE_STOCK_NAME_MISSING")
+
+    def test_share_float_filters_neeq_codes_while_preserving_bj_and_rejecting_other_invalid_codes(self):
+        rows_in = [
+            dict(ts_code="000001.SZ", float_date="20020110", float_ratio="1.5", holder_name="甲", share_type="首发"),
+            dict(ts_code="874571.BJ", float_date="20020112", float_ratio="0.5", holder_name="乙", share_type="首发"),
+            dict(ts_code="874571", float_date="20020115", float_ratio="0.1", holder_name="丙", share_type="首发"),
+            dict(ts_code="832000.NQ", float_date="20020118", float_ratio="0.2", holder_name="丁", share_type="首发"),
+            dict(ts_code="000001.SZ", float_date="20020201", float_ratio="0.3", holder_name="戊", share_type="首发"),
+        ]
+        selected, details, scoped_raw = normalize_reference("share_float", rows_in, date(2002, 1, 1), body("monthly"), STAMP)
+        self.assertEqual([item["body"]["ts_code"] for item in selected], ["000001.SZ", "874571.BJ"])
+        self.assertEqual(len(scoped_raw), 2)
+        self.assertEqual(details, dict(range_start="2002-01-01", range_end="2002-01-31",
+                                       upstream_rows=5, excluded_out_of_scope=3, excluded_neeq=2))
+        for bad in ("600018", "T600018.SH", "874571.XX"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "SOURCE_STOCK_CODE_MISSING"):
+                normalize_reference("share_float", [dict(ts_code=bad, float_date="20020110")],
+                                    date(2002, 1, 1), body("monthly"), STAMP)
+
+    def test_dc_member_switches_to_dc_index_tail_when_offset_limit_is_reached(self):
+        calls = []
+        board_rows = {
+            "BK0001.DC": [["20020104", "BK0001.DC", "000001.SZ", "概念一"],
+                          ["20020104", "BK0001.DC", "000002.SZ", "概念一"]],
+            "BK0002.DC": [["20020104", "BK0002.DC", "000003.SZ", "概念二"],
+                          ["20020104", "BK0002.DC", "000004.SZ", "概念二"]],
+            "BK0003.DC": [["20020104", "BK0003.DC", "000005.SZ", "概念三"]],
+        }
+        def post(_url, payload, **_kwargs):
+            api = payload["api_name"]
+            params = payload["params"]
+            calls.append((api, dict(params)))
+            fields = payload["fields"].split(",")
+            if api == "dc_index":
+                items = [["BK0001.DC", "20020104", "概念一"],
+                         ["BK0002.DC", "20020104", "概念二"],
+                         ["BK0003.DC", "20020104", "概念三"]]
+                off = params["offset"]
+                return dict(code=0, data=dict(fields=fields, items=items[off:off+params["limit"]]))
+            self.assertEqual(api, "dc_member")
+            if "ts_code" in params:
+                off = params["offset"]
+                return dict(code=0, data=dict(fields=fields, items=board_rows[params["ts_code"]][off:off+params["limit"]]))
+            self.assertLessEqual(params["offset"], 2)
+            all_rows = board_rows["BK0001.DC"] + board_rows["BK0002.DC"] + board_rows["BK0003.DC"]
+            off = params["offset"]
+            return dict(code=0, data=dict(fields=fields, items=all_rows[off:off+2]))
+
+        with patch("modules.strategy_hermes.data_updates_collect.MAX_PROVIDER_OFFSET", 2), \
+             patch("modules.strategy_hermes.data_updates_collect.REFERENCE_PAGE_SIZE", 2), \
+             patch("modules.strategy_hermes.data_updates_collect.post_json", side_effect=post):
+            receipt = collect_reference(self.store, self.client, "dc_member", DAY, body("monthly"), self.request, lambda: None)
+
+        self.assertEqual(receipt["status"], "OK")
+        self.assertEqual(receipt["row_count"], 5)
+        board_queries = [(params["ts_code"], params["offset"]) for api, params in calls if api == "dc_member" and "ts_code" in params]
+        self.assertEqual(board_queries, [("BK0002.DC", 0), ("BK0002.DC", 2), ("BK0003.DC", 0)])
+        with self.store._connect() as conn:
+            saved_keys = sorted(r[0] for r in conn.execute(
+                "SELECT entity_key FROM supplier_reference_rows WHERE dataset='dc_member' AND batch_id=%s",
+                (receipt["batch_id"],),
+            ).fetchall())
+        self.assertEqual(saved_keys, [
+            "BK0001.DC|000001.SZ", "BK0001.DC|000002.SZ",
+            "BK0002.DC|000003.SZ", "BK0002.DC|000004.SZ",
+            "BK0003.DC|000005.SZ",
+        ])
+
+    def test_dc_member_falls_back_to_all_boards_when_paged_rows_are_not_monotonic(self):
+        calls = []
+        board_rows = {
+            "BK0001.DC": [["20020104", "BK0001.DC", "000001.SZ", "概念一"]],
+            "BK0002.DC": [["20020104", "BK0002.DC", "000002.SZ", "概念二"]],
+            "BK0003.DC": [["20020104", "BK0003.DC", "000003.SZ", "概念三"]],
+        }
+        def post(_url, payload, **_kwargs):
+            api = payload["api_name"]
+            params = payload["params"]
+            calls.append((api, dict(params)))
+            fields = payload["fields"].split(",")
+            if api == "dc_index":
+                items = [["BK0001.DC", "20020104", "概念一"],
+                         ["BK0002.DC", "20020104", "概念二"],
+                         ["BK0003.DC", "20020104", "概念三"]]
+                off = params["offset"]
+                return dict(code=0, data=dict(fields=fields, items=items[off:off+params["limit"]]))
+            if "ts_code" in params:
+                off = params["offset"]
+                return dict(code=0, data=dict(fields=fields, items=board_rows[params["ts_code"]][off:off+params["limit"]]))
+            # Non-monotonic order across pages: BK0002 before BK0001
+            if params["offset"] == 0:
+                return dict(code=0, data=dict(fields=fields, items=[board_rows["BK0002.DC"][0], board_rows["BK0001.DC"][0]]))
+            return dict(code=0, data=dict(fields=fields, items=[board_rows["BK0003.DC"][0], board_rows["BK0001.DC"][0]]))
+
+        with patch("modules.strategy_hermes.data_updates_collect.MAX_PROVIDER_OFFSET", 2), \
+             patch("modules.strategy_hermes.data_updates_collect.REFERENCE_PAGE_SIZE", 2), \
+             patch("modules.strategy_hermes.data_updates_collect.post_json", side_effect=post):
+            receipt = collect_reference(self.store, self.client, "dc_member", DAY, body("monthly"), self.request, lambda: None)
+
+        self.assertEqual(receipt["status"], "OK")
+        self.assertEqual(receipt["row_count"], 3)
+        board_queries = [params["ts_code"] for api, params in calls if api == "dc_member" and "ts_code" in params]
+        self.assertEqual(board_queries, ["BK0001.DC", "BK0002.DC", "BK0003.DC"])

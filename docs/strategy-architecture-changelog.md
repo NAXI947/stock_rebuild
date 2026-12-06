@@ -15,6 +15,22 @@
 - **说明文档**：[现行策略 6.1](strategy-and-architecture.md)、[v2.2 模拟账户](hermes-simulation-v2_2.md)、[QMT 实盘链路](qmt-live-shm.md)、`CLAUDE.md`（门限修改由系统按版本记录，不必每次改文档）。
 - **计划**：实盘策略切换暂缓，写入[未来开发计划](plans/live-strategy-switch.md)。
 
+## 2026-12-06 · 数据更新适配月更分页上限与新三板代码过滤
+
+- **阶段**：开发与隔离全链路验收完成，待镜像构建与生产发布。
+- **变更前**：
+  - `dc_member`（概念成分）仅按 `trade_date` 以 `limit=4000` 连续递增 `offset` 翻页；单日成分超过 104,000 行时在 `offset=104000` 触发上游 `offset <= 100000` 限制（`code=50101`）并报错 `SOURCE_REQUEST_FAILED`。
+  - `share_float`（限售股解禁）对范围内全部 `ts_code` 强制校验 A 股正则 `[0-9]{6}\.(SH|SZ|BJ)`；上游返回新三板无后缀 `87xxxx` 代码时整批报错 `SOURCE_STOCK_CODE_MISSING`。
+- **变更后**：
+  - `data_updates_collect.py` 为 `reference_pages` 增加有界分页辅助 `_reference_pages_bounded(..., max_offset=MAX_PROVIDER_OFFSET)`；`dc_member` 在触及 `offset=100000` 截断上限后，先拉取当日 `dc_index` 板块清单：若已翻页结果按 `ts_code` 单调非递减，则丢弃可能截断的末尾板块并仅按 `ts_code` 补拉末尾边界板块与未覆盖板块，否则按 `dc_index` 全量板块拉取，最后按 `(trade_date, ts_code, con_code)` 去重。
+  - `share_float` 在规范化前按 `NEEQ_CODE`（`40`/`43`/`83`/`87`/`88` 开头 6 位，含可选 `.NQ`）过滤新三板记录并计入 `details.excluded_out_of_scope` 与 `details.excluded_neeq`；北交所 `.BJ` 代码与非新三板非法代码校验保持不变。
+- **影响范围**：只影响工作台「数据更新与补采」月更（`dc_member`、`share_float`）采集与规范化；研判、ETF 准入、模拟账户、实盘跟随与日更/周更/基础资料/年更不受影响，无数据库迁移。
+- **入口**：`modules/strategy_hermes/data_updates_collect.py`、`tests/test_data_updates_collect.py`。
+- **说明文档**：[数据更新与补采](data-updates.md)。
+- **验证**：
+  - 调测机隔离 PG+Redis 运行迁移测试 `test_migration_upgrade.py`（1/1 通过）、`test_data_updates*.py`（47/47 通过）、全量单测（1,206/1,206 业务用例通过，另 1 项迁移重入校验已在独立空库单独通过）及 `tools.etf_v32_acceptance`（42/42 通过）。
+  - 调测机隔离库对接新数据源 `http://data.000666.site/dataapi` 实测 `2026-12` 月更全链路（`execute_update`）：耗时 `111.01s`，`dc_member`（`2026-12-04`）发出 `70` 次 `dc_member` + `1` 次 `dc_index` 请求，入库 `107,899` 行覆盖全部 `1,094` 个板块；`share_float`（`2026-12`）过滤 `17` 条新三板记录，入库 `21,522` 条。
+
 ## 2026-12-05 · 清理弃用方案与文档
 
 - **阶段**：仓库整理，生产容器与实盘服务不变。

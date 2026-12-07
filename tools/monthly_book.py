@@ -1,0 +1,784 @@
+"""Rebuild a Shanghai calendar month's review from immutable fills and local observations."""
+import calendar
+from collections import defaultdict
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+import json
+import os
+from pathlib import Path
+import re
+import unicodedata
+from uuid import uuid4
+from xml.etree import ElementTree as ET
+from zipfile import ZIP_DEFLATED, ZipFile
+
+CHINA = timezone(timedelta(hours=8))
+D = Decimal
+EXITS = {"TARGET_PROFIT_REDUCE", "TRAILING_TAKE_PROFIT", "TIME_EXIT_MAX_DAYS", "TIME_EXIT_STAGNANT"}
+START = date(2026, 11, 30)
+# Sector→family mapping is configuration (tools/sector_families.json): exact sector id first, then exact
+# name. Anything unmatched stays "待核大类"; niche themes never enter the family-level de-duplication.
+FAMILY_FILE = Path(__file__).with_name("sector_families.json")
+UNKNOWN_FAMILY = "待核大类"
+NICHE_FAMILY = "小众题材"
+SKIP_FAMILY = {UNKNOWN_FAMILY, NICHE_FAMILY}
+TURNOVER_MIN = 30000000
+
+
+def load_families(path=FAMILY_FILE):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return dict(data.get("by_sid") or {}), dict(data.get("by_name") or {})
+
+
+def family_of(sid, name, tables=None):
+    by_sid, by_name = tables or load_families()
+    return by_sid.get(sid) or by_name.get(name)
+
+
+def sell_slippage(pos, fee_known):
+    """Sell-side slippage of a cycle whose cost model is verified; legacy zero-cost cycles keep none."""
+    if not fee_known:
+        return D(0)
+    bps = num((pos.get("fee_rules") or {}).get("slippage_bps"))
+    return bps / D(10000) if bps else D(0)
+
+
+def obj(value):
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def stamp(value):
+    if value is None:
+        return None
+    ts = datetime.fromisoformat(value) if isinstance(value, str) else value
+    if ts.tzinfo is None:
+        raise ValueError("source time needs timezone")
+    return ts.astimezone(CHINA)
+
+
+def num(value):
+    return D(str(value)) if value is not None and value != "" else None
+
+
+def ratio(value, base):
+    return value / base if value is not None and base and base > 0 else None
+
+
+def yn(value):
+    return None if value is None else "Y" if value else "N"
+
+
+def truth(*values):
+    return False if False in values else True if all(v is True for v in values) else None
+
+
+def display_time(ts):
+    return ts.isoformat(sep=" ", timespec="seconds")[:19] if ts else None
+
+
+def fill_at(fill):
+    return stamp(fill.get("at") or fill.get("filled_at"))
+
+
+def clock_text(at):
+    return at.isoformat(timespec="microseconds")
+
+
+def active_seconds(a, b):
+    """Continuous trading time on one Shanghai trading day."""
+    def end(h, m):
+        return a.replace(hour=h, minute=m, second=0, microsecond=0)
+    return sum(max(0, (min(b, close) - max(a, start)).total_seconds())
+               for start, close in [(end(9,30), end(11,30)), (end(13,0), end(15,0))])
+
+
+def quote_for(pg, ns, etf, source, received, *, fill=None, order=None):
+    if not source or not received:
+        return {}
+    rows = pg.execute("""SELECT event_id,quote FROM v22_quotes WHERE ns=%s AND etf=%s AND observed_at=%s
+        ORDER BY event_id""", (ns, etf, source)).fetchall()
+    possible=[]
+    for event,raw in rows:
+        q=obj(raw)
+        seen=stamp(q.get("received_at"))
+        if seen is None and event.startswith("quotes:"):
+            # The old ledger omitted received_at; the source identity, book clock and actual
+            # executed book must all match. The event ID is the receiving poll's watermark.
+            try:
+                seen=stamp(event.removeprefix("quotes:"))
+            except (TypeError,ValueError):
+                continue
+            if fill:
+                side="ask" if fill["action"]=="BUY" else "bid"
+                book_at=stamp(q.get("book_observed_at"))
+                if not (book_at and source<=book_at<=received and fill.get(side) is not None
+                        and num(fill[side])==num(q.get(side+"1_cny"))):
+                    continue
+            elif not order or not (order.get("id","").startswith(event+":")
+                    and num(q.get("price_cny"))==num(order.get("trigger_price"))):
+                continue
+        if seen is not None and source<=seen<=received:
+            possible.append((seen,q))
+    return max(possible,key=lambda item:item[0])[1] if possible else {}
+
+
+def vwap(price, amount, volume):
+    avg = ratio(num(amount), num(volume))
+    if not avg or avg <= 0:
+        return None, None
+    return (num(price) > avg if price is not None and avg and avg > 0 else None), avg
+
+
+def historical_pair(pg, ns, order, code):
+    source, received = stamp(order.get("data_at") or order.get("signal_at")), stamp(order.get("at") or order.get("requested_at"))
+    q = quote_for(pg, ns, code, source, received, order=order)
+    # Report-triggered exits can use an earlier quote than the report's data clock.
+    # Never substitute a later or approximate quote for a trigger.
+    if q and order.get("trigger_price") is not None and num(q.get("price_cny")) != num(order["trigger_price"]):
+        return {}, source
+    return q, source
+
+
+def fee_key(cycle, fill):
+    at=fill_at(fill)
+    if not at:
+        raise ValueError("fill time missing")
+    return (cycle,fill.get("order_id") or "",clock_text(at),str(fill.get("quantity")),
+            str(fill.get("amount")))
+
+
+def freeze_fee_basis(db, ns, state):
+    """Remember each observed batch's original cost basis across later account reconfiguration."""
+    db.execute("""CREATE TABLE IF NOT EXISTS monthly_fill_basis_v1(
+        ns TEXT NOT NULL, cycle TEXT NOT NULL, ord TEXT NOT NULL, at TEXT NOT NULL, qty TEXT NOT NULL,
+        amount TEXT NOT NULL, basis TEXT NOT NULL, fee TEXT,
+        PRIMARY KEY(ns,cycle,ord,at,qty,amount))""")
+    configured = (state.get("execution_rules") or {}).get("fee_rate")
+    positions = [(p.get("etf"),p) for p in state.get("closed_cycles",[])]
+    positions.extend(state.get("positions",{}).items())
+    for etf,pos in positions:
+        if not etf or not pos.get("day"):
+            continue
+        cycle = f"v22:{etf}:{pos['day']}"
+        for f in (pos.get("book") or {}).get("fills",[]):
+            if not isinstance(f,dict):
+                continue
+            try:
+                key = fee_key(cycle,f)
+                fee = num(f.get("fee"))
+            except (TypeError,ValueError,ArithmeticError):
+                continue
+            # Legacy zero fills seen for the first time under a positive commission lack
+            # historic evidence that this configuration applied to that batch.
+            ready = configured is not None and fee is not None and (fee>0 or
+                    (num(configured)==0 and not num((state.get("execution_rules") or {}).get("minimum_fee"))))
+            basis = "NET" if ready else "GROSS" if configured is None else "UNVERIFIED"
+            db.execute("INSERT OR IGNORE INTO monthly_fill_basis_v1 VALUES(?,?,?,?,?,?,?,?)",
+                (ns,*key,basis,str(fee) if fee is not None else None))
+
+
+def recorded_fees(db, ns, cycle, fills):
+    for f in fills:
+        row = db.execute("""SELECT basis,fee FROM monthly_fill_basis_v1
+            WHERE ns=? AND cycle=? AND ord=? AND at=? AND qty=? AND amount=?""",
+            (ns,*fee_key(cycle,f))).fetchone()
+        if not row or row[0]!="NET" or num(row[1]) != num(f.get("fee")):
+            return False
+    return True
+
+
+def followup(db, ns, etf, fill, q0, official_high=None):
+    start = fill_at(fill)
+    close = start.replace(hour=15, minute=0, second=0, microsecond=0)
+    first_price = num(q0.get("price_cny"))
+    rows = db.execute("""SELECT observed_at,price_cny,amount_cny,volume_shares,high_cny FROM mq_quotes
+        WHERE ns=? AND etf=? AND observed_at>? AND observed_at<=? ORDER BY observed_at""",
+        (ns, etf, clock_text(start), clock_text(close))).fetchall()
+    prev, high, peak = start, None, first_price
+    continuous = first_price is not None
+    first_trigger = None
+    first_day_high, final_day_high = None, None
+    for raw, price, amount, volume, day_high in rows:
+        at = stamp(raw)
+        if time(11,30) < at.time() < time(13):
+            continue
+        p = num(price)
+        if not p or p <= 0:
+            continuous = False
+            continue
+        if active_seconds(prev, at) > 30:
+            continuous = False
+        prev = at
+        high = max(high or p, p)
+        if first_day_high is None:
+            first_day_high = num(day_high)
+        if at == close:
+            final_day_high = num(day_high)
+        peak = max(peak or p, p)
+        if first_trigger is None and continuous:
+            _, avg = vwap(p, amount, volume)
+            if p <= peak * D(".994") or (avg is not None and p < avg):
+                first_trigger = at
+            elif avg is None:
+                continuous = False
+    full = bool(rows and prev >= close and continuous)
+    if first_trigger is None and full:
+        first_trigger = close
+    bid = None
+    if first_trigger:
+        # Buy-one may arrive after the triggering trade. Do not use an earlier book.
+        end = min(close, first_trigger + timedelta(seconds=30))
+        books = db.execute("""SELECT observed_at,bid1_cny,bid1_depth_cny,received_at FROM mq_books
+            WHERE ns=? AND etf=? AND observed_at>=? AND observed_at<=? ORDER BY observed_at""",
+            (ns, etf, clock_text(first_trigger), clock_text(end))).fetchall()
+        bid = next((num(p) for ts,p,depth,received in books if num(p) and num(p)>0
+                    and num(depth) is not None and num(depth)>=num(p)*int(fill["quantity"])
+                    and received and 0 <= (stamp(received)-stamp(ts)).total_seconds() <= 30), None)
+    final_day_high = num(official_high) or final_day_high
+    # A sampling interval can miss a trade. A proven daily maximum reached after the fill
+    # or an increase in cumulative high after a post-fill observation certifies the result.
+    exact_high = final_day_high if final_day_high is not None and (high == final_day_high
+                 or first_day_high is not None and final_day_high > first_day_high) else None
+    return exact_high, bid, ("首触/收盘有效" if bid is not None else
+            "缺足额有效买一" if first_trigger else "卖后行情缺口"), high
+
+
+def buy_slot(pg, ns, buy, order_map):
+    """Resolve the buy order's report slot (e.g. 10:35) from round_tasks."""
+    order = order_map.get(buy.get("order_id"), {})
+    rid = (order.get("candidate") or {}).get("report_id")
+    if not rid:
+        oid = buy.get("order_id") or ""
+        if ":" in oid:
+            rid = oid.split(":", 1)[0]
+    if not rid:
+        return None
+    row = pg.execute(
+        "SELECT slot FROM round_tasks WHERE ns=%s AND report_id=%s LIMIT 1",
+        (ns, rid),
+    ).fetchone()
+    return row[0] if row and row[0] else None
+
+
+def hold_peak(pg, ns, etf, opened, closed, fallback_peak=None):
+    """Highest observed trade price during [opened, closed] (never pre-entry daily high)."""
+    row = pg.execute(
+        """SELECT (observed_at AT TIME ZONE 'Asia/Shanghai')::date AS d,
+                  (quote->>'price_cny')::numeric AS p
+           FROM v22_quotes
+           WHERE ns=%s AND etf=%s AND observed_at>=%s AND observed_at<=%s
+             AND (quote->>'price_cny') IS NOT NULL
+             AND ((quote->>'price_cny')::numeric) > 0
+           ORDER BY (quote->>'price_cny')::numeric DESC, observed_at ASC
+           LIMIT 1""",
+        (ns, etf, opened, closed),
+    ).fetchone()
+    if row and row[1] is not None:
+        raw_day = row[0]
+        peak_day = (
+            raw_day.date()
+            if isinstance(raw_day, datetime)
+            else raw_day
+            if isinstance(raw_day, date)
+            else date.fromisoformat(str(raw_day)[:10])
+        )
+        return num(row[1]), peak_day
+    return num(fallback_peak), None
+
+
+def cycle_milestones(pos, buy_avg, peak_price, reasons):
+    """Whether the position ever touched breakeven-arm or target-profit threshold."""
+    base_cost = num(pos.get("cost")) or buy_avg
+    lines = pos.get("lines") or {}
+    arm = num(lines.get("arm"))
+    target = num(lines.get("target"))
+    ref_peak = max((v for v in (peak_price, num(pos.get("peak"))) if v is not None), default=None)
+
+    if pos.get("breakeven_price") is not None:
+        hit_be = True
+    elif base_cost and arm is not None and ref_peak is not None:
+        hit_be = ref_peak >= base_cost * (1 + arm)
+    elif "breakeven_price" in pos:
+        hit_be = False
+    else:
+        hit_be = None
+
+    if bool(pos.get("target_filled")) or "TARGET_PROFIT_REDUCE" in reasons:
+        hit_target = True
+    elif base_cost and target is not None and ref_peak is not None:
+        hit_target = ref_peak >= base_cost * (1 + target)
+    elif "target_filled" in pos:
+        hit_target = False
+    else:
+        hit_target = None
+
+    return hit_be, hit_target
+
+
+def cycle_review(pg, db, ns, state, pos):
+    from tools.monthly_daily import daily_bar, metrics
+    etf = pos["etf"]
+    fills = sorted(pos["book"]["fills"], key=fill_at)
+    buys = [f for f in fills if f["action"] == "BUY"]
+    sells = [f for f in fills if f["action"] != "BUY"]
+    cycle_id = f"v22:{etf}:{pos['day']}"
+    if not buys or not sells:
+        raise ValueError("closed cycle missing buy or sell fills")
+    order_map = {o["id"]: o for o in (pos.get("migration") or {}).get("orders", [])}
+    order_map.update({o["id"]: o for o in state["orders"] if o["etf"] == etf})
+    buy, opened, closed = buys[0], fill_at(buys[0]), stamp(pos["closed_at"])
+    amount_in = sum(num(f["amount"]) for f in buys)
+    amount_out = sum(num(f["amount"]) for f in sells)
+    n_in = sum(int(f["quantity"]) for f in buys)
+    n_out = sum(int(f["quantity"]) for f in sells)
+    if n_in != n_out:
+        raise ValueError("closed cycle quantity mismatch")
+    gross = amount_out - amount_in
+    fee_known = recorded_fees(db,ns,cycle_id,fills)
+    if pos.get("migration"):
+        prior = pos["migration"].get("rule") or {}
+        fee_known = fee_known and prior.get("fee_rate") is not None
+    fee_known = fee_known and all(f.get("fee") is not None for f in fills)
+    fees = sum(num(f["fee"]) for f in fills) if fee_known else None
+    net = gross-fees if fees is not None else None
+    entry_quote = quote_for(pg, ns, etf, stamp(buy.get("data_at")), opened, fill=buy)
+    price = num(entry_quote.get("price_cny"))
+    previous = num(entry_quote.get("prev_close") or entry_quote.get("pre_close_cny"))
+    _, avg = vwap(price, entry_quote.get("amount_cny"), entry_quote.get("volume_shares"))
+    ask = num(buy.get("ask") or entry_quote.get("ask1_cny"))
+    change = ratio(price, previous)
+    above_vwap = (ask >= avg) if ask and avg and avg > 0 else None
+    ma = metrics(db, etf, opened, price, period=20) if price is not None else {}
+    bull = truth(ma.get("above"), ma.get("slope_nonnegative"))
+    # Detect any same-day stop request including subsequently cancelled/replaced orders.
+    afternoon_stop = any((o.get("reason") or o.get("trigger_reason")) == "STOP_LOSS_HIT"
+        and (when := stamp(o.get("at") or o.get("requested_at"))) and opened <= when <= closed
+        and when.date() == opened.date() and time(13) <= when.time() <= time(15)
+        for o in order_map.values()) if opened.time() <= time(11,30) else False
+    exit_rows, fill_rows, reasons = [], [], []
+    for f in fills:
+        order = order_map.get(f.get("order_id"), {})
+        reason = order.get("reason") or order.get("trigger_reason")
+        f_at = fill_at(f)
+        fill_rows.append([cycle_id, etf, f["action"], display_time(f_at), display_time(stamp(f.get("data_at"))),
+                          num(f["price"]), f["quantity"], num(f["amount"]), num(f.get("fee")) if fee_known else None,
+                          reason, f.get("order_id")])
+        if f["action"] == "BUY":
+            continue
+        reasons.append(reason or "原因缺失")
+        if reason not in EXITS:
+            continue
+        q, source = historical_pair(pg, ns, order, etf)
+        trigger_price = num(q.get("price_cny"))
+        at = stamp(order.get("at") or order.get("requested_at"))
+        m5 = metrics(db, etf, at, trigger_price, period=5) if trigger_price is not None else {}
+        above, _ = vwap(trigger_price, q.get("amount_cny"), q.get("volume_shares"))
+        # Two different, consecutive observations on the VWAP's upside, maximum 30s apart.
+        prior_ok = None
+        if q and source and above:
+            previous_q = pg.execute("""SELECT quote FROM v22_quotes WHERE ns=%s AND etf=%s
+                  AND observed_at<%s AND observed_at>=%s
+                  AND (quote->>'received_at')::timestamptz<=%s
+                  ORDER BY observed_at DESC,event_id DESC LIMIT 1""",
+                  (ns, etf, source, source-timedelta(seconds=30), at)).fetchone()
+            if previous_q:
+                prev_q = obj(previous_q[0])
+                prior_ok, _ = vwap(prev_q.get("price_cny"),prev_q.get("amount_cny"),prev_q.get("volume_shares"))
+        strong = truth(m5.get("above"),m5.get("slope_up"),above,prior_ok)
+        eod = daily_bar(db, etf, f_at.date()) or {}
+        close_price = num(eod.get("close"))
+        if close_price is None:
+            official_end = f_at.replace(hour=15,minute=0,second=0,microsecond=0)
+            closing = db.execute("""SELECT price_cny FROM mq_quotes WHERE ns=? AND etf=? AND observed_at=?""",
+                                  (ns,etf,clock_text(official_end))).fetchone()
+            close_price = num(closing[0]) if closing else None
+        fq = quote_for(pg, ns, etf, stamp(f.get("data_at")), f_at, fill=f)
+        post_high, model, status, observed_high = followup(db, ns, etf, f, fq, (eod or {}).get("high"))
+        slip = sell_slippage(pos, fee_known)
+        if model is not None and slip:
+            model = model * (1 - slip)  # same slippage as the actual fill: compare like with like
+        delta = ratio(model-num(f["price"]), num(f["price"])) if model is not None else None
+        exit_rows.append([cycle_id, etf, reason, display_time(at), display_time(source), display_time(f_at),
+             num(f["price"]), f["quantity"], yn(strong),post_high,close_price,model,delta,
+             observed_high,status,f.get("order_id")])
+    regime = (pos.get("daily") or [{}])[0].get("previous_regime") or pos.get("regime")
+    entry_pct = change - 1 if change is not None else None
+    buy_avg = amount_in / n_in
+    slot = buy_slot(pg, ns, buy, order_map)
+    peak_price, peak_day = hold_peak(pg, ns, etf, opened, closed, pos.get("peak"))
+    max_float_return = ratio(peak_price - buy_avg, buy_avg) if peak_price is not None else None
+    hit_be, hit_target = cycle_milestones(pos, buy_avg, peak_price, reasons)
+    # For multiple experiments the dedicated batch sheet is authoritative.
+    tail = exit_rows[0][8:13] if len(exit_rows) == 1 else [None]*5
+    cycle = [cycle_id,etf,regime,display_time(opened),buy_avg,display_time(closed),amount_out/n_out,
+              " / ".join(dict.fromkeys(reasons)),gross,ratio(gross,amount_in),fees,net,
+              ratio(net,amount_in+sum(num(f["fee"]) for f in buys)) if fee_known else None,entry_pct,
+              yn(above_vwap),yn(bull),yn(afternoon_stop),*tail,len(exit_rows),
+              "已核" if fee_known else "费用待补",("后补日线复算" if ma.get("reconstructed") and ma.get("status")=="READY"
+              else ma.get("status") or "缺入场行情"),display_time(stamp(buy.get("data_at"))),
+              slot,max_float_return,peak_day.isoformat() if peak_day else None,
+              yn(peak_day == opened.date()) if peak_day else None,yn(hit_be),yn(hit_target)]
+    return cycle,fill_rows,exit_rows
+
+
+def unresolved_cycle(pos):
+    """Keep an old or unmatched ledger row in its month along with available evidence."""
+    def safe_time(value):
+        try:
+            return display_time(stamp(value))
+        except (TypeError,ValueError,AttributeError):
+            return None
+    code = pos.get("etf")
+    cid = f"v22:{code}:{pos.get('day','?')}"
+    fields = [None]*len(CYCLE_HEAD)
+    fields[0:3]=[cid,code,pos.get("regime")]
+    fields[5]=safe_time(pos.get("closed_at"))
+    fields[23]="周期待核（份额或成交字段不全）"
+    rows=[]
+    for f in (pos.get("book") or {}).get("fills",[]):
+        if isinstance(f,dict):
+            rows.append([cid,code,f.get("action"),safe_time(f.get("at") or f.get("filled_at")),safe_time(f.get("data_at")),
+                         f.get("price"),f.get("quantity"),f.get("amount"),None,None,f.get("order_id")])
+    return fields,rows,[]
+
+
+def valid_fills(pos):
+    fills = (pos.get("book") or {}).get("fills",[])
+    if not fills or not pos.get("etf") or not pos.get("day"):
+        return False
+    buys,sells=0,0
+    try:
+        for f in fills:
+            if (not isinstance(f,dict) or f.get("action") not in ("BUY","REDUCE","EXIT") or
+                not f.get("order_id") or fill_at(f) is None or not (num(f.get("price")) or 0)>0 or
+                not (num(f.get("amount")) or 0)>0 or int(f.get("quantity"))<=0):
+                return False
+            if f["action"]=="BUY":
+                buys+=int(f["quantity"])
+            else:
+                sells+=int(f["quantity"])
+    except (TypeError,ValueError,ArithmeticError):
+        return False
+    return buys>0 and buys==sells
+
+def frozen_misses(pg, ns, rid):
+    row = None
+    for table in ("native_round_jobs","native_round_recovery_jobs","native_round_attempts"):
+        row = pg.execute(f"""SELECT decisions, context#>'{{analysis,sectors}}' FROM {table}
+            WHERE ns=%s AND report_id=%s AND decisions IS NOT NULL LIMIT 1""",(ns,rid)).fetchone()
+        if row and row[0] and row[1]:
+            break
+    if not row or not row[0] or not row[1]:
+        return None
+    phases = {s["sector_id"]:s["phase"] for s in obj(row[0])}
+    research = obj(row[1])
+    ids = {s["sector_id"]:s for s in research if s.get("evidence_grade") == "FULL"
+           and phases.get(s["sector_id"]) in ("NEW","STRENGTHEN")}
+    if not ids:
+        return []
+    # Send only the qualifying sector's compact product metrics to the exporter.
+    sql = """WITH frozen AS MATERIALIZED (
+        SELECT payload#>'{input_meta,etf_recommendations,sectors}' AS rec,
+               payload#>'{input_meta,representation,pairs}' AS pairs,
+               payload#>'{input_meta,entry_admission}' AS admit
+        FROM events WHERE ns=%s AND kind='report' AND id=%s)
+        SELECT sid, r IS NOT NULL,
+          jsonb_path_exists(r,'$.products[*] ? (@.representativeness.entry_allowed == true && @.execution_eligibility == "READY")'),
+          (SELECT jsonb_object_agg(p->>'etf',jsonb_build_array(p->>'execution_eligibility',p->'execution_reasons'))
+           FROM jsonb_array_elements(r->'products') p),
+          (SELECT jsonb_object_agg(code,jsonb_build_array(f->>'known_exposure',f->'observed_turnover',admit->code->>'status'))
+           FROM jsonb_each(pairs->sid) AS pair(code,f)
+           WHERE f->>'known_exposure' IS NOT NULL AND (f->>'known_exposure')::numeric>0)
+        FROM frozen CROSS JOIN unnest(%s::text[]) sid CROSS JOIN LATERAL (SELECT rec->sid AS r) sectors"""
+    result = []
+    for sid, found, ready, eligibility, fact_rows in pg.execute(sql,(ns,rid,list(ids))).fetchall():
+        if ready:
+            continue
+        options, facts = obj(eligibility) or {}, obj(fact_rows) or {}
+        paused = [code for code, values in facts.items() if values[2] == "PAUSED"]
+        pending = [code for code in facts if (options.get(code) or [None])[0] == "PENDING"]
+        pool = paused or pending
+        max_e = max((num(facts[code][0]) for code in pool), default=None)
+        top = sorted(code for code in pool if num(facts[code][0]) == max_e)
+        # Keep ties; never choose a 'unique flagship' by ticker order.
+        for code in top or [None]:
+            exposure, turnover, _ = facts.get(code,(None,None,None))
+            status = "PAUSED" if paused else "PENDING（待核暂停）" if top else "缺暂停凭证"
+            if not found:
+                status = "缺已发布产品明细"
+            product = options.get(code) or [None,[]]
+            result.append(dict(sid=sid,name=ids[sid].get("sector_name",sid),phase=phases[sid],etf=code,
+                status=status,exposure=exposure,turnover=(turnover or {}).get("mean_amount_cny"),
+                days=(turnover or {}).get("sessions"),ties=len(top),reason=" / ".join(product[1] or []),
+                confirmed=bool(found)))
+    return result
+
+
+def sector_review(pg, db, ns, start, stop):
+    from tools.monthly_daily import daily_bar, request_turnover
+    db.execute("""CREATE TABLE IF NOT EXISTS monthly_sector_reports_v1
+        (ns TEXT NOT NULL,report_id TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(ns,report_id))""")
+    details, missing = [], []
+    tasks = pg.execute("""SELECT trade_date,slot,report_id FROM round_tasks WHERE ns=%s AND state='PUBLISHED'
+        AND trade_date>=%s AND trade_date<%s ORDER BY trade_date,slot""",(ns,start,stop)).fetchall()
+    calendars, amounts_by_day = {}, {}
+    tables = load_families()
+    for day,slot,rid in tasks:
+        saved = db.execute("SELECT result FROM monthly_sector_reports_v1 WHERE ns=? AND report_id=?",(ns,rid)).fetchone()
+        rows = json.loads(saved[0]) if saved else frozen_misses(pg,ns,rid)
+        if rows is None:
+            missing.append(f"{day} {slot} {rid}")
+            continue
+        if saved is None:
+            db.execute("INSERT OR IGNORE INTO monthly_sector_reports_v1 VALUES(?,?,?)",
+                       (ns,rid,json.dumps(rows,ensure_ascii=False)))
+        if rows and day not in calendars:
+            calendars[day] = [r[0] for r in pg.execute("""SELECT DISTINCT cal_date FROM supplier_trade_calendar
+                WHERE exchange='SSE' AND is_open AND cal_date<%s ORDER BY cal_date DESC LIMIT 5""",(day,)).fetchall()]
+        for r in rows:
+            family = family_of(r["sid"], r["name"], tables)
+            dates = calendars.get(day,[])
+            if r["confirmed"] and r["etf"]:
+                request_turnover(db,ns,r["etf"],day)
+            lookup=(day,r["etf"])
+            if r["etf"] and lookup not in amounts_by_day:
+                amounts={d:(daily_bar(db,r["etf"],d) or {}).get("amount") for d in dates}
+                missing_dates=[d for d,v in amounts.items() if v is None]
+                if missing_dates:
+                    amounts.update(pg.execute("""SELECT trade_date,amount_cny FROM supplier_daily_bars
+                        WHERE code=%s AND trade_date=ANY(%s::date[])""",(r["etf"],missing_dates)).fetchall())
+                amounts_by_day[lookup]=list(amounts.values())
+            full_amounts = amounts_by_day.get(lookup,[])
+            full = (sum(num(v) for v in full_amounts)/5 if len(full_amounts)==5
+                    and all(v is not None for v in full_amounts) else None)
+            candidate = yn(full >= TURNOVER_MIN) if r["etf"] and full is not None else None
+            details.append([day.isoformat(),slot,(day-timedelta(days=day.weekday())).isoformat(),family or UNKNOWN_FAMILY,
+                r["name"],r["sid"],r["phase"],"FULL","无" if r["confirmed"] else "待核",r["etf"],r["status"],
+                num(r["exposure"]),num(r["turnover"]),r["days"],full,candidate,r["ties"],r["reason"],rid])
+    return (*group_sectors(details),missing)
+
+
+def group_sectors(details):
+    grouped = defaultdict(set)
+    by_trigger = defaultdict(list)
+    for row in details:
+        by_trigger[(row[18],row[5])].append(row)
+        if row[8] != "无":
+            continue
+        for scope in (("周", row[2]),("月",row[0][:7])):
+            if row[3] not in SKIP_FAMILY:
+                grouped[(*scope,row[3],"大类去重","")].add(row[18])
+            grouped[(*scope,row[3],row[4],row[5])].add(row[18])
+    summary = [[*k,len(v)] for k,v in sorted(grouped.items())]
+    main = []
+    for rows in by_trigger.values():
+        item=list(rows[0])
+        if len(rows)>1:
+            item[9]=f"并列 {len(rows)} 只，见候选明细"
+            item[12:16]=[None]*4
+            item[17]="最高暴露并列，单只成交额见候选明细"
+            known=[r for r in rows if r[14] is not None]
+            if known:
+                best=max(known,key=lambda r:r[14])
+                item[14],item[15]=best[14],best[15]
+                item[17]=f"最高暴露并列；完整五日均额与初选取并列中最高者 {best[9]}，其余见候选明细"
+        main.append(item)
+    return main,details,summary
+
+
+CYCLE_HEAD = ["周期 ID","ETF","买入档位","买入时间 · 上海","买入加权价","最终平仓 · 上海","卖出加权价",
+    "退出原因（全部批次）","毛收益（元）","毛收益率","费用（元）","净收益（元）","净收益率","买时涨跌",
+    "Ask1 ≥ VWAP","买时日线多头","T+0 午后硬止损","卖时日K强","卖后最高","当日收盘","缓冲模拟卖价",
+    "缓冲差价率","合格退出批次数","费用状态","入场 MA 状态","入场行情源时",
+    "买入轮次","持仓最高浮盈","最高浮盈日期","最高浮盈在买入当天","触及保本线","触及目标线"]
+EXIT_HEAD = ["周期 ID","ETF","退出原因","触发时间","触发行情源时","实际卖出时间","实际卖价","份额",
+             "卖时日K强","卖后最高","当日收盘","缓冲模拟卖价","缓冲差价率","观测到的卖后最高","回放状态","订单 ID"]
+FILL_HEAD = ["周期 ID","ETF","成交动作","成交时间","行情源时","成交价","份额","金额（元）","费用（元）","触发原因","订单 ID"]
+SECTOR_HEAD = ["日期","轮次","周起始日","大类","板块名称","板块代码","模型原判","证据等级","可开仓 READY",
+    "最高暴露候选 ETF","暂停状态","已知暴露","近五日观测均额（元）","有效日数","完整五日全天均额（元）",
+    "扩池初选 ≥3000万元","最高暴露并列数","执行原因","报告 ID"]
+
+
+def stats(cycles, exits, missing):
+    nets = [r[11] for r in cycles if r[11] is not None]
+    wins = [r for r in cycles if r[11] is not None and r[11]>0]
+    losses = [r for r in cycles if r[11] is not None and r[11]<0]
+    resolved = [r[16] for r in cycles if r[16] in ("Y","N")]
+    exp = [r[12] for r in exits if r[8]=="Y" and r[12] is not None]
+    rows = [["最终平仓周期数",len(cycles),None],["已核费用周期数",len(nets),None],
+        ["盈利 / 亏损 / 持平",f"{len(wins)} / {len(losses)} / {sum(n == 0 for n in nets)}","只用已核净额"],
+        ["净胜率",ratio(D(len(wins)),len(nets)),"净盈利笔数 / 已核净额笔数"],
+        ["毛收益合计（元）",sum(r[8] for r in cycles) if cycles and all(r[8] is not None for r in cycles) else None,None],
+        ["全月累计净收益（元）",sum(nets) if nets and len(nets)==len(cycles) else None,"全月费用齐备后填报"],
+        ["单笔最大净盈利（元）",max((r[11] for r in wins),default=None),"已核费用样本"],
+        ["单笔最大净亏损（元）",min((r[11] for r in losses),default=None),"已核费用样本"],
+        ["T+0 午后硬止损笔数",resolved.count("Y"),None],
+        ["T+0 午后硬止损占比",ratio(D(resolved.count("Y")),len(resolved)),f"可判 {len(resolved)} 笔"]]
+    for label, group in [("亏损",losses),("盈利",wins)]:
+        for key,index,test in [("入场涨跌 > 2.5%",13,lambda x:x>D(".025")),("Ask1 < VWAP",14,lambda x:x=="N"),
+                               ("买时日线多头 = N",15,lambda x:x=="N")]:
+            data=[r[index] for r in group if r[index] is not None]
+            rows.append([f"{label}组 · {key}",ratio(D(sum(test(x) for x in data)),len(data)),f"有效 {len(data)} / {len(group)}"])
+    rows += [["有效缓冲样本（成交批次）",len(exp),"卖时日K强=Y 且回放有效"],
+             ["正差价批次",sum(v>0 for v in exp),None],["正差价占比",ratio(D(sum(v>0 for v in exp)),len(exp)),None],
+             ["累计缓冲差价率",sum(exp) if exp else None,"各有效成交批次差价率之和"],
+             ["缺冻结资料的报告数",len(missing),"；".join(missing) or None]]
+    return rows
+
+
+def col(n):
+    s = ""
+    while n:
+        n,k = divmod(n-1,26)
+        s = chr(65+k)+s
+    return s
+
+
+def write_xlsx(path, sheets):
+    """Small macro-free OOXML workbook; no external writer on the production image."""
+    office="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    main="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rel="http://schemas.openxmlformats.org/package/2006/relationships"
+    types="http://schemas.openxmlformats.org/package/2006/content-types"
+    def child(root,tag,**atts):
+        return ET.SubElement(root,tag,{k:str(v) for k,v in atts.items()})
+    def put(z,path,element):
+        z.writestr(path,ET.tostring(element,encoding="utf-8",xml_declaration=True))
+    book=ET.Element("workbook",{"xmlns":main,"xmlns:r":office})
+    book_sheets=child(book,"sheets")
+    relationships=ET.Element("Relationships",xmlns=rel)
+    rootrels=ET.Element("Relationships",xmlns=rel)
+    child(rootrels,"Relationship",Id="rId1",Type=office+"/officeDocument",Target="xl/workbook.xml")
+    content=ET.Element("Types",xmlns=types)
+    child(content,"Default",Extension="rels",ContentType="application/vnd.openxmlformats-package.relationships+xml")
+    child(content,"Default",Extension="xml",ContentType="application/xml")
+    prefix="application/vnd.openxmlformats-officedocument.spreadsheetml."
+    child(content,"Override",PartName="/xl/styles.xml",ContentType=prefix+"styles+xml")
+    child(content,"Override",PartName="/xl/workbook.xml",ContentType=prefix+"sheet.main+xml")
+    child(relationships,"Relationship",Id="style",Type=office+"/styles",Target="styles.xml")
+    style='''<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2">
+    <font><sz val="11"/><name val="等线"/></font><font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="等线"/></font>
+    </fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF185354"/><bgColor indexed="64"/></patternFill></fill></fills>
+    <borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="5">
+    <xf fontId="0" fillId="0" borderId="0" numFmtId="0"/><xf fontId="1" fillId="2" borderId="0" numFmtId="0" applyFill="1" applyFont="1"/>
+    <xf numFmtId="10" applyNumberFormat="1"/><xf numFmtId="4" applyNumberFormat="1"/>
+    <xf applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf></cellXfs>
+    <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'''
+    path=Path(path)
+    path.parent.mkdir(parents=True,exist_ok=True)
+    tmp=path.with_name("."+path.name+"."+uuid4().hex+".part")
+    try:
+        with ZipFile(tmp,"w",ZIP_DEFLATED) as z:
+            z.writestr("xl/styles.xml",style.encode())
+            for i,(name,header,rows,pct) in enumerate(sheets,1):
+                sheet=ET.Element("worksheet",xmlns=main)
+                views=child(sheet,"sheetViews")
+                child(child(views,"sheetView",workbookViewId=0),"pane",ySplit=1,topLeftCell="A2",activePane="bottomLeft",state="frozen")
+                widths=child(sheet,"cols")
+                sizes=[]
+                def units(value):
+                    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in value)
+                for j,key in enumerate(header):
+                    strings = [key]+[str(row[j]) for row in rows[:150] if row[j] is not None]
+                    w=min(max(12,max(units(v) for v in strings)+3),84)
+                    sizes.append(w)
+                    child(widths,"col",min=j+1,max=j+1,width=w,customWidth=1)
+                data=child(sheet,"sheetData")
+                for ri,values in enumerate([header,*rows],1):
+                    lines=max([1]+[(units(v)+sizes[j]-4)//(sizes[j]-3)
+                                   for j,v in enumerate(values) if isinstance(v,str)])
+                    row=child(data,"row",r=ri,ht=25 if ri==1 else min(400,19*lines),customHeight=1)
+                    for ci,val in enumerate(values):
+                        if val is None: continue
+                        cell=child(row,"c",r=f"{col(ci+1)}{ri}")
+                        is_pct = ci in pct or (name=="月度统计" and ci==1 and (values[0] in (
+                            "净胜率","T+0 午后硬止损占比","正差价占比","累计缓冲差价率") or "组 · " in values[0]))
+                        if ri==1: cell.set("s","1")
+                        if isinstance(val,(int,float,D)) and not isinstance(val,bool):
+                            if is_pct: cell.set("s","2")
+                            child(cell,"v").text=str(val)
+                        else:
+                            cell.set("t","inlineStr")
+                            if ri>1:
+                                cell.set("s","4")
+                            text=re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]","",str(val))[:32767]
+                            child(child(cell,"is"),"t").text=text
+                child(sheet,"autoFilter",ref=f"A1:{col(len(header))}{max(1,len(rows)+1)}")
+                child(book_sheets,"sheet",name=name,sheetId=i,**{"r:id":f"rId{i}"})
+                child(relationships,"Relationship",Id=f"rId{i}",Type=office+"/worksheet",Target=f"worksheets/sheet{i}.xml")
+                child(content,"Override",PartName=f"/xl/worksheets/sheet{i}.xml",ContentType=prefix+"worksheet+xml")
+                put(z,f"xl/worksheets/sheet{i}.xml",sheet)
+            put(z,"[Content_Types].xml",content)
+            put(z,"_rels/.rels",rootrels)
+            put(z,"xl/workbook.xml",book)
+            put(z,"xl/_rels/workbook.xml.rels",relationships)
+        os.replace(tmp,path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def export_month(pg, db, ns, month, output, *, start_day=None):
+    """Replace the generated draft atomically. Store manually signed copies separately."""
+    first=date.fromisoformat(month+"-01")
+    stop=first+timedelta(days=calendar.monthrange(first.year,first.month)[1])
+    observation = date.fromisoformat(start_day) if isinstance(start_day,str) else (start_day or START)
+    first=max(first,observation)
+    account=pg.execute("SELECT body FROM v22_accounts WHERE ns=%s",(ns,)).fetchone()
+    if account is None:
+        raise ValueError("v2.2 account unavailable")
+    state=obj(account[0])
+    freeze_fee_basis(db,ns,state)
+    cycles, fills, exits = [],[],[]
+    for pos in sorted(state.get("closed_cycles",()),key=lambda p:stamp(p["closed_at"])):
+        if first<=stamp(pos["closed_at"]).date()<stop:
+            c,f,x=(cycle_review(pg,db,ns,state,pos) if valid_fills(pos) else unresolved_cycle(pos))
+            cycles.append(c)
+            fills.extend(f)
+            exits.extend(x)
+    main,candidates,grouped,missing=sector_review(pg,db,ns,first,stop)
+    checks=[
+      ["以损定仓","T+0 午后硬止损 ≥30%，或多次单笔净亏接近 300–380 元并拖累净值","人工评审"],
+      ["盘中刹车 / 日线过滤","特征在亏损单中 ≥50%，且盈利组明显较低；逐项比较","人工评审"],
+      ["K 线缓冲止盈","有效样本累计差价显著为正（参考 +3%）且正差价占比 >50%","人工评审"],
+      ["旗舰扩池","同一大类两周 ≥2 次，独家旗舰暴露 ≥60%、完整日均额 ≥3000万–5000万元","人工评审"],
+      ["费用","逐批核对费率、费用及完整覆盖后签核","待签"],
+      ["Skill / 引擎","逐日核对四处内容和引擎变更记录","待签"],
+      ["账本 / 工作台 / Redis","复核观察期每日对账留痕","待签"],
+      ["策略结论归档 / QMT","归档签核后由负责人决定后续联调","待签"]]
+    notes=[
+      ["覆盖月份",month],["复盘起点",observation.isoformat()],["数据范围","历史验数（含正式起点前的数据）" if observation<START else "正式月报"],
+      ["来源","v22_accounts / v22_quotes、发布报告及冻结研究、独立 SQLite 行情与日线"],
+      ["归属","上海时区最终平仓月份；完整包含跨月开仓和分批卖出。"],
+      ["空值","表示缺数、不适用或待核；批次成交与合格退出保留原订单和源时。"],
+      ["价格与费用","加权成交价=各批实际成交金额之和 / 总份额。毛收益=卖出总额−买入总额；净额再扣买卖费用。"],
+      ["日线","按当时价与已结束交易日日收盘算滚动 MA。MA20 当日价在均线上且斜率≥0；MA5 斜率>0。"],
+      ["VWAP 站稳","两次不同源时、间隔≤30秒且在 VWAP 上方。行情来自订单/成交时已收到的记录。"],
+      ["卖后模拟","按实际卖出起观测，峰值含成交所用行情价。回撤≥0.6%或跌破 VWAP 首触，取随后的有效买一（≤30秒）；无触发到15:00取收盘买一。费用状态=已核且周期记录了卖出滑点（slippage_bps）时，模拟卖价=有效买一×(1−滑点率)，与实际成交同口径；缺滑点记录的旧周期不扣滑点。"],
+      ["持仓过程","买入轮次取买单关联报告 round_tasks.slot；持仓最高浮盈取买入至最终平仓期间 v22_quotes 逐笔观测价最高点相对买入加权价的涨幅（不含买入前当日高点），最高浮盈日期为首次触及该最高价的上海日期；触及保本线按账本 breakeven_price 激活或最高价达到 cost×(1+arm) 判定；触及目标线按目标减半或最高价达到 cost×(1+target) 判定（含 T+0 当日触及但次日未触发减半的情形）。"],
+      ["卖后缺口","相邻源时超过30秒（扣午休）后停止首触判定。卖后观测到全天最高价，或卖后累计日高进一步创新高且取得全天最终最高时，确认卖后最高；其余只展示已观测最高。买一需有足额深度。"],
+      ["分批","不同退出订单/不同成交批次逐行保留。多合格批次见明细，不用最终退出覆盖前序减半。"],
+      ["满10周期决策","各月按自然月展示。以正式起点起整周期累计满10笔作复核；跨月时合并相邻月的周期ID去重。两周踏空按连续两周跨月核对；周月汇总只含本文件覆盖日期。"],
+      ["踏空","大类汇总按大类×报告去重，板块汇总按代码×报告去重。大类取自 tools/sector_families.json（板块代码优先，确定性名称兜底），余项进入待核；小众题材单列，不进入大类去重汇总。PENDING 保留原状态。"],
+      ["成交额","观测均额取当轮冻结值并附有效日数。完整五日全天均额只用报告日前五个已收盘交易日的完整日线成交额（不足五日留空）；≥3000万元为扩池初选（Y/N）。最高暴露并列时，主线行回填并列候选中完整五日均额最高者，其余见候选明细。"],
+      ["归档","此文件是自动生成稿。签字或手工备注请另存独立复核副本，随后重跑只更新生成稿。"]]
+    scope_label = "历史验数，包含正式观察期前的成交" if observation < START else "正式月报"
+    summary = [["记账月份",month,scope_label],
+               ["观察起点",observation.isoformat(),"周期按上海时区最终平仓日归入对应月份。"],
+               *stats(cycles,exits,missing)]
+    notes.extend([
+        ["大盘档位","BEAR_DEFENSE 为熊市防守，RANGE_ROTATION 为震荡轮动，BULL_OFFENSE 为牛市进攻。"],
+        ["常见退出代码","STOP_LOSS_HIT 为硬止损，AI_FIRST_WEAK_REDUCE 为首次转弱减仓，TIME_EXIT_STAGNANT 为滞涨退出。TARGET_PROFIT_REDUCE 为目标减半，TRAILING_TAKE_PROFIT 为移动止盈，TIME_EXIT_MAX_DAYS 为持有时间上限。"]
+    ])
+    sheets=[("月度统计",["指标","值","口径 / 覆盖"],summary,set()),
+        ("关闭周期",CYCLE_HEAD,cycles,{9,12,13,21,27}),("成交批次",FILL_HEAD,fills,set()),
+        ("合格退出",EXIT_HEAD,exits,{12}),("主线踏空明细",SECTOR_HEAD,main,{11}),
+        ("踏空候选明细",SECTOR_HEAD,[r for r in candidates if r[9]],{11}),
+        ("周月踏空汇总",["范围","周期起点","大类","板块","板块代码","触发次数"],grouped,set()),
+        ("决策与签核",["项目","判据 / 签核项","状态"],checks,set()),("填报口径",["项目","说明"],notes,set())]
+    write_xlsx(output,sheets)
+    return dict(month=month,cycles=len(cycles),fills=len(fills),eligible_exits=len(exits),sector_rows=len(main),
+                sector_candidate_rows=sum(bool(r[9]) for r in candidates),
+                missing_reports=len(missing),sheets=len(sheets),file=str(output),
+                observation=dict(cycles=[r[0] for r in cycles],verified=[r[0] for r in cycles if r[11] is not None],
+                                 grouped=[[*r[:-1],r[-1]] for r in grouped]))

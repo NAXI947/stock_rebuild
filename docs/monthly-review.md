@@ -1,0 +1,50 @@
+# 板块轮动月度复盘
+
+每个自然月生成一份 Excel。周期按上海时区最终平仓月份登记，跨月开仓、分批卖出保留在同一周期。正式观察从 2026-11-30 开始，历史验数稿另存。费用由账户维护人后续处理，费用证据不足的周期只列毛收益。
+
+## 运行与取表
+
+独立采集容器名为 `stock-v4-monthly-review`。使用执行机本地已有的 worker 镜像、交易日历、供应商配置和 PostgreSQL 只读事务。每天的更新以及跨月归档都由同一进程完成。
+
+| 项目 | 执行机位置 |
+|---|---|
+| 独立复盘库 | `/opt/1panel/apps/local/stock-system/monthly-review/data/review.sqlite3` |
+| 正式月表 | `/opt/1panel/apps/local/stock-system/monthly-review/data/months/YYYY-MM.xlsx` |
+| 历史验数 | `/opt/1panel/apps/local/stock-system/monthly-review/data/verification/` |
+| 版本化脚本 | `/opt/1panel/apps/local/stock-system/monthly-review/releases/` |
+
+执行机上运行以下命令。正式月表可随时从已保存数据重新生成；手工填报与签核请保存在另存的副本。
+
+```sh
+docker exec stock-v4-monthly-review python -B -m tools.monthly_review status
+docker exec stock-v4-monthly-review python -B -m tools.monthly_review export --month 2026-12
+docker logs --tail 10 stock-v4-monthly-review
+```
+
+从已配置 `telestock` 的电脑取回某月月表，例如
+
+```sh
+scp telestock:/opt/1panel/apps/local/stock-system/monthly-review/data/months/2026-12.xlsx .
+```
+
+## 采集口径
+
+- 日线优先读已保存的正式行情和可核实的次日前收。已成交、在持、待成交 ETF 及有明确资料暂停证据的大类踏空候选按需补齐。盘后仅对缺失的日期使用既有 Tushare `fund_daily` 配置，沿用共享限流并记录请求。前收与正式日线分别标来源。盘后补到的数据用于回算时，表中保留相应说明。
+- 目标减半、移动止盈、持有时间上限、滞涨退出在实际卖出后进入当日观察名单。先复用 `v22_quotes`、共享行情与已有盘口，缺买一时按名单批量读现有 TickFlow 盘口。交易有长期挂单时，复盘盘口降频为最多每 15 秒一批。共享报价超过 12 秒未更新才定向补查。原行情轮询在 14:57 结束，此后按标的取到收盘，最多再查十次迟到的收盘报价。记录行情、盘口各自的源时间。
+- 采样节拍约 5 秒。遇到缺帧、买一无报价或深度不足，实验列显示原因。15:00 的收盘价、采样中见到的最高价、可核实的卖后最高价分别存放。既往缺失的盘口只用已有记录回放。
+- 盘后 16:10、18:10 两个窗口更新本月生成稿。跨月后补齐尚未归档的月份。停机恢复时对错过的合格退出日回查已经落库的观测。取得迟到资料后，可用 `export --month` 更新指定历史月份。
+- 月表按实际笔数扩展，大类按报告去重；相同暴露的并列 ETF 保留在明细页。策略阈值和签核状态由复核人结合有效样本确认。交易账户、交易规则、模型提示和费用配置均由原系统管理。
+
+## 代码和测试
+
+主入口为 `tools/monthly_review.py`，日线、卖后行情、月表分别在 `tools/monthly_daily.py`、`tools/monthly_quotes.py`、`tools/monthly_book.py`。正式账户处于只读事务，SQLite 保存复盘证据及请求记录。导出在同一目录内原子替换自动生成稿。
+
+在解压后的目录，可用服务器现有镜像运行测试或启动独立采集器：
+
+```sh
+python3 deploy/monthly_review_service.py --worker stock-v4-concurrency-worker-1126 test
+python3 deploy/monthly_review_service.py once collect --saved-only
+python3 deploy/monthly_review_service.py start
+```
+
+第一条命令适用于当前调测机。后两条命令适用于执行机。已有同名采集器时，使用上面的 `docker exec` 命令操作。要停掉采集器可执行 `docker stop stock-v4-monthly-review`。SQLite 和已生成的月表保存在宿主持久目录。

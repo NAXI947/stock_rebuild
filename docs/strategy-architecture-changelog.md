@@ -11,10 +11,13 @@
   - `strength-retention-v1`（`HERMES_DIRECTION_RETENTION=on`，默认）：原生轮次计算完 ETF 事实后，只保留持仓或待买、当轮新发现、上轮新增或加强、强于全市场板块涨幅中位数、当轮上涨且有 `READY` ETF 的板块。至多 30 个，持仓和待买始终保留，其余按 `READY` ETF、ETF 映射或候选、当轮涨幅排序。ETF 白名单（`etf_taxonomy`）板块强于中位数时新增进入研判。未入选且有当轮观测的活动方向在报告发布的同一事务中移出轮动链，记 `AUTO_RETIRED_NOT_STRONG` 或 `AUTO_RETIRED_CAPACITY`，保留原 phase、streak 和移出报告编号；无观测只跳过；无中位数不筛选。保留明细记在 `input_meta.octop.discovery.retention`，回放按报告重建。
   - 模型视图 `compact-tables-v1`：共用值写入 `shared`，与顶层相同的契约字段不在板块内重复，个股依据和观察 ETF 改为 `columns`/`rows` 表格，观察 ETF 保留代码、代表性状态、档位、已知暴露和持仓标记，名称在 `etf_reference`，空值省略。决策引用的字段名与取值不变，330,000 字节上限不变。
   - 守卫只检查 ETF 字段格式，`buy_priority` 可省略；填写时须为全轮唯一正整数。单次模型调用上限 120 秒改为 240 秒，整轮 600 秒和 20 次调用不变。
-  - 技能升至 r1.2（输入格式、方向保留说明、240 秒）。`scoped-facts-v2.txt` 是旧提示版本 `scoped-facts-v2` 的冻结指令，按“提示语义变更须用新版本”保持原样；现行轮次使用 `eligible-entries-v1` 指令，不读取该文件。
+  - 技能升至 r1.2（输入格式说明、240 秒）。方向保留由程序完成，技能不另述规则：冻结回放中加入保留说明会改变模型对「加强」的取舍，已删除。`scoped-facts-v2.txt` 是旧提示版本 `scoped-facts-v2` 的冻结指令，按“提示语义变更须用新版本”保持原样；现行轮次使用 `eligible-entries-v1` 指令，不读取该文件。
 - **参数与单位**：中位数为截点前当日有效板块 `return_ratio` 的中位数（比例值）；保留上限 30 个板块；单次模型时限 240 秒。
 - **影响范围**：只作用于新创建的原生轮次；已冻结的 READY 任务、已发布报告和历史回放不变。持仓退出、待买复核、账户准入、资金与 T+1 规则不变。被移出的方向不再进入 ETF 资料维护的活动方向优先级，工作台在已移出方向中展示。回退：设 `HERMES_DIRECTION_RETENTION=off` 恢复带入全部活动方向；守卫与技能回退到上一版资产。
-- **冻结数据验证**（12-01 至 12-07 共 19 轮，执行服务器只读导出）：分析包由 180K～312K 字节降至 83K～152K 字节（原值的 27%～66%）；历史 37 个进入买入队列的板块全部保留；被剔除的可交易板块均为当轮下跌、按规则不能进入买入队列的板块。真实模型回放结果见本次交付说明。
+- **冻结数据验证**（12-01 至 12-07 共 19 轮，执行服务器只读导出）：分析包由 180K～312K 字节降至 83K～152K 字节（原值的 27%～66%）；历史 37 个进入买入队列的板块全部保留；被剔除的可交易板块均为当轮下跌、按规则不能进入买入队列的板块。真实模型回放（`deepseek-v4.1-flash`，与生产同一供应商，执行服务器调用）：
+  - 单次研判耗时：12-07 09:35 旧输入 152.4 秒（复现 120 秒超时），新输入 63.4～72.9 秒；12-04 13:05 由 117.6 秒降至 53.2 秒；12-03 14:30 旧输入 76.5～229.3 秒，新输入 52.5～174.1 秒。输入 token 由 7.8 万～10.9 万降至 4.8 万～6.0 万。
+  - 全部回放均以 `tool_calls` 结束，覆盖全部输入板块，引用、ETF 代码和顺位格式校验无问题。
+  - 共同板块的状态一致：12-07 09:35 25/25（第二次 23/25），12-04 13:05 23/24，12-02 09:35 26～27/28，12-03 14:30 19～22/27。12-03 14:30 旧输入重复 4 次时「加强」为 8、5、3、1 个，新输入各组合为 0～4 个，处于同一波动范围；该波动在旧输入下同样存在，属于现有模型的不稳定性。
 - **入口**：`modules/strategy_hermes/stage2/discovery.py`（`market_median`、`etf_mapped_sectors`、`strong_etf_sectors`、`retain_directions`）、`stage2/octop_analyst.py`（`prepare(retain=True)`）、`stage2/native_rounds.py`（`direction_retention_enabled`、`_compact_transport`）、`ledger.py`（`_retire_directions`）、`stage2/postgres.py`（发布事务内移出）、`deploy/octop_native_guard.py`、`skills/a-share-hotspot-scout/SKILL.md`；测试 `tests/test_direction_retention.py`、`tests/test_compact_transport.py`、`tests_octop/test_native_guard.py`。
 - **说明文档**：[现行策略 2.1](strategy-and-architecture.md#21-冻结输入与发现顺序)、[研判到买卖链路](hermes-研判到买卖链路.md)、[OCTOP 原生研判](octop-native-automation.md)。
 

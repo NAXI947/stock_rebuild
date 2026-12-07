@@ -12,7 +12,7 @@
   - 每轮记录所用技能的 SHA-256、字节数和来源（`STOCK_NATIVE_SKILL`）。READY 指令不再带摘要。
 - **影响范围**：研判规则内容不变（r1.2）。此后在 OCTOP 界面修改技能即作用于下一次研判调用；提交字段或契约变化仍需后端同步发布。仓库技能文件作为初始安装与存档。
 - **入口**：`deploy/octop_native_guard.py`（`research_skill`、`_with_research_skill`）、`modules/strategy_hermes/stage2/research_contract.py`（`native_system_prompt`、`skill_body`、`compact_instructions`）、`tools/configure_octop_native.py`、`tools/octop_native_local.py`；测试 `tests_octop/test_native_guard.py`、`tests/test_native_configuration.py`、`tests/test_priority_guard.py`。
-- **说明文档**：[OCTOP 原生研判](octop-native-automation.md#配置与验收)、[现行策略 2.1](strategy-and-architecture.md#21-冻结输入与发现顺序)。
+- **说明文档**：[OCTOP 原生研判](octop-native-automation.md#配置与验收)、[现行策略 2.1](strategy-and-architecture.md#21-冻结输入与发现顺序)、[研判技能维护流程](octop-research-skill-maintenance.md)（含只读核查工具 `tools/check_octop_research_skill.py`）。
 
 ## 2026-12-07 · 原生研判按强弱保留板块、紧凑分析视图、顺位检查对齐与单次模型时限
 

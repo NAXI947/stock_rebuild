@@ -2,7 +2,9 @@
 
 ## 2026-12-07 · 研判技能改为在 OCTOP 技能列表维护并由守卫逐次注入
 
-- **阶段**：开发与测试服务器验收完成，待非交易时段安装 OCTOP 守卫、改写专家系统提示并发布应用。
+- **阶段**：已发布到执行服务器（2026-12-07 收盘后）。OCTOP 守卫挂载 `.stock-qq/efc0e3e/`，专家系统提示改为标记（原全文备份在工作区 `.octop/system-prompt.before-marker.md`），上次可用版本由当前 r1.2 技能初始化（SHA-256 `6767ce3b…`）；应用 `efc0e3e`（构建 47786316576，发布记录 `417e5aa9…`）。
+- **生产验证**：经 OCTOP 后台对话执行 14:30 任务，守卫记录 `STOCK_NATIVE_SKILL slot=14:30 sha256=6767ce3b… source=workspace`，模型调用的系统提示由 3,277 tokens 加 2,502 tokens 技能列表变为 3,768 tokens 且无技能列表，服务端按幂等返回已发布回执。经界面同一保存接口写回技能后，工作区文件即被更新。
+- **发布过程**：第一次 `release.sh apply` 在停止旧 worker 后因 `OOMKilled=true` 中止（15:28 worker 内一个 Python 子进程用到约 3 GB，超出 3,072 MB 限额被内核结束；12-03 09:48 有同类记录），已用 `release.sh recover` 恢复上一版本，再次发布成功。该内存问题与本次改动无关，待单独排查。
 - **变更前**：研判规则是专家数据库中的 `system_prompt`，由 `tools/configure_octop_native.py` 写入，OCTOP 界面不可查看或编辑。界面「技能列表」中的 `a-share-hotspot-scout` 是工作区副本，因缺少文件头被技能加载器跳过，修改不生效。READY 指令带仓库技能的 SHA-256，运行时无程序核对。
 - **变更后**：
   - 专家系统提示改为标记 `<<STOCK_NATIVE_RESEARCH_SKILL>>`。守卫在每次研判调用模型前读取工作区技能全文替换标记，并移除专家无法使用的技能列表说明；资料维护与新闻专家不受影响。

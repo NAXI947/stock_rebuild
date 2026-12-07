@@ -185,6 +185,78 @@ def _native_model_sector(evidence, *, brief=0):
     return {**evidence, 'etf_options': options, 'fact_catalog': catalog}
 
 
+ANALYSIS_FORMAT = 'compact-tables-v1'
+# Empty values carry meaning for these keys (no observation, no candidate), so they stay present.
+_KEEP_EMPTY = frozenset(('current', 'previous', 'products', 'held', 'prior_active'))
+_SECTOR_CONSTANTS = ('trade_date', 'numeric_contract', 'etf_selection_contract')
+_SHARED_SECTOR = ('data_as_of',)
+_SHARED_OPTIONS = ('method', 'mapping_version')
+_STOCK_COLUMNS = ('ref', 'code', 'name', 'observed_at', 'return_ratio', 'amount_cny', 'meta')
+_WATCH_COLUMNS = ('etf', 'representativeness_status', 'exposure_tier', 'known_exposure', 'held')
+
+
+def _prune(value, key=None):
+    if isinstance(value, dict):
+        return {k: _prune(v, k) for k, v in value.items()
+                if k in _KEEP_EMPTY or v not in (None, '', [], {})}
+    if isinstance(value, list):
+        return [_prune(item) for item in value]
+    return value
+
+
+def _table(rows, columns):
+    present = [column for column in columns if any(row.get(column) is not None for row in rows)]
+    return {'columns': present, 'rows': [[row.get(column) for column in present] for row in rows]}
+
+
+def _compact_transport(view):
+    """Model view without repeated keys: shared constants once, stock and watch rows as tables.
+
+    Values are unchanged. Watch-only ETFs keep code, status, tier, known exposure and holding; their
+    names move to ``etf_reference``. Decision references (sector_id, current/previous ref, stock ref,
+    products[].etf, fact_catalog keys) keep their original names and values.
+    """
+    sectors = view['sectors']
+    shared = {}
+    for key in _SHARED_SECTOR:
+        values = {encode(row.get(key)) for row in sectors}
+        if sectors and len(values) == 1:
+            shared[key] = sectors[0].get(key)
+    options_shared = {}
+    for key in _SHARED_OPTIONS:
+        values = {encode((row.get('etf_options') or {}).get(key)) for row in sectors}
+        if sectors and len(values) == 1:
+            options_shared[key] = (sectors[0].get('etf_options') or {}).get(key)
+    names = {}
+    compact = []
+    for row in sectors:
+        row = {key: value for key, value in row.items()
+               if key not in shared and not (key in _SECTOR_CONSTANTS and value == view.get(key))}
+        options = {key: value for key, value in (row.get('etf_options') or {}).items() if key not in options_shared}
+        watch = []
+        for item in options.get('observation_products', ()):
+            pair = item.get('representativeness') or {}
+            if item.get('name') is not None:
+                names.setdefault(item['etf'], item['name'])
+            watch.append(dict(etf=item['etf'], held=True if item.get('held') else None,
+                              **{key: pair.get(key) for key in _WATCH_COLUMNS[1:4]}))
+        if watch:
+            options['observation_products'] = _table(watch, _WATCH_COLUMNS)
+        elif 'observation_products' in options:
+            options.pop('observation_products')
+        row['etf_options'] = options
+        if row.get('stock_evidence'):
+            row['stock_evidence'] = _table(row['stock_evidence'], _STOCK_COLUMNS)
+        compact.append(_prune(row))
+    if options_shared:
+        shared['etf_options'] = options_shared
+    result = {**{key: value for key, value in view.items() if key != 'sectors'},
+              'analysis_format': ANALYSIS_FORMAT, 'shared': shared, 'sectors': compact}
+    if names:
+        result['etf_reference'] = {code: {'name': name} for code, name in sorted(names.items())}
+    return result
+
+
 def _bounded_native_analysis(analysis):
     if analysis.get('numeric_contract') == CONTRACT:
         market_facts = {}
@@ -195,8 +267,11 @@ def _bounded_native_analysis(analysis):
                     market_facts[key] = {field: fact[field] for field in ('scope', 'text')}
         analysis = {**analysis, 'market_facts': market_facts}
     # The new contract shows observations in a compact form on every round.
-    for brief in ((1, 2) if analysis.get('numeric_contract') == CONTRACT else (0, 1, 2)):
+    compact = analysis.get('numeric_contract') == CONTRACT
+    for brief in ((1, 2) if compact else (0, 1, 2)):
         view = {**analysis, 'sectors': [_native_model_sector(row, brief=brief) for row in analysis['sectors']]}
+        if compact:
+            view = _compact_transport(view)
         if len(encode(view).encode('utf-8')) <= MAX_NATIVE_ANALYSIS_BYTES:
             return view
     raise ValueError('native analysis exceeds transport budget')
@@ -443,6 +518,17 @@ class NativeAnalyst(OctopAnalyst):
         return receipt,{item['sector_id']:item for item in self.decisions},set()
 
 
+RETENTION_ENV = 'HERMES_DIRECTION_RETENTION'
+
+
+def direction_retention_enabled():
+    """on (default): native rounds keep only strength-retained sectors; off restores the full carried set."""
+    mode = os.environ.get(RETENTION_ENV, 'on')
+    if mode not in ('on', 'off'):
+        raise ValueError(RETENTION_ENV + ' requires on or off')
+    return mode == 'on'
+
+
 def _account_research_inputs(ledger):
     # Position fills and report-driven rotation changes may commit during preparation.
     # Read them at one MVCC snapshot, before assigning the round's input cutoff.
@@ -523,7 +609,7 @@ def _prepare_context(queue, cache, args, client, job, now):
     mapping = overlay_mapping(ledger,mapping,days,cutoff)
     analyst = OctopAnalyst(ledger,mapping,market,client,cutoff)
     request = analyst.prepare(request,RequestBudget(ledger,claim,seconds=25),
-                              require_candidate_pool=True)
+                              require_candidate_pool=True,retain=direction_retention_enabled())
     freeze_compact_request(ledger, request, mapping, market.body if market else None, cutoff)
     sectors = list(request['evidence'].values())
     analysis = {key:request[key] for key in ('trade_date','round_slot','planned_at')}

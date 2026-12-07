@@ -1,6 +1,7 @@
 """Scheduled OCTOP inputs and v1 report assembly on the worker side."""
 from datetime import datetime
 from hashlib import sha256
+from decimal import Decimal
 import json
 import logging
 import os
@@ -231,7 +232,8 @@ class OctopAnalyst:
             return dict(mode=mode, window=None, heat=[], error=type(exc).__name__)
         return dict(mode=mode, window=window[1], heat=[dict(sector_id=sid, heat_pos=float(pos)) for sid, pos in heat])
 
-    def prepare(self, request, budget, *, require_candidate_pool=False):
+    def prepare(self, request, budget, *, require_candidate_pool=False, retain=False):
+        """Freeze one round's evidence. ``retain`` applies the native strength retention to the sectors."""
         account_at = request.get("account_last_event_at")
         if account_at and moment(account_at) > self.cutoff:
             raise ValueError("live v2.2 research account is newer than cutoff")
@@ -241,7 +243,12 @@ class OctopAnalyst:
         tracked = set(request["tracked_sectors"])
         account = request.get("account_by_sector")
         mapped = self.mapping["sectors"]
-        ids, discovery = select_directions(boards, active, tracked, self.cutoff, news=self._news())
+        etf_mapped = None
+        if retain:
+            from .discovery import etf_mapped_sectors
+            etf_mapped = etf_mapped_sectors(self.mapping)
+        ids, discovery = select_directions(boards, active, tracked, self.cutoff, news=self._news(),
+                                           etf_mapped=etf_mapped)
         current_by_sector = {sid: board_observation(boards.get(sid, {}), self.cutoff) for sid in ids}
         prior = self._prior(current_by_sector)
         evidence = {}
@@ -330,6 +337,18 @@ class OctopAnalyst:
                 row["etf_options"]["entry_block"] = policy["parameters"]["entry_block"]
             row.update(numeric_contract=NUMERIC_CONTRACT, etf_selection_contract=ETF_SELECTION_CONTRACT,
                        fact_catalog=fact_catalog(row, common))
+        if retain:
+            from .discovery import retain_directions
+            median = discovery.get("market_median_return")
+            fresh = set(discovery.get("fresh", ()))
+            if discovery.get("news_mode") == "on":
+                fresh.update(discovery.get("news_led", ()))
+            kept, retention = retain_directions(
+                evidence, active, fresh=fresh, median=None if median is None else Decimal(median), mapped=etf_mapped)
+            evidence = {sid: evidence[sid] for sid in kept}
+            options = {sid: row for sid, row in options.items() if sid in evidence}
+            representation = {sid: row for sid, row in representation.items() if sid in evidence}
+            discovery = {**discovery, "retention": retention}
         compact_pairs = _compact_pair_facts(representation, options, self.mapping, policy)
         return {**request, "evidence": evidence, "mx": mx, "discovery": discovery,
                 "etf_policy": policy, "etf_pair_facts": compact_pairs,

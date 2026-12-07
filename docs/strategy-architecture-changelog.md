@@ -1,5 +1,23 @@
 # 策略与架构变更记录
 
+## 2026-12-07 · 原生研判按强弱保留板块、紧凑分析视图、顺位检查对齐与单次模型时限
+
+- **阶段**：开发完成，测试服务器回归与冻结输入真实模型回放通过，待构建发布；OCTOP 守卫与技能需在非交易时段安装。
+- **变更前**：
+  - 每轮带入全部活动方向。技能 r1.1 规定只有当轮 `mx:` 新闻条目证伪原逻辑才能判「退潮」，而轮次内新闻检索默认关闭，自 11-26 起「退潮」为 0 次，转弱方向只进不出。12-07 有 43～45 个板块，分析包 294,801～307,000 字节，接近 330,000 字节上限。
+  - OCTOP 守卫要求每个选了 ETF 的板块都给全轮唯一 `buy_priority`，与技能 r1.1 及发布逻辑（只有新增、加强可进入买入队列，未给顺位排队尾）不一致。12-02 至 12-04 完成的轮次中 11 次首次提交被 `ETF_FIELDS_INVALID` 打回，被打回的 37 个板块次（维持 14、减弱 11、加强 12）都未给顺位，返工使每轮多 1.5～3 分钟。
+  - 守卫单次模型调用上限 120 秒，READY 后的研判调用常用 60～120 秒；12-07 09:35 等轮次因此超时失败（OCTOP 在 120 秒取消请求，供应商侧记录为 `client_gone` / `context canceled`）。
+- **变更后**：
+  - `strength-retention-v1`（`HERMES_DIRECTION_RETENTION=on`，默认）：原生轮次计算完 ETF 事实后，只保留持仓或待买、当轮新发现、上轮新增或加强、强于全市场板块涨幅中位数、当轮上涨且有 `READY` ETF 的板块。至多 30 个，持仓和待买始终保留，其余按 `READY` ETF、ETF 映射或候选、当轮涨幅排序。ETF 白名单（`etf_taxonomy`）板块强于中位数时新增进入研判。未入选且有当轮观测的活动方向在报告发布的同一事务中移出轮动链，记 `AUTO_RETIRED_NOT_STRONG` 或 `AUTO_RETIRED_CAPACITY`，保留原 phase、streak 和移出报告编号；无观测只跳过；无中位数不筛选。保留明细记在 `input_meta.octop.discovery.retention`，回放按报告重建。
+  - 模型视图 `compact-tables-v1`：共用值写入 `shared`，与顶层相同的契约字段不在板块内重复，个股依据和观察 ETF 改为 `columns`/`rows` 表格，观察 ETF 保留代码、代表性状态、档位、已知暴露和持仓标记，名称在 `etf_reference`，空值省略。决策引用的字段名与取值不变，330,000 字节上限不变。
+  - 守卫只检查 ETF 字段格式，`buy_priority` 可省略；填写时须为全轮唯一正整数。单次模型调用上限 120 秒改为 240 秒，整轮 600 秒和 20 次调用不变。
+  - 技能升至 r1.2（输入格式、方向保留说明、240 秒）。`scoped-facts-v2.txt` 是旧提示版本 `scoped-facts-v2` 的冻结指令，按“提示语义变更须用新版本”保持原样；现行轮次使用 `eligible-entries-v1` 指令，不读取该文件。
+- **参数与单位**：中位数为截点前当日有效板块 `return_ratio` 的中位数（比例值）；保留上限 30 个板块；单次模型时限 240 秒。
+- **影响范围**：只作用于新创建的原生轮次；已冻结的 READY 任务、已发布报告和历史回放不变。持仓退出、待买复核、账户准入、资金与 T+1 规则不变。被移出的方向不再进入 ETF 资料维护的活动方向优先级，工作台在已移出方向中展示。回退：设 `HERMES_DIRECTION_RETENTION=off` 恢复带入全部活动方向；守卫与技能回退到上一版资产。
+- **冻结数据验证**（12-01 至 12-07 共 19 轮，执行服务器只读导出）：分析包由 180K～312K 字节降至 83K～152K 字节（原值的 27%～66%）；历史 37 个进入买入队列的板块全部保留；被剔除的可交易板块均为当轮下跌、按规则不能进入买入队列的板块。真实模型回放结果见本次交付说明。
+- **入口**：`modules/strategy_hermes/stage2/discovery.py`（`market_median`、`etf_mapped_sectors`、`strong_etf_sectors`、`retain_directions`）、`stage2/octop_analyst.py`（`prepare(retain=True)`）、`stage2/native_rounds.py`（`direction_retention_enabled`、`_compact_transport`）、`ledger.py`（`_retire_directions`）、`stage2/postgres.py`（发布事务内移出）、`deploy/octop_native_guard.py`、`skills/a-share-hotspot-scout/SKILL.md`；测试 `tests/test_direction_retention.py`、`tests/test_compact_transport.py`、`tests_octop/test_native_guard.py`。
+- **说明文档**：[现行策略 2.1](strategy-and-architecture.md#21-冻结输入与发现顺序)、[研判到买卖链路](hermes-研判到买卖链路.md)、[OCTOP 原生研判](octop-native-automation.md)。
+
 ## 2026-12-06 · 解耦 LEFT/RIGHT 原始榜与形态筛选互斥锁并增加形态筛选水印缓存
 
 - **阶段**：开发与隔离验收中，待构建发布并按时间顺序重算近 7 个交易日评分。

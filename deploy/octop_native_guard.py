@@ -18,7 +18,7 @@ MAINTENANCE_TOOLS = frozenset(
 NEWS_TOOLS = frozenset(f"{SERVER}_stock_news_{operation}" for operation in ("prepare", "submit", "status"))
 MAX_MODEL_CALLS = 20
 NEWS_MODEL_CALLS = 8
-MODEL_TIMEOUT_SECONDS = 120
+MODEL_TIMEOUT_SECONDS = 240
 SLOT_PATTERN = re.compile(r"执行北京时间\s+(09:35|10:35|13:05|14:05|14:30)\s+板块轮动")
 MAINTENANCE_PATTERN = re.compile(r"执行ETF资料维护\s+(market|retry|verify|materials|close|review|preopen)\b")
 NEWS_PATTERN = re.compile(r"执行热点新闻研判\s+(N[0-5])\b")
@@ -195,7 +195,9 @@ def etf_format_feedback(request):
         if (not isinstance(codes, list) or len(codes) > 3
                 or any(not isinstance(code, str) for code in codes) or len(set(codes)) != len(codes)):
             issues.append(sid)
-        elif codes:
+        elif codes and "buy_priority" in item:
+            # eligible-entries-v1: a priority is optional. When given on a sector that chose ETFs it is a
+            # run-unique positive integer; sectors without one join the tail of the buy order.
             if type(rank) is not int or rank < 1:
                 issues.append(sid)
             elif rank in seen:
@@ -205,7 +207,7 @@ def etf_format_feedback(request):
     if issues:
         from langchain_core.messages import ToolMessage
         return ToolMessage(content=json.dumps(dict(error="ETF_FIELDS_INVALID", sectors=issues,
-            expected='选中用 "etf_choices":["代码"],"buy_priority":1，顺位为全轮唯一正整数；未选填 "etf_choices":[]。修正并重交完整数组。'),
+            expected='etf_choices 为至多3个不重复代码的数组，未选填 []；buy_priority 可省略，填写时须为全轮唯一正整数。修正并重交完整数组。'),
             ensure_ascii=False), tool_call_id=call["id"], name=call["name"], status="error")
     return None
 

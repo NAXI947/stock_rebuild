@@ -144,3 +144,40 @@ class NativeGuardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EtfFieldFeedbackTests(unittest.TestCase):
+    """eligible-entries-v1: a buy priority is optional; only malformed or duplicate values are returned."""
+
+    def request(self, decisions):
+        ready = {"state": "READY", "run_id": "run-1", "analysis": {"etf_selection_contract": "explicit-etfs-v1"}}
+        messages = [message("human"), message("tool", json.dumps(ready), "stock-v4-rounds_stock_hermes_status")]
+        call = {"id": "call-1", "name": "stock-v4-rounds_stock_hermes_submit",
+                "args": {"run_id": "run-1", "decisions": json.dumps(decisions)}}
+        return SimpleNamespace(tool_call=call, state={"messages": messages})
+
+    def feedback(self, decisions):
+        from deploy.octop_native_guard import etf_format_feedback
+        result = etf_format_feedback(self.request(decisions))
+        return None if result is None else json.loads(result.content)
+
+    def test_choices_without_priority_pass_to_backend(self):
+        self.assertIsNone(self.feedback([
+            {"sector_id": "a", "phase": "MAINTAIN", "etf_choices": ["159001.SZ"]},
+            {"sector_id": "b", "phase": "STRENGTHEN", "etf_choices": ["159002.SZ"], "buy_priority": 1},
+            {"sector_id": "c", "phase": "WEAKEN", "etf_choices": []},
+        ]))
+
+    def test_invalid_or_duplicate_priority_and_malformed_choices_are_returned(self):
+        result = self.feedback([
+            {"sector_id": "a", "etf_choices": ["159001.SZ"], "buy_priority": 1},
+            {"sector_id": "b", "etf_choices": ["159002.SZ"], "buy_priority": 1},
+            {"sector_id": "c", "etf_choices": ["159003.SZ"], "buy_priority": 0},
+            {"sector_id": "d", "etf_choices": "159004.SZ"},
+        ])
+        self.assertEqual(result["error"], "ETF_FIELDS_INVALID")
+        self.assertEqual(sorted(set(result["sectors"])), ["a", "b", "c", "d"])
+
+    def test_single_model_call_limit_is_240_seconds(self):
+        from deploy.octop_native_guard import MODEL_TIMEOUT_SECONDS
+        self.assertEqual(MODEL_TIMEOUT_SECONDS, 240)

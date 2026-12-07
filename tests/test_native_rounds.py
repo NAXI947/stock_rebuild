@@ -290,6 +290,34 @@ class NativeRoundIntegration(unittest.TestCase):
         self.assertEqual(old["active_directions"][A]["streak"], 2)
         self.assertEqual(_request(self.store, claim, None)["active_directions"], {})
 
+    def test_weak_active_direction_leaves_the_round_and_retires_at_publication(self):
+        weak = 'kaipanla:801990'
+        boards = [dict(sector_id=f'kaipanla:8019{i:02d}', sector_name=f'board{i}', observed_at=stamp(D1, '09:35'),
+                       return_ratio=f'.0{i}', source_batch='native-frozen-board') for i in range(1, 9)]
+        boards.append(dict(sector_id=weak, sector_name='weak', observed_at=stamp(D1, '09:35'),
+                           return_ratio='-.02', source_batch='native-frozen-board'))
+        market = json.loads(self.cache.get(self.key))
+        market['sectors'] = market['sectors'] + boards
+        self.cache.set(self.key, encode(market), ex=600)
+        state = dict(phase='WEAKEN', member=True, streak=3, seen=['old'], report_id='legacy')
+        with self.store._connect() as conn, conn.transaction():
+            conn.execute("INSERT INTO runs VALUES (%s,%s,NULL,'FROZEN') ON CONFLICT DO NOTHING",
+                         (self.ns, encode(dict(calendar=[], instruments={}))))
+            conn.execute('INSERT INTO rotation VALUES (%s,%s,%s)', (self.ns, weak, encode(state)))
+        ready = self.prepare()
+        self.assertNotIn(weak, [row['sector_id'] for row in ready['analysis']['sectors']])
+        self.assertEqual(self.queue.submit(ready['run_id'], self.decisions(ready))['state'], 'SUBMITTED')
+        result = native_tick(self.queue, self.cache, self.args, self.peer, now=self.now + timedelta(seconds=5))
+        self.assertEqual(result['state'], 'PUBLISHED', result)
+        retention = self.store.report(result['report_id'])['input_meta']['octop']['discovery']['retention']
+        self.assertEqual(retention['retired'], [dict(sector_id=weak, reason='AUTO_RETIRED_NOT_STRONG')])
+        with self.store._connect() as conn:
+            body, = conn.execute('SELECT body FROM rotation WHERE ns=%s AND sector_id=%s', (self.ns, weak)).fetchone()
+        body = json.loads(body)
+        self.assertFalse(body['member'])
+        self.assertEqual((body['retired_reason'], body['retired_report_id'], body['phase'], body['streak']),
+                         ('AUTO_RETIRED_NOT_STRONG', result['report_id'], 'WEAKEN', 3))
+
     def test_native_prepare_submit_publish_is_idempotent_and_no_provider_receipt_is_invented(self):
         ready = self.prepare()
         run_id = ready['run_id']

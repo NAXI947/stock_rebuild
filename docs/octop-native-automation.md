@@ -4,15 +4,15 @@ OCTOP 的「板块轮动与 ETF 穿透」专家持有五个周一至周五的任
 
 ## 一轮如何完成
 
-1. 专家调用 `stock_hermes_prepare(slot)`。worker 收到任务后准备当轮证据，冻结完整输入、`scoped-facts-v2` 模型视图及个股短号映射。轮次内默认不查妙想（`HERMES_ROUND_MX_QUERY=off`），催化检索在新闻窗口完成。READY 的 `instructions` 只给契约和技能 SHA-256；技能全文是专家的系统提示，安装时读回核验。研究解释名单最多 10 个板块，持仓、待买和有可执行 ETF 的板块优先。观察类 ETF 优先压缩，封装后的分析 JSON 上限为 330,000 个 UTF-8 字节。达到上限的 90% 且已启用 QQ 时，该轮入队一次容量提醒。精简后仍超限则记录 `NATIVE_ANALYSIS_TOO_LARGE`。[准备与冻结](../modules/strategy_hermes/stage2/native_rounds.py)
-2. 专家按 `READY` 回执的指令判断方向，调用 `stock_hermes_submit(run_id, decisions)` 提交 JSON。worker 用冻结事实校验选择，保存报告、信号及对应 Outbox。提交原文和原始证据留存；工作台与 QQ 展示程序渲染的事实。[研判到买卖链路](hermes-研判到买卖链路.md)
+1. 专家调用 `stock_hermes_prepare(slot)`。worker 收到任务后准备当轮证据，冻结完整输入、`scoped-facts-v2` 模型视图及个股短号映射。轮次内默认不查妙想（`HERMES_ROUND_MX_QUERY=off`），催化检索在新闻窗口完成。READY 的 `instructions` 只给契约和技能 SHA-256；技能全文是专家的系统提示，安装时读回核验。本轮板块先按[方向保留规则](strategy-and-architecture.md#21-冻结输入与发现顺序)筛选，最多 30 个。研究解释名单最多 10 个板块，持仓、待买和有可执行 ETF 的板块优先。模型视图使用 `compact-tables-v1`：全轮共用值放在 `shared`，个股依据和观察 ETF 为 `columns`/`rows` 表格，观察 ETF 只保留代码、代表性状态、档位、已知暴露和持仓标记，名称在 `etf_reference`，空值省略；决策引用的字段名和取值不变。封装后的分析 JSON 上限为 330,000 个 UTF-8 字节。达到上限的 90% 且已启用 QQ 时，该轮入队一次容量提醒。精简后仍超限则记录 `NATIVE_ANALYSIS_TOO_LARGE`。[准备与冻结](../modules/strategy_hermes/stage2/native_rounds.py)
+2. 专家按 `READY` 回执的指令判断方向，调用 `stock_hermes_submit(run_id, decisions)` 提交 JSON。守卫只检查 ETF 字段格式：`etf_choices` 至多 3 个不重复代码；`buy_priority` 可省略，填写时须为全轮唯一正整数。不合格时返回 `ETF_FIELDS_INVALID` 供同会话修正。worker 用冻结事实校验选择，保存报告、信号及对应 Outbox。提交原文和原始证据留存；工作台与 QQ 展示程序渲染的事实。[研判到买卖链路](hermes-研判到买卖链路.md)
 3. 专家调用 `stock_hermes_status(run_id)`，以 `PUBLISHED` 回执和报告编号确认发布。失败时读取对应阶段、错误及 QQ 状态。报告发布、Redis 投递、QQ 投递各有回执，QQ 重试复用原发送内容。[通知模板](qq-message-templates.md)
 
 原生 MCP 通过共享 Docker 网络监听 `http://stock-v4-backend.internal:8001/mcp`。维护请求、研判状态轮询、研判准备与提交、新闻窗口各有独立的有界处理容量，单次长轮询最多 50 秒。研判专家仅有上述三个工具，维护专家仅有维护 prepare/status 和官方核验 context/submit 四个工具，新闻专家仅有 `stock_news_prepare/status/submit` 三个工具。[MCP 服务](../modules/strategy_hermes/native_mcp.py) · [工具与预算](../deploy/octop_native_guard.py)
 
 ## 配置与验收
 
-- 研判任务使用 `--model-ref` 指定的专用专家模型。每轮最多 20 次模型调用，每次最多 120 秒，持久轮次期限 600 秒。研判专家的输入与输出配置分别为 128,000、28,000，图节点预算 `max_iters=768`。ETF 资料维护每次任务最多 24 次模型调用。
+- 研判任务使用 `--model-ref` 指定的专用专家模型。每轮最多 20 次模型调用，每次最多 240 秒，持久轮次期限 600 秒。研判专家的输入与输出配置分别为 128,000、28,000，图节点预算 `max_iters=768`。ETF 资料维护每次任务最多 24 次模型调用。
 - 专家系统提示和工作区技能均来自[同一份技能文件](../skills/a-share-hotspot-scout/SKILL.md)。生成无凭据配置包时会记录技能 SHA-256 和五个禁用任务，模型引用选用已核验值。
 - 宿主准备与开关见[自动研判部署](../deploy/AUTOMATION.md)。API 通过 HTTP 配置时，`tools/configure_octop_native.py --apply` 还需指定 `--workspace-host-dir`。采用停机配置时，通过 [本地配置工具](../tools/octop_native_local.py) 安装并读回核验。确认 worker 已切换至 `octop`、旧时钟已关闭后再启用五轮。
 - OCTOP 镜像兼容覆盖与专用测试见 [OCTOP 验证](../tests_octop/README.md)。运行记录查看 OCTOP 的原生任务、会话、usage 和工作台的轮次回执。

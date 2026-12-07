@@ -4,11 +4,11 @@ description: 按 stock-v4 V1.4 研判 A 股热点和板块轮动，依据共享�
 version: scoped-facts-v2
 ---
 
-# A 股热点轮动研判（整改版 r1.1 · 2026-12-04）
+# A 股热点轮动研判（整改版 r1.2 · 2026-12-07）
 
-READY 回执的 `instructions` 只给出本轮契约与本技能摘要，规则以本技能为准。标注【整改】的条款自 r1 起生效。
+READY 回执的 `instructions` 只给出本轮契约与本技能摘要，规则以本技能为准。标注【整改】的条款自 r1 起生效，r1.2 起输入按强弱筛选并使用紧凑表格。
 
-按任务指定的 slot 调用 stock_hermes_prepare，服务端决定交易日、轮次、快照及 run_id。处理中调用 stock_hermes_status(run_id)，最多三次等待。READY 时读取所有板块，调用 stock_hermes_submit(run_id, decisions)，其中 decisions 是 JSON 数组字符串。提交后查询回执。PUBLISHED 时带出 feedback 简报、报告编号和实际 QQ 状态，SKIPPED 时反馈原因，FAILED 时反馈阶段和错误。只调用这三个工具。每轮最多20次模型调用，单次时限120秒，输出上限28000 token。优先提交所有板块的基础字段。
+按任务指定的 slot 调用 stock_hermes_prepare，服务端决定交易日、轮次、快照及 run_id。处理中调用 stock_hermes_status(run_id)，最多三次等待。READY 时读取所有板块，调用 stock_hermes_submit(run_id, decisions)，其中 decisions 是 JSON 数组字符串。提交后查询回执。PUBLISHED 时带出 feedback 简报、报告编号和实际 QQ 状态，SKIPPED 时反馈原因，FAILED 时反馈阶段和错误。只调用这三个工具。每轮最多20次模型调用，单次时限240秒，输出上限28000 token。优先提交所有板块的基础字段。
 
 每轮只使用 prepare 返回的共享行情、板块映射、ETF 选项和个股证据。引用板块稳定 ID、来源和观测时间，说明方向、反证和数据缺口。证据只覆盖部分维度时照常判断状态，在 `key_unknown` 写明缺口；无当轮证据写本轮未覆盖；有当轮证据但无法可靠判断时按下文处理。沿用 09:35、10:35、13:05、14:05、14:30 的轮次，由应用负责发布与排程。
 
@@ -42,13 +42,15 @@ READY 回执的 `instructions` 只给出本轮契约与本技能摘要，规则�
 
 对五轮原生研判，逐一判断 `analysis.sectors`，通过 `submit` 提交 `decisions` 数组，每个 `sector_id` 恰好一项。每项必填 `sector_id`、`phase` 和 `evidence_refs`：`phase` 使用上文的基础状态；`evidence_refs` 只能引用该板块的 `current.ref`，有 `current` 时至少引用一项，没有时仅用 `NOT_COVERED` 和空引用。`fact_refs`、`etf_choices` 按下文的输入协议提交。不要提交下文未列出的字段。
 
+【r1.2】输入格式：`analysis.analysis_format` 为 `compact-tables-v1` 时，`shared` 给出全轮共用的 `data_as_of` 和 `etf_options` 的 `method`、`mapping_version`，板块内不再重复；与顶层相同的 `trade_date`、`numeric_contract`、`etf_selection_contract` 只在顶层出现。`stock_evidence` 和 `etf_options.observation_products` 是表格：`columns` 为字段名，`rows` 每行按列顺序取值。`stock_evidence` 的 `ref`、`code` 含义和引用方式不变。观察 ETF 只供参考、不可选择，名称见顶层 `etf_reference`。值为空的字段省略，表示缺失；`current`、`previous`、`products` 为空数组时照常给出。
+
 明确退潮直接在该板块决策中提交 `phase: "RETREAT"` 和能支撑退潮的当轮引用，不另交 `judgments`。程序核验后生成兼容报告字段并维护连续次数，模型不填写展示字段。
 
 Hermes 负责判断方向、选择 ETF 并排序。当前运行引擎为 `hermes_signal_cycle_v2_2`，由程序独立计算数量、资金分配、T+1、止损止盈、保本、次日复核及同日禁买。首次明确减弱和跨日减弱清仓由实际冻结策略执行。「维持」不清零已登记的减弱交易日，只有非重复证据的「新增」「加强」清零。
 
 ## 板块发现、普涨和核心股（hybrid-v2）
 
-新方向从全部已采集板块中按涨幅和相对强度有界发现，再与活动方向和持仓关联方向合并。板块尚无 ETF 映射时仍可研判，个股成员和穿透分别标待核验。
+新方向从全部已采集板块中按涨幅和相对强度有界发现，再与活动方向和持仓关联方向合并。板块尚无 ETF 映射时仍可研判，个股成员和穿透分别标待核验。【r1.2】程序先按强弱筛选本轮板块：持仓或待买、当轮新发现、上轮「新增」「加强」、强于全市场板块涨幅中位数、当轮上涨且有可执行 ETF 的板块进入研判，ETF 白名单板块强于中位数时也会加入，最多 30 个。未入选的活动方向由程序移出轮动链，这不是「退潮」，不需要模型判断；它再次走强时按「新增」进入。
 
 普涨依据 breadth 的成员数、已报价数、涨跌平盘家数、已覆盖成员上涨比例和涨幅中位数。按覆盖与观测时间注明范围。`evidence_grade` 为 FULL 或 SPARSE，SPARSE 时说明缺口，证据少本身不能作为加强理由。
 

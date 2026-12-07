@@ -262,6 +262,26 @@ class Ledger:
             if updated is not None:
                 db.execute("""INSERT INTO rotation VALUES (?,?,?)
                     ON CONFLICT(ns,sector_id) DO UPDATE SET body=excluded.body""",(ns,sid,encode(updated)))
+        Ledger._retire_directions(db,ns,reports)
+
+    @staticmethod
+    def _retire_directions(db,ns,reports):
+        """Program retirement frozen in a report's discovery retention; separate from a model RETREAT."""
+        for report in reports:
+            octop=((report.get("input_meta") or {}).get("octop") or {})
+            retention=((octop.get("discovery") or {}).get("retention") or {})
+            for item in retention.get("retired",()):
+                sid=item.get("sector_id")
+                if not isinstance(sid,str) or sid in report.get("sectors",{}):
+                    continue
+                stored=db.execute("SELECT body FROM rotation WHERE ns=? AND sector_id=?",(ns,sid)).fetchone()
+                if not stored:
+                    continue
+                state=json.loads(stored[0])
+                if not state.get("member"):
+                    continue
+                state.update(member=False,retired_reason=item.get("reason"),retired_report_id=report["id"])
+                db.execute("UPDATE rotation SET body=? WHERE ns=? AND sector_id=?",(encode(state),ns,sid))
 
     @staticmethod
     def _totals(cycles):

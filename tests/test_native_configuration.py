@@ -27,7 +27,7 @@ class NativeConfiguration(unittest.TestCase):
         self.assertEqual(body["max_input_length"], 128000)
         self.assertEqual(body["max_iters"], 768)
         self.assertIn("最多20次模型调用", body["system_prompt"])
-        self.assertIn("时限120秒", body["system_prompt"])
+        self.assertIn("时限240秒", body["system_prompt"])
         self.assertIn("scoped-facts-v1", body["system_prompt"])
         self.assertIn("explicit-etfs-v1", body["system_prompt"])
         self.assertEqual(body["mcp_servers"], ["stock-v4-rounds"])

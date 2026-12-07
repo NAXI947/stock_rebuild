@@ -386,6 +386,8 @@ class PostgresLedger(Ledger):
             from .compact_research import finalize_buy_priority
             input_meta=finalize_buy_priority(input_meta, published["sectors"], published["candidates"])
             published["input_meta"]=input_meta
+            # Retire directions the round's frozen retention dropped, in the report's own transaction.
+            self._retire_directions(db,self.ns,[published])
             published["planned_at"]=task[0].isoformat()
             published["round_slot"]=claim.slot
             execution_notices = []

@@ -67,10 +67,11 @@ def validate_inputs(args):
     if len(jobs) != expected or len({j["name"] for j in jobs}) != expected:
         raise ValueError("Unexpected managed cron definitions")
     if marker == SCHEMA:
-        text = bundle["agent"]["system_prompt"]
-        if ("\nversion: scoped-facts-v2\n" not in text
+        text = bundle.get("skill_text") or ""
+        if (not bundle["agent"]["system_prompt"].startswith("<<STOCK_NATIVE_RESEARCH_SKILL>>")
+                or "stock_hermes_submit" not in text
                 or sha256(text.encode("utf-8")).hexdigest() != bundle.get("skill_sha256")):
-            raise ValueError("Research bundle must carry the versioned skill as its system prompt")
+            raise ValueError("Research bundle must carry the skill marker prompt and the workspace skill")
     if marker == MAINTENANCE_SCHEMA:
         if {(j['name'],j['trigger']) for j in jobs} != {
                 ('ETF资料维护 10:00','cron:0 10 * * mon-fri'),
@@ -193,7 +194,7 @@ async def configure(args, bundle, token):
                     installed = services.repos.agent_repo.get(row.agent_id)
                     if installed.system_prompt != body["system_prompt"]:
                         raise RuntimeError("OCTOP research system prompt readback differs")
-                    install_research_skill(Path(WORKSPACE), installed.system_prompt, bundle["skill_sha256"])
+                    install_research_skill(Path(WORKSPACE), bundle["skill_text"], bundle["skill_sha256"])
                 for job in bundle["jobs"]:
                     matching = selected[job['name']]
                     if matching:

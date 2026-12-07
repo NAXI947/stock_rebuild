@@ -1,5 +1,17 @@
 # 策略与架构变更记录
 
+## 2026-12-07 · 研判技能改为在 OCTOP 技能列表维护并由守卫逐次注入
+
+- **阶段**：开发与测试服务器验收完成，待非交易时段安装 OCTOP 守卫、改写专家系统提示并发布应用。
+- **变更前**：研判规则是专家数据库中的 `system_prompt`，由 `tools/configure_octop_native.py` 写入，OCTOP 界面不可查看或编辑。界面「技能列表」中的 `a-share-hotspot-scout` 是工作区副本，因缺少文件头被技能加载器跳过，修改不生效。READY 指令带仓库技能的 SHA-256，运行时无程序核对。
+- **变更后**：
+  - 专家系统提示改为标记 `<<STOCK_NATIVE_RESEARCH_SKILL>>`。守卫在每次研判调用模型前读取工作区技能全文替换标记，并移除专家无法使用的技能列表说明；资料维护与新闻专家不受影响。
+  - 技能检查：UTF-8、2,000～64,000 字节，包含 `stock_hermes_submit`、`etf_choices`、`evidence_refs`。通过的版本另存为 `stock-native-skill.last-good.md`；当前技能不可用时使用该版本并记 `STOCK_NATIVE_SKILL_FALLBACK`，都不可用时本轮以 `STOCK_NATIVE_SKILL_UNAVAILABLE` 失败。
+  - 每轮记录所用技能的 SHA-256、字节数和来源（`STOCK_NATIVE_SKILL`）。READY 指令不再带摘要。
+- **影响范围**：研判规则内容不变（r1.2）。此后在 OCTOP 界面修改技能即作用于下一次研判调用；提交字段或契约变化仍需后端同步发布。仓库技能文件作为初始安装与存档。
+- **入口**：`deploy/octop_native_guard.py`（`research_skill`、`_with_research_skill`）、`modules/strategy_hermes/stage2/research_contract.py`（`native_system_prompt`、`skill_body`、`compact_instructions`）、`tools/configure_octop_native.py`、`tools/octop_native_local.py`；测试 `tests_octop/test_native_guard.py`、`tests/test_native_configuration.py`、`tests/test_priority_guard.py`。
+- **说明文档**：[OCTOP 原生研判](octop-native-automation.md#配置与验收)、[现行策略 2.1](strategy-and-architecture.md#21-冻结输入与发现顺序)。
+
 ## 2026-12-07 · 原生研判按强弱保留板块、紧凑分析视图、顺位检查对齐与单次模型时限
 
 - **阶段**：已发布到执行服务器（2026-12-07 收盘后）。应用 `f10a69e`（构建 47751180701，发布记录 `0f0d091c…`）；OCTOP 守卫挂载 `.stock-qq/f10a69e/`，研判专家系统提示为技能 r1.2（SHA-256 `fd580d86…`），五个研判任务 ID 不变。首个生效轮次为 2026-12-08 09:35，待用真实轮次核对分析包大小、单次耗时、首次提交通过率和移出记录。

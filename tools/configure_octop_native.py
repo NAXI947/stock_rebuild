@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from modules.strategy_hermes.stage2.research_contract import skill_text
+from modules.strategy_hermes.stage2.research_contract import native_system_prompt, skill_body
 from tools.octop_native_local import install_research_skill
 
 SERVER = "stock-v4-rounds"
@@ -31,7 +31,7 @@ MODEL_CALLS_PER_ROUND = 20
 GRAPH_RECURSION_LIMIT = 768
 
 def system_prompt():
-    return skill_text()
+    return native_system_prompt()
 
 
 def cron_body(slot, enabled):
@@ -86,11 +86,13 @@ def configure(args):
     plan = dict(expert=NAME, marker=MARKER, mcp_server=SERVER, mcp_url=MCP_URL,
                 model=args.model_ref, workspace=WORKSPACE, cron_enabled=args.enable_cron,
                 slots=list(SLOTS), prompt_sha256=sha256(prompt.encode()).hexdigest(),
+                skill_sha256=sha256(skill_body().encode()).hexdigest(),
                 graph_recursion_limit=GRAPH_RECURSION_LIMIT, model_calls_per_round=MODEL_CALLS_PER_ROUND,
-                model_timeout_seconds=120,
+                model_timeout_seconds=240,
                 max_input_length=MAX_INPUT_LENGTH, max_tokens=MAX_OUTPUT_TOKENS)
     if args.bundle_file:
-        bundle = dict(schema=MARKER, server=SERVER, mcp_url=MCP_URL, skill_sha256=plan["prompt_sha256"],
+        bundle = dict(schema=MARKER, server=SERVER, mcp_url=MCP_URL, skill_sha256=plan["skill_sha256"],
+                      skill_text=skill_body(),
                       agent=agent_body(args.model_ref, prompt), jobs=[cron_body(slot, False) for slot in SLOTS])
         args.bundle_file.parent.mkdir(parents=True, exist_ok=True)
         args.bundle_file.write_text(json.dumps(bundle, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -137,7 +139,7 @@ def configure(args):
     installed = client.call("GET", f"/api/agents/{agent_id}")
     if installed.get("system_prompt") != prompt:
         raise RuntimeError("OCTOP research system prompt readback differs")
-    install_research_skill(args.workspace_host_dir, installed["system_prompt"], plan["prompt_sha256"])
+    install_research_skill(args.workspace_host_dir, skill_body(), plan["skill_sha256"])
     jobs = client.call("GET", f"/api/agents/{agent_id}/cron")
     records = []
     for slot in SLOTS:

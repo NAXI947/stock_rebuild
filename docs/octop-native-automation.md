@@ -13,7 +13,10 @@ OCTOP 的「板块轮动与 ETF 穿透」专家持有五个周一至周五的任
 ## 配置与验收
 
 - 研判任务使用 `--model-ref` 指定的专用专家模型。每轮最多 20 次模型调用，每次最多 240 秒，持久轮次期限 600 秒。研判专家的输入与输出配置分别为 128,000、28,000，图节点预算 `max_iters=768`。ETF 资料维护每次任务最多 24 次模型调用。
-- 专家系统提示和工作区技能均来自[同一份技能文件](../skills/a-share-hotspot-scout/SKILL.md)。生成无凭据配置包时会记录技能 SHA-256 和五个禁用任务，模型引用选用已核验值。
+- 研判规则在 OCTOP 维护：「编辑专家 → 技能列表 → a-share-hotspot-scout」，对应工作区 `/data/.octop/stock-native-workspace/.octop/skills/a-share-hotspot-scout/SKILL.md`。专家保存的系统提示只有标记 `<<STOCK_NATIVE_RESEARCH_SKILL>>`，[守卫](../deploy/octop_native_guard.py)在每次研判调用模型前读取该技能全文替换标记，并去掉专家无法使用的技能列表说明。保存后下一次模型调用即生效，建议在非交易时段修改。
+- 技能须为 UTF-8、2,000～64,000 字节，并包含 `stock_hermes_submit`、`etf_choices`、`evidence_refs`。通过检查的版本另存为 `.octop/stock-native-skill.last-good.md`；当前技能缺失或不合格时改用该版本并记 `STOCK_NATIVE_SKILL_FALLBACK reason=…`，两者都不可用时本轮以 `STOCK_NATIVE_SKILL_UNAVAILABLE` 失败。
+- 每轮第一次模型调用记一行 `STOCK_NATIVE_SKILL slot=… sha256=… bytes=… source=workspace|last_good:<原因>`，用 `docker logs 1Panel-octop-6ivR 2>&1 | grep STOCK_NATIVE_SKILL` 查看各轮实际所用版本。READY 指令只写技能名与契约版本，不带摘要。
+- 只改判断规则和措辞时在 OCTOP 修改即可。改变提交字段或契约（新增字段、顺位格式等）时，后端校验须同步修改并发布。仓库的[技能文件](../skills/a-share-hotspot-scout/SKILL.md)是初始安装与历史存档，OCTOP 中的修改按需同步回仓库并记入变更记录。`tools/configure_octop_native.py` 安装标记提示，并把仓库技能（不含文件头）写入工作区。
 - 宿主准备与开关见[自动研判部署](../deploy/AUTOMATION.md)。API 通过 HTTP 配置时，`tools/configure_octop_native.py --apply` 还需指定 `--workspace-host-dir`。采用停机配置时，通过 [本地配置工具](../tools/octop_native_local.py) 安装并读回核验。确认 worker 已切换至 `octop`、旧时钟已关闭后再启用五轮。
 - OCTOP 镜像兼容覆盖与专用测试见 [OCTOP 验证](../tests_octop/README.md)。运行记录查看 OCTOP 的原生任务、会话、usage 和工作台的轮次回执。
 

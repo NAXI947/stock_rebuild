@@ -181,3 +181,97 @@ class EtfFieldFeedbackTests(unittest.TestCase):
     def test_single_model_call_limit_is_240_seconds(self):
         from deploy.octop_native_guard import MODEL_TIMEOUT_SECONDS
         self.assertEqual(MODEL_TIMEOUT_SECONDS, 240)
+
+
+class ResearchSkillInjectionTests(unittest.TestCase):
+    """The OCTOP-edited workspace skill replaces the marker on every research model call."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        import deploy.octop_native_guard as guard
+        self.guard = guard
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        root = Path(self.dir.name)
+        self.skill, self.last_good = root / "skills/a-share-hotspot-scout/SKILL.md", root / "last-good.md"
+        self.skill.parent.mkdir(parents=True)
+        self.saved = guard.SKILL_PATH, guard.LAST_GOOD_PATH
+        guard.SKILL_PATH, guard.LAST_GOOD_PATH = self.skill, self.last_good
+        self.addCleanup(lambda: setattr(guard, "SKILL_PATH", self.saved[0]) or setattr(guard, "LAST_GOOD_PATH", self.saved[1]))
+
+    def rules(self, tag):
+        return f"# 规则 {tag}\n" + "调用 stock_hermes_submit 提交 etf_choices 与 evidence_refs。\n" * 60
+
+    def run_graph(self, slot_instruction=INSTRUCTION):
+        from deepagents import create_deep_agent
+        from langchain.agents.middleware import AgentMiddleware
+        from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+        from langchain_core.messages import AIMessage, HumanMessage
+        from langchain_core.tools import StructuredTool
+        seen = []
+
+        class Probe(AgentMiddleware):
+            async def awrap_model_call(self, request, handler):
+                seen.append(request.system_message.content)
+                return await handler(request)
+
+        class ToolModel(FakeMessagesListChatModel):
+            def bind_tools(self, tools, **kwargs):
+                return self
+
+        name = "stock-v4-rounds_stock_hermes_status"
+        receipt = json.dumps({"state": "PUBLISHED", "slot": "13:05", "report_id": "r", "run_id": "x"})
+        tool = StructuredTool.from_function(lambda: receipt, name=name, description="receipt")
+        replies = [AIMessage(content="", tool_calls=[dict(name=name, args={}, id="c1", type="tool_call")]),
+                   AIMessage(content="完成")]
+        graph = create_deep_agent(model=ToolModel(responses=replies), tools=[tool],
+                                  system_prompt=self.guard.SKILL_MARKER + "\n说明行",
+                                  middleware=[native_filesystem_middleware(), StockNativeRoundsMiddleware(), Probe()])
+        asyncio.run(graph.ainvoke({"messages": [HumanMessage(content=slot_instruction)]}))
+        return seen
+
+    def test_every_research_call_receives_the_current_workspace_skill(self):
+        self.skill.write_text(self.rules("A"), encoding="utf-8")
+        seen = self.run_graph()
+        self.assertEqual(len(seen), 2)
+        for content in seen:
+            self.assertIn("# 规则 A", content)
+            self.assertNotIn(self.guard.SKILL_MARKER, content)
+            self.assertNotIn("## Skills System", content)
+        self.assertEqual(self.last_good.read_text(encoding="utf-8"), self.rules("A"))
+        self.skill.write_text(self.rules("B"), encoding="utf-8")
+        self.assertIn("# 规则 B", self.run_graph()[0])
+
+    def test_broken_skill_falls_back_to_last_good_and_missing_both_fails(self):
+        self.skill.write_text(self.rules("A"), encoding="utf-8")
+        self.guard.research_skill()
+        self.skill.write_text("too short", encoding="utf-8")
+        text, source, _ = self.guard.research_skill()
+        self.assertEqual((text, source), (self.rules("A"), "last_good:SIZE"))
+        self.skill.unlink()
+        self.assertEqual(self.guard.research_skill()[1], "last_good:MISSING")
+        self.last_good.unlink()
+        with self.assertRaisesRegex(RuntimeError, "STOCK_NATIVE_SKILL_UNAVAILABLE"):
+            self.guard.research_skill()
+
+    def test_maintenance_and_news_prompts_are_untouched(self):
+        self.skill.write_text(self.rules("A"), encoding="utf-8")
+        request = SimpleNamespace(state={"messages": [message("human", "执行热点新闻研判 N1，北京时间09:28。")]},
+                                  tools=[], system_message=SimpleNamespace(content=self.guard.SKILL_MARKER))
+        request.override = lambda **kwargs: SimpleNamespace(**{**vars(request), **kwargs})
+        result = StockNativeRoundsMiddleware()._filter(request)
+        self.assertEqual(result.system_message.content, self.guard.SKILL_MARKER)
+
+
+class ResearchSkillBlockContent(ResearchSkillInjectionTests):
+    def test_content_blocks_are_rewritten(self):
+        from langchain_core.messages import SystemMessage
+        self.skill.write_text(self.rules("C"), encoding="utf-8")
+        request = SimpleNamespace(state={"messages": [message("human")]}, tools=[],
+                                  system_message=SystemMessage(content=[{"type": "text", "text": self.guard.SKILL_MARKER},
+                                                                        {"type": "text", "text": "其他"}]))
+        request.override = lambda **kwargs: SimpleNamespace(**{**vars(request), **kwargs})
+        result = StockNativeRoundsMiddleware()._filter(request)
+        self.assertIn("# 规则 C", result.system_message.content[0]["text"])
+        self.assertEqual(result.system_message.content[1]["text"], "其他")

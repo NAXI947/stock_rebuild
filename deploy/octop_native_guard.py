@@ -6,7 +6,11 @@ patch attaches it only when config.stock_native_rounds is explicitly true.
 from __future__ import annotations
 
 import asyncio
+from hashlib import sha256
 import json
+import logging
+import os
+from pathlib import Path
 import re
 from langchain.agents.middleware import AgentMiddleware
 
@@ -22,6 +26,90 @@ MODEL_TIMEOUT_SECONDS = 240
 SLOT_PATTERN = re.compile(r"执行北京时间\s+(09:35|10:35|13:05|14:05|14:30)\s+板块轮动")
 MAINTENANCE_PATTERN = re.compile(r"执行ETF资料维护\s+(market|retry|verify|materials|close|review|preopen)\b")
 NEWS_PATTERN = re.compile(r"执行热点新闻研判\s+(N[0-5])\b")
+# The research rules are the workspace skill edited in OCTOP (expert -> skill list -> a-share-hotspot-scout).
+# The stored system prompt carries only this marker; every research model call receives the current file.
+SKILL_MARKER = "<<STOCK_NATIVE_RESEARCH_SKILL>>"
+WORKSPACE_ROOT = Path("/data/.octop/stock-native-workspace/.octop")
+SKILL_PATH = WORKSPACE_ROOT / "skills/a-share-hotspot-scout/SKILL.md"
+LAST_GOOD_PATH = WORKSPACE_ROOT / "stock-native-skill.last-good.md"
+SKILL_MIN_BYTES, SKILL_MAX_BYTES = 2_000, 64_000
+SKILL_REQUIRED = ("stock_hermes_submit", "etf_choices", "evidence_refs")
+# Deepagents' skill listing tells the model to read_file, which this expert cannot call.
+SKILLS_SECTION = re.compile(r"\n*## Skills System\n.*?check if a skill exists for the task!", re.S)
+LOG = logging.getLogger("octop.stock_native")
+
+
+def _skill_problem(data):
+    if not SKILL_MIN_BYTES <= len(data) <= SKILL_MAX_BYTES:
+        return "SIZE"
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "ENCODING"
+    if SKILL_MARKER in text or any(term not in text for term in SKILL_REQUIRED):
+        return "CONTENT"
+    return None
+
+
+def research_skill():
+    """Current workspace skill, else the last copy that passed the checks. Returns (text, source, sha256)."""
+    reason = "MISSING"
+    try:
+        data = SKILL_PATH.read_bytes()
+        reason = _skill_problem(data)
+    except OSError:
+        data = None
+    if data is not None and reason is None:
+        digest = sha256(data).hexdigest()
+        try:
+            saved = LAST_GOOD_PATH.read_bytes() if LAST_GOOD_PATH.exists() else None
+            if saved != data:
+                temporary = LAST_GOOD_PATH.with_name(LAST_GOOD_PATH.name + f".{os.getpid()}.tmp")
+                temporary.write_bytes(data)
+                os.replace(temporary, LAST_GOOD_PATH)
+        except OSError as exc:
+            LOG.warning("STOCK_NATIVE_SKILL_LAST_GOOD_NOT_SAVED %s", type(exc).__name__)
+        return data.decode("utf-8"), "workspace", digest
+    try:
+        saved = LAST_GOOD_PATH.read_bytes()
+    except OSError:
+        saved = None
+    if saved is not None and _skill_problem(saved) is None:
+        LOG.warning("STOCK_NATIVE_SKILL_FALLBACK reason=%s source=last_good", reason)
+        return saved.decode("utf-8"), "last_good:" + reason, sha256(saved).hexdigest()
+    raise RuntimeError("STOCK_NATIVE_SKILL_UNAVAILABLE")
+
+
+def _with_research_skill(request, slot):
+    """Inject the workspace skill in place of the marker and drop the unusable skill listing."""
+    message = getattr(request, "system_message", None)
+    content = getattr(message, "content", None)
+    blocks = content if isinstance(content, list) else [content]
+    texts = [block if isinstance(block, str) else block.get("text") if isinstance(block, dict) else None
+             for block in blocks]
+    if not any(isinstance(text, str) and SKILL_MARKER in text for text in texts):
+        return request
+    skill, source, digest = research_skill()
+    if not current_ai_calls(request.state):
+        LOG.info("STOCK_NATIVE_SKILL slot=%s sha256=%s bytes=%d source=%s",
+                 slot, digest, len(skill.encode("utf-8")), source)
+
+    def rewrite(text):
+        return SKILLS_SECTION.sub("", text.replace(SKILL_MARKER, skill, 1)) if isinstance(text, str) else text
+    if isinstance(content, list):
+        content = [rewrite(block) if isinstance(block, str)
+                   else {**block, "text": rewrite(block["text"])} if isinstance(block, dict) and "text" in block
+                   else block for block in content]
+        joined = "".join(b if isinstance(b, str) else str(b.get("text", "")) if isinstance(b, dict) else "" for b in content)
+    else:
+        content = joined = rewrite(content)
+    if SKILL_MARKER in joined:
+        raise RuntimeError("STOCK_NATIVE_SKILL_NOT_INJECTED")
+    return request.override(system_message=type(message)(content=content))
+
+
+def current_ai_calls(state):
+    return sum(kind_of(m) in ("ai", "assistant") for m in current_messages(state))
 
 
 def native_filesystem_middleware():
@@ -239,7 +327,10 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
         if sum(kind_of(m) in ("ai", "assistant") for m in current_messages(request.state)) >= limit:
             raise RuntimeError("STOCK_NATIVE_MODEL_CALL_BUDGET_EXHAUSTED")
         allowed = allowed_tools(slot)
-        return request.override(tools=[tool for tool in request.tools or [] if name_of(tool) in allowed])
+        request = request.override(tools=[tool for tool in request.tools or [] if name_of(tool) in allowed])
+        if not slot.startswith(('maintenance:', 'news:')):
+            request = _with_research_skill(request, slot)
+        return request
 
     def wrap_model_call(self, request, handler):
         return handler(self._filter(request))

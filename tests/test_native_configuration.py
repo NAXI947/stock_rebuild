@@ -4,7 +4,8 @@ import unittest
 from tools.configure_octop_native import agent_body, system_prompt
 from tools.configure_octop_maintenance import bundle as maintenance_bundle
 from tools.octop_native_local import SKILL_FILE, install_research_skill
-from modules.strategy_hermes.stage2.research_contract import BUY_PRIORITY_CONTRACT, CONTRACT, SKILL_PATH
+from modules.strategy_hermes.stage2.research_contract import (
+    BUY_PRIORITY_CONTRACT, CONTRACT, SKILL_PATH, SYSTEM_PROMPT_MARKER, skill_body)
 from modules.strategy_hermes.stage2.native_rounds import _instructions
 from hashlib import sha256
 from pathlib import Path
@@ -26,27 +27,33 @@ class NativeConfiguration(unittest.TestCase):
         self.assertEqual(body["max_tokens"], 28000)
         self.assertEqual(body["max_input_length"], 128000)
         self.assertEqual(body["max_iters"], 768)
-        self.assertIn("最多20次模型调用", body["system_prompt"])
-        self.assertIn("时限240秒", body["system_prompt"])
-        self.assertIn("scoped-facts-v1", body["system_prompt"])
-        self.assertIn("explicit-etfs-v1", body["system_prompt"])
+        self.assertTrue(body["system_prompt"].startswith(SYSTEM_PROMPT_MARKER))
+        rules = skill_body()
+        self.assertIn("最多20次模型调用", rules)
+        self.assertIn("时限240秒", rules)
+        self.assertIn("scoped-facts-v1", rules)
+        self.assertIn("explicit-etfs-v1", rules)
         self.assertEqual(body["mcp_servers"], ["stock-v4-rounds"])
 
     def test_repository_expert_skill_and_ready_instructions_share_exact_bytes(self):
         expected = SKILL_PATH.read_bytes()
         prompt = system_prompt()
-        self.assertIn("version: " + CONTRACT, prompt)
-        self.assertEqual(prompt.encode("utf-8"), expected)
-        # READY carries only the contract and the skill digest; the full skill is the installed system prompt.
+        # The stored system prompt is only the marker; the guard injects the workspace skill each call.
+        self.assertTrue(prompt.startswith(SYSTEM_PROMPT_MARKER))
+        self.assertNotIn("a-share-hotspot-scout（version", prompt)
+        body = skill_body()
+        self.assertTrue(expected.decode("utf-8").endswith(body))
+        self.assertFalse(body.startswith("---"))
+        self.assertIn("version: " + CONTRACT, expected.decode("utf-8"))
         ready = _instructions(BUY_PRIORITY_CONTRACT)
-        self.assertIn("sha256=" + sha256(expected).hexdigest(), ready)
+        self.assertNotIn("sha256=", ready)
         self.assertIn("buy_priority_contract=" + BUY_PRIORITY_CONTRACT, ready)
         self.assertLess(len(ready.encode("utf-8")), len(expected) // 5)
         self.assertEqual(sha256(_instructions(CONTRACT).encode()).hexdigest(),
                          "70d30fa87156eaa1fd4917589c75b56b636174d77612260999cf2803cfdb0719")
         with TemporaryDirectory() as workspace:
-            install_research_skill(Path(workspace), prompt, sha256(expected).hexdigest())
-            self.assertEqual((Path(workspace) / SKILL_FILE).read_bytes(), expected)
+            install_research_skill(Path(workspace), body, sha256(body.encode()).hexdigest())
+            self.assertEqual((Path(workspace) / SKILL_FILE).read_text(encoding="utf-8"), body)
 
 
 if __name__ == "__main__":

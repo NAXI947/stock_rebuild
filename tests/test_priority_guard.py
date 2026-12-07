@@ -125,7 +125,9 @@ class RoundMxSwitch(unittest.TestCase):
 class CompactReadyText(unittest.TestCase):
     def test_ready_text_states_that_priority_only_orders(self):
         text = compact_instructions()
-        self.assertIn(skill_sha256(), text)
+        # The rules live in the OCTOP workspace skill; READY names the skill and contract, without a digest.
+        self.assertNotIn(skill_sha256(), text)
+        self.assertIn("a-share-hotspot-scout（version: scoped-facts-v2）", text)
         self.assertIn("仍可能买入", text)
 
 

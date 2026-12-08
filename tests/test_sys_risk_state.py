@@ -97,14 +97,48 @@ class StateMachine(TestCase):
         samples += series("10:24:00", [(".36", ".4")])
         self.assertEqual(evaluate(samples, clock("10:24:10"))["state"], "NORMAL")
 
-    def test_b_release_from_trough_and_relight_same_day(self):
+    def test_b_release_reanchors_peak_and_does_not_flicker(self):
         samples = [sample("09:45:00", ".80"), sample("09:46:00", ".54")]   # B: drop .26
         samples += series("09:47:00", [(".40", ".5")] * 16)               # trough .40
         self.assertEqual(evaluate(samples, clock("10:02:10"))["state"], "RED")
-        samples += series("10:03:00", [(".50", ".5")])
-        self.assertEqual(evaluate(samples, clock("10:03:10"))["state"], "NORMAL")
-        samples += series("10:04:00", [(".54", ".5")])                    # still 26pp below the 80% peak
-        self.assertEqual(evaluate(samples, clock("10:04:10"))["state"], "RED")
+        samples += series("10:03:00", [(".50", ".5")])                    # rebound .10: release
+        released = evaluate(samples, clock("10:03:10"))
+        self.assertEqual(released["state"], "NORMAL")
+        self.assertEqual((D(released["metrics"]["peak_up_ratio"]), released["metrics"]["released_at"]),
+                         (D(".5"), clock("10:03:00").isoformat()))
+        # Still 26pp+ below the old 80% peak for an hour: no relight, no 15-on / 1-off cycle.
+        samples += series("10:04:00", [(".54", ".5")] * 60)
+        states = {evaluate(samples, clock("10:04:00") + timedelta(minutes=i, seconds=10))["state"] for i in range(60)}
+        self.assertEqual(states, {"NORMAL"})
+        # A new fall of 25pp from the post-release peak lights again.
+        samples += series("11:04:00", [(".60", ".5"), (".34", ".5")])
+        relit = evaluate(samples, clock("11:05:10"))
+        self.assertEqual((relit["state"], relit["trigger"], relit["lit_at"]), ("RED", "B", clock("11:05:00").isoformat()))
+
+    def test_board_window_does_not_reach_back_into_the_last_red_episode(self):
+        samples = [sample("09:45:00", ".50", ".80")] + series("09:46:00", [(".50", ".45")] * 3)  # B: board -35pp
+        self.assertEqual(evaluate(samples, clock("09:46:10"))["trigger"], "B")
+        samples += series("09:49:00", [(".62", ".45")] * 13)                                   # release at 10:01
+        self.assertEqual(evaluate(samples, clock("10:01:10"))["state"], "NORMAL")
+        # Within 30 trading minutes of the 80% board sample, but only 0-5pp below anything after the release.
+        samples += series("10:02:00", [(".62", ".42")] * 20)
+        states = {evaluate(samples, clock("10:02:00") + timedelta(minutes=i, seconds=10))["state"] for i in range(20)}
+        self.assertEqual(states, {"NORMAL"})
+        samples += series("10:22:00", [(".62", ".66"), (".62", ".45")])                         # new 21pp board fall
+        self.assertEqual(evaluate(samples, clock("10:23:10"))["trigger"], "B")
+
+    def test_lit_day_replay_has_one_red_episode_per_shock(self):
+        """A 15-on / 1-off loop would show many episodes; re-anchoring leaves one per shock."""
+        samples = series("09:40:00", [(".75", ".6")] * 5)
+        samples += series("09:45:00", [(".30", ".3")] * 20)              # shock: AB
+        samples += series("10:05:00", [(".45", ".45")] * 120)            # partial recovery, 30pp below the peak
+        lights, previous = [], "NORMAL"
+        for i in range(140):
+            state = evaluate(samples, clock("09:45:00") + timedelta(minutes=i, seconds=10))
+            if state["state"] == "RED" and previous != "RED":
+                lights.append(state["lit_at"])
+            previous = state["state"]
+        self.assertEqual(lights, [clock("09:45:00").isoformat()])
 
     def test_stale_after_150_trading_seconds_and_no_flicker_at_60s(self):
         samples = series("10:00:05", [(".5", ".5")] * 5)

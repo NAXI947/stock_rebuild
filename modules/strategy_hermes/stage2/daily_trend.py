@@ -44,11 +44,16 @@ def bullish(trend):
         and trend["slope_nonnegative"] is True
 
 
-def stored_closes(code, rows, calendar, at, *, period=PERIOD):
+def stored_closes(code, rows, calendar, at, *, period=PERIOD, pre_close=None, limit_ratio=None, ex_rights=False):
     """Closes for the ``period`` sessions before ``at`` from saved etf_statistics_daily rows.
 
-    Only rows known at ``at`` (collected after that session's 15:00 close) count. Returns
-    ``(closes or None, as_of, coverage)``; any missing session leaves ``closes`` as None.
+    Only rows known at ``at`` (collected after that session's 15:00 close) count. When exactly the
+    previous session (T-1) is missing and T-20..T-2 are stored, the same-day frozen TickFlow
+    ``pre_close`` stands in for C20 (the monthly review's NEXT_SESSION_PRE_CLOSE basis). It is
+    refused when ``ex_rights`` is known for T, when it is not a positive number, or when it is more
+    than one price limit (``limit_ratio``) away from C19.
+
+    Returns ``dict(closes, as_of, coverage, basis, reason)``; ``closes`` is None unless complete.
     """
     at = at.astimezone(CHINA)
     days = sorted({d if isinstance(d, str) else d.isoformat() for d in calendar})
@@ -68,6 +73,20 @@ def stored_closes(code, rows, calendar, at, *, period=PERIOD):
         if day not in best or moment(best[day]["available_at"]) < available:
             best[day] = row
     coverage = sum(day in best for day in window)
-    if len(window) != period or coverage != period:
-        return None, window[-1] if window else None, coverage
-    return [best[day]["close_cny"] for day in window], window[-1], coverage
+    result = dict(closes=None, as_of=window[-1] if window else None, coverage=coverage, basis=None,
+                  reason="MISSING_DAILY")
+    if len(window) != period:
+        return dict(result, reason="CALENDAR_SHORT")
+    if coverage == period:
+        return dict(result, closes=[best[day]["close_cny"] for day in window], basis="STORED", reason=None)
+    if coverage != period - 1 or window[-1] in best or pre_close is None:
+        return result
+    previous = _number(best[window[-2]]["close_cny"])
+    value = _number(pre_close)
+    if ex_rights:
+        return dict(result, reason="EX_RIGHTS_TODAY")
+    limit = _number(limit_ratio)
+    if value is None or limit is None or abs(value / previous - 1) > limit:
+        return dict(result, reason="PRE_CLOSE_INVALID")
+    closes = [best[day]["close_cny"] for day in window[:-1]] + [str(value)]
+    return dict(result, closes=closes, basis="PRE_CLOSE", reason=None)

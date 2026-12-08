@@ -39,12 +39,20 @@ from ..ratchet_v22 import is_v221
 LOG = logging.getLogger(__name__)
 
 
-def stored_daily_closes(conn, codes, days, at):
-    """20 unadjusted closes per ETF from saved etf_statistics_daily batches known at ``at``."""
+def stored_daily_closes(conn, codes, days, at, *, cutoff=None, limits=None):
+    """20 unadjusted closes per ETF from saved etf_statistics_daily batches known at ``at``.
+
+    A missing T-1 close may be replaced by the frozen round's TickFlow ``pre_close_cny``: the
+    same-day observations up to ``cutoff`` must agree on it, and a known T adjustment-factor change
+    (etf_statistics_adj) refuses it (``daily_trend.stored_closes``).
+    """
     from .daily_trend import stored_closes
-    from .etf_statistics import DAILY
+    from .etf_statistics import ADJUSTMENT, DAILY
     from .inputs import document
 
+    cutoff = at if not cutoff else moment(cutoff) if isinstance(cutoff, str) else cutoff
+    day = at.astimezone(CHINA).date()
+    start = datetime.combine(day, time(0), CHINA)
     result = {}
     for code in codes:
         rows = conn.execute("""SELECT body,collected_at FROM supplier_market_batches
@@ -52,8 +60,19 @@ def stored_daily_closes(conn, codes, days, at):
             ORDER BY collected_at DESC,batch_id DESC LIMIT 3""", (DAILY, code, at)).fetchall()
         daily = [row | dict(available_at=available.isoformat())
                  for body, available in rows for row in document(body)["rows"]]
-        closes, as_of, coverage = stored_closes(code, daily, days, at)
-        result[code] = dict(closes=closes, as_of=as_of, coverage=coverage)
+        low, high = conn.execute("""SELECT min(pre_close_cny),max(pre_close_cny) FROM supplier_etf_quote_observations
+            WHERE provider='tickflow' AND code=%s AND observed_at>=%s AND observed_at<=%s AND pre_close_cny>0""",
+            (code, start, cutoff)).fetchone()
+        pre_close = str(low) if low is not None and low == high else None
+        adjustments = conn.execute("""SELECT body FROM supplier_market_batches
+            WHERE provider='tushare' AND endpoint=%s AND scope->>'ts_code'=%s AND collected_at<=%s
+            ORDER BY collected_at DESC,batch_id DESC LIMIT 1""", (ADJUSTMENT, code, at)).fetchone()
+        factors = {row.get("trade_date"): row.get("adj_factor")
+                   for row in (document(adjustments[0])["rows"] if adjustments else ()) if row.get("code") == code}
+        earlier = [d for d in sorted(factors) if d < day.isoformat()]
+        ex_rights = day.isoformat() in factors and bool(earlier) and factors[day.isoformat()] != factors[earlier[-1]]
+        result[code] = stored_closes(code, daily, days, at, pre_close=pre_close,
+                                     limit_ratio=(limits or {}).get(code), ex_rights=ex_rights)
     return result
 
 
@@ -437,7 +456,11 @@ class LiveV22Worker:
             atr_by_code[code] = {k: v for k, v in inputs.items() if k == "atr20" or k.startswith("atr_")}
         # Use the revision in force on the account; a configured target waits for its premarket switch.
         revision = (self.store.read_locked(conn) or {}).get("strategy_revision")
-        daily_by_code = stored_daily_closes(conn, codes, cal.days, at) if is_v221(revision) else None
+        daily_by_code = None
+        if is_v221(revision):
+            products = context["mapping"]["products"]
+            limits = {code: ((products.get(code) or {}).get("rule") or {}).get("price_limit_ratio") for code in codes}
+            daily_by_code = stored_daily_closes(conn, codes, cal.days, at, cutoff=context.get("cutoff"), limits=limits)
         event = published_event(report, context, regime, atr_by_code, strategy_revision=revision,
                                 daily_by_code=daily_by_code)
         return self.store.process_locked(conn, event, deferred_notices=deferred_notices)

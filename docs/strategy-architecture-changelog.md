@@ -1,5 +1,19 @@
 # 策略与架构变更记录
 
+## 2026-12-08 · OCTOP v2.2.1 修订前修复：条件 B 解除后重锚、T-1 收盘回补、月报采集器换版
+
+- **阶段**：调测服务器通过后推送 GitHub；执行服务器未发布（12/09 维持 `84fb162`，修订仍为 `v22-freeze-20261127`）。月报采集器已于 2026-12-08 23:00 换版。
+- **变更前**：红灯由条件 B 点亮、按“最低点+10pp”解除后，若 `up_ratio` 仍低于当日峰值 25pp，下一样本立即再次点亮，形成亮 15 分钟、灭 1 分钟的循环；板块 30 分钟窗口可回溯到上一轮红灯。震荡档日线过滤在 09:35 普遍只有 19 日（T-1 收盘次日约 10:05 才入库），按 `UNKNOWN` 放行。
+- **变更后**：
+  - `RED→NORMAL` 时 `peak_up_ratio` 重置为解除样本的 `up_ratio`，板块窗口起点为 `max(当前−30 交易分钟, 最近一次解除时刻)`；快照指标增加 `released_at`。
+  - 仅缺 T-1 时用研判截点前同日 TickFlow 冻结报价的 `pre_close_cny` 作为 C20（报价间昨收不一致、当日已知复权因子变化、昨收非正或偏离 C19 超过涨跌幅限制时不回补），`daily_trend` 记 `c20_basis`、`unknown_reason`。
+  - 月报采集器：版本目录 `releases/3c75806-v221`、worker 镜像 `f7401546`，大类映射与共用 `daily_trend` 生效，12 月表重新生成后无“待核大类”。
+- **影响范围**：均只在 `v221-*` 账户生效（红灯快照为影子观测）；旧修订与回放不变。
+- **入口**：`modules/strategy_hermes/stage2/intraday_breadth.py`（`evaluate`）、`stage2/daily_trend.py`（`stored_closes`）、`stage2/v22_worker.py`（`stored_daily_closes`）、`stage2/v22_inputs.py`；测试 `tests/test_sys_risk_state.py`（重锚与无闪烁 3 例，旧状态机下 3 例均失败）、`tests/test_daily_trend.py`。
+- **验证**：生产 12/08 五轮 21 个候选：完整 20 日 4 个、T-1 回补 4 个（原为 4 个 READY），其余 13 个缺 2 日以上仍为 `UNKNOWN`；159253.SZ 回补值 1.082 与次日入库的 12/07 收盘一致。已发布映射 1495 个产品中当前可开仓（准入 READY）25 只，完整 20 日覆盖 3 只、零覆盖 12 只；`etf_statistics` 每个交易日仅 10:00 窗口一批 24 只（近 7 日覆盖 102 只）。
+- **待办**：`etf_statistics` 采集改动按方案另行确认后实施；修复随下次发布进入执行服务器。
+- **说明文档**：[现行策略 6.5](strategy-and-architecture.md)、[月度复盘](monthly-review.md)。
+
 ## 2026-12-08 · OCTOP v2.2.1：震荡档日线多头过滤、盘中系统性风险红灯与实盘熔断（代码就绪，修订未切换）
 
 - **阶段**：阶段 A 调测通过（调测服务器独立 PG/Redis 容器 `octop221-pg/octop221-redis`，生产同款后端镜像 `e554a84a`）；2026-12-08 22:45 发布到执行服务器：应用 `84fb162`（[构建 48081184706](https://github.com/NAXI947/stock_rebuild/actions/runs/48081184706)，[审批 48083882320](https://github.com/NAXI947/stock_rebuild/actions/runs/48083882320)，发布记录 `e4e66e6b…`，迁移 `0030`）。部署环境仍为 `v22-freeze-20261127`，模拟账户行为不变；分钟采集、红灯快照与页面展示随 worker 生效，`sys_risk` 账户事件只在账户切到 `v221-*` 后写入。`hermes-live-follow` 不随容器更新。方案依据 `octop_v2_2_1_final.md`（P0-A 门限已于 12/09 盘前按版本 1 生效，不在本次代码内）。

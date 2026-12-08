@@ -8,7 +8,8 @@ from ..simulator import moment
 
 def published_event(report, context, regime, atr_by_code, *, strategy_revision=None, daily_by_code=None):
     """``strategy_revision`` is the account's effective revision; ``daily_by_code`` maps an ETF to
-    its stored 20-session closes ``{"closes": [...] or None, "as_of": day, "coverage": n}``."""
+    its stored 20-session closes ``{"closes": [...] or None, "as_of", "coverage", "basis", "reason"}``
+    (see ``daily_trend.stored_closes``)."""
     meta = report["input_meta"]
     octop = meta["octop"]
     mapping = context["mapping"]
@@ -64,7 +65,8 @@ def published_event(report, context, regime, atr_by_code, *, strategy_revision=N
                 daily = (daily_by_code or {}).get(code) or {}
                 choices[-1]["daily_trend"] = dict(
                     daily_trend(daily.get("closes"), choices[-1]["reference_price"], as_of=daily.get("as_of")),
-                    coverage=daily.get("coverage", 0))
+                    coverage=daily.get("coverage", 0), c20_basis=daily.get("basis"),
+                    unknown_reason=daily.get("reason"))
             if strategy_revision:
                 choices[-1]["explicit_selection"] = True
                 choices[-1]["atr_facts"] = (facts if isinstance(facts, dict) else

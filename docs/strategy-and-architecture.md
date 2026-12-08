@@ -225,7 +225,7 @@ effective_drawdown = drawdown × 0.75 if peak ≥ cost × (1 + high) else drawdo
 
 **修订与切换。** `v221-YYYYMMDD` 修订为 `{id, fallback_atr, sys_risk}`，`sys_risk` 是 P1 参数全表（取值见下表，变更需新建修订）。允许的升级只有 `v22-freeze-20261127 → v221-*` 和较早 `v221-*` → 较晚 `v221-*`。部署环境的 `MODEL_STRATEGY_REVISION_CONFIG` 改为新修订后，worker 以“待切换”启动（库中 config/body 仍为旧修订）；下一交易日 09:00 盘前事件之前、无待买单时写入 `strategy_revision` 账户事件，同一事务更新 `v22_accounts.body/config` 的修订并追加 `revision_history`（修订、生效时刻、sha256）。当天盘前已执行则顺延到下一交易日。回退到旧修订或未登记修订仍报 `account configuration changed`。两处 `published()` 使用账户已生效修订。账户级规则（入场过滤、红灯买入端、FAST_EXIT 打标）看 `state.strategy_revision`；持仓级规则（卖出覆盖、减半初始化移动止盈、减半复核、FAST_EXIT 套档）看 `pos.strategy_revision`，切换前的持仓继续按旧修订退出。
 
-**P0-B 震荡档日线多头过滤。** `MA20_prev=(C1+…+C20)/20`，`MA20_now=(C2+…+C20+P)/20`，`C` 为报告日前 20 个已收盘交易日的不复权收盘价（`etf_statistics_daily`，只用报告时刻已入库、且晚于该日 15:00 采集的行），`P` 为候选冻结参考价。多头 `= P>MA20_now 且 MA20_now−MA20_prev≥0`。缺日线、日历缺口或 `P` 无效为 `UNKNOWN`。账户档位 `RANGE_ROTATION` 且 `READY` 非多头 → `SKIP_NON_BULLISH_DAILY_IN_RANGE`（紧接 `SKIP_ENTRY_FACTS`，同轮后序候选自然递补）；震荡档 `UNKNOWN` 放行并记 `DAILY_TREND_UNKNOWN`；弱势、强势档不拦截。月报 `tools/monthly_daily.metrics()` 调用同一纯函数。报告事件 `choices[].daily_trend` 保存 `status/above/slope_nonnegative/ma20_now/ma20_prev/price/as_of/coverage`。
+**P0-B 震荡档日线多头过滤。** `MA20_prev=(C1+…+C20)/20`，`MA20_now=(C2+…+C20+P)/20`，`C` 为报告日前 20 个已收盘交易日的不复权收盘价（`etf_statistics_daily`，只用报告时刻已入库、且晚于该日 15:00 采集的行），`P` 为候选冻结参考价。多头 `= P>MA20_now 且 MA20_now−MA20_prev≥0`。仅缺前一交易日（T-1）而 T-20..T-2 共 19 日已入库时，`C20` 取同日研判截点前 TickFlow 冻结报价（`supplier_etf_quote_observations`）的 `pre_close_cny`（与月报 `NEXT_SESSION_PRE_CLOSE` 口径一致）；同日多笔报价昨收不一致、当日 `etf_statistics_adj` 已知复权因子变化、昨收非正或偏离 C19 超过一个涨跌幅限制时不回补。其余缺日线、日历缺口或 `P` 无效为 `UNKNOWN`。账户档位 `RANGE_ROTATION` 且 `READY` 非多头 → `SKIP_NON_BULLISH_DAILY_IN_RANGE`（紧接 `SKIP_ENTRY_FACTS`，同轮后序候选自然递补）；震荡档 `UNKNOWN` 放行并记 `DAILY_TREND_UNKNOWN`；弱势、强势档不拦截。月报 `tools/monthly_daily.metrics()` 调用同一纯函数。报告事件 `choices[].daily_trend` 保存 `status/above/slope_nonnegative/ma20_now/ma20_prev/price/as_of/coverage/c20_basis(STORED|PRE_CLOSE)/unknown_reason`。
 
 **P1 盘中系统性风险红灯。** 采集、状态机和发布见 8 节；状态 `NORMAL / RED / DATA_STALE_SILENT`。时间按交易分钟（午休剔除，跨日重置）；只用 `collected_at ≥ 09:30:05` 的样本，午休 11:30–13:00 和 15:00 后不判定、锁定计时暂停。
 
@@ -234,6 +234,7 @@ effective_drawdown = drawdown × 0.75 if peak ≥ cost × (1 + high) else drawdo
 | 条件 A | 连续 3 个样本 `up_ratio<20%` 且 `board_up_ratio<20%`；或单样本跌停 ≥25 且 `up_ratio<35%`；09:31 起 |
 | 条件 B | 09:40 起维护 `up_ratio` 当日峰值，`峰值−当前 ≥25pp`；或最近 30 个交易分钟内 `board_up_ratio` 回落 ≥20pp 且当前 <50%；09:40 起 |
 | 锁定与解除 | 点亮后至少 15 个交易分钟；A 解除 `up_ratio>35%`，B 解除 `up_ratio ≥ 点亮以来最低值+10pp`，AB 两者都满足；单条件点亮后另一条件成立升级为 AB，保留首次 `lit_at` |
+| 解除后重锚 B | 每次 `RED→NORMAL`：`peak_up_ratio` 重置为解除样本的 `up_ratio` 再滚动取新高；板块回落窗口起点取 `max(当前−30 交易分钟, 最近一次解除时刻)`，不回溯进上一轮红灯 |
 | 数据健康 | 最新 018 或 041 样本超过 150 个交易秒，或 `涨+跌家数<4000` → `DATA_STALE_SILENT`（视同未亮灯）；连续 15 个交易分钟发一次低频告警 |
 | 轮次 | 早午盘 `09:35/10:35/13:05` 禁买，尾盘 `14:05/14:30` 放行；实盘快照过期阈值 180 秒 |
 
@@ -242,7 +243,7 @@ effective_drawdown = drawdown × 0.75 if peak ≥ cost × (1 + high) else drawdo
 - **减半**：`TARGET_PROFIT_REDUCE` 订单快照 `trigger_target`（覆盖或基准 target）；次日 09:40 起按 `现价/成本−1 ≥ 0.6×trigger_target` 复核（旧单回退 `pos.lines.target`）。新修订持仓减半成交后 `trailing_price=max(现值,trailing(pos))`；复核撤单不再清空已启动的移动止盈。
 - **买入端（新修订账户）**：点亮时刻 <14:05 撤全部待买单并清空队列（`SKIP_INTRADAY_SYS_RISK`）；≥14:05 只撤早午盘或缺 `slot` 的待买单，尾盘单置 `fast_exit`。红灯期间早午盘轮次候选记 `SKIP_INTRADAY_SYS_RISK`，尾盘轮次入队并置 `fast_exit`。成交时 `fast_exit = 候选标记 或 当前为 RED`，`sys_risk_at_open` 同值并随 `snap:hermes:cycle_positions` 发布。解除不恢复已撤订单。
 - **FAST_EXIT**：`fast_exit=True` 的持仓在每个盘前（日常重算与门限版本两分支）一律按 `BEAR_DEFENSE` 套档，止损随之收紧。
-- 已知后果：B 条件在 `up_ratio` 仍比峰值低 25pp 时，解除后的下一个样本会再次点亮；减半复核整仓退出与 FAST_EXIT 收紧会提高卖出频率。阈值为经验值，尚无历史分钟数据回测。
+- 已知后果：减半复核整仓退出与 FAST_EXIT 收紧会提高卖出频率。阈值为经验值，尚无历史分钟数据回测。解除后重锚使同一次冲击只点亮一轮，需相对解除后的新峰值再回落 25pp（或板块在解除后的窗口内回落 20pp）才会再次点亮。
 
 ## 7. 手动回测、三日触达和盘后评分
 

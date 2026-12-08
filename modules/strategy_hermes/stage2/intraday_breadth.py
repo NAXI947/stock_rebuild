@@ -139,7 +139,9 @@ def evaluate(samples, now, params=None):
     window = p["b_board_window_minutes"] * 60
     lock = p["lock_minutes"] * 60
     risk = dict(state="NORMAL", trigger=None, lit_at=None, lit_ts=None, trough=None)
-    peak, streak, boards, last = None, 0, [], None
+    # After each RED -> NORMAL release, condition B is re-anchored: the up_ratio peak restarts from
+    # the release sample and the board window never reaches back into the previous red episode.
+    peak, streak, boards, released_ts, released_at = None, 0, [], None, None
     for s in samples:
         at = s.get("at")
         if at is None or at > now or at.time() < start:
@@ -159,11 +161,11 @@ def evaluate(samples, now, params=None):
         streak = streak + 1 if board is not None and up < ratio("a_up_ratio") and board < ratio("a_board_up_ratio") else 0
         a = clock >= a_from and (streak >= p["a_samples"] or (
             (s.get("limit_down_count") or 0) >= p["a_panic_limit_down"] and up < ratio("a_panic_up_ratio")))
-        recent = [value for when, value in boards if when >= ts - window]
+        since = ts - window if released_ts is None else max(ts - window, released_ts)
+        recent = [value for when, value in boards if when >= since]
         b = clock >= b_from and (
             (peak is not None and peak - up >= ratio("b_drop"))
             or (board is not None and board < ratio("b_board_ceiling") and max(recent) - board >= ratio("b_board_drop")))
-        last = dict(up=up, board=board)
         if risk["state"] == "NORMAL":
             if a or b:
                 risk = dict(state="RED", trigger="AB" if a and b else "A" if a else "B",
@@ -178,6 +180,7 @@ def evaluate(samples, now, params=None):
             done = {"A": release_a, "B": release_b, "AB": release_a and release_b}[risk["trigger"]]
             if done:
                 risk = dict(state="NORMAL", trigger=None, lit_at=None, lit_ts=None, trough=None)
+                peak, released_ts, released_at = up, ts, at.isoformat()
     breadth = [s for s in samples if s.get("at") is not None and s["at"] <= now]
     boards_seen = [s for s in samples if s.get("boards_at") is not None and s["boards_at"] <= now
                    and s.get("board_up_ratio") is not None]
@@ -209,7 +212,7 @@ def evaluate(samples, now, params=None):
     metrics = dict(up_ratio=_text(current.get("up_ratio")), up_count=current.get("up_count"),
                    down_count=current.get("down_count"), limit_down_count=current.get("limit_down_count"),
                    board_up_ratio=_text(latest_board["board_up_ratio"]) if latest_board else None,
-                   peak_up_ratio=_text(peak), trough_up_ratio=_text(risk["trough"]),
+                   peak_up_ratio=_text(peak), trough_up_ratio=_text(risk["trough"]), released_at=released_at,
                    breadth_at=latest["at"].isoformat() if latest else None,
                    boards_at=latest_board["boards_at"].isoformat() if latest_board else None,
                    samples=len(breadth))

@@ -329,3 +329,82 @@ class ObservedTurnoverPostgres(TestCase):
                          [(days[1].isoformat(),"8000000")])
         self.assertEqual([row["amount_cny"] for row in stats.observed_turnover(
             self.store,[code],calendar,datetime(2031,3,5,10,35,tzinfo=CHINA))[code]],["90000000","90000000"])
+
+class AfterCloseHistory(TestCase):
+    """OCTOP v2.2.1 P0-B coverage: tier-one selection and the 15:35-16:30 after-close attempt."""
+
+    def ledger(self, held=(), pending=(), recommended=()):
+        from contextlib import nullcontext
+
+        class Rows(list):
+            def fetchone(self):
+                return self[0] if self else None
+
+            def fetchall(self):
+                return self
+
+        def execute(sql, params=None):
+            if "to_regclass('v22_accounts')" in sql:
+                return Rows([("v22_accounts",)])
+            if "jsonb_object_keys(body->'positions')" in sql:
+                return Rows([(c, True) for c in held] + [(c, False) for c in pending])
+            if "recommended_etfs" in sql and "report_summaries" in sql:
+                return Rows([(c,) for c in recommended])
+            return Rows()
+        conn = SimpleNamespace(transaction=lambda: nullcontext(), execute=execute)
+        return SimpleNamespace(ns="test", origin="LIVE", settings=SimpleNamespace(evaluation_rule="hermes_signal_cycle_v2_2"),
+                               _connect=lambda: nullcontext(conn))
+
+    def test_positions_pending_and_entry_whitelist_share_the_first_tier(self):
+        codes = [f"51{i:04d}.SH" for i in range(60)]
+        mapping = {"products": {code: {} for code in codes}}
+        held, pending, recommended = codes[50:52], codes[52:53], codes[40:45]
+        ready = set(codes[:25])
+        with patch.object(stats, "_stored_window", return_value={code: {} for code in codes}), \
+             patch.object(stats, "research_products", return_value={code: 1 for code in codes}), \
+             patch.object(stats, "entry_ready", return_value=ready), \
+             patch("modules.strategy_hermes.stage2.postgres.has_report_summary_columns", return_value=True):
+            targets = stats.select_targets(self.ledger(held, pending, recommended), mapping, DAYS + ["2026-10-22"], AT,
+                                           limit=24)
+            wide = stats.select_targets(self.ledger(held, pending, recommended), mapping, DAYS + ["2026-10-22"], AT,
+                                        limit=48)
+        first = set(held) | set(pending) | ready
+        self.assertTrue(set(targets) <= first)                     # 28 first-tier codes fill all 24 slots
+        self.assertEqual(len(targets), 24)
+        self.assertEqual(set(wide[:28]), first)                    # 48: the whole first tier, then recommended
+        self.assertEqual(set(wide[28:33]), set(recommended))
+        self.assertEqual(len(wide), 48)
+        with self.assertRaises(ValueError):
+            stats.select_targets(self.ledger(), mapping, DAYS, AT, limit=49)
+
+    def test_entry_whitelist_is_the_published_admission_rule(self):
+        mapping = {"products": {"512480.SH": {"a": 1}, "512800.SH": {"b": 2}}}
+        with patch.object(stats, "product_entry_reason", side_effect=lambda p, now: None if "a" in p else "PAUSED"):
+            self.assertEqual(stats.entry_ready(mapping, AT), {"512480.SH"})
+
+    def test_after_close_attempt_window_and_48_product_budget(self):
+        from modules.strategy_hermes.maintenance_policy import allowed_window, maintenance_attempt
+        day = date(2026, 10, 22)
+        at = lambda h, m: datetime.combine(day, time(h, m), CHINA)
+        self.assertEqual(maintenance_attempt(at(15, 40)), "eod_history")
+        self.assertIsNone(maintenance_attempt(at(15, 34)))
+        self.assertIsNone(maintenance_attempt(at(16, 30)))
+        self.assertFalse(allowed_window("eod_history", at(10, 5)))
+        calls = []
+        budget = SimpleNamespace(new_calls=0)
+
+        def bounded(source, scope, operation, *, limit):
+            calls.append((source, scope["end_date"], limit))
+            return {"status": "STORED", "batch": "b", "rows": 21}
+        budget.call = bounded
+        days = DAYS + ["2026-10-22"]
+        with patch.object(stats, "research_products", return_value={CODE: 1}), \
+             patch.object(stats.Path, "is_file", return_value=True), \
+             patch.object(stats, "RequestLog", return_value=budget), \
+             patch.object(stats, "_stored_window", return_value={CODE: {}}):
+            result = stats.refresh(SimpleNamespace(ns="test"), "private", {"products": {CODE: {}}}, days, at(15, 40),
+                                   symbols=[CODE], attempt="eod_history")
+        self.assertEqual(result["attempt"], "eod_history")
+        # The closed session itself is in the window, so the next 09:35 already has T-20..T-1 stored.
+        self.assertEqual({(source, end, limit) for source, end, limit in calls},
+                         {("tushare:etf_statistics_daily", "20261022", 48), ("tushare:etf_statistics_adj", "20261022", 48)})

@@ -18,6 +18,8 @@
 
 盘中系统性风险红灯（OCTOP v2.2.1）的分钟数据也不走日更队列：worker 独立线程在交易日 09:25–11:31、12:59–15:01 每分钟采开盘啦 018 一次、041 全部分页，存 `supplier_market_batches`（`scope.purpose=intraday-breadth / intraday-boards`），请求记入 `collection_requests`（`intraday-breadth:<日>:<HHMM>`、`intraday-boards:<日>:<HHMM>`），不补采、不回填，见[现行策略 6.5 与 8](strategy-and-architecture.md)。
 
+ETF 历史统计（`etf_statistics_daily/adj`）也不走本页的日更队列：10:00 主维护、14:15 复核与 15:35–16:30 盘后 `eod_history` 三个维护窗口采集，见 [ETF 资料维护](etf-reference-maintenance.md)。
+
 研判候选的日线（研判对比用）不走本页的日更队列：worker 在交易日 16:30 后按交易日拉取 Tushare `fund_daily`，每天约 2 页，存入 `supplier_market_batches`（`endpoint=fund_daily_market`），每页每天最多尝试 1 次。口径见[研判对比](candidate-validation.md)。
 
 唯一 worker 在北京时间 06:00 至 08:30（不含结束时刻）提交前一交易日的日更任务，同一业务日共用任务键。自动提交受生产采集开关控制。队列最多容纳 3 组未完成任务，同时执行 1 组；全市场采集每组最多 12,000 次请求、90 分钟。分页、重试与恢复使用持久预算，成功页面保留原时间，可在 6 小时缓存期内复用。

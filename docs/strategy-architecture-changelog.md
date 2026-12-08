@@ -1,5 +1,18 @@
 # 策略与架构变更记录
 
+## 2026-12-08 · ETF 日线覆盖：盘后 `eod_history` 维护窗口与白名单优先选品
+
+- **阶段**：调测服务器通过后推送 GitHub；执行服务器未发布（随 `eb3c032` 一并待批）。
+- **变更前**：ETF 历史统计只在 10:00 主维护按“持仓 → 待买 → 推荐 → 轮换”取 24 只，14:15 只补失败项。已发布映射 1495 个产品中当前可开仓的 25 只，完整 20 日覆盖 3 只、零覆盖 12 只；近 7 日只覆盖 102 只。
+- **变更后**：
+  - 选品第一层为当前持仓、待买单与当前可开仓白名单（`product_entry_reason` 为空），三者并列、按已存历史最旧者优先（同样新旧时持仓、待买在前）；其次为最近一个交易日的报告推荐，再次为常规轮换。
+  - 新维护模式 `eod_history`（窗口 15:35–16:30），worker 每个交易日 15:40 后向同一维护队列提交一次（`EodHistoryTrigger`，经 `runtime.py` 注册，官方采集开启且外部调用允许时运行）。任务只补 ETF 日线与复权因子，最多 48 只、96 次物理请求（任务预算与 `RequestLog` 双重计数），不做资料、材料与映射维护；全部成功不发 QQ，部分完成或失败按维护回执通知。无需改 OCTOP 定时任务。
+- **Tushare 额度核实（执行服务器只读）**：两份 Tushare 配置（`tushare-eod.json`、`etf-statistics.json`）为同一凭据，经同一中转地址；均未配置 `rate_limits`，共享传输按凭据在 Redis 统一限速，默认全局 45 次/分钟、同时 1 个请求，worker、月报容器与 CLI 共用同一限速键。配置与仓库文档都没有日额度字段。近 10 日物理请求：LEFT/RIGHT 与数据更新每日约 160–416 次（集中在 06:00–08:30、10:00、14:15），ETF 统计约 50 次（10:00），候选日线约 2 次（16:30）；14 日内无 429 或额度类失败（失败为 `SourceFailure`/`HTTPError`/`TimeoutError`）。新增窗口每日最多 96 次，按 45 次/分钟约 2–3 分钟完成（15:40 起，在月报 16:10 与候选日线 16:30 之前）；15:35 的 LEFT/RIGHT 盘后刷新只取单一代码。月报盘后补采按“当日 `tushare:etf_statistics_daily` 次数 + 自身次数 ≤ 24”计预算，交易日 10:00 主维护已用满，本次改动不改变其结果，月报所需日线可直接读取 `eod_history` 已存批次。
+- **影响范围**：只影响 ETF 历史统计的采集时点与范围；行情、研判、模拟账户与实盘不变。
+- **入口**：`modules/strategy_hermes/maintenance_policy.py`（`eod_history` 窗口）、`etf_maintenance.py`（`EOD_MAX_REQUESTS`、`execute_job` 只补历史、`EodHistoryTrigger`）、`stage2/etf_statistics.py`（`entry_ready`、`select_targets`、`ATTEMPT_PRODUCTS`）、`runtime.py`；测试 `tests/test_etf_statistics.py`（`AfterCloseHistory`）、`tests/test_etf_maintenance.py`（盘后任务 3 例）。
+- **待办**：发布后观察首个交易日 15:40 任务的物理请求数、Tushare 当日日线是否已发布及白名单覆盖率；日额度以供应商实际返回为准，出现额度类失败时下调 `eod_history` 上限。
+- **说明文档**：[ETF 资料维护](etf-reference-maintenance.md)、[数据更新](data-updates.md)、[现行策略 6.5](strategy-and-architecture.md)。
+
 ## 2026-12-08 · OCTOP v2.2.1 修订前修复：条件 B 解除后重锚、T-1 收盘回补、月报采集器换版
 
 - **阶段**：调测服务器通过后推送 GitHub；执行服务器未发布（12/09 维持 `84fb162`，修订仍为 `v22-freeze-20261127`）。月报采集器已于 2026-12-08 23:00 换版。

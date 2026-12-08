@@ -3,7 +3,7 @@
 Maintenance results never enter the Hermes direction/transaction decision path.
 Only successfully published reference versions are consumed by later rounds.
 """
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 import json
 import os
 from pathlib import Path
@@ -19,11 +19,15 @@ from .stage2.penetration import missing_strategy_weights
 from .stage2.reference_runtime import runtime_calendar, calendar_status
 from .qq_message_fields import maintenance_fields, verification_lines
 from .qq_templates import MESSAGE_FORMAT
-from .maintenance_policy import ACTIVE_MODES, LEGACY_MODES, MANUAL_MODES, MODES, allowed_window, completed_session
+from .maintenance_policy import (ACTIVE_MODES, HISTORY_ONLY_MODES, LEGACY_MODES, MANUAL_MODES, MODES,
+                                 allowed_window, completed_session)
 
 TERMINAL = {'SUCCEEDED','PARTIAL','FAILED','CANCELLED','SKIPPED','PAUSED'}
 MAX_REQUESTS = 120
 MAX_SECONDS = 12 * 60
+# After-close ETF daily history: at most 48 products, one fund_daily and one fund_adj request each.
+EOD_MAX_PRODUCTS = 48
+EOD_MAX_REQUESTS = 2 * EOD_MAX_PRODUCTS
 GOOD_STATES = {'READY','OK','EMPTY','CURRENT','UNCHANGED','UPDATED','STORED','ALREADY_STORED','NOT_DUE'}
 VERIFY_RETRY_NOTE='本次官方请求已消耗预算；重复verify只返回原回执，待下一原维护窗口（10:00/14:15）回核。'
 SOURCE_UPGRADE_KEYS=('material_source_upgrade','material_source_upgrade_records')
@@ -100,7 +104,7 @@ class MaintenanceQueue:
         body=dict(request_id='etf-maint-'+now.date().isoformat()+'-'+mode,task='etf_maintenance',mode=mode,
                   business_date=completed,scheduled_date=now.date().isoformat(),version='etf-maintenance-v2')
         try:
-            job=self.queue.enqueue(body,MAX_REQUESTS)
+            job=self.queue.enqueue(body,EOD_MAX_REQUESTS if mode in HISTORY_ONLY_MODES else MAX_REQUESTS)
         except QueueFull:
             return dict(state='SKIPPED',mode=mode,reason='MAINTENANCE_QUEUE_FULL',hermes='CONTINUES')
         return self.status(job['job_id'])
@@ -404,6 +408,8 @@ def _history_targets(ledger,mapping,calendar,now,mode):
     from .stage2.etf_statistics import select_targets
     if mode=='market':
         return select_targets(ledger,mapping,calendar,now,limit=24)
+    if mode in HISTORY_ONLY_MODES:
+        return select_targets(ledger,mapping,calendar,now,limit=EOD_MAX_PRODUCTS)
     from .stage2.penetration import research_products
     previous=_latest_market_result(ledger,day=now.date().isoformat())
     eligible=research_products(mapping,now)
@@ -430,6 +436,7 @@ def execute_job(executor,claim):
     mode=claim.body['mode']
     repair=mode=='weight_repair'
     static=mode in MANUAL_MODES or repair
+    history_only=mode in HISTORY_ONLY_MODES
     started=monotonic()
     result=dict(items=[],progress={},hermes='CONTINUES')
     prior=queue.get(claim.job_id).get('result') or {}
@@ -471,7 +478,7 @@ def execute_job(executor,claim):
     try:
         checkpoint()
         now=datetime.now(CHINA)
-        if not static:
+        if not static and not history_only:
             progress('REFERENCES')
             _reference(executor,claim,request,checkpoint,now,result)
         now=datetime.now(CHINA)
@@ -491,7 +498,7 @@ def execute_job(executor,claim):
                                           for rank,code in enumerate(targets,1)}
             progress('HISTORY_SCOPE_SAVED')
         market={}
-        if mode!='verify' and not repair:
+        if mode!='verify' and not repair and not history_only:
             with queue.ledger._connect() as conn:
                 row=conn.execute("SELECT body FROM snapshot_state WHERE ns=%s AND dataset='market'",(queue.ns,)).fetchone()
             market=json.loads(row[0]) if row and isinstance(row[0],str) else row[0] if row else {}
@@ -516,6 +523,9 @@ def execute_job(executor,claim):
             count=sum(item['status']=='READY' for item in result['items'])
             summary.update(status='READY' if count==len(targets) else 'PARTIAL',
                            parent_job_id=claim.body['parent_job_id'],message=f'原任务指定的 {len(targets)} 个指数已处理，{count} 个核验通过。')
+        elif history_only:
+            updated,summary=mapping,dict(status='CURRENT',message='盘后只补ETF日线，不检查资料')
+            verification_summary={}
         elif mode=='materials':
             progress('PRODUCT_MATERIALS')
             if claim.body['material_targets']:
@@ -534,7 +544,7 @@ def execute_job(executor,claim):
                 {'mode':mode},datetime.now(CHINA),request,checkpoint,**options)
         if mode=='verify':
             updated,summary=verified,verification_summary
-        elif not static:
+        elif not static and not history_only:
             progress('PRODUCT_MATERIALS')
             try:
                 result['verification']=prepare_materials(queue.ledger,verified,market,datetime.now(CHINA),request,checkpoint)
@@ -568,8 +578,9 @@ def execute_job(executor,claim):
         result['mapping']=dict(version=mapping['version'],sectors=len(mapping['sectors']),
                                products=len(mapping['products']),weights=len(mapping['weights']),
                                missing_strategy_weights=missing_strategy_weights(mapping, datetime.now(CHINA)))
-        result['items'].append(dict(dataset='mapping',label='板块与ETF资料',status=summary.get('status','PARTIAL'),
-                                    message=summary.get('message') or summary.get('status','已检查')))
+        if not history_only:
+            result['items'].append(dict(dataset='mapping',label='板块与ETF资料',status=summary.get('status','PARTIAL'),
+                                        message=summary.get('message') or summary.get('status','已检查')))
         if not static:
             progress('ETF_HISTORY')
             history_config=Path('/app/automation/etf-statistics.json')
@@ -601,7 +612,7 @@ def execute_job(executor,claim):
     result['verification']=queue_snapshot(queue.ledger,request_ids=claim.body.get('verification_request_ids'))
     if mode in MANUAL_MODES and state in TERMINAL and result['verification'].get('counts',{}).get('WAITING_DOCUMENTS'):
         result['next_action']=VERIFY_RETRY_NOTE
-    if not repair and state=='SUCCEEDED' and any(count for name,count in result['verification'].get('counts',{}).items()
+    if not repair and not history_only and state=='SUCCEEDED' and any(count for name,count in result['verification'].get('counts',{}).items()
                                   if name not in ('PUBLISHED','SUPERSEDED')):
         state='PARTIAL'
     result['feedback']=feedback(claim.body,result,state=state)
@@ -615,12 +626,44 @@ def execute_job(executor,claim):
             WHERE ns=%s AND job_id=%s AND claim_token=%s AND status='RUNNING'
                 AND lease_until>clock_timestamp() RETURNING status""",
             (state,encode(result),state,queue.ns,claim.job_id,claim.token)).fetchone()
-        if saved and saved[0] not in ('CANCELLED','QUEUED') and os.environ.get('ENABLE_QQ_PUSH','false').lower()=='true':
+        # The daily after-close history run only notifies when it did not fully succeed.
+        notify=not history_only or saved and saved[0]!='SUCCEEDED'
+        if (saved and notify and saved[0] not in ('CANCELLED','QUEUED')
+                and os.environ.get('ENABLE_QQ_PUSH','false').lower()=='true'):
             conn.execute("INSERT INTO outbox(ns,report_id,event_key,target,payload) VALUES(%s,%s,%s,'octop',%s) ON CONFLICT DO NOTHING",
                          (queue.ns,claim.job_id,_notification_key(claim.job_id,result),
                           encode(dict(format=MESSAGE_FORMAT,template_kind='maintenance',
                                       sections=maintenance_fields(claim.body,result,saved[0]),kind='etf_maintenance'))))
     return saved[0] if saved else 'LEASE_LOST'
+
+
+class EodHistoryTrigger:
+    """Submit the after-close ETF history job to the unified maintenance queue once per trading day.
+
+    The job itself runs in the BackfillExecutor with its own request budget, lease and receipts.
+    """
+
+    def __init__(self, queue, *, enabled, clock=None):
+        self.queue, self.enabled = queue, enabled
+        self.clock = clock or (lambda: datetime.now(CHINA))
+        self.day = None
+        self.status = None
+
+    # Inside the 15:35-16:30 window, after the 15:35 LEFT/RIGHT refresh has taken its first requests.
+    SUBMIT_FROM = time(15, 40)
+
+    def tick(self, _monotonic=None):
+        now = self.clock().astimezone(CHINA)
+        if (self.day == now.date().isoformat() or now.time() < self.SUBMIT_FROM
+                or not allowed_window('eod_history', now) or not self.enabled()):
+            return self.status
+        result = self.queue.prepare('eod_history', now=now)
+        if result.get('state') == 'PAUSED' or result.get('reason') == 'MAINTENANCE_QUEUE_FULL':
+            self.status = result      # retried at the next tick inside the window
+            return result
+        self.day = now.date().isoformat()
+        self.status = {k: result.get(k) for k in ('state', 'mode', 'reason', 'run_id', 'job_id')}
+        return self.status
 
 
 if __name__ == '__main__':

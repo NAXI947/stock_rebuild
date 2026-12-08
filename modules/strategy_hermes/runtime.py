@@ -283,6 +283,12 @@ def _worker(ledger, cache):
         candidates = CandidateOutcomeRefresh(
             ledger, _file("APP_TUSHARE_CONFIG", "/app/automation/tushare-eod.json") if collect else None,
             _file("APP_CALENDAR_FILE"), external_enabled=lambda: collect and external_enabled())
+    eod_history = None
+    if collect:
+        from .etf_maintenance import EodHistoryTrigger, MaintenanceQueue
+        # After-close ETF daily history (15:35-16:30), submitted to the same maintenance queue.
+        eod_history = EodHistoryTrigger(MaintenanceQueue(ledger, _file("APP_CALENDAR_FILE"), paused=paused),
+                                        enabled=lambda: external_enabled())
     backfill = BackfillExecutor(update_queue,
         config=_file("APP_TUSHARE_CONFIG", "/app/automation/tushare-eod.json"),
         captures=_file("APP_KAIPANLA_CAPTURES"), paused=paused,
@@ -299,10 +305,11 @@ def _worker(ledger, cache):
             maintenance.tick(now=tick)
         if review_report and not stop.is_set() and not paused():
             review_report.tick(tick)
-        for job in (lr_refresh, macro, turnover, candidates):
+        for job in (lr_refresh, macro, turnover, candidates, eod_history):
             if job and not stop.is_set() and not paused():
                 job.tick(tick)
         details = dict(macro_background=macro.status if macro else None,
+                       etf_history_close=eod_history.status if eod_history else None,
                        market_turnover=turnover.status if turnover else None,
                        candidate_outcomes=candidates.status if candidates else None)
         if maintenance:

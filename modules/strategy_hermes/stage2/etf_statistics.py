@@ -10,12 +10,14 @@ from ..simulator import CHINA, CODE, PRECISION, decimal, moment
 from .bulk_collect import RequestLog
 from .inputs import document, mapping_file
 from .market_bootstrap import ProbeError, save
-from .penetration import research_products
+from .penetration import product_entry_reason, research_products
 from .tushare_bootstrap import SourceFailure, Tushare
 from .provider_errors import error_diagnostic
 
 VERSION = "etf-history-v1"
 MAX_PRODUCTS = 24
+# The after-close maintenance attempt (maintenance_policy 'eod_history') may cover twice as many.
+ATTEMPT_PRODUCTS = {"eod_history": 48}
 FETCH_DAYS = 25
 ATR_LAG_DAYS = 3
 DAILY = "etf_statistics_daily"
@@ -65,9 +67,14 @@ def _stored_window(ledger, codes, days, at):
     return completed
 
 
+def entry_ready(mapping, now):
+    """Products the published mapping currently admits for new entries (the opening whitelist)."""
+    return {code for code, product in mapping.get("products", {}).items() if product_entry_reason(product, now) is None}
+
+
 def select_targets(ledger, mapping, calendar, now, *, limit=MAX_PRODUCTS):
-    """Prioritize held/recommended products while reserving capacity for rotation."""
-    if type(limit) is not int or not 1 <= limit <= MAX_PRODUCTS:
+    """Held, pending and currently admissible products first (one tier), then recommended, then rotation."""
+    if type(limit) is not int or not 1 <= limit <= max(MAX_PRODUCTS, *ATTEMPT_PRODUCTS.values()):
         raise ValueError("invalid ETF statistics batch limit")
     eligible = sorted(research_products(mapping, now))
     days = history_window(calendar, now, include_closed_today=True, size=FETCH_DAYS)
@@ -127,9 +134,13 @@ def select_targets(ledger, mapping, calendar, now, *, limit=MAX_PRODUCTS):
     order = {code: i for i, code in enumerate(rotated)}
     oldest = datetime.min.replace(tzinfo=CHINA)
     age = lambda code: (recent.get(code, oldest), order[code])
-    priority = sorted((code for code in eligible if code in held | pending | recommended),
-                      key=lambda code: (code not in held, code not in pending, *age(code)))
-    reserved = priority[:min(limit, max(1, limit - 1, len(held.intersection(eligible))))]
+    # Positions, pending buys and the opening whitelist share the first tier; inside it the
+    # oldest stored history goes first (no member starves), then positions and pending buys.
+    first = held | pending | entry_ready(mapping, now)
+    priority = sorted((code for code in eligible if code in first | recommended),
+                      key=lambda code: (code not in first, recent.get(code, oldest), code not in held,
+                                        code not in pending, order[code]))
+    reserved = priority[:min(limit, max(1, limit - 1, len(first.intersection(eligible))))]
     remaining = sorted((code for code in eligible if code not in reserved), key=age)
     return (reserved + remaining)[:limit]
 
@@ -336,7 +347,8 @@ def refresh(ledger, config, mapping, calendar, now, *, symbols=None, attempt=Non
                     if response.get("status") != "SAVED":
                         raise SourceFailure.from_receipt(response)
                     return response["receipt"]
-                result = budget.call("tushare:" + endpoint, scope, counted, limit=MAX_PRODUCTS)
+                result = budget.call("tushare:" + endpoint, scope, counted,
+                                     limit=ATTEMPT_PRODUCTS.get(attempt, MAX_PRODUCTS))
                 results.append(dict(code=symbol, api=api, status=result["status"], batch=result["batch"],
                                     rows=result.get("rows"), complete=result.get("rows") == len(days)))
             except (SourceFailure, ProbeError, OSError, ValueError, TypeError, KeyError) as exc:

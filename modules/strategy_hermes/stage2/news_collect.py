@@ -301,10 +301,12 @@ def sector_board(conn):
     """Latest saved 041 ranking: sector id -> (name, strength rank)."""
     rows = conn.execute(
         """WITH latest AS (SELECT max(source_clock) AS at FROM supplier_market_batches
-                           WHERE provider='kaipanla' AND endpoint='041')
+                           WHERE provider='kaipanla' AND endpoint='041'
+                             AND scope->>'purpose' IS DISTINCT FROM 'intraday-boards')
            SELECT DISTINCT ON (b.scope->>'Index') b.body
            FROM supplier_market_batches b, latest
            WHERE b.provider='kaipanla' AND b.endpoint='041' AND b.source_clock >= latest.at - interval '5 minutes'
+             AND b.scope->>'purpose' IS DISTINCT FROM 'intraday-boards'
            ORDER BY b.scope->>'Index', b.collected_at DESC""").fetchall()
     board = []
     for (body,) in rows:

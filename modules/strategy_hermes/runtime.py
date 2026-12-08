@@ -262,11 +262,16 @@ def _worker(ledger, cache):
     statistics_status = dict(status='MAINTENANCE_QUEUE',modes=['market','retry'])
     macro = None
     turnover = None
+    breadth = None
     if collect:
         from .stage2.macro_refresh import MacroRefresh
         from .stage2.market_turnover import TurnoverRefresh
+        from .stage2.intraday_breadth import IntradayBreadth
         macro = MacroRefresh(ledger, _file("APP_KAIPANLA_CAPTURES"))
         turnover = TurnoverRefresh(ledger, _file("APP_TICKFLOW_CONFIG"), _file("APP_CALENDAR_FILE"))
+        # Minute breadth for the v2.2.1 intraday risk light; its own thread so a slow provider
+        # never delays the other maintenance jobs.
+        breadth = IntradayBreadth(ledger, _file("APP_KAIPANLA_CAPTURES"), _file("APP_CALENDAR_FILE"), qq_enabled=qq)
     maintenance = TempMaintenance.from_environment()
     review_report = ReviewReport(ledger, maintenance.manager) if maintenance else None
     update_queue = BackfillQueue(ledger, _file("APP_CALENDAR_FILE"))
@@ -308,10 +313,19 @@ def _worker(ledger, cache):
         return details
 
     services = periodic("worker-maintenance", service_work, interval=2, drain_seconds=120)
+
+    def breadth_work(stop):
+        if breadth is None or stop.is_set() or paused():
+            return breadth.status if breadth else None
+        return breadth.tick()
+
+    breadth_service = (periodic("intraday-breadth", breadth_work, interval=2, drain_seconds=60)
+                       if breadth else nullcontext(lambda: None))
     # Keep signal handling installed until every background executor has joined.
     # serve() temporarily replaces these handlers and restores them on return.
     with (_shutdown_event() as stop, _worker_heartbeat(ledger) as heartbeat,
-          RedisExecutor(ledger, pause_file=_file("APP_PAUSE_FILE")) as delivery, backfill, services as auxiliary):
+          RedisExecutor(ledger, pause_file=_file("APP_PAUSE_FILE")) as delivery, backfill, services as auxiliary,
+          breadth_service as breadth_status):
         status_due = 0
 
         def pulse():
@@ -327,6 +341,8 @@ def _worker(ledger, cache):
                           official_collection=collect, qq_push=qq, stock_research=stock_research,
                           findesk_iopv=findesk, etf_statistics=statistics_status)
             status.update(auxiliary())
+            if breadth is not None:
+                status["intraday_sys_risk"] = breadth_status() or None
             monitor = getattr(getattr(ledger, "v22_worker", None), "quote_monitor", None)
             if monitor is not None:
                 status["quote_monitor"] = monitor.health()

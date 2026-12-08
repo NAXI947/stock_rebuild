@@ -54,10 +54,12 @@ class BreadthTest(TestCase):
              patch("modules.strategy_hermes.stage2.market_panorama.load_regime", return_value=None), \
              patch("modules.strategy_hermes.stage2.market_turnover.load", return_value=None), \
              patch("modules.strategy_hermes.stage2.macro_refresh.load", return_value=None), \
+             patch("modules.strategy_hermes.stage2.intraday_breadth.load", return_value={"state": "NORMAL"}), \
              patch("modules.strategy_hermes.stage2.market_bootstrap.fetch", side_effect=AssertionError("GET cannot collect")), \
              patch("modules.strategy_hermes.stage2.market_turnover.get_json", side_effect=AssertionError("GET cannot collect")):
             self.assertEqual(read_panorama(object()),
-                             dict(background={"up_count":0}, regime=None, turnover=None, global_indices=None))
+                             dict(background={"up_count":0}, regime=None, turnover=None, global_indices=None,
+                                  intraday_risk={"state": "NORMAL"}))
 
 
 class RegimeTest(TestCase):

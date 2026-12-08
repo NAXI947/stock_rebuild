@@ -39,6 +39,7 @@ def load_background(ledger):
     with ledger._connect() as conn:
         row = conn.execute("""SELECT body,collected_at,source_clock FROM supplier_market_batches
             WHERE provider='kaipanla' AND endpoint='018'
+              AND scope->>'purpose' IS DISTINCT FROM 'intraday-breadth'
             ORDER BY collected_at DESC,batch_id DESC LIMIT 1""").fetchone()
     if row is None:
         return None
@@ -93,5 +94,6 @@ def read_panorama(ledger, macro_file=None):
     from .macro_background import read_background
     from .macro_refresh import load as load_global
     from .market_turnover import load as load_turnover
+    from .intraday_breadth import load as load_risk
     return dict(background=load_background(ledger), regime=load_regime(ledger), turnover=load_turnover(ledger),
-                global_indices=load_global(ledger) or read_background(macro_file))
+                global_indices=load_global(ledger) or read_background(macro_file), intraday_risk=load_risk(ledger))

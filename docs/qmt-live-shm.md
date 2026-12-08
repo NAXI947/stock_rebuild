@@ -26,6 +26,10 @@
 - **新开仓的前提**：`trigger_boundary=full_auto`；最新心跳不超过 15 秒、链路为 `ACTIVE`、QMT 在线且未急停；60 秒内只有一台电脑在发心跳；快照不超过 30 秒、资产大于 0、账户尾号一致；开盘核对通过（与上一收盘快照相比总资产偏差不超过 5%、持仓份额一致）；服务器未放置 `control_local/KILL`。`EXIT_ONLY` 只出卖单。
 - **保险丝**（不改变策略结果）：服务器单笔不超过本金 × 25.5%，当日买入合计不超过本金 × 90%、最多 10 笔；本机单笔不超过 min(总资产 × 26%, 30,000)；QMT 单笔不超过 min(本机值, `HARD_MAX_ORDER_CNY`)。实盘资金增长后要同步调高 QMT 模型里的 `HARD_MAX_ORDER_CNY`。
 
+- **盘中系统性风险熔断（OCTOP v2.2.1）**：每轮 `run_pass()` 读 `<redis_prefix>snap:hermes:intraday_risk`（逻辑键 `snap:hermes:intraday_risk`，与 `snap:hermes:cycle_positions` 同前缀）。`RED` 且快照有效：暂停所有新实盘买单，并对未终结、未发撤单的实盘买单撤单（`INTRADAY_SYS_RISK`）。快照读不到、`trade_date` 不是当日或 `evaluated_at` 距今超过 `sys_risk_ttl_seconds=180` 秒：状态未知（fail-closed），暂停新买单、不主动撤单，恢复后当日开出的周期仍可补买，跨日不补。`DATA_STALE_SILENT` 或 `NORMAL` 且快照有效：照常跟随。卖出、减仓、清仓、撤单与回执在任何状态下都不受影响。
+- **永久跳过**：模拟周期 `sys_risk_at_open=true`（红灯期间开出）写入 SQLite `skipped_cycle(cycle_key, symbol, reason, created_at)`，`reason=SKIP_INTRADAY_SYS_RISK`，此后不买、红灯解除也不补；该周期没有 `live_cycle` 持有量，后续减仓/平仓信号自然忽略。在途买单被红灯撤销的周期已有 `live_cycle`，按原规则不再补买。状态变化、撤单和跳过写入 `ledger.log()`（`SYS_RISK`、`CANCEL`、`SKIP_CYCLE`）及订单链日志，`status/live_follow.json` 增加 `sys_risk` 字段，被拦截时 `blocked` 含 `BUY:INTRADAY_SYS_RISK` 或 `BUY:SYS_RISK_*`。
+- **上线顺序**：该熔断随 `qmt_bridge/live_follow.py` 单独更新。先确认 worker 已在发布 `snap:hermes:intraday_risk`（否则按状态未知暂停全部新买），以 `dry_run` 运行至少 1 个交易日并留存 RED、状态未知、`DATA_STALE_SILENT`、永久跳过的记录，再经人工批准恢复 `full_auto`。
+
 参数默认值在 `live_follow.py` 的 `DEFAULTS` 和 `pending_relay.py` 的 `DEFAULTS`，部署值见 [live_follow.example.json](../qmt_bridge/live_follow.example.json) 和 [pending_relay.example.json](../qmt_bridge/pending_relay.example.json)。
 
 ## 3. 文件协议 `qmt_bridge_v2`

@@ -1,10 +1,14 @@
 """Project a committed report and its frozen native context into a v2.2 account event."""
 
+from .daily_trend import daily_trend
 from .penetration import product_entry_reason
+from .. import ratchet_v22 as exits
 from ..simulator import moment
 
 
-def published_event(report, context, regime, atr_by_code, *, strategy_revision=None):
+def published_event(report, context, regime, atr_by_code, *, strategy_revision=None, daily_by_code=None):
+    """``strategy_revision`` is the account's effective revision; ``daily_by_code`` maps an ETF to
+    its stored 20-session closes ``{"closes": [...] or None, "as_of": day, "coverage": n}``."""
     meta = report["input_meta"]
     octop = meta["octop"]
     mapping = context["mapping"]
@@ -56,6 +60,11 @@ def published_event(report, context, regime, atr_by_code, *, strategy_revision=N
                     turnover=observed.get("mean_amount_cny") if observed.get("sessions", 0) >= 3 else None,
                 )
             )
+            if exits.is_v221(strategy_revision):
+                daily = (daily_by_code or {}).get(code) or {}
+                choices[-1]["daily_trend"] = dict(
+                    daily_trend(daily.get("closes"), choices[-1]["reference_price"], as_of=daily.get("as_of")),
+                    coverage=daily.get("coverage", 0))
             if strategy_revision:
                 choices[-1]["explicit_selection"] = True
                 choices[-1]["atr_facts"] = (facts if isinstance(facts, dict) else

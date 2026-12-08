@@ -1,13 +1,13 @@
 # Stock V4 现行策略与系统架构
 
-基准日期 **2026-12-05（北京时间）**。执行服务器的 Stock API、worker 与 Web 镜像来自 GitHub `main` 的已审批构建，数据库迁移到 `0029`。当前账户启用 `hermes_signal_cycle_v2_2`、修订 `v22-freeze-20261127`。现行参数取自执行容器及 PostgreSQL 账户快照。历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。
+基准日期 **2026-12-05（北京时间）**。执行服务器的 Stock API、worker 与 Web 镜像来自 GitHub `main` 的已审批构建，数据库迁移到 `0030`。当前账户启用 `hermes_signal_cycle_v2_2`、修订 `v22-freeze-20261127`。现行参数取自执行容器及 PostgreSQL 账户快照。历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。
 
 ## 1. 策略版本与时间口径
 
 | 项目 | 现行值或行为 |
 | --- | --- |
 | 自动模拟账户 | `MODEL_EVALUATION_RULE=hermes_signal_cycle_v2_2`，参考本金 `C=50,000.00` 元，多个 ETF 共用一个现金账本。 |
-| 现行修订 | `MODEL_STRATEGY_REVISION_CONFIG.id = v22-freeze-20261127`，开仓订单绑定修订、费用规则和来源证据。 |
+| 现行修订 | `MODEL_STRATEGY_REVISION_CONFIG.id = v22-freeze-20261127`，开仓订单绑定修订、费用规则和来源证据。代码同时支持 OCTOP v2.2.1 修订 `v221-YYYYMMDD`（见 6.5），部署环境改为该修订后，在下一交易日 09:00 盘前切换。 |
 | 市场与 ETF | `REGIME_MODE=DUAL`，`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`。五轮使用 OCTOP，研判事实协议 `scoped-facts-v2`。 |
 | 新单成本 | `fee_rate=0.0001`，`minimum_fee=5.00`，`slippage_bps=1`。本次切换前已建立的周期沿用其 `GROSS` 费用快照。 |
 | 时钟 | 交易日按沪深日历和 `Asia/Shanghai`。分别保留轮次计划时刻、事实观测时刻、实际可用时刻、报告发布时间、报价/盘口源时刻与处理时刻。回放的输入按当时已知事实冻结。 |
@@ -219,6 +219,31 @@ effective_drawdown = drawdown × 0.75 if peak ≥ cost × (1 + high) else drawdo
 - 行情连续失败达到环境配置 `HERMES_V22_FAILURE_THRESHOLD` 时暂停新开仓，当前使用默认 6，取消待买并清空候补，恢复后清零计数。14:45 后检查 14:30 轮是否失败，若单一弱日且当日报价低于成本，生成去重的复核提醒。
 - 权益登记按股数冻结现金权益，实际到账计入现金。除息对价格基准减每份分红，拆分以份额乘比例、价格除比例调整持仓和待单；有小数份额需要有来源的结算数据。旧账从已保存回执重放或按批准的迁移流程处理。[risk_v22](../modules/strategy_hermes/risk_v22.py) · [切换工具](../tools/v22_cutover.py)
 
+### 6.5 OCTOP v2.2.1（`v221-*` 修订）
+
+代码入口：[ratchet_v22](../modules/strategy_hermes/ratchet_v22.py)、[account_v22](../modules/strategy_hermes/account_v22.py)、[risk_v22](../modules/strategy_hermes/risk_v22.py)、[intraday_breadth](../modules/strategy_hermes/stage2/intraday_breadth.py)、[daily_trend](../modules/strategy_hermes/stage2/daily_trend.py)。只对 `v221-*` 修订生效；`v22-freeze-20261127` 账户、持仓和订单的行为与历史回放不变（固定事件流 golden 比对，[测试](../tests/test_v22_freeze_rules.py)）。
+
+**修订与切换。** `v221-YYYYMMDD` 修订为 `{id, fallback_atr, sys_risk}`，`sys_risk` 是 P1 参数全表（取值见下表，变更需新建修订）。允许的升级只有 `v22-freeze-20261127 → v221-*` 和较早 `v221-*` → 较晚 `v221-*`。部署环境的 `MODEL_STRATEGY_REVISION_CONFIG` 改为新修订后，worker 以“待切换”启动（库中 config/body 仍为旧修订）；下一交易日 09:00 盘前事件之前、无待买单时写入 `strategy_revision` 账户事件，同一事务更新 `v22_accounts.body/config` 的修订并追加 `revision_history`（修订、生效时刻、sha256）。当天盘前已执行则顺延到下一交易日。回退到旧修订或未登记修订仍报 `account configuration changed`。两处 `published()` 使用账户已生效修订。账户级规则（入场过滤、红灯买入端、FAST_EXIT 打标）看 `state.strategy_revision`；持仓级规则（卖出覆盖、减半初始化移动止盈、减半复核、FAST_EXIT 套档）看 `pos.strategy_revision`，切换前的持仓继续按旧修订退出。
+
+**P0-B 震荡档日线多头过滤。** `MA20_prev=(C1+…+C20)/20`，`MA20_now=(C2+…+C20+P)/20`，`C` 为报告日前 20 个已收盘交易日的不复权收盘价（`etf_statistics_daily`，只用报告时刻已入库、且晚于该日 15:00 采集的行），`P` 为候选冻结参考价。多头 `= P>MA20_now 且 MA20_now−MA20_prev≥0`。缺日线、日历缺口或 `P` 无效为 `UNKNOWN`。账户档位 `RANGE_ROTATION` 且 `READY` 非多头 → `SKIP_NON_BULLISH_DAILY_IN_RANGE`（紧接 `SKIP_ENTRY_FACTS`，同轮后序候选自然递补）；震荡档 `UNKNOWN` 放行并记 `DAILY_TREND_UNKNOWN`；弱势、强势档不拦截。月报 `tools/monthly_daily.metrics()` 调用同一纯函数。报告事件 `choices[].daily_trend` 保存 `status/above/slope_nonnegative/ma20_now/ma20_prev/price/as_of/coverage`。
+
+**P1 盘中系统性风险红灯。** 采集、状态机和发布见 8 节；状态 `NORMAL / RED / DATA_STALE_SILENT`。时间按交易分钟（午休剔除，跨日重置）；只用 `collected_at ≥ 09:30:05` 的样本，午休 11:30–13:00 和 15:00 后不判定、锁定计时暂停。
+
+| 参数（`sys_risk`） | 值 |
+| --- | --- |
+| 条件 A | 连续 3 个样本 `up_ratio<20%` 且 `board_up_ratio<20%`；或单样本跌停 ≥25 且 `up_ratio<35%`；09:31 起 |
+| 条件 B | 09:40 起维护 `up_ratio` 当日峰值，`峰值−当前 ≥25pp`；或最近 30 个交易分钟内 `board_up_ratio` 回落 ≥20pp 且当前 <50%；09:40 起 |
+| 锁定与解除 | 点亮后至少 15 个交易分钟；A 解除 `up_ratio>35%`，B 解除 `up_ratio ≥ 点亮以来最低值+10pp`，AB 两者都满足；单条件点亮后另一条件成立升级为 AB，保留首次 `lit_at` |
+| 数据健康 | 最新 018 或 041 样本超过 150 个交易秒，或 `涨+跌家数<4000` → `DATA_STALE_SILENT`（视同未亮灯）；连续 15 个交易分钟发一次低频告警 |
+| 轮次 | 早午盘 `09:35/10:35/13:05` 禁买，尾盘 `14:05/14:30` 放行；实盘快照过期阈值 180 秒 |
+
+- `up_ratio = 涨家数/(涨+跌)`（018），`board_up_ratio = 041 中涨跌幅>0 的板块数 / 涨跌幅已知的板块数`（当分钟全部分页完整时才有效）。
+- **卖出覆盖层（新修订持仓，`RED` 且当日可卖）**：`on_price()` 先按 `pos.lines` 运行；无卖出理由时，用低一档（强→震荡→弱→弱）的 `arm/target/drawdown/high` 与 `pos.lines` 逐项取更紧值做只读判定，不改 `pos`：覆盖保本（峰值收益 ≥ arm，现价 ≤ `cost×1.005`，20% 品种 1.010）、覆盖移动止盈（峰值收益 ≥ target，现价 ≤ `peak×(1−drawdown×k)`，`peak≥cost×(1+high)` 时 `k=0.75`）、覆盖减半（未减半且现价收益 ≥ target）。硬止损与时间退出只用基准线。卖单记 `trigger_lines=OVERLAY/BASE`，覆盖单另记 `sys_risk_event`。
+- **减半**：`TARGET_PROFIT_REDUCE` 订单快照 `trigger_target`（覆盖或基准 target）；次日 09:40 起按 `现价/成本−1 ≥ 0.6×trigger_target` 复核（旧单回退 `pos.lines.target`）。新修订持仓减半成交后 `trailing_price=max(现值,trailing(pos))`；复核撤单不再清空已启动的移动止盈。
+- **买入端（新修订账户）**：点亮时刻 <14:05 撤全部待买单并清空队列（`SKIP_INTRADAY_SYS_RISK`）；≥14:05 只撤早午盘或缺 `slot` 的待买单，尾盘单置 `fast_exit`。红灯期间早午盘轮次候选记 `SKIP_INTRADAY_SYS_RISK`，尾盘轮次入队并置 `fast_exit`。成交时 `fast_exit = 候选标记 或 当前为 RED`，`sys_risk_at_open` 同值并随 `snap:hermes:cycle_positions` 发布。解除不恢复已撤订单。
+- **FAST_EXIT**：`fast_exit=True` 的持仓在每个盘前（日常重算与门限版本两分支）一律按 `BEAR_DEFENSE` 套档，止损随之收紧。
+- 已知后果：B 条件在 `up_ratio` 仍比峰值低 25pp 时，解除后的下一个样本会再次点亮；减半复核整仓退出与 FAST_EXIT 收紧会提高卖出频率。阈值为经验值，尚无历史分钟数据回测。
+
 ## 7. 手动回测、三日触达和盘后评分
 
 | 模块 | 算法与公式入口 |
@@ -253,8 +278,9 @@ flowchart LR
 | PostgreSQL | 正式使用 `stock_v4_stage2` schema。`round_tasks` 管理轮次、任务状态与租约；`v22_accounts` 保存账户配置和账本，`v22_receipts` 保存事件 ID 和摘要，`v22_quotes` 保存有价证据。报告与关联账户变更、回执及待投递事件事务提交；市场快照和对应 Outbox 也事务保存。报告全文在 `events`，工作台和研判前序读取由触发器维护的 `report_summaries` 轻量投影。 |
 | 实盘链路 | 独立于容器运行。`hermes-live-follow` 读 Redis 中的模拟周期，按实盘资金换算份额，经 SFTP 向 Windows 发指令与撤单；Windows 经共享内存交给 QMT 执行。`hermes-qmt-position-sync` 把 QMT 持仓快照写入 `qmt_live_snapshots`，「实盘记账」页做策略目标、实盘持仓和实盘账本的三方对账。见 [QMT 实盘链路](qmt-live-shm.md)。 |
 | Outbox / Redis / QQ | Redis 投影由专门子进程消费已提交 Outbox，多次投递按幂等键及版本处理，保留投递/积压状态。QQ 通过受控 OCTOP 桥接投递，重试使用原通知。全市场行情读取和长维护任务与前台查询容量分离。 |
+| 盘中风险红灯 | worker 内独立线程 `intraday-breadth`（[intraday_breadth](../modules/strategy_hermes/stage2/intraday_breadth.py)，经 `runtime.py` 注册，官方采集开启时运行）。交易日 09:25–11:31、12:59–15:01 每分钟采开盘啦 018 一次、041 全部分页，存 `supplier_market_batches`（`scope.purpose=intraday-breadth / intraday-boards`，含 `trade_date/minute`），请求经 `RequestLog`（`intraday-breadth:<日>:<HHMM>`、`intraday-boards:<日>:<HHMM>`，来源 `kaipanla:018:intraday`、`kaipanla:041:intraday`）。不写研判轮次快照；全景、新闻板块榜、LEFT/RIGHT 与热门板块读取均排除这两类批次，`MacroRefresh` 的 900 秒 018 不变。09:25–15:01 每分钟（含午休）由已存样本重算状态，写 `snapshot_state(dataset=intraday-risk)` 与 Outbox，Redis 子进程写 `<redis_prefix>snap:hermes:intraday_risk`；`v221-*` 账户状态变化时写 `sys_risk` 账户事件。重启后由已存样本得到同样状态。「大盘全景」显示该快照。 |
 | 供应商 | TickFlow 提供 ETF 行情与盘口，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供盘后和 ETF 日线、成分权重等资料，Findesk 补 IOPV。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。共享传输默认请求 gzip 并在解压后按同一 4 MiB 上限校验；TickFlow 5 秒 ETF 行情与盘口由唯一 worker 复用一条空闲不超过 20 秒的连接，每次调用仍是一次物理请求，失败即丢弃连接、不隐式重试。 |
-| 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0029`。 |
+| 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0030`（`0030` 为 `supplier_market_batches(provider,endpoint,collected_at)` 索引）。 |
 
 一次轮次按 `round_tasks` 的日期、slot 和 `report_id` 定位，查报告中的映射版本、快照 ID、事实截点和候选，沿同 ID 的账户事件和接续订单核对盘口时钟、成交、FIFO 与等待原因。Redis 与 QQ 回执通过 `outbox.event_key` 及投影修订复核。事件同 ID 同摘要可重试，冲突要回滚。实体状态以 PostgreSQL 为准，Redis 补投读取已经提交的回执。[调度](octop-native-automation.md) · [写入事务](../modules/strategy_hermes/stage2/postgres.py) · [账本与重放](../modules/strategy_hermes/stage2/v22_replay.py) · [Outbox](../modules/strategy_hermes/stage2/outbox.py) · [Compose](../deploy/docker-compose.prod.yml)
 

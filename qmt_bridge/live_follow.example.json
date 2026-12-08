@@ -20,6 +20,7 @@
   "buy_cancel_seconds": 10,
   "sell_cancel_seconds": 8,
   "force_exit_attempts": 6,
+  "sys_risk_ttl_seconds": 180,
   "chain_log_dir": "/var/log/hermes-live-follow",
   "log_keep_days": 90
 }

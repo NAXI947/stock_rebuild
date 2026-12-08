@@ -515,7 +515,7 @@ def _database_context(ledger, day, codes, as_of, *, checkpoint=None):
             checkpoint()
         board_rows = conn.execute("""SELECT endpoint,scope,body,collected_at,source_clock,batch_id
             FROM supplier_market_batches WHERE provider='kaipanla' AND endpoint IN ('041','042')
-            AND collected_at<=%s AND body->'trade_days'->>0=ANY(%s)
+            AND scope->>'purpose' IS DISTINCT FROM 'intraday-boards' AND collected_at<=%s AND body->'trade_days'->>0=ANY(%s)
             ORDER BY collected_at DESC,batch_id DESC LIMIT 1500""", (as_of, days)).fetchall()
         if checkpoint:
             checkpoint()

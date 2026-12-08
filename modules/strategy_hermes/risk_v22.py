@@ -96,10 +96,16 @@ def premarket(state, event):
             dict(version=version, applied_at=event["at"], sha256=change["sha256"])
         )
         for pos in state["positions"].values():
-            exits.apply_parameters(pos, day, state["regime"], parameters, version)
+            exits.apply_parameters(pos, day, _regime_for(pos, state["regime"]), parameters, version)
         return
     for pos in state["positions"].values():
-        exits.reprice(pos, day, state["regime"], state["parameters"])
+        exits.reprice(pos, day, _regime_for(pos, state["regime"]), state["parameters"])
+
+
+def _regime_for(pos, regime):
+    # v221 FAST_EXIT positions (opened under RED or in a late round while RED) always use
+    # the defensive lines from their next premarket onwards (section 5.7).
+    return "BEAR_DEFENSE" if pos.get("fast_exit") is True else regime
 
 
 def action(state, event):

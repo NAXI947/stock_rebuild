@@ -1,0 +1,2948 @@
+{
+ "cases": {
+  "freeze": {
+   "events": [
+    {
+     "at": "2026-11-20T09:35:00+08:00",
+     "choices": [
+      {
+       "atr": null,
+       "etf": "510003.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "3",
+       "turnover": "5000000",
+       "verified": true
+      },
+      {
+       "atr": ".04",
+       "etf": "510002.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "2",
+       "turnover": "5000000",
+       "verified": true
+      },
+      {
+       "atr": ".04",
+       "etf": "510001.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "1",
+       "turnover": "5000000",
+       "verified": true
+      }
+     ],
+     "data_at": "2026-11-20T09:35:00+08:00",
+     "id": "report2026-11-20T09:35:00+08:0009:35",
+     "kind": "report",
+     "published": true,
+     "regime": "RANGE_ROTATION",
+     "sectors": {
+      "1": {
+       "buy_priority": 1,
+       "data_as_of": "2026-11-20T09:35:00+08:00",
+       "evidence_key": "k-1-0-09:35",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      },
+      "2": {
+       "buy_priority": 2,
+       "data_as_of": "2026-11-20T09:35:00+08:00",
+       "evidence_key": "k-2-0-09:35",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      },
+      "3": {
+       "buy_priority": 3,
+       "data_as_of": "2026-11-20T09:35:00+08:00",
+       "evidence_key": "k-3-0-09:35",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      }
+     },
+     "slot": "09:35"
+    },
+    {
+     "at": "2026-11-20T09:35:05+08:00",
+     "data_at": "2026-11-20T09:35:05+08:00",
+     "etf": "510001.SH",
+     "id": "quote2026-11-20T09:35:05+08:00510001.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10",
+      "observed_at": "2026-11-20T09:35:05+08:00",
+      "price_cny": "10",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-20T09:35:05+08:00",
+     "data_at": "2026-11-20T09:35:05+08:00",
+     "etf": "510002.SH",
+     "id": "quote2026-11-20T09:35:05+08:00510002.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10",
+      "observed_at": "2026-11-20T09:35:05+08:00",
+      "price_cny": "10",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-20T09:35:05+08:00",
+     "data_at": "2026-11-20T09:35:05+08:00",
+     "etf": "510003.SH",
+     "id": "quote2026-11-20T09:35:05+08:00510003.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10",
+      "observed_at": "2026-11-20T09:35:05+08:00",
+      "price_cny": "10",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-20T10:00:00+08:00",
+     "data_at": "2026-11-20T10:00:00+08:00",
+     "etf": "510001.SH",
+     "id": "quote2026-11-20T10:00:00+08:00510001.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.40",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.40",
+      "observed_at": "2026-11-20T10:00:00+08:00",
+      "price_cny": "10.40",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-20T13:00:00+08:00",
+     "data_at": "2026-11-20T13:00:00+08:00",
+     "etf": "510002.SH",
+     "id": "quote2026-11-20T13:00:00+08:00510002.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "9.6",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "9.6",
+      "observed_at": "2026-11-20T13:00:00+08:00",
+      "price_cny": "9.6",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-20T13:30:00+08:00",
+     "data_at": "2026-11-20T13:30:00+08:00",
+     "etf": "510003.SH",
+     "id": "quote2026-11-20T13:30:00+08:00510003.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.31",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.31",
+      "observed_at": "2026-11-20T13:30:00+08:00",
+      "price_cny": "10.31",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-20T14:05:00+08:00",
+     "choices": [
+      {
+       "atr": null,
+       "etf": "510003.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "3",
+       "turnover": "5000000",
+       "verified": true
+      },
+      {
+       "atr": ".04",
+       "etf": "510002.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "2",
+       "turnover": "5000000",
+       "verified": true
+      },
+      {
+       "atr": ".04",
+       "etf": "510001.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "1",
+       "turnover": "5000000",
+       "verified": true
+      }
+     ],
+     "data_at": "2026-11-20T14:05:00+08:00",
+     "id": "report2026-11-20T14:05:00+08:0014:05",
+     "kind": "report",
+     "published": true,
+     "regime": "RANGE_ROTATION",
+     "sectors": {
+      "1": {
+       "buy_priority": 1,
+       "data_as_of": "2026-11-20T14:05:00+08:00",
+       "evidence_key": "b-1-0-14:05",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      },
+      "2": {
+       "buy_priority": 2,
+       "data_as_of": "2026-11-20T14:05:00+08:00",
+       "evidence_key": "b-2-0-14:05",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      },
+      "3": {
+       "buy_priority": 3,
+       "data_as_of": "2026-11-20T14:05:00+08:00",
+       "evidence_key": "b-3-0-14:05",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      }
+     },
+     "slot": "14:05"
+    },
+    {
+     "at": "2026-11-20T14:55:00+08:00",
+     "data_at": "2026-11-20T14:55:00+08:00",
+     "id": "cutoff2026-11-20T14:55:00+08:00",
+     "kind": "cutoff"
+    },
+    {
+     "at": "2026-11-23T09:00:00+08:00",
+     "data_at": "2026-11-23T09:00:00+08:00",
+     "id": "premarket2026-11-23T09:00:00+08:00",
+     "kind": "premarket",
+     "regime": "BEAR_DEFENSE"
+    },
+    {
+     "at": "2026-11-23T09:35:00+08:00",
+     "choices": [
+      {
+       "atr": null,
+       "etf": "510003.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "3",
+       "turnover": "5000000",
+       "verified": true
+      },
+      {
+       "atr": ".04",
+       "etf": "510002.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "2",
+       "turnover": "5000000",
+       "verified": true
+      },
+      {
+       "atr": ".04",
+       "etf": "510001.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "1",
+       "turnover": "5000000",
+       "verified": true
+      }
+     ],
+     "data_at": "2026-11-23T09:35:00+08:00",
+     "id": "report2026-11-23T09:35:00+08:0009:35",
+     "kind": "report",
+     "published": true,
+     "regime": "BEAR_DEFENSE",
+     "sectors": {
+      "1": {
+       "buy_priority": 1,
+       "data_as_of": "2026-11-23T09:35:00+08:00",
+       "evidence_key": "c-1-1-09:35",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      },
+      "2": {
+       "buy_priority": 2,
+       "data_as_of": "2026-11-23T09:35:00+08:00",
+       "evidence_key": "c-2-1-09:35",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      },
+      "3": {
+       "buy_priority": 3,
+       "data_as_of": "2026-11-23T09:35:00+08:00",
+       "evidence_key": "c-3-1-09:35",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      }
+     },
+     "slot": "09:35"
+    },
+    {
+     "at": "2026-11-23T09:36:00+08:00",
+     "data_at": "2026-11-23T09:36:00+08:00",
+     "etf": "510002.SH",
+     "id": "quote2026-11-23T09:36:00+08:00510002.SH",
+     "kind": "quote",
+     "quote": {
+      "amount_cny": "990",
+      "ask1_cny": "9.7",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "9.7",
+      "high_cny": "10.5",
+      "low_cny": "9.5",
+      "observed_at": "2026-11-23T09:36:00+08:00",
+      "prev_close": "9.8",
+      "price_cny": "9.7",
+      "tradeable": true,
+      "volume_shares": "100"
+     }
+    },
+    {
+     "at": "2026-11-23T09:40:00+08:00",
+     "data_at": "2026-11-23T09:40:00+08:00",
+     "etf": "510001.SH",
+     "id": "quote2026-11-23T09:40:00+08:00510001.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.45",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.45",
+      "observed_at": "2026-11-23T09:40:00+08:00",
+      "price_cny": "10.45",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-23T09:41:00+08:00",
+     "data_at": "2026-11-23T09:41:00+08:00",
+     "etf": "510003.SH",
+     "id": "quote2026-11-23T09:41:00+08:00510003.SH",
+     "kind": "quote",
+     "quote": {
+      "amount_cny": "990",
+      "ask1_cny": "10.0",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.0",
+      "high_cny": "10.5",
+      "low_cny": "9.5",
+      "observed_at": "2026-11-23T09:41:00+08:00",
+      "prev_close": "9.8",
+      "price_cny": "10.0",
+      "tradeable": true,
+      "volume_shares": "100"
+     }
+    },
+    {
+     "at": "2026-11-23T10:30:00+08:00",
+     "data_at": "2026-11-23T10:30:00+08:00",
+     "etf": "510001.SH",
+     "id": "quote2026-11-23T10:30:00+08:00510001.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.60",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.60",
+      "observed_at": "2026-11-23T10:30:00+08:00",
+      "price_cny": "10.60",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-23T13:30:00+08:00",
+     "data_at": "2026-11-23T13:30:00+08:00",
+     "etf": "510001.SH",
+     "id": "quote2026-11-23T13:30:00+08:00510001.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.35",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.35",
+      "observed_at": "2026-11-23T13:30:00+08:00",
+      "price_cny": "10.35",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-24T09:00:00+08:00",
+     "data_at": "2026-11-24T09:00:00+08:00",
+     "id": "premarket2026-11-24T09:00:00+08:00",
+     "kind": "premarket",
+     "regime": "RANGE_ROTATION"
+    },
+    {
+     "at": "2026-11-24T09:40:00+08:00",
+     "data_at": "2026-11-24T09:40:00+08:00",
+     "etf": "510003.SH",
+     "id": "quote2026-11-24T09:40:00+08:00510003.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.0",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.0",
+      "observed_at": "2026-11-24T09:40:00+08:00",
+      "price_cny": "10.0",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-24T14:10:00+08:00",
+     "data_at": "2026-11-24T14:10:00+08:00",
+     "etf": "510001.SH",
+     "id": "quote2026-11-24T14:10:00+08:00510001.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.30",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.30",
+      "observed_at": "2026-11-24T14:10:00+08:00",
+      "price_cny": "10.30",
+      "tradeable": true
+     }
+    }
+   ],
+   "revision": {
+    "fallback_atr": {
+     "BEAR_DEFENSE": {
+      "0.10": ".0290",
+      "0.20": ".0406"
+     },
+     "BULL_OFFENSE": {
+      "0.10": ".0375",
+      "0.20": ".0525"
+     },
+     "RANGE_ROTATION": {
+      "0.10": ".0350",
+      "0.20": ".0490"
+     }
+    },
+    "id": "v22-freeze-20261127"
+   },
+   "state": {
+    "actions": [],
+    "alerts": [],
+    "audit": [
+     {
+      "data_at": "2026-11-20T14:05:00+08:00",
+      "etf": "510001.SH",
+      "event": "report2026-11-20T14:05:00+08:0014:05",
+      "published_at": "2026-11-20T14:05:00+08:00",
+      "reason": "SKIP_ACTIVE"
+     },
+     {
+      "data_at": "2026-11-20T14:05:00+08:00",
+      "etf": "510002.SH",
+      "event": "report2026-11-20T14:05:00+08:0014:05",
+      "published_at": "2026-11-20T14:05:00+08:00",
+      "reason": "SKIP_ACTIVE"
+     },
+     {
+      "data_at": "2026-11-20T14:05:00+08:00",
+      "etf": "510003.SH",
+      "event": "report2026-11-20T14:05:00+08:0014:05",
+      "published_at": "2026-11-20T14:05:00+08:00",
+      "reason": "SKIP_ACTIVE"
+     },
+     {
+      "data_at": "2026-11-23T09:35:00+08:00",
+      "etf": "510001.SH",
+      "event": "report2026-11-23T09:35:00+08:0009:35",
+      "published_at": "2026-11-23T09:35:00+08:00",
+      "reason": "SKIP_ACTIVE"
+     },
+     {
+      "data_at": "2026-11-23T09:35:00+08:00",
+      "etf": "510002.SH",
+      "event": "report2026-11-23T09:35:00+08:0009:35",
+      "published_at": "2026-11-23T09:35:00+08:00",
+      "reason": "SKIP_ACTIVE"
+     },
+     {
+      "data_at": "2026-11-23T09:35:00+08:00",
+      "etf": "510003.SH",
+      "event": "report2026-11-23T09:35:00+08:0009:35",
+      "published_at": "2026-11-23T09:35:00+08:00",
+      "reason": "SKIP_ACTIVE"
+     },
+     {
+      "data_at": "2026-11-23T09:41:00+08:00",
+      "etf": "510003.SH",
+      "event": "quote2026-11-23T09:41:00+08:00510003.SH",
+      "published_at": "2026-11-23T09:41:00+08:00",
+      "reason": "OVERNIGHT_REVIEW_CANCELLED"
+     }
+    ],
+    "capital": "50000.00",
+    "cash": "39435.00",
+    "closed": {
+     "510001.SH": "2026-11-23T13:30:00+08:00",
+     "510003.SH": "2026-11-23T09:41:00+08:00"
+    },
+    "closed_cycles": [
+     {
+      "atr": null,
+      "atr_facts": {
+       "atr20": null,
+       "atr_reason": "NO_MEASURED_ATR"
+      },
+      "book": {
+       "fills": [
+        {
+         "action": "BUY",
+         "amount": "11000.00",
+         "ask": "10",
+         "ask_depth_cny": "20000",
+         "at": "2026-11-20T09:35:05+08:00",
+         "bid": "10",
+         "bid_depth_cny": null,
+         "data_at": "2026-11-20T09:35:05+08:00",
+         "etf": "510003.SH",
+         "fee": "0",
+         "fee_basis": "GROSS",
+         "fee_version": "GROSS",
+         "order_id": "report2026-11-20T09:35:00+08:0009:35:510003.SH:BUY",
+         "price": "10",
+         "quantity": 1100
+        },
+        {
+         "action": "EXIT",
+         "amount": "11000.00",
+         "ask": "10.0",
+         "ask_depth_cny": "20000",
+         "at": "2026-11-23T09:41:00+08:00",
+         "basis": "11000.00",
+         "bid": "10.0",
+         "bid_depth_cny": null,
+         "data_at": "2026-11-23T09:41:00+08:00",
+         "etf": "510003.SH",
+         "fee": "0",
+         "fee_basis": "GROSS",
+         "fee_version": "GROSS",
+         "order_id": "quote2026-11-23T09:41:00+08:00510003.SH:510003.SH:EXIT",
+         "price": "10.0",
+         "quantity": 1100
+        }
+       ],
+       "lots": [
+        {
+         "basis": "0.00",
+         "bought_on": "2026-11-20",
+         "remaining": 0,
+         "sellable_from": "2026-11-23"
+        }
+       ],
+       "realized": "0.00"
+      },
+      "breakeven_price": "10.050",
+      "cancelled_stop": false,
+      "closed_at": "2026-11-23T09:41:00+08:00",
+      "cost": "10",
+      "daily": [
+       {
+        "after": {
+         "arm": "0.018",
+         "atr_missing": true,
+         "atr_source": "REGIME_DEFAULT",
+         "drawdown": "0.012",
+         "effective_atr": "0.0290",
+         "high": "0.06",
+         "max_days": 3,
+         "stagnant_days": 2,
+         "stagnant_return": "0.010",
+         "stop": "0.023200",
+         "strategy_revision_id": "v22-freeze-20261127",
+         "target": "0.022"
+        },
+        "before": {
+         "arm": "0.020",
+         "atr_missing": true,
+         "atr_source": "REGIME_DEFAULT",
+         "drawdown": "0.015750",
+         "effective_atr": "0.0350",
+         "high": ".08",
+         "max_days": 5,
+         "stagnant_days": 3,
+         "stagnant_return": ".010",
+         "stop": "0.031500",
+         "strategy_revision_id": "v22-freeze-20261127",
+         "target": "0.028"
+        },
+        "day": "2026-11-23",
+        "previous_regime": "RANGE_ROTATION",
+        "prices_after": [
+         "9.768000",
+         "10.050",
+         "10.18628"
+        ],
+        "prices_before": [
+         "9.685000",
+         "10.050",
+         "10.14761750"
+        ],
+        "regime": "BEAR_DEFENSE"
+       }
+      ],
+      "day": "2026-11-20",
+      "etf": "510003.SH",
+      "evidence_keys": [
+       "k-3-0-09:35",
+       "b-3-0-14:05",
+       "c-3-1-09:35"
+      ],
+      "fee_basis": "GROSS",
+      "fee_rules": {
+       "cash_rounding": "CNY_CENT_HALF_UP",
+       "fee_rate": null,
+       "initial_cash": "10000.00",
+       "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+       "minimum_fee": null,
+       "pending_sell": "CARRY_UNTIL_EXIT",
+       "reduce_ratio": "0.50",
+       "slippage_bps": null,
+       "version": "hermes_signal_cycle_v2_2"
+      },
+      "fee_unit": "ORDER",
+      "fee_version": "GROSS",
+      "last_reprice": "2026-11-23",
+      "limit_ratio": ".1",
+      "lines": {
+       "arm": "0.018",
+       "atr_missing": true,
+       "atr_source": "REGIME_DEFAULT",
+       "drawdown": "0.012",
+       "effective_atr": "0.0290",
+       "high": "0.06",
+       "max_days": 3,
+       "stagnant_days": 2,
+       "stagnant_return": "0.010",
+       "stop": "0.023200",
+       "strategy_revision_id": "v22-freeze-20261127",
+       "target": "0.022"
+      },
+      "peak": "10.31",
+      "reduced": false,
+      "regime": "BEAR_DEFENSE",
+      "sector": "3",
+      "stop_loss_price": "9.768000",
+      "strategy_revision": {
+       "fallback_atr": {
+        "BEAR_DEFENSE": {
+         "0.10": ".0290",
+         "0.20": ".0406"
+        },
+        "BULL_OFFENSE": {
+         "0.10": ".0375",
+         "0.20": ".0525"
+        },
+        "RANGE_ROTATION": {
+         "0.10": ".0350",
+         "0.20": ".0490"
+        }
+       },
+       "id": "v22-freeze-20261127"
+      },
+      "target_filled": false,
+      "trailing_price": null,
+      "weak_days": []
+     },
+     {
+      "atr": ".04",
+      "atr_facts": {
+       "atr20": ".04",
+       "atr_reason": "MEASURED"
+      },
+      "book": {
+       "fills": [
+        {
+         "action": "BUY",
+         "amount": "11000.00",
+         "ask": "10",
+         "ask_depth_cny": "20000",
+         "at": "2026-11-20T09:35:05+08:00",
+         "bid": "10",
+         "bid_depth_cny": null,
+         "data_at": "2026-11-20T09:35:05+08:00",
+         "etf": "510001.SH",
+         "fee": "0",
+         "fee_basis": "GROSS",
+         "fee_version": "GROSS",
+         "order_id": "report2026-11-20T09:35:00+08:0009:35:510001.SH:BUY",
+         "price": "10",
+         "quantity": 1100
+        },
+        {
+         "action": "REDUCE",
+         "amount": "5225.00",
+         "ask": "10.45",
+         "ask_depth_cny": "20000",
+         "at": "2026-11-23T09:40:00+08:00",
+         "basis": "5000.00",
+         "bid": "10.45",
+         "bid_depth_cny": null,
+         "data_at": "2026-11-23T09:40:00+08:00",
+         "etf": "510001.SH",
+         "fee": "0",
+         "fee_basis": "GROSS",
+         "fee_version": "GROSS",
+         "order_id": "quote2026-11-20T10:00:00+08:00510001.SH:510001.SH:REDUCE",
+         "price": "10.45",
+         "quantity": 500
+        },
+        {
+         "action": "EXIT",
+         "amount": "6210.00",
+         "ask": "10.35",
+         "ask_depth_cny": "20000",
+         "at": "2026-11-23T13:30:00+08:00",
+         "basis": "6000.00",
+         "bid": "10.35",
+         "bid_depth_cny": null,
+         "data_at": "2026-11-23T13:30:00+08:00",
+         "etf": "510001.SH",
+         "fee": "0",
+         "fee_basis": "GROSS",
+         "fee_version": "GROSS",
+         "order_id": "quote2026-11-23T13:30:00+08:00510001.SH:510001.SH:EXIT",
+         "price": "10.35",
+         "quantity": 600
+        }
+       ],
+       "lots": [
+        {
+         "basis": "0.00",
+         "bought_on": "2026-11-20",
+         "remaining": 0,
+         "sellable_from": "2026-11-23"
+        }
+       ],
+       "realized": "435.00"
+      },
+      "breakeven_price": "10.060",
+      "cancelled_stop": false,
+      "closed_at": "2026-11-23T13:30:00+08:00",
+      "cost": "10",
+      "daily": [
+       {
+        "after": {
+         "arm": "0.0200",
+         "atr_missing": false,
+         "atr_source": "MEASURED",
+         "drawdown": "0.0152",
+         "effective_atr": "0.04",
+         "high": "0.06",
+         "max_days": 3,
+         "stagnant_days": 2,
+         "stagnant_return": "0.010",
+         "stop": "0.0320",
+         "strategy_revision_id": "v22-freeze-20261127",
+         "target": "0.0280"
+        },
+        "before": {
+         "arm": "0.0220",
+         "atr_missing": false,
+         "atr_source": "MEASURED",
+         "drawdown": "0.0180",
+         "effective_atr": "0.04",
+         "high": ".08",
+         "max_days": 5,
+         "stagnant_days": 3,
+         "stagnant_return": ".010",
+         "stop": "0.0360",
+         "strategy_revision_id": "v22-freeze-20261127",
+         "target": "0.0320"
+        },
+        "day": "2026-11-23",
+        "previous_regime": "RANGE_ROTATION",
+        "prices_after": [
+         "9.6800",
+         "10.050",
+         "10.241920"
+        ],
+        "prices_before": [
+         "9.6400",
+         "10.050",
+         "10.212800"
+        ],
+        "regime": "BEAR_DEFENSE"
+       }
+      ],
+      "day": "2026-11-20",
+      "etf": "510001.SH",
+      "evidence_keys": [
+       "k-1-0-09:35",
+       "b-1-0-14:05",
+       "c-1-1-09:35"
+      ],
+      "fee_basis": "GROSS",
+      "fee_rules": {
+       "cash_rounding": "CNY_CENT_HALF_UP",
+       "fee_rate": null,
+       "initial_cash": "10000.00",
+       "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+       "minimum_fee": null,
+       "pending_sell": "CARRY_UNTIL_EXIT",
+       "reduce_ratio": "0.50",
+       "slippage_bps": null,
+       "version": "hermes_signal_cycle_v2_2"
+      },
+      "fee_unit": "ORDER",
+      "fee_version": "GROSS",
+      "last_reprice": "2026-11-23",
+      "limit_ratio": ".1",
+      "lines": {
+       "arm": "0.0200",
+       "atr_missing": false,
+       "atr_source": "MEASURED",
+       "drawdown": "0.0152",
+       "effective_atr": "0.04",
+       "high": "0.06",
+       "max_days": 3,
+       "stagnant_days": 2,
+       "stagnant_return": "0.010",
+       "stop": "0.0320",
+       "strategy_revision_id": "v22-freeze-20261127",
+       "target": "0.0280"
+      },
+      "peak": "10.60",
+      "reduced": true,
+      "regime": "BEAR_DEFENSE",
+      "sector": "1",
+      "stop_loss_price": "9.6800",
+      "strategy_revision": {
+       "fallback_atr": {
+        "BEAR_DEFENSE": {
+         "0.10": ".0290",
+         "0.20": ".0406"
+        },
+        "BULL_OFFENSE": {
+         "0.10": ".0375",
+         "0.20": ".0525"
+        },
+        "RANGE_ROTATION": {
+         "0.10": ".0350",
+         "0.20": ".0490"
+        }
+       },
+       "id": "v22-freeze-20261127"
+      },
+      "target_filled": true,
+      "trailing_price": "10.47916000",
+      "weak_days": []
+     }
+    ],
+    "failures": 0,
+    "fills": [
+     {
+      "action": "BUY",
+      "amount": "11000.00",
+      "ask": "10",
+      "ask_depth_cny": "20000",
+      "at": "2026-11-20T09:35:05+08:00",
+      "bid": "10",
+      "bid_depth_cny": null,
+      "data_at": "2026-11-20T09:35:05+08:00",
+      "etf": "510001.SH",
+      "fee": "0",
+      "fee_basis": "GROSS",
+      "fee_version": "GROSS",
+      "order_id": "report2026-11-20T09:35:00+08:0009:35:510001.SH:BUY",
+      "price": "10",
+      "quantity": 1100
+     },
+     {
+      "action": "BUY",
+      "amount": "11000.00",
+      "ask": "10",
+      "ask_depth_cny": "20000",
+      "at": "2026-11-20T09:35:05+08:00",
+      "bid": "10",
+      "bid_depth_cny": null,
+      "data_at": "2026-11-20T09:35:05+08:00",
+      "etf": "510002.SH",
+      "fee": "0",
+      "fee_basis": "GROSS",
+      "fee_version": "GROSS",
+      "order_id": "report2026-11-20T09:35:00+08:0009:35:510002.SH:BUY",
+      "price": "10",
+      "quantity": 1100
+     },
+     {
+      "action": "BUY",
+      "amount": "11000.00",
+      "ask": "10",
+      "ask_depth_cny": "20000",
+      "at": "2026-11-20T09:35:05+08:00",
+      "bid": "10",
+      "bid_depth_cny": null,
+      "data_at": "2026-11-20T09:35:05+08:00",
+      "etf": "510003.SH",
+      "fee": "0",
+      "fee_basis": "GROSS",
+      "fee_version": "GROSS",
+      "order_id": "report2026-11-20T09:35:00+08:0009:35:510003.SH:BUY",
+      "price": "10",
+      "quantity": 1100
+     },
+     {
+      "action": "REDUCE",
+      "amount": "5225.00",
+      "ask": "10.45",
+      "ask_depth_cny": "20000",
+      "at": "2026-11-23T09:40:00+08:00",
+      "basis": "5000.00",
+      "bid": "10.45",
+      "bid_depth_cny": null,
+      "data_at": "2026-11-23T09:40:00+08:00",
+      "etf": "510001.SH",
+      "fee": "0",
+      "fee_basis": "GROSS",
+      "fee_version": "GROSS",
+      "order_id": "quote2026-11-20T10:00:00+08:00510001.SH:510001.SH:REDUCE",
+      "price": "10.45",
+      "quantity": 500
+     },
+     {
+      "action": "EXIT",
+      "amount": "11000.00",
+      "ask": "10.0",
+      "ask_depth_cny": "20000",
+      "at": "2026-11-23T09:41:00+08:00",
+      "basis": "11000.00",
+      "bid": "10.0",
+      "bid_depth_cny": null,
+      "data_at": "2026-11-23T09:41:00+08:00",
+      "etf": "510003.SH",
+      "fee": "0",
+      "fee_basis": "GROSS",
+      "fee_version": "GROSS",
+      "order_id": "quote2026-11-23T09:41:00+08:00510003.SH:510003.SH:EXIT",
+      "price": "10.0",
+      "quantity": 1100
+     },
+     {
+      "action": "EXIT",
+      "amount": "6210.00",
+      "ask": "10.35",
+      "ask_depth_cny": "20000",
+      "at": "2026-11-23T13:30:00+08:00",
+      "basis": "6000.00",
+      "bid": "10.35",
+      "bid_depth_cny": null,
+      "data_at": "2026-11-23T13:30:00+08:00",
+      "etf": "510001.SH",
+      "fee": "0",
+      "fee_basis": "GROSS",
+      "fee_version": "GROSS",
+      "order_id": "quote2026-11-23T13:30:00+08:00510001.SH:510001.SH:EXIT",
+      "price": "10.35",
+      "quantity": 600
+     }
+    ],
+    "last_event_at": "2026-11-24T14:10:00+08:00",
+    "last_report_at": "2026-11-23T09:35:00+08:00",
+    "latest_direction": {
+     "510001.SH": [
+      "2026-11-23",
+      "UP",
+      false
+     ],
+     "510002.SH": [
+      "2026-11-23",
+      "UP",
+      false
+     ],
+     "510003.SH": [
+      "2026-11-23",
+      "UP",
+      false
+     ]
+    },
+    "morning": {
+     "510001.SH": [
+      "2026-11-23",
+      "UP",
+      "2026-11-23T09:35:00+08:00"
+     ],
+     "510002.SH": [
+      "2026-11-23",
+      "UP",
+      "2026-11-23T09:35:00+08:00"
+     ],
+     "510003.SH": [
+      "2026-11-23",
+      "UP",
+      "2026-11-23T09:35:00+08:00"
+     ]
+    },
+    "orders": [
+     {
+      "action": "BUY",
+      "at": "2026-11-20T09:35:00+08:00",
+      "atr_source": "MEASURED",
+      "budget": "11666.66",
+      "candidate": {
+       "at": "2026-11-20T09:35:00+08:00",
+       "atr": ".04",
+       "data_at": "2026-11-20T09:35:00+08:00",
+       "entry_evidence_key": "k-1-0-09:35",
+       "entry_rank": 1,
+       "etf": "510001.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "report_id": "report2026-11-20T09:35:00+08:0009:35",
+       "sector": "1",
+       "turnover": "5000000",
+       "verified": true
+      },
+      "closed_at": "2026-11-20T09:35:05+08:00",
+      "data_at": "2026-11-20T09:35:00+08:00",
+      "effective_atr": "0.04",
+      "etf": "510001.SH",
+      "fee_basis": "GROSS",
+      "fee_rules": {
+       "cash_rounding": "CNY_CENT_HALF_UP",
+       "fee_rate": null,
+       "initial_cash": "10000.00",
+       "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+       "minimum_fee": null,
+       "pending_sell": "CARRY_UNTIL_EXIT",
+       "reduce_ratio": "0.50",
+       "slippage_bps": null,
+       "version": "hermes_signal_cycle_v2_2"
+      },
+      "fee_unit": "ORDER",
+      "fee_version": "GROSS",
+      "id": "report2026-11-20T09:35:00+08:0009:35:510001.SH:BUY",
+      "reason": "REPORT_ENTRY",
+      "retries": 0,
+      "state": "FILLED",
+      "strategy_revision": {
+       "fallback_atr": {
+        "BEAR_DEFENSE": {
+         "0.10": ".0290",
+         "0.20": ".0406"
+        },
+        "BULL_OFFENSE": {
+         "0.10": ".0375",
+         "0.20": ".0525"
+        },
+        "RANGE_ROTATION": {
+         "0.10": ".0350",
+         "0.20": ".0490"
+        }
+       },
+       "id": "v22-freeze-20261127"
+      }
+     },
+     {
+      "action": "BUY",
+      "at": "2026-11-20T09:35:00+08:00",
+      "atr_source": "MEASURED",
+      "budget": "11666.66",
+      "candidate": {
+       "at": "2026-11-20T09:35:00+08:00",
+       "atr": ".04",
+       "data_at": "2026-11-20T09:35:00+08:00",
+       "entry_evidence_key": "k-2-0-09:35",
+       "entry_rank": 2,
+       "etf": "510002.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "report_id": "report2026-11-20T09:35:00+08:0009:35",
+       "sector": "2",
+       "turnover": "5000000",
+       "verified": true
+      },
+      "closed_at": "2026-11-20T09:35:05+08:00",
+      "data_at": "2026-11-20T09:35:00+08:00",
+      "effective_atr": "0.04",
+      "etf": "510002.SH",
+      "fee_basis": "GROSS",
+      "fee_rules": {
+       "cash_rounding": "CNY_CENT_HALF_UP",
+       "fee_rate": null,
+       "initial_cash": "10000.00",
+       "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+       "minimum_fee": null,
+       "pending_sell": "CARRY_UNTIL_EXIT",
+       "reduce_ratio": "0.50",
+       "slippage_bps": null,
+       "version": "hermes_signal_cycle_v2_2"
+      },
+      "fee_unit": "ORDER",
+      "fee_version": "GROSS",
+      "id": "report2026-11-20T09:35:00+08:0009:35:510002.SH:BUY",
+      "reason": "REPORT_ENTRY",
+      "retries": 0,
+      "state": "FILLED",
+      "strategy_revision": {
+       "fallback_atr": {
+        "BEAR_DEFENSE": {
+         "0.10": ".0290",
+         "0.20": ".0406"
+        },
+        "BULL_OFFENSE": {
+         "0.10": ".0375",
+         "0.20": ".0525"
+        },
+        "RANGE_ROTATION": {
+         "0.10": ".0350",
+         "0.20": ".0490"
+        }
+       },
+       "id": "v22-freeze-20261127"
+      }
+     },
+     {
+      "action": "BUY",
+      "at": "2026-11-20T09:35:00+08:00",
+      "atr_source": "REGIME_DEFAULT",
+      "budget": "11666.66",
+      "candidate": {
+       "at": "2026-11-20T09:35:00+08:00",
+       "atr": null,
+       "data_at": "2026-11-20T09:35:00+08:00",
+       "entry_evidence_key": "k-3-0-09:35",
+       "entry_rank": 3,
+       "etf": "510003.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "report_id": "report2026-11-20T09:35:00+08:0009:35",
+       "sector": "3",
+       "turnover": "5000000",
+       "verified": true
+      },
+      "closed_at": "2026-11-20T09:35:05+08:00",
+      "data_at": "2026-11-20T09:35:00+08:00",
+      "effective_atr": "0.0350",
+      "etf": "510003.SH",
+      "fee_basis": "GROSS",
+      "fee_rules": {
+       "cash_rounding": "CNY_CENT_HALF_UP",
+       "fee_rate": null,
+       "initial_cash": "10000.00",
+       "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+       "minimum_fee": null,
+       "pending_sell": "CARRY_UNTIL_EXIT",
+       "reduce_ratio": "0.50",
+       "slippage_bps": null,
+       "version": "hermes_signal_cycle_v2_2"
+      },
+      "fee_unit": "ORDER",
+      "fee_version": "GROSS",
+      "id": "report2026-11-20T09:35:00+08:0009:35:510003.SH:BUY",
+      "reason": "REPORT_ENTRY",
+      "retries": 0,
+      "state": "FILLED",
+      "strategy_revision": {
+       "fallback_atr": {
+        "BEAR_DEFENSE": {
+         "0.10": ".0290",
+         "0.20": ".0406"
+        },
+        "BULL_OFFENSE": {
+         "0.10": ".0375",
+         "0.20": ".0525"
+        },
+        "RANGE_ROTATION": {
+         "0.10": ".0350",
+         "0.20": ".0490"
+        }
+       },
+       "id": "v22-freeze-20261127"
+      }
+     },
+     {
+      "action": "REDUCE",
+      "at": "2026-11-20T10:00:00+08:00",
+      "closed_at": "2026-11-23T09:40:00+08:00",
+      "data_at": "2026-11-20T10:00:00+08:00",
+      "etf": "510001.SH",
+      "fee_basis": "GROSS",
+      "fee_rules": {
+       "cash_rounding": "CNY_CENT_HALF_UP",
+       "fee_rate": null,
+       "initial_cash": "10000.00",
+       "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+       "minimum_fee": null,
+       "pending_sell": "CARRY_UNTIL_EXIT",
+       "reduce_ratio": "0.50",
+       "slippage_bps": null,
+       "version": "hermes_signal_cycle_v2_2"
+      },
+      "fee_unit": "ORDER",
+      "fee_version": "GROSS",
+      "id": "quote2026-11-20T10:00:00+08:00510001.SH:510001.SH:REDUCE",
+      "last_block": "WAIT_T1",
+      "reason": "TARGET_PROFIT_REDUCE",
+      "remaining": 0,
+      "reviewed_day": "2026-11-23",
+      "state": "FILLED",
+      "target": 500,
+      "trigger_price": "10.40"
+     },
+     {
+      "action": "EXIT",
+      "at": "2026-11-20T13:00:00+08:00",
+      "data_at": "2026-11-20T13:00:00+08:00",
+      "etf": "510002.SH",
+      "fee_basis": "GROSS",
+      "fee_rules": {
+       "cash_rounding": "CNY_CENT_HALF_UP",
+       "fee_rate": null,
+       "initial_cash": "10000.00",
+       "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+       "minimum_fee": null,
+       "pending_sell": "CARRY_UNTIL_EXIT",
+       "reduce_ratio": "0.50",
+       "slippage_bps": null,
+       "version": "hermes_signal_cycle_v2_2"
+      },
+      "fee_unit": "ORDER",
+      "fee_version": "GROSS",
+      "id": "quote2026-11-20T13:00:00+08:00510002.SH:510002.SH:EXIT",
+      "last_block": "WAIT_T1",
+      "reason": "STOP_LOSS_HIT",
+      "remaining": 1100,
+      "state": "PENDING",
+      "stop_triggered_date": "2026-11-20",
+      "target": 1100,
+      "trigger_price": "9.6"
+     },
+     {
+      "action": "REDUCE",
+      "at": "2026-11-20T13:30:00+08:00",
+      "close_reason": "OVERNIGHT_REVIEW_CANCELLED",
+      "closed_at": "2026-11-23T09:41:00+08:00",
+      "data_at": "2026-11-20T13:30:00+08:00",
+      "etf": "510003.SH",
+      "fee_basis": "GROSS",
+      "fee_rules": {
+       "cash_rounding": "CNY_CENT_HALF_UP",
+       "fee_rate": null,
+       "initial_cash": "10000.00",
+       "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+       "minimum_fee": null,
+       "pending_sell": "CARRY_UNTIL_EXIT",
+       "reduce_ratio": "0.50",
+       "slippage_bps": null,
+       "version": "hermes_signal_cycle_v2_2"
+      },
+      "fee_unit": "ORDER",
+      "fee_version": "GROSS",
+      "id": "quote2026-11-20T13:30:00+08:00510003.SH:510003.SH:REDUCE",
+      "last_block": "WAIT_T1",
+      "reason": "TARGET_PROFIT_REDUCE",
+      "remaining": 500,
+      "state": "CANCELLED",
+      "target": 500,
+      "trigger_price": "10.31"
+     },
+     {
+      "action": "EXIT",
+      "at": "2026-11-23T09:41:00+08:00",
+      "closed_at": "2026-11-23T09:41:00+08:00",
+      "data_at": "2026-11-23T09:41:00+08:00",
+      "etf": "510003.SH",
+      "fee_basis": "GROSS",
+      "fee_rules": {
+       "cash_rounding": "CNY_CENT_HALF_UP",
+       "fee_rate": null,
+       "initial_cash": "10000.00",
+       "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+       "minimum_fee": null,
+       "pending_sell": "CARRY_UNTIL_EXIT",
+       "reduce_ratio": "0.50",
+       "slippage_bps": null,
+       "version": "hermes_signal_cycle_v2_2"
+      },
+      "fee_unit": "ORDER",
+      "fee_version": "GROSS",
+      "id": "quote2026-11-23T09:41:00+08:00510003.SH:510003.SH:EXIT",
+      "reason": "BREAKEVEN_PROTECT",
+      "remaining": 0,
+      "state": "FILLED",
+      "target": 1100,
+      "trigger_price": "10.0"
+     },
+     {
+      "action": "EXIT",
+      "at": "2026-11-23T13:30:00+08:00",
+      "closed_at": "2026-11-23T13:30:00+08:00",
+      "data_at": "2026-11-23T13:30:00+08:00",
+      "etf": "510001.SH",
+      "fee_basis": "GROSS",
+      "fee_rules": {
+       "cash_rounding": "CNY_CENT_HALF_UP",
+       "fee_rate": null,
+       "initial_cash": "10000.00",
+       "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+       "minimum_fee": null,
+       "pending_sell": "CARRY_UNTIL_EXIT",
+       "reduce_ratio": "0.50",
+       "slippage_bps": null,
+       "version": "hermes_signal_cycle_v2_2"
+      },
+      "fee_unit": "ORDER",
+      "fee_version": "GROSS",
+      "id": "quote2026-11-23T13:30:00+08:00510001.SH:510001.SH:EXIT",
+      "reason": "TRAILING_TAKE_PROFIT",
+      "remaining": 0,
+      "state": "FILLED",
+      "target": 600,
+      "trigger_price": "10.35"
+     }
+    ],
+    "parameters": {
+     "BEAR_DEFENSE": [
+      [
+       ".80",
+       ".020",
+       ".038"
+      ],
+      [
+       ".50",
+       ".018",
+       ".028"
+      ],
+      [
+       ".70",
+       ".022",
+       ".035"
+      ],
+      [
+       ".38",
+       ".012",
+       ".020"
+      ],
+      ".06",
+      2,
+      ".010",
+      3
+     ],
+     "BULL_OFFENSE": [
+      [
+       "1.00",
+       ".025",
+       ".050"
+      ],
+      [
+       ".65",
+       ".025",
+       ".038"
+      ],
+      [
+       "1.00",
+       ".035",
+       ".052"
+      ],
+      [
+       ".55",
+       ".018",
+       ".028"
+      ],
+      ".10",
+      4,
+      ".015",
+      7
+     ],
+     "RANGE_ROTATION": [
+      [
+       ".90",
+       ".025",
+       ".045"
+      ],
+      [
+       ".55",
+       ".020",
+       ".032"
+      ],
+      [
+       ".80",
+       ".028",
+       ".042"
+      ],
+      [
+       ".45",
+       ".015",
+       ".024"
+      ],
+      ".08",
+      3,
+      ".010",
+      5
+     ]
+    },
+    "paused": false,
+    "positions": {
+     "510002.SH": {
+      "atr": ".04",
+      "atr_facts": {
+       "atr20": ".04",
+       "atr_reason": "MEASURED"
+      },
+      "book": {
+       "fills": [
+        {
+         "action": "BUY",
+         "amount": "11000.00",
+         "ask": "10",
+         "ask_depth_cny": "20000",
+         "at": "2026-11-20T09:35:05+08:00",
+         "bid": "10",
+         "bid_depth_cny": null,
+         "data_at": "2026-11-20T09:35:05+08:00",
+         "etf": "510002.SH",
+         "fee": "0",
+         "fee_basis": "GROSS",
+         "fee_version": "GROSS",
+         "order_id": "report2026-11-20T09:35:00+08:0009:35:510002.SH:BUY",
+         "price": "10",
+         "quantity": 1100
+        }
+       ],
+       "lots": [
+        {
+         "basis": "11000.00",
+         "bought_on": "2026-11-20",
+         "remaining": 1100,
+         "sellable_from": "2026-11-23"
+        }
+       ],
+       "realized": "0.00"
+      },
+      "breakeven_price": null,
+      "cancelled_stop": false,
+      "cost": "10",
+      "daily": [
+       {
+        "after": {
+         "arm": "0.0200",
+         "atr_missing": false,
+         "atr_source": "MEASURED",
+         "drawdown": "0.0152",
+         "effective_atr": "0.04",
+         "high": "0.06",
+         "max_days": 3,
+         "stagnant_days": 2,
+         "stagnant_return": "0.010",
+         "stop": "0.0320",
+         "strategy_revision_id": "v22-freeze-20261127",
+         "target": "0.0280"
+        },
+        "before": {
+         "arm": "0.0220",
+         "atr_missing": false,
+         "atr_source": "MEASURED",
+         "drawdown": "0.0180",
+         "effective_atr": "0.04",
+         "high": ".08",
+         "max_days": 5,
+         "stagnant_days": 3,
+         "stagnant_return": ".010",
+         "stop": "0.0360",
+         "strategy_revision_id": "v22-freeze-20261127",
+         "target": "0.0320"
+        },
+        "day": "2026-11-23",
+        "previous_regime": "RANGE_ROTATION",
+        "prices_after": [
+         "9.6800",
+         null,
+         null
+        ],
+        "prices_before": [
+         "9.6400",
+         null,
+         null
+        ],
+        "regime": "BEAR_DEFENSE"
+       },
+       {
+        "after": {
+         "arm": "0.0200",
+         "atr_missing": false,
+         "atr_source": "MEASURED",
+         "drawdown": "0.0152",
+         "effective_atr": "0.04",
+         "high": "0.06",
+         "max_days": 5,
+         "stagnant_days": 2,
+         "stagnant_return": "0.010",
+         "stop": "0.0320",
+         "strategy_revision_id": "v22-freeze-20261127",
+         "target": "0.0280"
+        },
+        "before": {
+         "arm": "0.0200",
+         "atr_missing": false,
+         "atr_source": "MEASURED",
+         "drawdown": "0.0152",
+         "effective_atr": "0.04",
+         "high": "0.06",
+         "max_days": 3,
+         "stagnant_days": 2,
+         "stagnant_return": "0.010",
+         "stop": "0.0320",
+         "strategy_revision_id": "v22-freeze-20261127",
+         "target": "0.0280"
+        },
+        "day": "2026-11-24",
+        "previous_regime": "BEAR_DEFENSE",
+        "prices_after": [
+         "9.6800",
+         null,
+         null
+        ],
+        "prices_before": [
+         "9.6800",
+         null,
+         null
+        ],
+        "regime": "RANGE_ROTATION"
+       }
+      ],
+      "day": "2026-11-20",
+      "evidence_keys": [
+       "k-2-0-09:35",
+       "b-2-0-14:05",
+       "c-2-1-09:35"
+      ],
+      "fee_basis": "GROSS",
+      "fee_rules": {
+       "cash_rounding": "CNY_CENT_HALF_UP",
+       "fee_rate": null,
+       "initial_cash": "10000.00",
+       "matching": "FIFO_T1_FIRST_VALID_POST_SIGNAL",
+       "minimum_fee": null,
+       "pending_sell": "CARRY_UNTIL_EXIT",
+       "reduce_ratio": "0.50",
+       "slippage_bps": null,
+       "version": "hermes_signal_cycle_v2_2"
+      },
+      "fee_unit": "ORDER",
+      "fee_version": "GROSS",
+      "last_reprice": "2026-11-24",
+      "limit_ratio": ".1",
+      "lines": {
+       "arm": "0.0200",
+       "atr_missing": false,
+       "atr_source": "MEASURED",
+       "drawdown": "0.0152",
+       "effective_atr": "0.04",
+       "high": "0.06",
+       "max_days": 5,
+       "stagnant_days": 2,
+       "stagnant_return": "0.010",
+       "stop": "0.0320",
+       "strategy_revision_id": "v22-freeze-20261127",
+       "target": "0.0280"
+      },
+      "peak": "10",
+      "reduced": false,
+      "regime": "RANGE_ROTATION",
+      "sector": "2",
+      "stop_loss_price": "9.6800",
+      "strategy_revision": {
+       "fallback_atr": {
+        "BEAR_DEFENSE": {
+         "0.10": ".0290",
+         "0.20": ".0406"
+        },
+        "BULL_OFFENSE": {
+         "0.10": ".0375",
+         "0.20": ".0525"
+        },
+        "RANGE_ROTATION": {
+         "0.10": ".0350",
+         "0.20": ".0490"
+        }
+       },
+       "id": "v22-freeze-20261127"
+      },
+      "target_filled": false,
+      "trailing_price": null,
+      "weak_days": []
+     }
+    },
+    "queue": [],
+    "quotes": {
+     "510001.SH": {
+      "ask1_cny": "10.35",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.35",
+      "observed_at": "2026-11-23T13:30:00+08:00",
+      "price_cny": "10.35",
+      "tradeable": true
+     },
+     "510002.SH": {
+      "amount_cny": "990",
+      "ask1_cny": "9.7",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "9.7",
+      "high_cny": "10.5",
+      "low_cny": "9.5",
+      "observed_at": "2026-11-23T09:36:00+08:00",
+      "prev_close": "9.8",
+      "price_cny": "9.7",
+      "tradeable": true,
+      "volume_shares": "100"
+     },
+     "510003.SH": {
+      "amount_cny": "990",
+      "ask1_cny": "10.0",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.0",
+      "high_cny": "10.5",
+      "low_cny": "9.5",
+      "observed_at": "2026-11-23T09:41:00+08:00",
+      "prev_close": "9.8",
+      "price_cny": "10.0",
+      "tradeable": true,
+      "volume_shares": "100"
+     }
+    },
+    "regime": "RANGE_ROTATION",
+    "stopped": {
+     "510002.SH": "2026-11-20"
+    },
+    "strategy_revision": {
+     "fallback_atr": {
+      "BEAR_DEFENSE": {
+       "0.10": ".0290",
+       "0.20": ".0406"
+      },
+      "BULL_OFFENSE": {
+       "0.10": ".0375",
+       "0.20": ".0525"
+      },
+      "RANGE_ROTATION": {
+       "0.10": ".0350",
+       "0.20": ".0490"
+      }
+     },
+     "id": "v22-freeze-20261127"
+    },
+    "version": "hermes_signal_cycle_v2_2"
+   }
+  },
+  "legacy": {
+   "events": [
+    {
+     "at": "2026-11-20T09:35:00+08:00",
+     "choices": [
+      {
+       "atr": null,
+       "etf": "510003.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "3",
+       "turnover": "5000000",
+       "verified": true
+      },
+      {
+       "atr": ".04",
+       "etf": "510002.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "2",
+       "turnover": "5000000",
+       "verified": true
+      },
+      {
+       "atr": ".04",
+       "etf": "510001.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "1",
+       "turnover": "5000000",
+       "verified": true
+      }
+     ],
+     "data_at": "2026-11-20T09:35:00+08:00",
+     "id": "report2026-11-20T09:35:00+08:0009:35",
+     "kind": "report",
+     "published": true,
+     "regime": "RANGE_ROTATION",
+     "sectors": {
+      "1": {
+       "buy_priority": 1,
+       "data_as_of": "2026-11-20T09:35:00+08:00",
+       "evidence_key": "k-1-0-09:35",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      },
+      "2": {
+       "buy_priority": 2,
+       "data_as_of": "2026-11-20T09:35:00+08:00",
+       "evidence_key": "k-2-0-09:35",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      },
+      "3": {
+       "buy_priority": 3,
+       "data_as_of": "2026-11-20T09:35:00+08:00",
+       "evidence_key": "k-3-0-09:35",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      }
+     },
+     "slot": "09:35"
+    },
+    {
+     "at": "2026-11-20T09:35:05+08:00",
+     "data_at": "2026-11-20T09:35:05+08:00",
+     "etf": "510001.SH",
+     "id": "quote2026-11-20T09:35:05+08:00510001.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10",
+      "observed_at": "2026-11-20T09:35:05+08:00",
+      "price_cny": "10",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-20T09:35:05+08:00",
+     "data_at": "2026-11-20T09:35:05+08:00",
+     "etf": "510002.SH",
+     "id": "quote2026-11-20T09:35:05+08:00510002.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10",
+      "observed_at": "2026-11-20T09:35:05+08:00",
+      "price_cny": "10",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-20T09:35:05+08:00",
+     "data_at": "2026-11-20T09:35:05+08:00",
+     "etf": "510003.SH",
+     "id": "quote2026-11-20T09:35:05+08:00510003.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10",
+      "observed_at": "2026-11-20T09:35:05+08:00",
+      "price_cny": "10",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-20T10:00:00+08:00",
+     "data_at": "2026-11-20T10:00:00+08:00",
+     "etf": "510001.SH",
+     "id": "quote2026-11-20T10:00:00+08:00510001.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.40",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.40",
+      "observed_at": "2026-11-20T10:00:00+08:00",
+      "price_cny": "10.40",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-20T13:00:00+08:00",
+     "data_at": "2026-11-20T13:00:00+08:00",
+     "etf": "510002.SH",
+     "id": "quote2026-11-20T13:00:00+08:00510002.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "9.6",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "9.6",
+      "observed_at": "2026-11-20T13:00:00+08:00",
+      "price_cny": "9.6",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-20T13:30:00+08:00",
+     "data_at": "2026-11-20T13:30:00+08:00",
+     "etf": "510003.SH",
+     "id": "quote2026-11-20T13:30:00+08:00510003.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.31",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.31",
+      "observed_at": "2026-11-20T13:30:00+08:00",
+      "price_cny": "10.31",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-20T14:05:00+08:00",
+     "choices": [
+      {
+       "atr": null,
+       "etf": "510003.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "3",
+       "turnover": "5000000",
+       "verified": true
+      },
+      {
+       "atr": ".04",
+       "etf": "510002.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "2",
+       "turnover": "5000000",
+       "verified": true
+      },
+      {
+       "atr": ".04",
+       "etf": "510001.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "1",
+       "turnover": "5000000",
+       "verified": true
+      }
+     ],
+     "data_at": "2026-11-20T14:05:00+08:00",
+     "id": "report2026-11-20T14:05:00+08:0014:05",
+     "kind": "report",
+     "published": true,
+     "regime": "RANGE_ROTATION",
+     "sectors": {
+      "1": {
+       "buy_priority": 1,
+       "data_as_of": "2026-11-20T14:05:00+08:00",
+       "evidence_key": "b-1-0-14:05",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      },
+      "2": {
+       "buy_priority": 2,
+       "data_as_of": "2026-11-20T14:05:00+08:00",
+       "evidence_key": "b-2-0-14:05",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      },
+      "3": {
+       "buy_priority": 3,
+       "data_as_of": "2026-11-20T14:05:00+08:00",
+       "evidence_key": "b-3-0-14:05",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      }
+     },
+     "slot": "14:05"
+    },
+    {
+     "at": "2026-11-20T14:55:00+08:00",
+     "data_at": "2026-11-20T14:55:00+08:00",
+     "id": "cutoff2026-11-20T14:55:00+08:00",
+     "kind": "cutoff"
+    },
+    {
+     "at": "2026-11-23T09:00:00+08:00",
+     "data_at": "2026-11-23T09:00:00+08:00",
+     "id": "premarket2026-11-23T09:00:00+08:00",
+     "kind": "premarket",
+     "regime": "BEAR_DEFENSE"
+    },
+    {
+     "at": "2026-11-23T09:35:00+08:00",
+     "choices": [
+      {
+       "atr": null,
+       "etf": "510003.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "3",
+       "turnover": "5000000",
+       "verified": true
+      },
+      {
+       "atr": ".04",
+       "etf": "510002.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "2",
+       "turnover": "5000000",
+       "verified": true
+      },
+      {
+       "atr": ".04",
+       "etf": "510001.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "sector": "1",
+       "turnover": "5000000",
+       "verified": true
+      }
+     ],
+     "data_at": "2026-11-23T09:35:00+08:00",
+     "id": "report2026-11-23T09:35:00+08:0009:35",
+     "kind": "report",
+     "published": true,
+     "regime": "BEAR_DEFENSE",
+     "sectors": {
+      "1": {
+       "buy_priority": 1,
+       "data_as_of": "2026-11-23T09:35:00+08:00",
+       "evidence_key": "c-1-1-09:35",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      },
+      "2": {
+       "buy_priority": 2,
+       "data_as_of": "2026-11-23T09:35:00+08:00",
+       "evidence_key": "c-2-1-09:35",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      },
+      "3": {
+       "buy_priority": 3,
+       "data_as_of": "2026-11-23T09:35:00+08:00",
+       "evidence_key": "c-3-1-09:35",
+       "phase": "STRENGTHEN",
+       "state": "UP"
+      }
+     },
+     "slot": "09:35"
+    },
+    {
+     "at": "2026-11-23T09:36:00+08:00",
+     "data_at": "2026-11-23T09:36:00+08:00",
+     "etf": "510002.SH",
+     "id": "quote2026-11-23T09:36:00+08:00510002.SH",
+     "kind": "quote",
+     "quote": {
+      "amount_cny": "990",
+      "ask1_cny": "9.7",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "9.7",
+      "high_cny": "10.5",
+      "low_cny": "9.5",
+      "observed_at": "2026-11-23T09:36:00+08:00",
+      "prev_close": "9.8",
+      "price_cny": "9.7",
+      "tradeable": true,
+      "volume_shares": "100"
+     }
+    },
+    {
+     "at": "2026-11-23T09:40:00+08:00",
+     "data_at": "2026-11-23T09:40:00+08:00",
+     "etf": "510001.SH",
+     "id": "quote2026-11-23T09:40:00+08:00510001.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.45",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.45",
+      "observed_at": "2026-11-23T09:40:00+08:00",
+      "price_cny": "10.45",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-23T09:41:00+08:00",
+     "data_at": "2026-11-23T09:41:00+08:00",
+     "etf": "510003.SH",
+     "id": "quote2026-11-23T09:41:00+08:00510003.SH",
+     "kind": "quote",
+     "quote": {
+      "amount_cny": "990",
+      "ask1_cny": "10.0",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.0",
+      "high_cny": "10.5",
+      "low_cny": "9.5",
+      "observed_at": "2026-11-23T09:41:00+08:00",
+      "prev_close": "9.8",
+      "price_cny": "10.0",
+      "tradeable": true,
+      "volume_shares": "100"
+     }
+    },
+    {
+     "at": "2026-11-23T10:30:00+08:00",
+     "data_at": "2026-11-23T10:30:00+08:00",
+     "etf": "510001.SH",
+     "id": "quote2026-11-23T10:30:00+08:00510001.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.60",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.60",
+      "observed_at": "2026-11-23T10:30:00+08:00",
+      "price_cny": "10.60",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-23T13:30:00+08:00",
+     "data_at": "2026-11-23T13:30:00+08:00",
+     "etf": "510001.SH",
+     "id": "quote2026-11-23T13:30:00+08:00510001.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.35",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.35",
+      "observed_at": "2026-11-23T13:30:00+08:00",
+      "price_cny": "10.35",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-24T09:00:00+08:00",
+     "data_at": "2026-11-24T09:00:00+08:00",
+     "id": "premarket2026-11-24T09:00:00+08:00",
+     "kind": "premarket",
+     "regime": "RANGE_ROTATION"
+    },
+    {
+     "at": "2026-11-24T09:40:00+08:00",
+     "data_at": "2026-11-24T09:40:00+08:00",
+     "etf": "510003.SH",
+     "id": "quote2026-11-24T09:40:00+08:00510003.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.0",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.0",
+      "observed_at": "2026-11-24T09:40:00+08:00",
+      "price_cny": "10.0",
+      "tradeable": true
+     }
+    },
+    {
+     "at": "2026-11-24T14:10:00+08:00",
+     "data_at": "2026-11-24T14:10:00+08:00",
+     "etf": "510001.SH",
+     "id": "quote2026-11-24T14:10:00+08:00510001.SH",
+     "kind": "quote",
+     "quote": {
+      "ask1_cny": "10.30",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.30",
+      "observed_at": "2026-11-24T14:10:00+08:00",
+      "price_cny": "10.30",
+      "tradeable": true
+     }
+    }
+   ],
+   "revision": null,
+   "state": {
+    "actions": [],
+    "alerts": [],
+    "audit": [
+     {
+      "data_at": "2026-11-20T14:05:00+08:00",
+      "etf": "510001.SH",
+      "event": "report2026-11-20T14:05:00+08:0014:05",
+      "published_at": "2026-11-20T14:05:00+08:00",
+      "reason": "SKIP_ACTIVE"
+     },
+     {
+      "data_at": "2026-11-20T14:05:00+08:00",
+      "etf": "510002.SH",
+      "event": "report2026-11-20T14:05:00+08:0014:05",
+      "published_at": "2026-11-20T14:05:00+08:00",
+      "reason": "SKIP_ACTIVE"
+     },
+     {
+      "data_at": "2026-11-20T14:05:00+08:00",
+      "etf": "510003.SH",
+      "event": "report2026-11-20T14:05:00+08:0014:05",
+      "published_at": "2026-11-20T14:05:00+08:00",
+      "reason": "SKIP_ACTIVE"
+     },
+     {
+      "data_at": "2026-11-23T09:35:00+08:00",
+      "etf": "510001.SH",
+      "event": "report2026-11-23T09:35:00+08:0009:35",
+      "published_at": "2026-11-23T09:35:00+08:00",
+      "reason": "SKIP_ACTIVE"
+     },
+     {
+      "data_at": "2026-11-23T09:35:00+08:00",
+      "etf": "510002.SH",
+      "event": "report2026-11-23T09:35:00+08:0009:35",
+      "published_at": "2026-11-23T09:35:00+08:00",
+      "reason": "SKIP_ACTIVE"
+     },
+     {
+      "data_at": "2026-11-23T09:35:00+08:00",
+      "etf": "510003.SH",
+      "event": "report2026-11-23T09:35:00+08:0009:35",
+      "published_at": "2026-11-23T09:35:00+08:00",
+      "reason": "SKIP_ACTIVE"
+     },
+     {
+      "data_at": "2026-11-23T09:41:00+08:00",
+      "etf": "510003.SH",
+      "event": "quote2026-11-23T09:41:00+08:00510003.SH",
+      "published_at": "2026-11-23T09:41:00+08:00",
+      "reason": "OVERNIGHT_REVIEW_CANCELLED"
+     }
+    ],
+    "capital": "50000.00",
+    "cash": "50105.00",
+    "closed": {
+     "510001.SH": "2026-11-23T13:30:00+08:00",
+     "510002.SH": "2026-11-23T09:36:00+08:00",
+     "510003.SH": "2026-11-23T09:41:00+08:00"
+    },
+    "closed_cycles": [
+     {
+      "atr": ".04",
+      "book": {
+       "fills": [
+        {
+         "action": "BUY",
+         "amount": "11000.00",
+         "ask": "10",
+         "ask_depth_cny": "20000",
+         "at": "2026-11-20T09:35:05+08:00",
+         "bid": "10",
+         "bid_depth_cny": null,
+         "data_at": "2026-11-20T09:35:05+08:00",
+         "etf": "510002.SH",
+         "fee": "0",
+         "order_id": "report2026-11-20T09:35:00+08:0009:35:510002.SH:BUY",
+         "price": "10",
+         "quantity": 1100
+        },
+        {
+         "action": "EXIT",
+         "amount": "10670.00",
+         "ask": "9.7",
+         "ask_depth_cny": "20000",
+         "at": "2026-11-23T09:36:00+08:00",
+         "basis": "11000.00",
+         "bid": "9.7",
+         "bid_depth_cny": null,
+         "data_at": "2026-11-23T09:36:00+08:00",
+         "etf": "510002.SH",
+         "fee": "0",
+         "order_id": "quote2026-11-20T13:00:00+08:00510002.SH:510002.SH:EXIT",
+         "price": "9.7",
+         "quantity": 1100
+        }
+       ],
+       "lots": [
+        {
+         "basis": "0.00",
+         "bought_on": "2026-11-20",
+         "remaining": 0,
+         "sellable_from": "2026-11-23"
+        }
+       ],
+       "realized": "-330.00"
+      },
+      "breakeven_price": null,
+      "cancelled_stop": false,
+      "closed_at": "2026-11-23T09:36:00+08:00",
+      "cost": "10",
+      "daily": [
+       {
+        "after": {
+         "arm": "0.0200",
+         "atr_missing": false,
+         "drawdown": "0.0152",
+         "high": "0.06",
+         "max_days": 3,
+         "stagnant_days": 2,
+         "stagnant_return": "0.010",
+         "stop": "0.0320",
+         "target": "0.0280"
+        },
+        "before": {
+         "arm": "0.0220",
+         "atr_missing": false,
+         "drawdown": "0.0180",
+         "high": ".08",
+         "max_days": 5,
+         "stagnant_days": 3,
+         "stagnant_return": ".010",
+         "stop": "0.0360",
+         "target": "0.0320"
+        },
+        "day": "2026-11-23",
+        "previous_regime": "RANGE_ROTATION",
+        "prices_after": [
+         "9.6800",
+         null,
+         null
+        ],
+        "prices_before": [
+         "9.6400",
+         null,
+         null
+        ],
+        "regime": "BEAR_DEFENSE"
+       }
+      ],
+      "day": "2026-11-20",
+      "etf": "510002.SH",
+      "last_reprice": "2026-11-23",
+      "limit_ratio": ".1",
+      "lines": {
+       "arm": "0.0200",
+       "atr_missing": false,
+       "drawdown": "0.0152",
+       "high": "0.06",
+       "max_days": 3,
+       "stagnant_days": 2,
+       "stagnant_return": "0.010",
+       "stop": "0.0320",
+       "target": "0.0280"
+      },
+      "peak": "10",
+      "reduced": false,
+      "regime": "BEAR_DEFENSE",
+      "sector": "2",
+      "stop_loss_price": "9.6800",
+      "target_filled": false,
+      "trailing_price": null,
+      "weak_days": []
+     },
+     {
+      "atr": null,
+      "book": {
+       "fills": [
+        {
+         "action": "BUY",
+         "amount": "11000.00",
+         "ask": "10",
+         "ask_depth_cny": "20000",
+         "at": "2026-11-20T09:35:05+08:00",
+         "bid": "10",
+         "bid_depth_cny": null,
+         "data_at": "2026-11-20T09:35:05+08:00",
+         "etf": "510003.SH",
+         "fee": "0",
+         "order_id": "report2026-11-20T09:35:00+08:0009:35:510003.SH:BUY",
+         "price": "10",
+         "quantity": 1100
+        },
+        {
+         "action": "EXIT",
+         "amount": "11000.00",
+         "ask": "10.0",
+         "ask_depth_cny": "20000",
+         "at": "2026-11-23T09:41:00+08:00",
+         "basis": "11000.00",
+         "bid": "10.0",
+         "bid_depth_cny": null,
+         "data_at": "2026-11-23T09:41:00+08:00",
+         "etf": "510003.SH",
+         "fee": "0",
+         "order_id": "quote2026-11-23T09:41:00+08:00510003.SH:510003.SH:EXIT",
+         "price": "10.0",
+         "quantity": 1100
+        }
+       ],
+       "lots": [
+        {
+         "basis": "0.00",
+         "bought_on": "2026-11-20",
+         "remaining": 0,
+         "sellable_from": "2026-11-23"
+        }
+       ],
+       "realized": "0.00"
+      },
+      "breakeven_price": "10.050",
+      "cancelled_stop": false,
+      "closed_at": "2026-11-23T09:41:00+08:00",
+      "cost": "10",
+      "daily": [
+       {
+        "after": {
+         "arm": "0.018",
+         "atr_missing": true,
+         "drawdown": "0.012",
+         "high": "0.06",
+         "max_days": 3,
+         "stagnant_days": 2,
+         "stagnant_return": "0.010",
+         "stop": "0.020",
+         "target": "0.022"
+        },
+        "before": {
+         "arm": "0.020",
+         "atr_missing": true,
+         "drawdown": "0.015",
+         "high": ".08",
+         "max_days": 5,
+         "stagnant_days": 3,
+         "stagnant_return": ".010",
+         "stop": "0.025",
+         "target": "0.028"
+        },
+        "day": "2026-11-23",
+        "previous_regime": "RANGE_ROTATION",
+        "prices_after": [
+         "9.800",
+         "10.050",
+         "10.18628"
+        ],
+        "prices_before": [
+         "9.750",
+         "10.050",
+         "10.15535"
+        ],
+        "regime": "BEAR_DEFENSE"
+       }
+      ],
+      "day": "2026-11-20",
+      "etf": "510003.SH",
+      "last_reprice": "2026-11-23",
+      "limit_ratio": ".1",
+      "lines": {
+       "arm": "0.018",
+       "atr_missing": true,
+       "drawdown": "0.012",
+       "high": "0.06",
+       "max_days": 3,
+       "stagnant_days": 2,
+       "stagnant_return": "0.010",
+       "stop": "0.020",
+       "target": "0.022"
+      },
+      "peak": "10.31",
+      "reduced": false,
+      "regime": "BEAR_DEFENSE",
+      "sector": "3",
+      "stop_loss_price": "9.800",
+      "target_filled": false,
+      "trailing_price": null,
+      "weak_days": []
+     },
+     {
+      "atr": ".04",
+      "book": {
+       "fills": [
+        {
+         "action": "BUY",
+         "amount": "11000.00",
+         "ask": "10",
+         "ask_depth_cny": "20000",
+         "at": "2026-11-20T09:35:05+08:00",
+         "bid": "10",
+         "bid_depth_cny": null,
+         "data_at": "2026-11-20T09:35:05+08:00",
+         "etf": "510001.SH",
+         "fee": "0",
+         "order_id": "report2026-11-20T09:35:00+08:0009:35:510001.SH:BUY",
+         "price": "10",
+         "quantity": 1100
+        },
+        {
+         "action": "REDUCE",
+         "amount": "5225.00",
+         "ask": "10.45",
+         "ask_depth_cny": "20000",
+         "at": "2026-11-23T09:40:00+08:00",
+         "basis": "5000.00",
+         "bid": "10.45",
+         "bid_depth_cny": null,
+         "data_at": "2026-11-23T09:40:00+08:00",
+         "etf": "510001.SH",
+         "fee": "0",
+         "order_id": "quote2026-11-20T10:00:00+08:00510001.SH:510001.SH:REDUCE",
+         "price": "10.45",
+         "quantity": 500
+        },
+        {
+         "action": "EXIT",
+         "amount": "6210.00",
+         "ask": "10.35",
+         "ask_depth_cny": "20000",
+         "at": "2026-11-23T13:30:00+08:00",
+         "basis": "6000.00",
+         "bid": "10.35",
+         "bid_depth_cny": null,
+         "data_at": "2026-11-23T13:30:00+08:00",
+         "etf": "510001.SH",
+         "fee": "0",
+         "order_id": "quote2026-11-23T13:30:00+08:00510001.SH:510001.SH:EXIT",
+         "price": "10.35",
+         "quantity": 600
+        }
+       ],
+       "lots": [
+        {
+         "basis": "0.00",
+         "bought_on": "2026-11-20",
+         "remaining": 0,
+         "sellable_from": "2026-11-23"
+        }
+       ],
+       "realized": "435.00"
+      },
+      "breakeven_price": "10.060",
+      "cancelled_stop": false,
+      "closed_at": "2026-11-23T13:30:00+08:00",
+      "cost": "10",
+      "daily": [
+       {
+        "after": {
+         "arm": "0.0200",
+         "atr_missing": false,
+         "drawdown": "0.0152",
+         "high": "0.06",
+         "max_days": 3,
+         "stagnant_days": 2,
+         "stagnant_return": "0.010",
+         "stop": "0.0320",
+         "target": "0.0280"
+        },
+        "before": {
+         "arm": "0.0220",
+         "atr_missing": false,
+         "drawdown": "0.0180",
+         "high": ".08",
+         "max_days": 5,
+         "stagnant_days": 3,
+         "stagnant_return": ".010",
+         "stop": "0.0360",
+         "target": "0.0320"
+        },
+        "day": "2026-11-23",
+        "previous_regime": "RANGE_ROTATION",
+        "prices_after": [
+         "9.6800",
+         "10.050",
+         "10.241920"
+        ],
+        "prices_before": [
+         "9.6400",
+         "10.050",
+         "10.212800"
+        ],
+        "regime": "BEAR_DEFENSE"
+       }
+      ],
+      "day": "2026-11-20",
+      "etf": "510001.SH",
+      "last_reprice": "2026-11-23",
+      "limit_ratio": ".1",
+      "lines": {
+       "arm": "0.0200",
+       "atr_missing": false,
+       "drawdown": "0.0152",
+       "high": "0.06",
+       "max_days": 3,
+       "stagnant_days": 2,
+       "stagnant_return": "0.010",
+       "stop": "0.0320",
+       "target": "0.0280"
+      },
+      "peak": "10.60",
+      "reduced": true,
+      "regime": "BEAR_DEFENSE",
+      "sector": "1",
+      "stop_loss_price": "9.6800",
+      "target_filled": true,
+      "trailing_price": "10.47916000",
+      "weak_days": []
+     }
+    ],
+    "failures": 0,
+    "fills": [
+     {
+      "action": "BUY",
+      "amount": "11000.00",
+      "ask": "10",
+      "ask_depth_cny": "20000",
+      "at": "2026-11-20T09:35:05+08:00",
+      "bid": "10",
+      "bid_depth_cny": null,
+      "data_at": "2026-11-20T09:35:05+08:00",
+      "etf": "510001.SH",
+      "fee": "0",
+      "order_id": "report2026-11-20T09:35:00+08:0009:35:510001.SH:BUY",
+      "price": "10",
+      "quantity": 1100
+     },
+     {
+      "action": "BUY",
+      "amount": "11000.00",
+      "ask": "10",
+      "ask_depth_cny": "20000",
+      "at": "2026-11-20T09:35:05+08:00",
+      "bid": "10",
+      "bid_depth_cny": null,
+      "data_at": "2026-11-20T09:35:05+08:00",
+      "etf": "510002.SH",
+      "fee": "0",
+      "order_id": "report2026-11-20T09:35:00+08:0009:35:510002.SH:BUY",
+      "price": "10",
+      "quantity": 1100
+     },
+     {
+      "action": "BUY",
+      "amount": "11000.00",
+      "ask": "10",
+      "ask_depth_cny": "20000",
+      "at": "2026-11-20T09:35:05+08:00",
+      "bid": "10",
+      "bid_depth_cny": null,
+      "data_at": "2026-11-20T09:35:05+08:00",
+      "etf": "510003.SH",
+      "fee": "0",
+      "order_id": "report2026-11-20T09:35:00+08:0009:35:510003.SH:BUY",
+      "price": "10",
+      "quantity": 1100
+     },
+     {
+      "action": "EXIT",
+      "amount": "10670.00",
+      "ask": "9.7",
+      "ask_depth_cny": "20000",
+      "at": "2026-11-23T09:36:00+08:00",
+      "basis": "11000.00",
+      "bid": "9.7",
+      "bid_depth_cny": null,
+      "data_at": "2026-11-23T09:36:00+08:00",
+      "etf": "510002.SH",
+      "fee": "0",
+      "order_id": "quote2026-11-20T13:00:00+08:00510002.SH:510002.SH:EXIT",
+      "price": "9.7",
+      "quantity": 1100
+     },
+     {
+      "action": "REDUCE",
+      "amount": "5225.00",
+      "ask": "10.45",
+      "ask_depth_cny": "20000",
+      "at": "2026-11-23T09:40:00+08:00",
+      "basis": "5000.00",
+      "bid": "10.45",
+      "bid_depth_cny": null,
+      "data_at": "2026-11-23T09:40:00+08:00",
+      "etf": "510001.SH",
+      "fee": "0",
+      "order_id": "quote2026-11-20T10:00:00+08:00510001.SH:510001.SH:REDUCE",
+      "price": "10.45",
+      "quantity": 500
+     },
+     {
+      "action": "EXIT",
+      "amount": "11000.00",
+      "ask": "10.0",
+      "ask_depth_cny": "20000",
+      "at": "2026-11-23T09:41:00+08:00",
+      "basis": "11000.00",
+      "bid": "10.0",
+      "bid_depth_cny": null,
+      "data_at": "2026-11-23T09:41:00+08:00",
+      "etf": "510003.SH",
+      "fee": "0",
+      "order_id": "quote2026-11-23T09:41:00+08:00510003.SH:510003.SH:EXIT",
+      "price": "10.0",
+      "quantity": 1100
+     },
+     {
+      "action": "EXIT",
+      "amount": "6210.00",
+      "ask": "10.35",
+      "ask_depth_cny": "20000",
+      "at": "2026-11-23T13:30:00+08:00",
+      "basis": "6000.00",
+      "bid": "10.35",
+      "bid_depth_cny": null,
+      "data_at": "2026-11-23T13:30:00+08:00",
+      "etf": "510001.SH",
+      "fee": "0",
+      "order_id": "quote2026-11-23T13:30:00+08:00510001.SH:510001.SH:EXIT",
+      "price": "10.35",
+      "quantity": 600
+     }
+    ],
+    "last_event_at": "2026-11-24T14:10:00+08:00",
+    "last_report_at": "2026-11-23T09:35:00+08:00",
+    "latest_direction": {
+     "510001.SH": [
+      "2026-11-23",
+      "UP",
+      false
+     ],
+     "510002.SH": [
+      "2026-11-23",
+      "UP",
+      false
+     ],
+     "510003.SH": [
+      "2026-11-23",
+      "UP",
+      false
+     ]
+    },
+    "morning": {
+     "510001.SH": [
+      "2026-11-23",
+      "UP",
+      "2026-11-23T09:35:00+08:00"
+     ],
+     "510002.SH": [
+      "2026-11-23",
+      "UP",
+      "2026-11-23T09:35:00+08:00"
+     ],
+     "510003.SH": [
+      "2026-11-23",
+      "UP",
+      "2026-11-23T09:35:00+08:00"
+     ]
+    },
+    "orders": [
+     {
+      "action": "BUY",
+      "at": "2026-11-20T09:35:00+08:00",
+      "budget": "11666.66",
+      "candidate": {
+       "at": "2026-11-20T09:35:00+08:00",
+       "atr": ".04",
+       "data_at": "2026-11-20T09:35:00+08:00",
+       "entry_rank": 1,
+       "etf": "510001.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "report_id": "report2026-11-20T09:35:00+08:0009:35",
+       "sector": "1",
+       "turnover": "5000000",
+       "verified": true
+      },
+      "closed_at": "2026-11-20T09:35:05+08:00",
+      "data_at": "2026-11-20T09:35:00+08:00",
+      "etf": "510001.SH",
+      "id": "report2026-11-20T09:35:00+08:0009:35:510001.SH:BUY",
+      "reason": "REPORT_ENTRY",
+      "retries": 0,
+      "state": "FILLED"
+     },
+     {
+      "action": "BUY",
+      "at": "2026-11-20T09:35:00+08:00",
+      "budget": "11666.66",
+      "candidate": {
+       "at": "2026-11-20T09:35:00+08:00",
+       "atr": ".04",
+       "data_at": "2026-11-20T09:35:00+08:00",
+       "entry_rank": 2,
+       "etf": "510002.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "report_id": "report2026-11-20T09:35:00+08:0009:35",
+       "sector": "2",
+       "turnover": "5000000",
+       "verified": true
+      },
+      "closed_at": "2026-11-20T09:35:05+08:00",
+      "data_at": "2026-11-20T09:35:00+08:00",
+      "etf": "510002.SH",
+      "id": "report2026-11-20T09:35:00+08:0009:35:510002.SH:BUY",
+      "reason": "REPORT_ENTRY",
+      "retries": 0,
+      "state": "FILLED"
+     },
+     {
+      "action": "BUY",
+      "at": "2026-11-20T09:35:00+08:00",
+      "budget": "11666.66",
+      "candidate": {
+       "at": "2026-11-20T09:35:00+08:00",
+       "atr": null,
+       "data_at": "2026-11-20T09:35:00+08:00",
+       "entry_rank": 3,
+       "etf": "510003.SH",
+       "explicit_selection": true,
+       "exposure": ".15",
+       "limit_ratio": ".1",
+       "reference_price": "10",
+       "report_id": "report2026-11-20T09:35:00+08:0009:35",
+       "sector": "3",
+       "turnover": "5000000",
+       "verified": true
+      },
+      "closed_at": "2026-11-20T09:35:05+08:00",
+      "data_at": "2026-11-20T09:35:00+08:00",
+      "etf": "510003.SH",
+      "id": "report2026-11-20T09:35:00+08:0009:35:510003.SH:BUY",
+      "reason": "REPORT_ENTRY",
+      "retries": 0,
+      "state": "FILLED"
+     },
+     {
+      "action": "REDUCE",
+      "at": "2026-11-20T10:00:00+08:00",
+      "closed_at": "2026-11-23T09:40:00+08:00",
+      "data_at": "2026-11-20T10:00:00+08:00",
+      "etf": "510001.SH",
+      "id": "quote2026-11-20T10:00:00+08:00510001.SH:510001.SH:REDUCE",
+      "last_block": "WAIT_T1",
+      "reason": "TARGET_PROFIT_REDUCE",
+      "remaining": 0,
+      "reviewed_day": "2026-11-23",
+      "state": "FILLED",
+      "target": 500,
+      "trigger_price": "10.40"
+     },
+     {
+      "action": "EXIT",
+      "at": "2026-11-20T13:00:00+08:00",
+      "closed_at": "2026-11-23T09:36:00+08:00",
+      "data_at": "2026-11-20T13:00:00+08:00",
+      "etf": "510002.SH",
+      "id": "quote2026-11-20T13:00:00+08:00510002.SH:510002.SH:EXIT",
+      "last_block": "WAIT_T1",
+      "reason": "STOP_LOSS_HIT",
+      "remaining": 0,
+      "reviewed_day": "2026-11-23",
+      "state": "FILLED",
+      "target": 1100,
+      "trigger_price": "9.6"
+     },
+     {
+      "action": "REDUCE",
+      "at": "2026-11-20T13:30:00+08:00",
+      "close_reason": "OVERNIGHT_REVIEW_CANCELLED",
+      "closed_at": "2026-11-23T09:41:00+08:00",
+      "data_at": "2026-11-20T13:30:00+08:00",
+      "etf": "510003.SH",
+      "id": "quote2026-11-20T13:30:00+08:00510003.SH:510003.SH:REDUCE",
+      "last_block": "WAIT_T1",
+      "reason": "TARGET_PROFIT_REDUCE",
+      "remaining": 500,
+      "state": "CANCELLED",
+      "target": 500,
+      "trigger_price": "10.31"
+     },
+     {
+      "action": "EXIT",
+      "at": "2026-11-23T09:41:00+08:00",
+      "closed_at": "2026-11-23T09:41:00+08:00",
+      "data_at": "2026-11-23T09:41:00+08:00",
+      "etf": "510003.SH",
+      "id": "quote2026-11-23T09:41:00+08:00510003.SH:510003.SH:EXIT",
+      "reason": "BREAKEVEN_PROTECT",
+      "remaining": 0,
+      "state": "FILLED",
+      "target": 1100,
+      "trigger_price": "10.0"
+     },
+     {
+      "action": "EXIT",
+      "at": "2026-11-23T13:30:00+08:00",
+      "closed_at": "2026-11-23T13:30:00+08:00",
+      "data_at": "2026-11-23T13:30:00+08:00",
+      "etf": "510001.SH",
+      "id": "quote2026-11-23T13:30:00+08:00510001.SH:510001.SH:EXIT",
+      "reason": "TRAILING_TAKE_PROFIT",
+      "remaining": 0,
+      "state": "FILLED",
+      "target": 600,
+      "trigger_price": "10.35"
+     }
+    ],
+    "parameters": {
+     "BEAR_DEFENSE": [
+      [
+       ".80",
+       ".020",
+       ".038"
+      ],
+      [
+       ".50",
+       ".018",
+       ".028"
+      ],
+      [
+       ".70",
+       ".022",
+       ".035"
+      ],
+      [
+       ".38",
+       ".012",
+       ".020"
+      ],
+      ".06",
+      2,
+      ".010",
+      3
+     ],
+     "BULL_OFFENSE": [
+      [
+       "1.00",
+       ".025",
+       ".050"
+      ],
+      [
+       ".65",
+       ".025",
+       ".038"
+      ],
+      [
+       "1.00",
+       ".035",
+       ".052"
+      ],
+      [
+       ".55",
+       ".018",
+       ".028"
+      ],
+      ".10",
+      4,
+      ".015",
+      7
+     ],
+     "RANGE_ROTATION": [
+      [
+       ".90",
+       ".025",
+       ".045"
+      ],
+      [
+       ".55",
+       ".020",
+       ".032"
+      ],
+      [
+       ".80",
+       ".028",
+       ".042"
+      ],
+      [
+       ".45",
+       ".015",
+       ".024"
+      ],
+      ".08",
+      3,
+      ".010",
+      5
+     ]
+    },
+    "paused": false,
+    "positions": {},
+    "queue": [],
+    "quotes": {
+     "510001.SH": {
+      "ask1_cny": "10.35",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.35",
+      "observed_at": "2026-11-23T13:30:00+08:00",
+      "price_cny": "10.35",
+      "tradeable": true
+     },
+     "510002.SH": {
+      "amount_cny": "990",
+      "ask1_cny": "9.7",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "9.7",
+      "high_cny": "10.5",
+      "low_cny": "9.5",
+      "observed_at": "2026-11-23T09:36:00+08:00",
+      "prev_close": "9.8",
+      "price_cny": "9.7",
+      "tradeable": true,
+      "volume_shares": "100"
+     },
+     "510003.SH": {
+      "amount_cny": "990",
+      "ask1_cny": "10.0",
+      "ask1_depth_cny": "20000",
+      "bid1_cny": "10.0",
+      "high_cny": "10.5",
+      "low_cny": "9.5",
+      "observed_at": "2026-11-23T09:41:00+08:00",
+      "prev_close": "9.8",
+      "price_cny": "10.0",
+      "tradeable": true,
+      "volume_shares": "100"
+     }
+    },
+    "regime": "RANGE_ROTATION",
+    "stopped": {
+     "510002.SH": "2026-11-23"
+    },
+    "version": "hermes_signal_cycle_v2_2"
+   }
+  }
+ },
+ "days": [
+  "2026-11-20",
+  "2026-11-23",
+  "2026-11-24",
+  "2026-11-25"
+ ],
+ "schema_version": "v22-replay-golden-v1",
+ "source_commit": "40ea665"
+}

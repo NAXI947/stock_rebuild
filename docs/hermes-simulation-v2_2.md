@@ -34,6 +34,21 @@ worker 只运行模拟账户（`HERMES_EXECUTION_BACKEND` 仅支持 `sim`）。�
 
 各档 ATR 倍数、上下限、滞涨天数、持有上限的代码默认值和判定函数在 [ratchet_v22](../modules/strategy_hermes/ratchet_v22.py)。账户实际使用的门限可在工作台「止盈止损门限」修改，按版本在下一个盘前生效并重算已有持仓，规则见[现行策略 6.1](strategy-and-architecture.md)。旧 v2、v2.1 周期已全部迁移，不再保留单独说明。
 
+## OCTOP v2.2.1（`v221-*` 修订）
+
+以下规则只对 `v221-*` 修订的账户或持仓生效，公式和参数见[现行策略 6.5](strategy-and-architecture.md)。
+
+| 变更 | 处理 |
+| --- | --- |
+| 入场过滤 | 账户档位为震荡时，`daily_trend` 为 `READY` 且非日线多头的候选记 `SKIP_NON_BULLISH_DAILY_IN_RANGE`，同轮下一个合格候选递补；`UNKNOWN` 放行并记 `DAILY_TREND_UNKNOWN`。弱势、强势档不拦截。 |
+| 红灯买入 | `sys_risk` 事件进入 `RED`：14:05 前撤全部待买、清空队列；14:05 起只撤早午盘（或缺 `slot`）的待买，尾盘单置 `fast_exit`。红灯期间早午盘轮次记 `SKIP_INTRADAY_SYS_RISK` 不入队，尾盘轮次照常入队并置 `fast_exit`。解除不恢复已撤订单。前一交易日的红灯不影响当日。 |
+| 红灯卖出 | 持仓当日可卖时，基准线无卖出理由后再用低一档的盈利保护线只读判定保本、移动止盈与减半；硬止损和时间退出只看基准线。卖单记 `trigger_lines`（`BASE`/`OVERLAY`），覆盖单记 `sys_risk_event`。解除后：未触发的覆盖自动失效，已发出未成交的卖单不撤。 |
+| 减半 | 订单保存 `trigger_target`，次日 09:40 起按 `0.6×trigger_target` 复核；减半成交后用基准线初始化移动止盈；复核撤单保留已启动的移动止盈，下一帧低于该线即整仓退出。 |
+| FAST_EXIT | 红灯期间或尾盘红灯轮次开出的持仓 `fast_exit=sys_risk_at_open=True`，此后每个盘前（日常重算和门限版本两分支）都按弱势档套线。 |
+| 修订切换 | 环境改为 `v221-*` 后 worker 以待切换启动，下一交易日 09:00 盘前写 `strategy_revision` 事件，同一事务更新账户 body 与 config。切换前开仓的持仓继续按旧修订退出。 |
+
+新事件 `sys_risk`、`strategy_revision` 经 `v22_replay.apply()` 分发，均持久化在账户事件流，回放得到同样结果。
+
 ## 行情与持久化
 
 启用官方采集时，worker 在交易时段按 5 秒节拍批量取 TickFlow `CN_ETF` 行情。正式轮次和待价补价复用已提交的当日报价。账户消费与行情接收分别运行，按待成交订单冻结盘口请求范围，单批最多 100 只。行情连续故障达阈值暂停新开仓并撤销待买，恢复后重置。14:30 轮失败时，对有一次减弱且当日报价低于成本的持仓记复核提醒。[行情监控](../modules/strategy_hermes/stage2/v22_monitor.py) · [风险事件](../modules/strategy_hermes/risk_v22.py)
@@ -47,6 +62,9 @@ worker 只运行模拟账户（`HERMES_EXECUTION_BACKEND` 仅支持 `sim`）。�
 ```sh
 python -B -m modules.strategy_hermes.stage2.v22_replay --env-file "$PRIVATE_TEST_ENV" --namespace stock-v4:test:v22:sample "$BUNDLE"
 python -B -m unittest discover -s tests -p test_engine_v22.py -q
+python -B -m unittest discover -s tests -p test_v22_freeze_rules.py -q
+python -B -m unittest discover -s tests -p test_sys_risk_state.py -q
+python -B -m unittest discover -s tests -p test_intraday_breadth.py -q
 python -B -m unittest discover -s tests -p test_v22_prod_wiring.py -q
 python -B -m unittest discover -s tests -p test_market_stream.py -q
 ```

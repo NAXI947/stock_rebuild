@@ -559,3 +559,238 @@ class Durable(TestCase):
             with ledger._connect() as conn, conn.transaction():
                 conn.execute("DELETE FROM v22_test_receipts WHERE ns=%s", (ledger.ns,))
                 conn.execute("DELETE FROM v22_test_accounts WHERE ns=%s", (ledger.ns,))
+
+
+# ---------------- OCTOP v2.2.1 (sections 4.1, 5.4-5.7, 6) ----------------
+V221 = {"id": "v221-20261210", "fallback_atr": {
+    "BEAR_DEFENSE": {"0.10": ".0290", "0.20": ".0406"},
+    "RANGE_ROTATION": {"0.10": ".0350", "0.20": ".0490"},
+    "BULL_OFFENSE": {"0.10": ".0375", "0.20": ".0525"},
+}, "sys_risk": dict(rules.SYS_RISK_DEFAULTS)}
+
+
+def risk(day, hour, state="RED", trigger="A"):
+    e = event("sys_risk", day, hour, trade_date=DAYS[day], state=state,
+              trigger=trigger if state == "RED" else None, metrics={})
+    e["lit_at"] = e["at"] if state == "RED" else None
+    return e
+
+
+def trend(status="READY", bullish=True):
+    if status != "READY":
+        return dict(status="UNKNOWN", above=None, slope_nonnegative=None)
+    return dict(status="READY", above=bullish, slope_nonnegative=True)
+
+
+class V221Engine(TestCase):
+    def setUp(self):
+        self.days = Calendar(DAYS)
+        self.code = candidate(1)["etf"]
+        self.s = engine.account("50000", strategy_revision=V221)
+
+    def run_event(self, e):
+        apply(self.s, e, self.days)
+
+    def report(self, n=1, day=0, hour="09:35:00", slot="09:35", regime="RANGE_ROTATION", trends=None):
+        e = published(n, day=day, hour=hour)
+        e.update(slot=slot, regime=regime)
+        e["id"] += slot
+        for row in e["choices"]:
+            row["explicit_selection"] = True
+            if trends is not None:
+                row["daily_trend"] = trends.get(row["etf"], trend())
+        return e
+
+    def opened(self, regime="RANGE_ROTATION"):
+        self.run_event(self.report(regime=regime))
+        self.run_event(quote())
+        return self.s["positions"][self.code]
+
+    def order(self):
+        return engine.active(self.s, self.code)
+
+    # ---- sell overlay (5.4) ----
+    def test_overlay_is_read_only(self):
+        self.opened()
+        normal, red = deepcopy(self.s), deepcopy(self.s)
+        apply(red, risk(1, "09:59:00"), self.days)
+        for state in (normal, red):
+            apply(state, quote(day=1, hour="10:00:00", price="10.21"), self.days)
+        self.assertEqual(normal["positions"][self.code], red["positions"][self.code])
+        self.assertIsNone(engine.active(red, self.code))
+
+    def test_overlay_reduce_with_snapshot_target_and_trailing_init(self):
+        pos = self.opened()
+        self.run_event(risk(1, "09:59:00"))
+        self.run_event(quote(day=1, hour="10:00:00", price="10.29"))
+        sale = [o for o in self.s["orders"] if o["action"] == "REDUCE"][0]
+        self.assertEqual((sale["reason"], sale["trigger_lines"], sale["state"]), ("TARGET_PROFIT_REDUCE", "OVERLAY", "FILLED"))
+        self.assertEqual(D(sale["trigger_target"]), D(".028"))
+        self.assertEqual(sale["sys_risk_event"], self.s["sys_risk"]["id"])
+        self.assertTrue(pos["reduced"] and pos["target_filled"])
+        self.assertEqual(D(pos["trailing_price"]), D("10.29") * (1 - D(pos["lines"]["drawdown"])))  # base lines
+
+    def test_overlay_breakeven_and_trailing(self):
+        self.opened()
+        base = deepcopy(self.s)
+        self.run_event(quote(day=1, hour="10:00:00", price="10.21"))      # peak +2.1%: base arm 2.2% not reached
+        self.assertIsNone(self.s["positions"][self.code]["breakeven_price"])
+        self.run_event(risk(1, "10:00:30"))
+        self.run_event(quote(day=1, hour="10:01:00", price="10.05"))
+        exit_ = [o for o in self.s["orders"] if o["action"] == "EXIT"][0]
+        self.assertEqual((exit_["reason"], exit_["trigger_lines"]), ("BREAKEVEN_PROTECT", "OVERLAY"))
+        self.s = base
+        self.run_event(quote(day=1, hour="10:00:00", price="10.30"))      # +3.0%: below the 3.2% base target
+        self.assertIsNone(self.s["positions"][self.code]["trailing_price"])
+        self.run_event(risk(1, "10:00:30"))
+        self.run_event(quote(day=1, hour="10:01:00", price="10.14"))      # 10.30 x (1 - 1.52%) = 10.1434
+        exit_ = [o for o in self.s["orders"] if o["action"] == "EXIT"][0]
+        self.assertEqual((exit_["reason"], exit_["trigger_lines"]), ("TRAILING_TAKE_PROFIT", "OVERLAY"))
+
+    def test_stop_and_time_exit_stay_on_base_lines(self):
+        self.opened()
+        self.run_event(risk(1, "10:00:00"))
+        self.run_event(quote(day=1, hour="10:00:05", price="9.66"))       # weaker BEAR stop would be 9.68
+        self.assertIsNone(self.order())
+        self.run_event(risk(2, "14:09:00"))
+        self.run_event(quote(day=2, hour="14:10:00", price="10"))         # BEAR stagnant 2 days; RANGE 3
+        self.assertIsNone(self.order())
+        self.run_event(quote(day=2, hour="14:10:05", price="9.63"))
+        self.assertEqual((self.order() or self.s["orders"][-1])["reason"], "STOP_LOSS_HIT")
+        self.assertEqual(self.s["orders"][-1]["trigger_lines"], "BASE")
+
+    def test_locked_same_day_position_is_not_overlaid(self):
+        self.opened()
+        self.run_event(risk(0, "10:00:00"))
+        self.run_event(quote(hour="10:00:05", price="10.29"))
+        self.assertIsNone(self.order())
+
+    def test_release_states_a_and_c(self):
+        self.opened()
+        self.run_event(risk(1, "10:00:00"))
+        self.run_event(risk(1, "10:20:00", state="NORMAL"))
+        self.run_event(quote(day=1, hour="10:20:05", price="10.29"))       # A: overlay gone with the light
+        self.assertIsNone(self.order())
+        self.run_event(risk(1, "10:30:00"))
+        self.run_event(quote(day=1, hour="10:30:05", price="10.29", bid1_cny=None))
+        pending = self.order()
+        self.assertEqual((pending["trigger_lines"], pending["last_block"]), ("OVERLAY", "WAIT_BID"))
+        self.run_event(risk(1, "10:50:00", state="NORMAL"))
+        self.assertEqual(self.order()["state"], "PENDING")                  # C: release does not cancel
+
+    # ---- reduce review (5.5) ----
+    def test_overnight_review_uses_trigger_target_with_legacy_fallback(self):
+        pos = self.opened()
+        order = dict(reason="TARGET_PROFIT_REDUCE", action="REDUCE", trigger_target=".028")
+        q = quote(day=2, hour="09:40:00", price="10.18")["quote"]         # +1.8%: 0.6 x 2.8% = 1.68%
+        self.assertEqual(rules.overnight(order, pos, q, None), "FILL")
+        del order["trigger_target"]                                        # 0.6 x base 3.2% = 1.92%
+        self.assertEqual(rules.overnight(order, pos, q, None), "CANCEL")
+
+    def review_cancel(self, revision):
+        self.s = engine.account("50000", strategy_revision=revision) if revision else engine.account("50000")
+        pos = self.opened()
+        pos.update(peak="10.30", trailing_price="10.10")
+        engine.record_admitted_sale(self.s, event("quote", 1, "14:50:00"), self.code, "TARGET_PROFIT_REDUCE", "10.30")
+        self.run_event(quote(day=2, hour="09:40:00", price="10.05"))
+        return self.s["orders"][-2 if self.code not in self.s["positions"] else -1]
+
+    def test_review_cancel_keeps_v221_trailing_and_old_revision_clears_it(self):
+        cancelled = self.review_cancel(V221)
+        self.assertEqual(cancelled["close_reason"], "OVERNIGHT_REVIEW_CANCELLED")
+        self.assertNotIn(self.code, self.s["positions"])                   # trailing exit on the same frame
+        self.assertEqual(self.s["orders"][-1]["reason"], "TRAILING_TAKE_PROFIT")
+        self.review_cancel(None)
+        self.assertIsNone(self.s["positions"][self.code]["trailing_price"])
+
+    # ---- buy side (5.6) ----
+    def test_red_before_1405_cancels_buys_and_clears_queue_without_revival(self):
+        self.run_event(self.report(4))
+        self.assertEqual((len(self.s["orders"]), len(self.s["queue"])), (3, 1))
+        self.run_event(risk(0, "09:36:00"))
+        self.assertTrue(all(o["close_reason"] == "SKIP_INTRADAY_SYS_RISK" for o in self.s["orders"]))
+        self.assertEqual(self.s["queue"], [])
+        self.assertEqual(sum(a["reason"] == "SKIP_INTRADAY_SYS_RISK" for a in self.s["audit"]), 4)
+        self.run_event(risk(0, "10:00:00", state="NORMAL"))
+        self.assertTrue(all(o["state"] == "CANCELLED" for o in self.s["orders"]))
+
+    def test_red_after_1405_keeps_late_round_buys_and_flags_fast_exit(self):
+        self.run_event(self.report(1, hour="13:05:00", slot="13:05"))
+        self.run_event(self.report(2, hour="14:05:00", slot="14:05"))
+        early, late = self.s["orders"]
+        self.assertEqual((early["candidate"]["slot"], late["candidate"]["slot"]), ("13:05", "14:05"))
+        missing = deepcopy(self.s)
+        del missing["orders"][1]["candidate"]["slot"]
+        self.run_event(risk(0, "14:10:00"))
+        self.assertEqual(early["close_reason"], "SKIP_INTRADAY_SYS_RISK")
+        self.assertEqual((late["state"], late["candidate"]["fast_exit"]), ("PENDING", True))
+        apply(missing, risk(0, "14:10:00"), self.days)
+        self.assertTrue(all(o["state"] == "CANCELLED" for o in missing["orders"]))
+        del late["candidate"]["fast_exit"]                                 # still RED at the fill
+        self.run_event(quote(2, hour="14:10:05"))
+        pos = self.s["positions"][candidate(2)["etf"]]
+        self.assertEqual((pos["fast_exit"], pos["sys_risk_at_open"]), (True, True))
+
+    def test_red_rounds_skip_early_slots_and_flag_late_slots(self):
+        self.run_event(risk(0, "10:00:00"))
+        self.run_event(self.report(1, hour="10:35:00", slot="10:35"))
+        self.assertEqual((self.s["orders"], self.s["audit"][-1]["reason"]), ([], "SKIP_INTRADAY_SYS_RISK"))
+        self.run_event(self.report(1, hour="14:30:00", slot="14:30"))
+        self.assertTrue(self.s["orders"][0]["candidate"]["fast_exit"])
+        self.run_event(risk(0, "14:30:30", state="NORMAL"))
+        self.run_event(quote(hour="14:31:00"))
+        pos = self.s["positions"][self.code]
+        self.assertEqual((pos["fast_exit"], pos["sys_risk_at_open"]), (True, True))
+        normal = engine.account("50000", strategy_revision=V221)
+        apply(normal, self.report(1, hour="14:30:00", slot="14:30"), self.days)
+        apply(normal, quote(hour="14:31:00"), self.days)
+        self.assertEqual(normal["positions"][self.code]["fast_exit"], False)
+
+    def test_yesterdays_red_does_not_block_today(self):
+        self.run_event(risk(0, "10:00:00"))
+        self.run_event(self.report(1, day=1))
+        self.assertEqual(len(self.s["orders"]), 1)
+
+    # ---- FAST_EXIT (5.7) ----
+    def test_fast_exit_uses_defensive_lines_in_both_premarket_branches(self):
+        pos = self.opened()
+        pos["fast_exit"] = True
+        branches = deepcopy(self.s)
+        self.run_event(dict(event("premarket", 1, "09:00:00"), regime="RANGE_ROTATION"))
+        self.assertEqual((pos["regime"], D(pos["lines"]["stop"]), D(pos["stop_loss_price"])),
+                         ("BEAR_DEFENSE", D(".032"), D("9.68")))
+        self.run_event(dict(event("premarket", 2, "09:00:00"), regime="BULL_OFFENSE"))
+        self.assertEqual((pos["regime"], pos["fast_exit"]), ("BEAR_DEFENSE", True))
+        change = dict(version=1, parameters=deepcopy(rules.PARAMETERS), sha256="fixture")
+        apply(branches, dict(event("premarket", 1, "09:00:00"), regime="BULL_OFFENSE", exit_parameters=change), self.days)
+        moved = branches["positions"][self.code]
+        self.assertEqual((moved["regime"], D(moved["lines"]["stop"]), moved["fast_exit"]), ("BEAR_DEFENSE", D(".032"), True))
+
+    # ---- P0-B entry filter (6) ----
+    def test_range_entry_filter_skips_non_bullish_and_next_rank_fills_in(self):
+        codes = [candidate(i)["etf"] for i in range(1, 5)]
+        trends = {codes[0]: trend(bullish=False)}
+        self.run_event(self.report(4, trends=trends))
+        self.assertEqual([o["etf"] for o in self.s["orders"]], codes[1:])
+        self.assertIn(dict(reason="SKIP_NON_BULLISH_DAILY_IN_RANGE", etf=codes[0]),
+                      [dict(reason=a["reason"], etf=a["etf"]) for a in self.s["audit"]])
+        for regime in ("BEAR_DEFENSE", "BULL_OFFENSE"):
+            other = engine.account("50000", strategy_revision=V221)
+            apply(other, self.report(1, regime=regime, trends=trends), self.days)
+            self.assertEqual([o["etf"] for o in other["orders"]], codes[:1], regime)
+        old = engine.account("50000", strategy_revision={"id": rules.FREEZE_REVISION,
+                                                          "fallback_atr": V221["fallback_atr"]})
+        apply(old, self.report(1, trends=trends), self.days)
+        self.assertEqual([o["etf"] for o in old["orders"]], codes[:1])
+
+    def test_unknown_daily_trend_passes_with_audit(self):
+        self.run_event(self.report(1, trends={self.code: trend("UNKNOWN")}))
+        self.assertEqual(len(self.s["orders"]), 1)
+        self.assertIn("DAILY_TREND_UNKNOWN", [a["reason"] for a in self.s["audit"]])
+        fresh = engine.account("50000", strategy_revision=V221)
+        apply(fresh, self.report(1), self.days)                            # older event without the field
+        self.assertIn("DAILY_TREND_UNKNOWN", [a["reason"] for a in fresh["audit"]])
+
+    def test_sys_risk_requires_v221_account(self):
+        with self.assertRaisesRegex(ValueError, "v221"):
+            apply(engine.account("50000"), risk(0, "10:00:00"), self.days)

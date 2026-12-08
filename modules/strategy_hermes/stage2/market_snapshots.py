@@ -59,11 +59,25 @@ def _save_snapshot(conn, ns, dataset, key, snapshot):
     return None
 
 
+# The intraday risk light is a plain monotonic key for the live follower; no market stream notice.
+STATE_LUA = """
+local before=redis.call('GET',KEYS[2])
+if before and before > ARGV[2] then return 0 end
+redis.call('SET',KEYS[1],ARGV[1],'EX',86400)
+redis.call('SET',KEYS[2],ARGV[2],'EX',86400)
+return 1
+"""
+STATE_DATASETS = ("intraday-risk",)
+
+
 def redis_market_delivery(ledger, cache, event):
     dataset, key = event.payload["dataset"], event.payload["key"]
     # Older notifications can be coalesced into the latest committed snapshot.
     with ledger._connect() as conn:
         snapshot = read_snapshot(conn, ledger.ns, dataset)
+    if dataset in STATE_DATASETS:
+        cache.eval(STATE_LUA, 2, key, key + ":observed_at", encode(snapshot), moment(snapshot["observed_at"]).isoformat())
+        return
     snapshot_id = snapshot["snapshot_id"]
     observed = snapshot["observed_at"]
     keys = (key, key + ":observed_at", key + ":revision_seq",

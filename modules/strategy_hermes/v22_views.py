@@ -244,6 +244,7 @@ def _format_order(item):
         requested_at=item.get("at"),
         closed_at=item.get("closed_at"),
         last_block=item.get("last_block"),
+        **{k: item[k] for k in ("trigger_lines", "trigger_target", "sys_risk_event") if k in item},
     )
 
 
@@ -345,6 +346,8 @@ def _position_view(code, pos, state, at, days, names, orders):
     sampled_at = quote.get("observed_at") if quote else None
     elapsed = _elapsed_days(pos["day"], end.date().isoformat(), days)
     lines = pos.get("lines") or {}
+    # v221 positions opened under the intraday RED light; the live follower never follows them.
+    risk_flags = {k: pos[k] for k in ("fast_exit", "sys_risk_at_open") if k in pos}
     pending_reason = None
     if pending:
         overnight = moment(pending["requested_at"]).date() < end.date()
@@ -400,6 +403,7 @@ def _position_view(code, pos, state, at, days, names, orders):
             weak_days=list(pos.get("weak_days", [])),
             sampled_at=sampled_at,
         ),
+        **risk_flags,
     )
 
 

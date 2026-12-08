@@ -117,6 +117,20 @@ def active(state, code):
     return next((o for o in reversed(state["orders"]) if o["etf"] == code and o["state"] == "PENDING"), None)
 
 
+def v221_account(state):
+    return exits.is_v221(state.get("strategy_revision"))
+
+
+def v221_position(pos):
+    return exits.is_v221(pos.get("strategy_revision"))
+
+
+def red(state, at):
+    """RED only counts on the trading day it was evaluated for."""
+    risk = state.get("sys_risk") or {}
+    return risk.get("state") == "RED" and risk.get("trade_date") == moment(at).date().isoformat()
+
+
 def execution_change(event, kind, item, **details):
     changes = event.get("_execution_changes")
     if changes is not None:
@@ -184,14 +198,14 @@ def allocate(state, event):
         reserved += booked
 
 
-def request_sale(state, event, code, reason, price):
+def request_sale(state, event, code, reason, price, **trigger):
     if moment(event["at"]).time() >= time(14, 56, 30):
         record(state, event, "SKIP_SELL_CUTOFF", code)
         return
-    record_admitted_sale(state, event, code, reason, price)
+    record_admitted_sale(state, event, code, reason, price, **trigger)
 
 
-def record_admitted_sale(state, event, code, reason, price):
+def record_admitted_sale(state, event, code, reason, price, *, overlay=None):
     """Persist a strategy intent. A later eligible quote drives execution."""
     pos = state["positions"][code]
     action = "REDUCE" if reason in ("TARGET_PROFIT_REDUCE", "AI_FIRST_WEAK_REDUCE") else "EXIT"
@@ -226,6 +240,13 @@ def record_admitted_sale(state, event, code, reason, price):
     )
     if event["kind"] == "report":
         item["report_id"] = event["id"]
+    if v221_position(pos):
+        # Which line set triggered the intent; overlay sales also name their RED event.
+        item["trigger_lines"] = "OVERLAY" if overlay else "BASE"
+        if overlay:
+            item["sys_risk_event"] = (state.get("sys_risk") or {}).get("id")
+        if reason == "TARGET_PROFIT_REDUCE":
+            item["trigger_target"] = (overlay or pos["lines"])["target"]
     if reason == "STOP_LOSS_HIT" and pos.get("strategy_revision"):
         trigger_date = moment(event["at"]).date().isoformat()
         item["stop_triggered_date"] = trigger_date
@@ -321,6 +342,10 @@ def report(state, event, calendar=None):
             or decimal(row.get("reference_price") or "0") <= 0
         ):
             reason = "SKIP_ENTRY_FACTS"
+        elif (v221_account(state) and state["regime"] == "RANGE_ROTATION"
+              and (row.get("daily_trend") or {}).get("status") == "READY"
+              and not (row["daily_trend"]["above"] is True and row["daily_trend"]["slope_nonnegative"] is True)):
+            reason = "SKIP_NON_BULLISH_DAILY_IN_RANGE"
         elif code in state["positions"] or active(state, code):
             reason = "SKIP_ACTIVE"
         elif code in state["closed"] and moment(event["data_at"]) < moment(state["closed"][code]):
@@ -332,11 +357,25 @@ def report(state, event, calendar=None):
         if reason:
             record(state, event, reason, code)
             continue
+        late = False
+        if v221_account(state):
+            if (state["regime"] == "RANGE_ROTATION"
+                    and (row.get("daily_trend") or {}).get("status") != "READY"):
+                record(state, event, "DAILY_TREND_UNKNOWN", code)
+            if red(state, event["at"]):
+                if event["slot"] not in state["strategy_revision"]["sys_risk"]["late_slots"]:
+                    record(state, event, "SKIP_INTRADAY_SYS_RISK", code)
+                    continue
+                late = True
         if key(row)[0]:
             record(state, event, "BUY_PRIORITY_FALLBACK", code)
         seen.add(code)
         candidate = dict(row, at=event["at"], report_id=event["id"], data_at=event["data_at"],
                          entry_rank=len(state["queue"]) + 1)
+        if v221_account(state):
+            candidate["slot"] = event["slot"]
+            if late:
+                candidate["fast_exit"] = True
         if state.get("strategy_revision"):
             candidate["entry_evidence_key"] = signal.get("evidence_key")
             if state["stopped"].get(code) == day:
@@ -448,6 +487,9 @@ def book_buy_fill(state, event, o, q, quantity, ask, day, next_day, *, actual=No
     result = buy(book, rules, quantity, ask, day, next_day, actual=actual)
     state["cash"] = book.pop("cash")
     p.update(book=book, sector=c["sector"])
+    if v221_account(state):
+        flagged = c.get("fast_exit") is True or red(state, event["at"])
+        p.update(fast_exit=flagged, sys_risk_at_open=flagged)
     if "fee_version" in o:
         p.update(fee_binding(rules, o["fee_unit"]))
     state["positions"][code] = p
@@ -523,7 +565,8 @@ def sell_quote(state, event, o, q, dispatch=None):
                         max(decimal(pos["stop_loss_price"]), decimal(pos["cost"]) * D(".995"))
                     ),
                 )
-            else:
+            elif not v221_position(pos):
+                # v221 keeps the trailing line the base lines already armed (section 5.5).
                 pos["trailing_price"] = None
             return
         o["reviewed_day"] = day.isoformat()
@@ -564,6 +607,9 @@ def book_sell_fill(state, event, o, q, n, bid, day, *, actual=None):
         if o["reason"] == "TARGET_PROFIT_REDUCE":
             pos["target_filled"] = True
             exits.arm(pos, D("1.006"))
+            if v221_position(pos):
+                pos["trailing_price"] = exits.stored_decimal(
+                    max(decimal(pos["trailing_price"] or "0"), exits.trailing(pos)))
     if not shares(book):
         state["closed"][code] = event["at"]
         if o["reason"] == "STOP_LOSS_HIT":
@@ -654,13 +700,75 @@ def quote(state, event, calendar, dispatch=None):
     ):
         if exits.overnight(o, pos, q, None) == "CANCEL":
             cancel(state, event, o, "OVERNIGHT_REVIEW_CANCELLED")
-            pos["trailing_price"] = None
+            if not v221_position(pos):
+                pos["trailing_price"] = None
     held = sum(moment(pos["day"] + "T00:00:00+08:00").date() < d <= clock.date() for d in calendar.days)
     fresh = state["latest_direction"].get(code) == [clock.date().isoformat(), "UP", False]
     reason = exits.on_price(pos, q, held, fresh_up=fresh)
     if reason:
         request_sale(state, event, code, reason, q["price_cny"])
+    elif (v221_position(pos) and red(state, event["at"])
+          and not sale_locked_today(pos["book"], clock.date())):
+        lines = exits.overlay_lines(pos, state["parameters"])
+        reason = exits.overlay_reason(pos, q, lines)
+        if reason:
+            request_sale(state, event, code, reason, q["price_cny"], overlay=lines)
     o = active(state, code)
     if o:
         sell_quote(state, event, o, q, dispatch)
     allocate(state, event)
+
+
+SYS_RISK_STATES = ("NORMAL", "RED", "DATA_STALE_SILENT")
+
+
+def sys_risk(state, event):
+    """Apply one intraday systemic-risk state change (section 5.3/5.6). v221 accounts only."""
+    if not v221_account(state):
+        raise ValueError("sys_risk events require a v221 strategy revision")
+    if event.get("state") not in SYS_RISK_STATES or event.get("trigger") not in (None, "A", "B", "AB"):
+        raise ValueError("invalid sys_risk state")
+    if event["trade_date"] != moment(event["at"]).date().isoformat():
+        raise ValueError("sys_risk event belongs to another trading day")
+    if (event["state"] == "RED") != (event["trigger"] is not None and event.get("lit_at") is not None):
+        raise ValueError("RED requires a trigger and lit_at")
+    lit = event["state"] == "RED" and not red(state, event["at"])
+    state["sys_risk"] = {k: event.get(k) for k in ("id", "at", "data_at", "trade_date", "state", "trigger",
+                                                    "lit_at", "metrics")}
+    record(state, event, "SYS_RISK_" + event["state"])
+    if not lit:
+        return
+    params = state["strategy_revision"]["sys_risk"]
+    late_clock = moment(event["at"]).time() >= time(14, 5)
+    late_slots = params["late_slots"]
+    for item in state["orders"]:
+        if item["action"] != "BUY" or item["state"] != "PENDING":
+            continue
+        if late_clock and (item.get("candidate") or {}).get("slot") in late_slots:
+            item["candidate"]["fast_exit"] = True
+            continue
+        cancel(state, event, item, "SKIP_INTRADAY_SYS_RISK")
+    kept = []
+    for row in state["queue"]:
+        if late_clock and row.get("slot") in late_slots:
+            row["fast_exit"] = True
+            kept.append(row)
+        else:
+            record(state, event, "SKIP_INTRADAY_SYS_RISK", row["etf"])
+    state["queue"] = kept
+
+
+def switch_revision(state, event):
+    """Switch the account to a newer validated revision before the day's premarket (section 4.1)."""
+    target = event["revision"]
+    current = state.get("strategy_revision")
+    if not current or not exits.revision_upgrade_allowed(current, target):
+        raise ValueError("strategy revision switch is not an allowed upgrade")
+    if moment(event["at"]).time() >= time(9, 30):
+        raise ValueError("strategy revision switches before the open")
+    if state["queue"] or any(o["action"] == "BUY" and o["state"] == "PENDING" for o in state["orders"]):
+        raise ValueError("strategy revision switch requires no pending buys")
+    state["strategy_revision"] = deepcopy(target)
+    state.setdefault("revision_history", []).append(
+        dict(id=target["id"], previous=current["id"], effective_at=event["at"], sha256=fingerprint(target)))
+    record(state, event, "STRATEGY_REVISION_SWITCHED")

@@ -4,6 +4,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import datetime, time
 import json
+import logging
 import os
 from pathlib import Path
 from threading import Lock
@@ -32,6 +33,28 @@ from .settings import parse_costs_config
 from .v22_inputs import published_event
 from .v22_monitor import QuoteMonitor
 from .v22_replay import FrozenAccount, LiveAccount
+from ..ratchet_v22 import is_v221
+
+
+LOG = logging.getLogger(__name__)
+
+
+def stored_daily_closes(conn, codes, days, at):
+    """20 unadjusted closes per ETF from saved etf_statistics_daily batches known at ``at``."""
+    from .daily_trend import stored_closes
+    from .etf_statistics import DAILY
+    from .inputs import document
+
+    result = {}
+    for code in codes:
+        rows = conn.execute("""SELECT body,collected_at FROM supplier_market_batches
+            WHERE provider='tushare' AND endpoint=%s AND scope->>'ts_code'=%s AND collected_at<=%s
+            ORDER BY collected_at DESC,batch_id DESC LIMIT 3""", (DAILY, code, at)).fetchall()
+        daily = [row | dict(available_at=available.isoformat())
+                 for body, available in rows for row in document(body)["rows"]]
+        closes, as_of, coverage = stored_closes(code, daily, days, at)
+        result[code] = dict(closes=closes, as_of=as_of, coverage=coverage)
+    return result
 
 
 def _require_sim_backend():
@@ -137,8 +160,10 @@ class FrozenWorker:
     def published(self, conn, report, context):
         day = moment(report["at"]).date().isoformat()
         session = self.sessions[day]
+        # The account's effective revision, not the configured target of a pending switch.
+        revision = (self.store.read_locked(conn) or {}).get("strategy_revision")
         event = published_event(report, context, session["regime"], session["atr_by_code"],
-                                strategy_revision=self.strategy_revision)
+                                strategy_revision=revision, daily_by_code=session.get("daily_by_code"))
         for action in self.due_actions(moment(report["at"])):
             self.store.process_locked(conn, action)
         self.store.process_locked(conn, event)
@@ -336,6 +361,8 @@ class LiveV22Worker:
                 )
         state = None
         for event in sorted(due, key=lambda e: moment(e["at"])):
+            if event["kind"] == "premarket":
+                self._switch_revision(day)
             state = self._premarket(event) if event["kind"] == "premarket" else self.store.process(event)
             self._done.add(event["id"])
         if time(14, 45) <= now.time() < time(15, 1) and "failed1430:" + day not in self._done:
@@ -358,6 +385,24 @@ class LiveV22Worker:
                         )
                     )
                     self._done.add("failed1430:" + day)
+
+    def _switch_revision(self, day):
+        """Apply a pending configured revision just before this day's premarket (section 4.1)."""
+        target = getattr(self.store, "pending_revision", None)
+        if not target:
+            return
+        current = self.store.read() or {}
+        if current.get("strategy_revision") == target:
+            self.store.pending_revision = None
+            return
+        if current.get("queue") or any(o["action"] == "BUY" and o["state"] == "PENDING"
+                                       for o in current.get("orders", [])):
+            LOG.warning("strategy revision %s waits: pending buys remain", target["id"])
+            return
+        stamp = day + "T09:00:00+08:00"
+        self.store.process(dict(id=f"revision:{day}:{target['id']}", kind="strategy_revision",
+                                at=stamp, data_at=stamp, revision=target))
+        self.strategy_revision = target
 
     def _premarket(self, event):
         """Apply the day's regime and, when one is due, the scheduled exit thresholds in one transaction."""
@@ -390,7 +435,11 @@ class LiveV22Worker:
         for code in codes:
             inputs = self.source._exit_inputs(db, code, at, cal, rule)
             atr_by_code[code] = {k: v for k, v in inputs.items() if k == "atr20" or k.startswith("atr_")}
-        event = published_event(report, context, regime, atr_by_code, strategy_revision=self.strategy_revision)
+        # Use the revision in force on the account; a configured target waits for its premarket switch.
+        revision = (self.store.read_locked(conn) or {}).get("strategy_revision")
+        daily_by_code = stored_daily_closes(conn, codes, cal.days, at) if is_v221(revision) else None
+        event = published_event(report, context, regime, atr_by_code, strategy_revision=revision,
+                                daily_by_code=daily_by_code)
         return self.store.process_locked(conn, event, deferred_notices=deferred_notices)
 
 

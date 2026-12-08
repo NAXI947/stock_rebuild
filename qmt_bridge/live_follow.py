@@ -49,6 +49,7 @@ DEFAULTS = dict(
     max_buy_ratio="1.005",
     heartbeat_ttl_seconds=15,
     snapshot_ttl_seconds=30,
+    sys_risk_ttl_seconds=180,       # v2.2.1: older intraday-risk snapshots count as unknown (fail-closed)
     opening_asset_tolerance="0.05",
     trade_unit=100,
 )
@@ -82,6 +83,9 @@ class RedisSnapshotStore:
         raw = self.get_json("snap:hermes:account_revision")
         return int(raw) if raw is not None else None
 
+    def intraday_risk(self):
+        return self.get_json("snap:hermes:intraday_risk")
+
 
 SCHEMA = """
 create table if not exists meta(k text primary key, v text not null);
@@ -98,6 +102,8 @@ create table if not exists receipt(name text primary key, parent text not null, 
     status text not null, processed_at text not null);
 create table if not exists event(id integer primary key autoincrement, at text not null, kind text not null,
     detail text not null);
+create table if not exists skipped_cycle(cycle_key text primary key, symbol text not null, reason text not null,
+    created_at text not null);
 """
 
 
@@ -140,7 +146,8 @@ def sim_view(position):
     val = position.get("valuation") or {}
     return dict(key=position.get("id"), symbol=position.get("etf"), status=position.get("status"),
                 opened_at=position.get("opened_at"), initial=initial, remaining=remaining,
-                buy_price=buy_px, sell_price=sell_px, last_price=val.get("price_cny"))
+                buy_price=buy_px, sell_price=sell_px, last_price=val.get("price_cny"),
+                sys_risk_at_open=position.get("sys_risk_at_open") is True)
 
 
 class LiveLedger:
@@ -183,6 +190,9 @@ class LiveLedger:
 
     def owned_by_symbol(self):
         return {r[0]: int(r[1] or 0) for r in self.db.execute("select symbol, sum(owned) from live_cycle group by symbol")}
+
+    def skipped(self):
+        return {r[0] for r in self.db.execute("select cycle_key from skipped_cycle")}
 
     def day_buys(self, day):
         rows = self.db.execute("select amount from parent where side='BUY' and trade_date=?", (day,)).fetchall()
@@ -272,6 +282,65 @@ class LiveFollower:
         if tail and doc.get("account_tail") != tail:
             return None, "ACCOUNT_TAIL_MISMATCH"
         return doc, None
+
+    def sys_risk(self, now):
+        """Intraday systemic-risk light (docs/qmt-live-shm.md). Unknown blocks new buys, never cancels."""
+        doc = None
+        try:
+            doc = self.store.intraday_risk()
+        except Exception as exc:   # a Redis fault is an unknown light, not a crash
+            return dict(state=None, valid=False, reason="SYS_RISK_UNREADABLE:" + type(exc).__name__)
+        if not isinstance(doc, dict):
+            return dict(state=None, valid=False, reason="SYS_RISK_MISSING")
+        state = doc.get("state")
+        try:
+            age = (now - clock(doc["evaluated_at"])).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            return dict(state=state, valid=False, reason="SYS_RISK_BAD_CLOCK")
+        if doc.get("trade_date") != now.date().isoformat():
+            return dict(state=state, valid=False, reason="SYS_RISK_OTHER_DAY", age=age)
+        if not -30 <= age <= self.cfg["sys_risk_ttl_seconds"]:
+            return dict(state=state, valid=False, reason="SYS_RISK_STALE", age=age)
+        if state not in ("NORMAL", "RED", "DATA_STALE_SILENT"):
+            return dict(state=state, valid=False, reason="SYS_RISK_BAD_STATE", age=age)
+        return dict(state=state, valid=True, reason="INTRADAY_SYS_RISK" if state == "RED" else None, age=age,
+                    trigger=doc.get("trigger"), lit_at=doc.get("lit_at"))
+
+    def _mark_skipped(self, now, day, views):
+        """Cycles the simulator opened under RED are never followed, even after the light clears."""
+        known = self.ledger.skipped()
+        cycles = self.ledger.cycles()
+        for key, view in views.items():
+            if not view.get("sys_risk_at_open") or key in known or key in cycles:
+                continue
+            try:
+                opened = clock(view["opened_at"])
+            except (ValueError, TypeError, KeyError):
+                continue
+            if opened < self.live_start:
+                continue
+            self.ledger.db.execute("insert or ignore into skipped_cycle values(?,?,?,?)",
+                                   (key, view["symbol"], "SKIP_INTRADAY_SYS_RISK", now.isoformat()))
+            self.ledger.log(now, "SKIP_CYCLE", cycle=key, symbol=view["symbol"], reason="SKIP_INTRADAY_SYS_RISK")
+        self.ledger.db.commit()
+
+    def _risk_cancels(self, now, risk):
+        """RED: cancel every live buy still in flight. Sells and their cancels are untouched."""
+        out = []
+        if not (risk["valid"] and risk["state"] == "RED"):
+            return out
+        for par in self.ledger.open_parents():
+            if par["side"] == "BUY" and not par["cancel_sent_at"]:
+                out.append(self._cancel(now, par, "INTRADAY_SYS_RISK")["control_id"])
+        return out
+
+    def _note_risk(self, now, risk):
+        label = "%s/%s" % (risk.get("state"), "VALID" if risk["valid"] else risk.get("reason"))
+        if self.ledger.meta("sys_risk_last") != label:
+            self.ledger.set_meta("sys_risk_last", label)
+            self.ledger.log(now, "SYS_RISK", state=risk.get("state"), valid=risk["valid"], reason=risk.get("reason"),
+                            trigger=risk.get("trigger"), lit_at=risk.get("lit_at"))
+            self.ledger.db.commit()
 
     def close_snapshot(self, day):
         """Most recent valid close snapshot strictly before ``day``."""
@@ -508,10 +577,16 @@ class LiveFollower:
             isinstance(cycle_doc.get("positions"), list)
         views = {v["key"]: v for v in (sim_view(p) for p in (cycle_doc or {}).get("positions", [])) if v["key"]} \
             if targets_ok else {}
-        report = dict(at=now.isoformat(), link=hb, snapshot_issue=snap_issue, emitted=[], cancels=[], blocked=[])
+        risk = self.sys_risk(now)
+        report = dict(at=now.isoformat(), link=hb, snapshot_issue=snap_issue, emitted=[], cancels=[], blocked=[],
+                      sys_risk=risk)
+        self._note_risk(now, risk)
+        if targets_ok:
+            self._mark_skipped(now, day, views)
 
-        # 1. cancels: never gated by link state or snapshot
+        # 1. cancels: never gated by link state or snapshot; RED also withdraws in-flight buys
         report["cancels"] = self._cancels(now, hb, views, targets_ok)
+        report["cancels"] += self._risk_cancels(now, risk)
 
         # 2. gates for new risk
         gate = []
@@ -556,8 +631,11 @@ class LiveFollower:
                                    sell_key=f"{key}|{target}|{day}")
                         busy.add(cyc["symbol"])
 
-        # 4. new buys
-        if hb["state"] == "ACTIVE" and basis["ok"] and in_session(now, "BUY") is not None:
+        # 4. new buys (the intraday risk light gates buys only)
+        risk_block = None if risk["valid"] and risk["state"] != "RED" else risk["reason"]
+        if risk_block and hb["state"] == "ACTIVE" and in_session(now, "BUY") is not None:
+            report["blocked"].append("BUY:" + risk_block)
+        elif hb["state"] == "ACTIVE" and basis["ok"] and in_session(now, "BUY") is not None:
             self._buys(now, day, views, cycles, busy, basis, snap, report)
         elif hb["state"] == "ACTIVE" and not basis["ok"]:
             report["blocked"].append("OPENING_CHECK:" + ",".join(basis["reasons"]))
@@ -654,6 +732,7 @@ class LiveFollower:
             return
         k = capital / dec(cfg["sim_capital_cny"])
         count, spent = self.ledger.day_buys(day)
+        skipped = self.ledger.skipped()
         reserved = sum((dec(p["amount"]) for p in self.ledger.open_parents() if p["side"] == "BUY" and p["amount"]),
                        D(0))
         cash = dec(snap.get("cash_available") or "0") - reserved
@@ -662,6 +741,8 @@ class LiveFollower:
         for key, view in sorted(views.items(), key=lambda kv: kv[1].get("opened_at") or ""):
             if view["status"] != "OPEN" or view["remaining"] <= 0 or key in cycles:
                 continue
+            if key in skipped or view.get("sys_risk_at_open"):
+                continue   # opened under the RED light: never followed, not even after it clears
             try:
                 opened = clock(view["opened_at"])
             except (ValueError, TypeError):
@@ -740,7 +821,9 @@ def _server_status(report, cfg, open_parents):
     return dict(at=report["at"], trigger_boundary=mode, live_start_at=cfg.get("live_start_at"),
                 can_trade=can_buy, blocked=blocked, link=(report.get("link") or {}).get("state"),
                 capital=(report.get("basis") or {}).get("capital"), emitted=len(report.get("emitted") or []),
-                cancels=len(report.get("cancels") or []), open_parents=open_parents)
+                cancels=len(report.get("cancels") or []), open_parents=open_parents,
+                sys_risk={k: (report.get("sys_risk") or {}).get(k) for k in ("state", "valid", "reason", "trigger",
+                                                                               "lit_at")})
 
 
 def load_config(path):

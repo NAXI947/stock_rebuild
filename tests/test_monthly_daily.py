@@ -141,6 +141,28 @@ class MonthlyDaily(unittest.TestCase):
         self.assertEqual(md.collect(self.pg, self.db, "live", evening, self.source)["requested"], 1)
         self.assertEqual(md.collect(self.pg, self.db, "live", evening, self.source)["requested"], 0)
 
+    def test_metrics_match_the_online_daily_trend_gate(self):
+        from modules.strategy_hermes.stage2.daily_trend import bullish, daily_trend
+
+        prices = {d: str(Decimal("5") + Decimal(i % 7) / 10) for i, (d, _) in enumerate(self.sessions)}
+
+        def source(etf, first, last):
+            return [dict(ts_code=etf, trade_date=d.strftime("%Y%m%d"), close=prices[d], open="5", high="6",
+                         low="4.5", amount="1.875") for d, opened in self.sessions if opened and first <= d <= last]
+
+        md.collect(self.pg, self.db, "live", self.close, source)
+        closes = [md.daily_bar(self.db, self.code, d.isoformat())["close"] for d in self.prior]
+        for price in ("5.10", "5.31", "5.60", "4.90"):
+            with self.subTest(price=price):
+                m = md.metrics(self.db, self.code, self.moment, price, period=20)
+                gate = daily_trend(closes, price)
+                self.assertEqual((m["above"], m["slope_nonnegative"]), (gate["above"], gate["slope_nonnegative"]))
+                self.assertEqual((Decimal(m["ma"]), Decimal(m["previous_ma"])),
+                                 (Decimal(gate["ma20_now"]), Decimal(gate["ma20_prev"])))
+                self.assertEqual(bullish(gate), m["above"] and m["slope_nonnegative"])
+        self.assertEqual(daily_trend(closes[1:], "5.1")["status"], "UNKNOWN")
+        self.assertEqual(daily_trend(closes, "0")["status"], "UNKNOWN")
+
 
 if __name__ == "__main__":
     unittest.main()

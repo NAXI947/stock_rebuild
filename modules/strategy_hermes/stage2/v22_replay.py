@@ -31,7 +31,8 @@ def apply(state, event, calendar, dispatch=None):
                 f"restore and replay the account from before this step (ledger at {last.isoformat()})"
             )
         if (
-            event["kind"] not in ("report", "feed", "round_status", "cutoff", "premarket")
+            event["kind"] not in ("report", "feed", "round_status", "cutoff", "premarket", "sys_risk",
+                                  "strategy_revision")
             or at.date() != last.date()
         ):
             raise ValueError("out-of-order event")
@@ -61,6 +62,10 @@ def apply(state, event, calendar, dispatch=None):
         engine.quote(state, event, calendar, dispatch)
     elif kind == "premarket":
         risk.premarket(state, event)
+    elif kind == "sys_risk":
+        engine.sys_risk(state, event)
+    elif kind == "strategy_revision":
+        engine.switch_revision(state, event)
     elif kind == "migrate":
         risk.migrate(state, event)
     elif kind == "cutoff":
@@ -95,6 +100,22 @@ def apply(state, event, calendar, dispatch=None):
     state["last_event_at"] = max(last, at).isoformat() if last else event["at"]
 
 
+def _pending_switch(saved, target):
+    """Stored config is an older revision; the requested one is a validated forward upgrade."""
+    from .. import ratchet_v22 as exits
+
+    current, wanted = saved.get("strategy_revision"), target.get("strategy_revision")
+    if not current or not wanted or current == wanted:
+        return False
+    try:
+        if not exits.revision_upgrade_allowed(current, wanted):
+            return False
+    except ValueError:
+        return False
+    strip = lambda d: {k: v for k, v in d.items() if k not in ("strategy_revision", "calendar")}
+    return strip(saved) == strip(target)
+
+
 class _BaseAccount:
     """The locked account row serializes all positions, reservations and event receipts."""
 
@@ -103,6 +124,8 @@ class _BaseAccount:
     quotes_table = "v22_test_quotes"
     lock_id = 224102
     allow_calendar_refresh = False
+    allow_revision_switch = False
+    pending_revision = None
 
     def __init__(self, ledger, *, qq_enabled=False):
         self.ledger = ledger
@@ -151,6 +174,12 @@ class _BaseAccount:
                     or saved_dict.get("strategy_revision") != (json.loads(stored_revision) if stored_revision else None)):
                 raise ValueError("account rule snapshots disagree with configuration")
             target_dict = json.loads(config)
+            self.pending_revision = None
+            if saved_dict != target_dict and self.allow_revision_switch and _pending_switch(saved_dict, target_dict):
+                # Start on the stored revision; the worker switches before the next premarket.
+                self.pending_revision = target_dict["strategy_revision"]
+                target_dict = dict(target_dict, strategy_revision=saved_dict["strategy_revision"])
+                config = encode(target_dict)
             if saved_dict != target_dict:
                 if self.allow_calendar_refresh and (
                     {k: v for k, v in saved_dict.items() if k != "calendar"}
@@ -217,6 +246,13 @@ class _BaseAccount:
                     (ns, code, event["id"], row["observed_at"], encode(dict(row, received_at=event["at"]))),
                 )
         self._refresh_views(conn, state, event)
+        if event["kind"] == "strategy_revision":
+            # Body and configuration switch together, in this transaction (section 4.1).
+            saved_config = json.loads(config)
+            saved_config["strategy_revision"] = state["strategy_revision"]
+            conn.execute(f"UPDATE {self.accounts_table} SET config=%s WHERE ns=%s", (encode(saved_config), ns))
+            if self.pending_revision == state["strategy_revision"]:
+                self.pending_revision = None
         conn.execute(f"UPDATE {self.accounts_table} SET body=%s WHERE ns=%s", (encode(state), ns))
         conn.execute(f"INSERT INTO {self.receipts_table} VALUES (%s,%s,%s)", (ns, event["id"], digest))
         if changes:
@@ -251,6 +287,7 @@ class LiveAccount(_BaseAccount):
     quotes_table = "v22_quotes"
     lock_id = 224103
     allow_calendar_refresh = True
+    allow_revision_switch = True
 
     def __init__(self, ledger, *, qq_enabled=False):
         if ledger.origin != "LIVE" or ledger.settings.evaluation_rule != "hermes_signal_cycle_v2_2":

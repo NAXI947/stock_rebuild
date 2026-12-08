@@ -157,11 +157,15 @@ def metrics(db, etf, at, price, *, period=20):
                       if item and item["source"] == "NEXT_SESSION_PRE_CLOSE"])
     if not session or not session[0] or price is None or price <= 0 or missing or gaps:
         return result
-    closes = [Decimal(bars[day]["close"]) for day in days]
-    prior, current = sum(closes) / period, (sum(closes[1:]) + price) / period
+    # The same pure gate as the v221 RANGE_ROTATION entry filter (modules/.../daily_trend.py).
+    from modules.strategy_hermes.stage2.daily_trend import daily_trend
+    trend = daily_trend([bars[day]["close"] for day in days], price, period=period)
+    if trend["status"] != "READY":
+        return result
+    current, prior = Decimal(trend["ma20_now"]), Decimal(trend["ma20_prev"])
     slope = current - prior
     return dict(result, status="READY", ma=str(current), previous_ma=str(prior), slope=str(slope),
-                above=price > current, slope_up=slope > 0, slope_nonnegative=slope >= 0)
+                above=trend["above"], slope_up=slope > 0, slope_nonnegative=trend["slope_nonnegative"])
 
 
 def tushare_source(path="/app/automation/etf-statistics.json"):

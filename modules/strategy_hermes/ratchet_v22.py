@@ -130,8 +130,79 @@ def stored_decimal(value):
     return str(decimal(value))
 
 
+V221_PREFIX = "v221-"
+_V221_ID = re.compile(r"v221-(20[0-9]{2})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])")
+# OCTOP v2.2.1 intraday systemic-risk rules (ratios are fractions, clocks Beijing time,
+# minutes are trading minutes). Each v221 revision carries its own complete copy.
+SYS_RISK_DEFAULTS = {
+    "interval_seconds": 60,
+    "sample_from": "09:30:05",
+    "a_from": "09:31:00",
+    "a_samples": 3,
+    "a_up_ratio": "0.20",
+    "a_board_up_ratio": "0.20",
+    "a_panic_limit_down": 25,
+    "a_panic_up_ratio": "0.35",
+    "b_from": "09:40:00",
+    "b_drop": "0.25",
+    "b_board_window_minutes": 30,
+    "b_board_drop": "0.20",
+    "b_board_ceiling": "0.50",
+    "lock_minutes": 15,
+    "release_a_up_ratio": "0.35",
+    "release_b_rebound": "0.10",
+    "fresh_seconds": 150,
+    "min_breadth_count": 4000,
+    "stale_alert_minutes": 15,
+    "blocked_slots": ["09:35", "10:35", "13:05"],
+    "late_slots": ["14:05", "14:30"],
+    "live_ttl_seconds": 180,
+}
+_SYS_RATIOS = ("a_up_ratio", "a_board_up_ratio", "a_panic_up_ratio", "b_drop", "b_board_drop",
+               "b_board_ceiling", "release_a_up_ratio", "release_b_rebound")
+_SYS_CLOCKS = ("sample_from", "a_from", "b_from")
+# Regime one step weaker, used by the read-only RED sell overlay.
+DOWNGRADE = {"BULL_OFFENSE": "RANGE_ROTATION", "RANGE_ROTATION": "BEAR_DEFENSE", "BEAR_DEFENSE": "BEAR_DEFENSE"}
+
+
+def is_v221(revision):
+    """True for an OCTOP v2.2.1 revision snapshot (account- or position-level)."""
+    return isinstance(revision, dict) and isinstance(revision.get("id"), str) and revision["id"].startswith(V221_PREFIX)
+
+
+def _validate_sys_risk(table):
+    if not isinstance(table, dict) or set(table) != set(SYS_RISK_DEFAULTS):
+        raise ValueError("v221 revision requires the complete sys_risk table")
+    for key in _SYS_RATIOS:
+        value = table[key]
+        if not isinstance(value, str) or not 0 < decimal(value) < 1:
+            raise ValueError("sys_risk ratio must be an exact fractional string: " + key)
+    for key in _SYS_CLOCKS:
+        value = table[key]
+        if not isinstance(value, str) or not re.fullmatch(r"(09|1[0-4]):[0-5][0-9]:[0-5][0-9]", value):
+            raise ValueError("sys_risk clock must be HH:MM:SS: " + key)
+    for key in ("interval_seconds", "a_samples", "a_panic_limit_down", "b_board_window_minutes", "lock_minutes",
+                "fresh_seconds", "min_breadth_count", "stale_alert_minutes", "live_ttl_seconds"):
+        if type(table[key]) is not int or not 1 <= table[key] <= 100000:
+            raise ValueError("sys_risk count must be a positive integer: " + key)
+    slots = ("09:35", "10:35", "13:05", "14:05", "14:30")
+    early, late = table["blocked_slots"], table["late_slots"]
+    if (not isinstance(early, list) or not isinstance(late, list) or set(early) & set(late)
+            or sorted(early + late) != sorted(slots)):
+        raise ValueError("sys_risk slots must split the five rounds")
+
+
 def validate_revision(revision):
-    if not isinstance(revision, dict) or set(revision) != {"id", "fallback_atr"} or revision["id"] != FREEZE_REVISION:
+    if not isinstance(revision, dict) or not isinstance(revision.get("id"), str):
+        raise ValueError("unsupported v2.2 strategy revision")
+    if revision["id"] == FREEZE_REVISION:
+        if set(revision) != {"id", "fallback_atr"}:
+            raise ValueError("unsupported v2.2 strategy revision")
+    elif _V221_ID.fullmatch(revision["id"]):
+        if set(revision) != {"id", "fallback_atr", "sys_risk"}:
+            raise ValueError("v221 revision requires id, fallback_atr and sys_risk")
+        _validate_sys_risk(revision["sys_risk"])
+    else:
         raise ValueError("unsupported v2.2 strategy revision")
     table = revision["fallback_atr"]
     if not isinstance(table, dict) or set(table) != set(PARAMETERS):
@@ -141,6 +212,15 @@ def validate_revision(revision):
             raise ValueError("10% and 20% fallback ATR inputs required")
         if any(not isinstance(v, str) or not 0 < decimal(v) < 1 for v in cells.values()):
             raise ValueError("fallback ATR must be an exact positive fractional string below one")
+
+
+def revision_upgrade_allowed(current, target):
+    """Only forward switches: the v2.2 freeze to any v221, or one v221 to a later-dated v221."""
+    validate_revision(target)
+    validate_revision(current)
+    if current["id"] == FREEZE_REVISION:
+        return is_v221(target)
+    return is_v221(current) and is_v221(target) and target["id"] > current["id"]
 
 
 def effective_atr(regime, atr, limit_ratio, revision):
@@ -319,6 +399,37 @@ def on_price(pos, quote, held_days, *, fresh_up=False):
     return None
 
 
+def overlay_lines(pos, parameters):
+    """RED overlay: profit-protection lines one regime weaker, never looser than the position's own."""
+    weaker = levels(DOWNGRADE[pos["regime"]], pos["atr"], pos["limit_ratio"], parameters,
+                    revision=pos.get("strategy_revision"))
+    return {key: str(min(decimal(pos["lines"][key]), decimal(weaker[key])))
+            for key in ("arm", "target", "drawdown", "high")}
+
+
+def overlay_reason(pos, quote, lines):
+    """Read-only second pass of on_price() under RED; never arms or writes the position.
+
+    Stop loss and time exits stay on the position's base lines and are not evaluated here.
+    """
+    at = moment(quote["observed_at"]).time()
+    if at < time(9, 35):
+        return None
+    price, cost, peak = decimal(quote["price_cny"]), decimal(pos["cost"]), decimal(pos["peak"])
+    peak = max(peak, price)
+    if peak / cost - 1 >= decimal(lines["arm"]):
+        factor = D("1.010") if decimal(pos["limit_ratio"]) == D(".20") else D("1.005")
+        if price <= cost * factor:
+            return "BREAKEVEN_PROTECT"
+    if peak / cost - 1 >= decimal(lines["target"]):
+        k = D(".75") if peak >= cost * (1 + decimal(lines["high"])) else D("1")
+        if price <= peak * (1 - decimal(lines["drawdown"]) * k):
+            return "TRAILING_TAKE_PROFIT"
+    if not pos["reduced"] and price / cost - 1 >= decimal(lines["target"]):
+        return "TARGET_PROFIT_REDUCE"
+    return None
+
+
 def vwap(quote):
     keys = ("amount_cny", "volume_shares", "prev_close", "low_cny", "high_cny")
     if any(quote.get(k) is None for k in keys):
@@ -337,7 +448,9 @@ def overnight(order, pos, quote, morning_state, *, received_at=None):
     if reason == "TARGET_PROFIT_REDUCE":
         if clock < time(9, 40):
             return "WAIT"
-        return "FILL" if price / cost - 1 >= D(".6") * decimal(pos["lines"]["target"]) else "CANCEL"
+        # v221 orders freeze the line that triggered them; older orders use the position target.
+        target = order.get("trigger_target") or pos["lines"]["target"]
+        return "FILL" if price / cost - 1 >= D(".6") * decimal(target) else "CANCEL"
     if order["action"] != "EXIT":
         return "FILL"
     trigger = decimal(order["trigger_price"]) if order.get("trigger_price") else None

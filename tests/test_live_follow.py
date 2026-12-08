@@ -18,6 +18,10 @@ def at(h, m, s=0, day=7):
 class Store:
     def __init__(self, positions):
         self.positions = positions
+        self.risk = None   # callable returning the snap:hermes:intraday_risk document
+
+    def intraday_risk(self):
+        return self.risk() if self.risk else None
 
     def target_positions(self):
         if self.positions is None:
@@ -50,6 +54,11 @@ class Base(unittest.TestCase):
                         queue_root=str(self.root), actual_snapshot_path=str(self.root / "snapshot" / "latest.json"),
                         account_tail="9072")
         self.store = Store(self.positions)
+        # A fresh NORMAL light by default; risk tests replace it.
+        self.light = "NORMAL"
+        self.store.risk = lambda: dict(trade_date=self.now.date().isoformat(), state=self.light,
+                                       trigger="A" if self.light == "RED" else None,
+                                       evaluated_at=(self.now - timedelta(seconds=20)).isoformat())
         self.f = LiveFollower(self.cfg, self.store, self.ledger, now_fn=lambda: self.now)
 
     # ---- fixtures ----
@@ -353,3 +362,124 @@ class ViewTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class SysRiskTests(Base):
+    """OCTOP v2.2.1: the intraday systemic-risk light gates live buys only (docs/qmt-live-shm.md)."""
+
+    own = SellTests.own
+
+    def test_red_pauses_buys_and_cancels_in_flight_buy_only(self):
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.heartbeat(); self.snap()
+        self.go()
+        pid = self.pending()[0]["client_order_id"]
+        self.receipt(pid, "SUBMITTED")
+        self.go()
+        self.light = "RED"
+        self.positions.append(sim("512660.SH", at(9, 50), 10000, 10000))
+        self.now += timedelta(seconds=2)
+        self.heartbeat(); self.snap()
+        r = self.go()
+        self.assertEqual([(c["client_order_id"], c["reason_code"]) for c in self.controls()], [(pid, "INTRADAY_SYS_RISK")])
+        self.assertIn("BUY:INTRADAY_SYS_RISK", r["blocked"])
+        self.assertEqual(len(self.pending()), 1)                       # no new buy for 512660
+        status = json.loads((self.root / "status" / "live_follow.json").read_text(encoding="utf-8"))
+        self.assertEqual(status["sys_risk"]["state"], "RED")
+        kinds = [row[0] for row in self.ledger.db.execute("select kind from event")]
+        self.assertIn("SYS_RISK", kinds)
+        # The cancelled cycle already has a live_cycle row and is never bought again after the light clears.
+        self.receipt(pid, "CANCELLED")
+        self.light = "NORMAL"
+        self.now += timedelta(seconds=2)
+        self.heartbeat(); self.snap()
+        self.go()
+        bought = {o["symbol"] for o in self.pending()}
+        self.assertEqual(self.ledger.db.execute(
+            "select count(*) from parent where symbol='512480.SH'").fetchone()[0], 1)
+        self.assertIn("512660.SH", bought)                              # cleared: other cycles follow again
+
+    def test_unknown_light_pauses_buys_without_cancelling(self):
+        for case, doc in (("missing", None),
+                          ("other_day", dict(trade_date="2026-12-06", state="NORMAL")),
+                          ("stale", dict(state="NORMAL", age=181))):
+            with self.subTest(case=case):
+                self.setUp()
+                self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+                self.heartbeat(); self.snap()
+                self.go()
+                pid = self.pending()[0]["client_order_id"]
+                self.receipt(pid, "SUBMITTED")
+                self.go()
+                if doc is None:
+                    self.store.risk = lambda: None
+                else:
+                    age = doc.get("age", 10)
+                    self.store.risk = lambda doc=doc, age=age: dict(
+                        trade_date=doc.get("trade_date", self.now.date().isoformat()), state=doc["state"],
+                        evaluated_at=(self.now - timedelta(seconds=age)).isoformat())
+                self.positions.append(sim("512660.SH", at(9, 50), 10000, 10000))
+                self.now += timedelta(seconds=2)
+                self.heartbeat(); self.snap()
+                r = self.go()
+                self.assertEqual(self.controls(), [])
+                self.assertTrue(any(b.startswith("BUY:SYS_RISK_") for b in r["blocked"]), r["blocked"])
+                self.assertEqual(len(self.pending()), 1)
+                # Recovery the same day buys the cycle opened while the light was unknown (D6 same-day).
+                self.store.risk = lambda: dict(trade_date=self.now.date().isoformat(), state="NORMAL",
+                                               evaluated_at=self.now.isoformat())
+                self.receipt(pid, "FILLED", filled=self.pending()[0]["target_shares"])
+                self.now += timedelta(seconds=2)
+                self.heartbeat(); self.snap()
+                self.go()
+                self.assertIn("512660.SH", {o["symbol"] for o in self.pending()})
+
+    def test_data_stale_silent_follows_normally(self):
+        self.light = "DATA_STALE_SILENT"
+        self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))
+        self.heartbeat(); self.snap()
+        r = self.go()
+        self.assertEqual(len(self.pending()), 1, r)
+
+    def test_cycle_opened_under_red_is_skipped_permanently(self):
+        position = sim("512480.SH", at(9, 40), 10000, 10000)
+        position["sys_risk_at_open"] = True
+        self.positions.append(position)
+        self.heartbeat(); self.snap()
+        self.go()
+        self.assertEqual(self.pending(), [])
+        row = self.ledger.db.execute("select reason from skipped_cycle").fetchone()
+        self.assertEqual(row[0], "SKIP_INTRADAY_SYS_RISK")
+        self.now += timedelta(minutes=30)
+        self.heartbeat(); self.snap()
+        self.go()
+        self.assertEqual(self.pending(), [])                           # still skipped after the light is NORMAL
+        self.positions[0]["book"]["lots"][0]["remaining"] = 0
+        self.positions[0]["status"] = "CLOSED"
+        self.now += timedelta(seconds=2)
+        self.heartbeat(); self.snap()
+        self.go()
+        self.assertEqual(self.pending(), [])                           # its exit is ignored: nothing owned
+
+    def test_red_keeps_sells_flowing(self):
+        held = self.own()
+        self.light = "RED"
+        self.positions[0]["book"]["lots"][0]["remaining"] = 5000
+        self.go()
+        o = self.pending()[0]
+        self.assertEqual((o["side"], o["action_type"]), ("SELL", "REDUCE_TO"))
+
+    def test_reads_prefixed_physical_key(self):
+        from qmt_bridge.live_follow import RedisSnapshotStore
+
+        class Fake:
+            def __init__(self):
+                self.keys = []
+
+            def get(self, key):
+                self.keys.append(key)
+                return json.dumps(dict(state="NORMAL"))
+
+        store = RedisSnapshotStore(prefix="stock-v4:test:")
+        store._r = Fake()
+        self.assertEqual(store.intraday_risk()["state"], "NORMAL")
+        self.assertEqual(store._r.keys, ["stock-v4:test:snap:hermes:intraday_risk"])

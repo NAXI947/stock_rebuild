@@ -1,5 +1,22 @@
 # 策略与架构变更记录
 
+## 2026-12-08 · OCTOP v2.2.1：震荡档日线多头过滤、盘中系统性风险红灯与实盘熔断（代码就绪，修订未切换）
+
+- **阶段**：阶段 A 调测通过（调测服务器独立 PG/Redis 容器 `octop221-pg/octop221-redis`，生产同款后端镜像 `e554a84a`）。发布到执行服务器时部署环境仍为 `v22-freeze-20261127`，模拟账户行为不变；分钟采集、红灯快照与页面展示随 worker 生效，`sys_risk` 账户事件只在账户切到 `v221-*` 后写入。`hermes-live-follow` 不随容器更新。方案依据 `octop_v2_2_1_final.md`（P0-A 门限已于 12/09 盘前按版本 1 生效，不在本次代码内）。
+- **变更前**：只接受 `v22-freeze-20261127`；震荡档不看日线趋势；盘中只有 900 秒一次的 018 展示数据，无系统性风险判断；实盘跟单不感知盘中风险。
+- **变更后**：
+  - 修订 `v221-YYYYMMDD`（含 `sys_risk` 参数全表）与旧修订并存；`initialize()` 待切换启动，下一交易日 09:00 盘前 `strategy_revision` 事件同事务更新 body/config 并记 `revision_history`；两处 `published()` 使用账户已生效修订。
+  - P0-B：`daily_trend` 纯函数（线上与月报共用），震荡档 `READY` 非多头 → `SKIP_NON_BULLISH_DAILY_IN_RANGE`，`UNKNOWN` 放行记 `DAILY_TREND_UNKNOWN`。
+  - P1：worker 独立线程每分钟采开盘啦 018/041（`scope.purpose=intraday-breadth/intraday-boards`，`RequestLog` 记账），纯状态机 `NORMAL/RED/DATA_STALE_SILENT`，`snap:hermes:intraday_risk` 经 `snapshot_state`+Outbox 发布；账户事件 `sys_risk`；卖出覆盖层、减半 `trigger_target` 复核与移动止盈保留、买入撤单/禁买/`fast_exit`、FAST_EXIT 次日套弱势档；`live_follow` 红灯撤在途买单并暂停新买、状态未知 fail-closed、`skipped_cycle` 永久跳过；「大盘全景」显示红灯快照。
+  - 全景 018、新闻板块榜、LEFT/RIGHT 盘后 041 读取排除分钟批次；迁移 `0030` 增加 `supplier_market_batches(provider,endpoint,collected_at)` 索引。
+  - P2：`tools/sector_families.json` 补登稀土永磁、大飞机、燃气轮机、卫生护理（12/08 月表实际为 4 条待核，方案写 3 条）。
+- **影响范围**：旧修订账户、持仓、订单和历史回放不变（`tests/fixtures/v22_replay_golden_40ea665.json` 由 `40ea665` 生成，新代码逐字段一致）。切到 `v221-*` 后：震荡档入场减少；红灯期间早午盘不买、尾盘买入持仓按弱势档退出；覆盖卖出与减半复核整仓退出会提高卖出频率。实盘跟单更新后，worker 未发布红灯快照时会暂停全部新实盘买单。
+- **入口**：`modules/strategy_hermes/ratchet_v22.py`（`validate_revision`、`revision_upgrade_allowed`、`SYS_RISK_DEFAULTS`、`overlay_lines/overlay_reason`、`overnight`）、`account_v22.py`（`report`、`quote`、`book_buy_fill`、`book_sell_fill`、`sys_risk`、`switch_revision`）、`risk_v22.py`（`premarket`）、`stage2/intraday_breadth.py`、`stage2/daily_trend.py`、`stage2/v22_replay.py`、`stage2/v22_worker.py`、`stage2/v22_inputs.py`、`stage2/market_snapshots.py`、`runtime.py`、`v22_views.py`、`qmt_bridge/live_follow.py`、`tools/monthly_daily.py`、`web/app.js`、迁移 `0030.sql`；测试 `tests/test_sys_risk_state.py`、`tests/test_intraday_breadth.py`、`tests/test_engine_v22.py`（`V221Engine`）、`tests/test_v22_freeze_rules.py`（`V221Revision`、`V221Switch`）、`tests/test_live_follow.py`（`SysRiskTests`）、`tests/test_monthly_daily.py`。
+- **验证（调测服务器）**：基线 `40ea665` 全量 1250 例 OK（9 跳过）；本次全量见发布记录。真实开盘啦 018/041 采集一分钟：018 `5235/312`（与生产 21:09 记录一致），041 5 页 243 个板块完整，物理请求 6 次与 `collection_requests` 6 行一致，快照写入 `stock-v4:test:v221-real:snap:hermes:intraday_risk`。全链路回放（真实代码路径、供应商应答为构造的分钟序列、产品准入门控在回放中旁路）：待切换启动→盘前切换→515220.SH 震荡档非多头跳过（真实日线 `MA20_now 1.15825 < MA20_prev 1.15925`）→红灯 B/升级 AB→待买撤单、10:35 禁买→解除→次日红灯 B→覆盖减半（`trigger_target 0.022`）并初始化移动止盈→14:30 红灯买入 `fast_exit`→次日盘前套弱势档（止损 0.020）→Redis 两个快照→`live_follow` dry_run 记录 RED、状态未知、`DATA_STALE_SILENT` 与永久跳过；132 分钟物理请求 792 次与请求记录一致。
+- **日线覆盖（生产 12/08 数据）**：12/08 五轮 21 个候选中只有 4 个 `READY`。`etf_statistics_daily` 每次最多 24 只轮转，且前一交易日收盘行在次日约 10:05 才入库，09:35 轮次多为 19 日覆盖，按方案记 `UNKNOWN` 放行。
+- **待办**：执行机跑满 v2.2 最后 2 笔已核费用周期并导出基线后，按发布步骤 B3 改 `MODEL_STRATEGY_REVISION_CONFIG` 为 `v221-*`；`hermes-live-follow` 单独更新并 dry_run 至少 1 个交易日后经人工批准恢复 `full_auto`；月报采集容器需按新脚本版本重新部署后，大类映射与共用纯函数生效；P1 阈值尚无历史分钟回测；B 条件解除后若仍低于峰值 25pp 会在下一样本重新点亮，需决定是否接受。
+- **说明文档**：[现行策略 6.5 与 8](strategy-and-architecture.md)、[v2.2 模拟账户](hermes-simulation-v2_2.md)、[QMT 实盘链路](qmt-live-shm.md)、[月度复盘](monthly-review.md)、[数据更新](data-updates.md)。
+
 ## 2026-12-07 · 研判技能改为在 OCTOP 技能列表维护并由守卫逐次注入
 
 - **阶段**：已发布到执行服务器（2026-12-07 收盘后）。OCTOP 守卫挂载 `.stock-qq/efc0e3e/`，专家系统提示改为标记（原全文备份在工作区 `.octop/system-prompt.before-marker.md`），上次可用版本由当前 r1.2 技能初始化（SHA-256 `6767ce3b…`）；应用 `efc0e3e`（构建 47786316576，发布记录 `417e5aa9…`）。

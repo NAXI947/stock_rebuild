@@ -898,6 +898,23 @@ function panoramaSource(data, daily=false) {
   if (data?.collected_at) footer.append(elt("span","采集时间 "+time(data.collected_at)));
   return footer;
 }
+// OCTOP v2.2.1 intraday systemic-risk light, read from the saved snapshot (no provider call).
+const SYS_RISK_LABELS={NORMAL:"正常",RED:"红灯",DATA_STALE_SILENT:"数据静默"};
+function renderIntradayRisk(data) {
+  const {section,heading}=panoramaSection("盘中系统性风险","涨股占比与板块涨跌，每分钟评估");
+  const state=data?.state, badge=elt("span",undefined,"panorama-badge sys-risk-"+String(state||"unknown").toLowerCase());
+  badge.append(elt("span","状态"),elt("b",SYS_RISK_LABELS[state]||"暂无快照"));
+  heading.append(badge);
+  const m=data?.metrics||{}, list=elt("dl",undefined,"sys-risk-facts");
+  const rows=[["触发条件",state==="RED"?(data.trigger||"—"):"—"],["点亮时间",data?.lit_at?time(data.lit_at):"—"],
+    ["涨股占比",panoramaRatio(m.up_ratio)],["上涨板块占比",panoramaRatio(m.board_up_ratio)],
+    ["跌停家数",m.limit_down_count==null?"—":String(m.limit_down_count)],["当日峰值",panoramaRatio(m.peak_up_ratio)],
+    ["评估时间",data?.evaluated_at?time(data.evaluated_at):"—"]];
+  if (state==="DATA_STALE_SILENT" && Array.isArray(data.stale_reasons)) rows.push(["静默原因",data.stale_reasons.join("、")||"—"]);
+  for (const [k,v] of rows) list.append(elt("dt",k),elt("dd",v,"numeric"));
+  section.append(list,panoramaSource(data ? {source:"开盘啦 018/041 · 分钟采样",observed_at:data.data_at} : null));
+  return section;
+}
 function renderMarketBackground(data, previous) {
   const {section,heading}=panoramaSection("市场背景","上涨与下跌家数");
   const badge=elt("span",undefined,"panorama-badge");
@@ -1097,7 +1114,8 @@ async function renderMarket() {
   const head=title("大盘全景","市场广度、成交比较与全球指数",refreshButton),body=elt("div",undefined,"panorama");
   const notice=elt("p","","panorama-notice");notice.hidden=true;notice.setAttribute("role","status");
   const panels=[
-    ["background","市场背景",renderMarketBackground],["regime","大盘三档",renderMarketRegime],
+    ["background","市场背景",renderMarketBackground],["intraday_risk","盘中系统性风险",renderIntradayRisk],
+    ["regime","大盘三档",renderMarketRegime],
     ["turnover","市场成交",renderMarketTurnover],["global_indices","全球指数",renderGlobalIndices],
   ];
   const signatures=[];

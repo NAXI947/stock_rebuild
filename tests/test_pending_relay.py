@@ -72,11 +72,17 @@ def frame_line(frame):
 
 
 class Store:
-    def __init__(self, positions):
+    def __init__(self, positions, now_fn=None):
         self.positions = positions
+        self.now_fn = now_fn
 
     def target_positions(self):
         return {"metadata": {"report_id": "r1"}, "positions": self.positions}
+
+    def intraday_risk(self):
+        # A fresh NORMAL intraday-risk light (OCTOP v2.2.1); the live follower fails closed without one.
+        now = self.now_fn()
+        return dict(trade_date=now.date().isoformat(), state="NORMAL", evaluated_at=now.isoformat())
 
 
 class Harness(unittest.TestCase):
@@ -101,7 +107,7 @@ class Harness(unittest.TestCase):
         self.server = LiveFollower(dict(SCOPE, trigger_boundary="full_auto", live_start_at=at(9, 0).isoformat(),
                                         queue_root=str(self.root), account_tail="9072",
                                         actual_snapshot_path=str(self.root / "snapshot" / "latest.json")),
-                                   Store(self.positions), self.ledger, now_fn=lambda: self.now)
+                                   Store(self.positions, lambda: self.now), self.ledger, now_fn=lambda: self.now)
         self.frame = dict(seq=1, at=self.now.isoformat(), account_tail="9072", total_asset="100000",
                           cash_available="100000", statuses=dict(ACCOUNT="OK", POSITION="OK", ORDER="OK", DEAL="OK"),
                           positions=[], orders=[], deals=[])

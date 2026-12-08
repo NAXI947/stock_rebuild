@@ -1,6 +1,6 @@
 # Stock V4 现行策略与系统架构
 
-基准日期 **2026-12-05（北京时间）**。执行服务器的 Stock API、worker 与 Web 镜像来自 GitHub `main` 的已审批构建，数据库迁移到 `0030`。当前账户启用 `hermes_signal_cycle_v2_2`、修订 `v22-freeze-20261127`。现行参数取自执行容器及 PostgreSQL 账户快照。历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。
+基准日期 **2026-12-08（北京时间）**。执行服务器的 Stock API、worker 与 Web 镜像来自 GitHub `main` 的已审批构建，数据库迁移到 `0030`。当前账户启用 `hermes_signal_cycle_v2_2`、修订 `v22-freeze-20261127`。现行参数取自执行容器及 PostgreSQL 账户快照。历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。
 
 ## 1. 策略版本与时间口径
 

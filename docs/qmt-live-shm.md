@@ -8,6 +8,7 @@
 |---|---|---|
 | 执行服务器 | v2.2 模拟账户（`stock-v4-worker`，只支持 `HERMES_EXECUTION_BACKEND=sim`） | 完整策略：准入、大盘档位、预算、止盈止损、减仓、清仓。只用于策略计算与胜率，不受实盘影响。 |
 | 执行服务器 | `hermes-live-follow`（[live_follow.py](../qmt_bridge/live_follow.py)） | 从 Redis 读取模拟周期，按实盘资金换算份额，向 `pending/` 发指令、向 `control/` 发撤单，消费回执并在本地 SQLite 记录实盘份额。 |
+| 执行服务器 | `hermes-live-follow-rebase`（[live_follow_rebase.py](../tools/live_follow_rebase.py) `serve`） | 「一键对账」应答：校验控制台请求，按收盘快照加本链路成交核对最新快照，确认后重建当日开盘基准。不改 `live_follow` 代码。 |
 | 执行服务器 | `hermes-qmt-position-sync`（[sync_to_workspace.py](../qmt_bridge/sync_to_workspace.py)） | 把 Windows 上传的持仓快照写入工作台（`POST /api/v2/workspace/qmt-sync`），供「实盘记账」三方对账。 |
 | 本机 Windows | 控制台通道② + [pending_relay.py](../qmt_bridge/pending_relay.py) | 经 SFTP 拉取指令和撤单，只做收紧型本地检查后写入共享内存；从 QMT 日志读委托与成交，回传回执与心跳。 |
 | 本机 Windows | 控制台通道①（[qmt_pos_sftp_sync.py](../tools/qmt_pos_sftp_sync.py)） | 持续上传实时快照 `snapshot/latest_snapshot.json`；15:00:30 后上传一次收盘快照 `snapshot/close/<日期>.json`。 |
@@ -55,6 +56,26 @@
 3. 09:25 后核对通道②：QMT 下单模型在线、持仓帧正常、总资产与券商一致，再点「连接」。
 4. 盘中可点「暂停新开」（只卖不买）或「断开」（服务器撤掉在途委托）。
 5. 15:01 后控制台自动上传收盘快照。退出控制台前先「断开」，等在途为 0。
+6. 交易日 QMT 与控制台须运行到收盘快照上传成功（本机出现 `%LOCALAPPDATA%\HermesQmtBridge\pos-sync\close_<日期>.done`，控制台只在 15:01–20:00 补传）。漏传后下一交易日若持仓有变，开盘核对会报 `POSITION_MISMATCH`，当天只停新买入，卖出与撤单照常。
+
+### 人工对账（开盘核对未通过时）
+
+控制台通道②点「一键对账」。QMT 与持仓同步须在线（最新快照 60 秒内）。
+
+1. 控制台经受限 SFTP 账号上传 `rebase_req/req-<id>.json`（只含作用域、模式和时间），服务器 `hermes-live-follow-rebase`（[live_follow_rebase.py](../tools/live_follow_rebase.py) `serve`）答复 `rebase_result/res-<id>.json`，窗口显示逐只对账表。
+2. 对账按「参照收盘快照 + 其后本链路成交 = 期望」逐只核对最新快照，本金按最新快照扣除非本链路市值。
+3. 「对账通过」时点「确认无误，恢复买入」。服务器写入前重新核对一次。
+4. 「有差异」（人工买卖）、「份额短缺」（账户持股少于本链路持有）或「没有收盘快照」时显示「强制恢复买入」，列出差异并二次确认。强制只把当日开盘核对改为通过、本金按最新快照计算，**账本中本链路持股不改**；卖出仍受账户可卖数约束，短缺部分卖不出时保留剩余。当日控制台持续提示需核查的短缺标的。
+5. 有在途委托时自动每 5 秒重试，最多等 60 秒。快照过期或 QMT 离线、账户尾号不符时不能对账也不能强制（服务器此时本就停止下单）。请求作用域不符、超过 120 秒或非当日被拒绝；成功写入后 10 秒内重复提交被拒绝。
+6. 写入前在 `/var/lib/hermes-signal-bridge/` 做 SQLite 在线备份，记 `DAY_BASIS_MANUAL_REBASE`（强制为 `DAY_BASIS_MANUAL_FORCE`，`via=console`）；本机记 `logs\rebase_<日期>.log`，强制结果另存 `relay\rebase_state.json` 供当日提示。现役 `hermes-live-follow` 无需重启，下一秒生效。
+
+控制台不可用时，可在装有服务器 root 免密的电脑上运行同一逻辑：
+
+```powershell
+pwsh -File tools\live_follow_rebase.ps1                         # 只读
+pwsh -File tools\live_follow_rebase.ps1 -Apply -Note "原因"     # 重建今日基准
+pwsh -File tools\live_follow_rebase.ps1 -Apply -Force -Note "原因"  # 强制恢复（差异/短缺/无收盘快照）
+```
 
 ## 5. 部署
 
@@ -67,6 +88,13 @@ install -d -o hermes_bridge -g sftp_qmt_auto -m 2770 /srv/hermes-qmt-bridge/prod
 cp deploy/hermes-live-follow.service /etc/systemd/system/ && systemctl daemon-reload
 # /opt/hermes-signal-bridge/live_follow.json 按 qmt_bridge/live_follow.example.json 填写，trigger_boundary 先设为 dry_run
 systemctl restart hermes-live-follow
+# 一键对账应答（独立服务，不动 live_follow）
+install -d -o root -g hermes_bridge -m 0750 /opt/hermes-live-follow-rebase
+install -o root -g hermes_bridge -m 0640 tools/live_follow_rebase.py /opt/hermes-live-follow-rebase/
+install -d -o hermes_bridge -g sftp_qmt_auto -m 2770 /srv/hermes-qmt-bridge/prod/live/auto/rebase_req
+install -d -o hermes_bridge -g sftp_qmt_auto -m 2750 /srv/hermes-qmt-bridge/prod/live/auto/rebase_result
+cp deploy/hermes-live-follow-rebase.service /etc/systemd/system/ && systemctl daemon-reload
+systemctl enable --now hermes-live-follow-rebase
 ```
 
 SFTP 账号 `sftp_qmt_auto` 只能访问本作用域目录（`internal-sftp`、仅公钥、禁 Shell 与转发）。Windows 固定并校验服务器主机公钥。

@@ -8,6 +8,7 @@ from uuid import uuid4
 
 QUEUES = {"pending","control","receipts","heartbeat","receipts_archive","pending_archive","control_archive","heartbeat_archive","quarantine"}
 QUEUES.update({"observation_meta","model_receipts","model_receipts_archive","status"})
+QUEUES.update({"rebase_req","rebase_result"})   # console manual reconciliation (tools/live_follow_rebase.py)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,120}\.json", re.ASCII)
 
 
@@ -136,6 +137,21 @@ class SftpFiles:
                 self.sftp.rename(temp,path)
             except OSError:
                 same(self.read(queue,name),raw)
+        finally:
+            try:
+                self.sftp.remove(temp)
+            except FileNotFoundError:
+                pass
+
+    def publish_request(self, name, raw):
+        """Console manual-reconciliation request: write-once into rebase_req/, answered in rebase_result/."""
+        path = entry("rebase_req", name)
+        temp = posixpath.join("rebase_req", ".tmp." + uuid4().hex)
+        try:
+            with self.sftp.open(temp, "wx") as fp:
+                fp.write(raw)
+                fp.flush()
+            self.sftp.rename(temp, path)
         finally:
             try:
                 self.sftp.remove(temp)

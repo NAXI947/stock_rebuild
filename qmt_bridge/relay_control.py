@@ -15,6 +15,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
 SH = timezone(timedelta(hours=8))
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -202,6 +203,29 @@ class RelayController:
             return Path(self.cfg["log_dir"])
         return self.config_path.parent.parent / "logs"
 
+    def rebase(self, mode="check", accept_diff=False, note="", force=False, progress=None):
+        """一键对账 (see RebaseClient). Blocking; call from a worker thread."""
+        if not self.configured:
+            raise RuntimeError("交易链路未配置（缺少 relay\\config.json）")
+        return RebaseClient(self.cfg, log_dir=self.log_dir(), state_path=self.rebase_state_path()).request(
+            mode=mode, accept_diff=accept_diff, note=note, force=force, progress=progress)
+
+    def rebase_state_path(self):
+        return self.config_path.parent / "rebase_state.json"
+
+    def forced_notice(self):
+        """Reminder lines for today's forced recovery (shortfalls the operator still has to sort out)."""
+        try:
+            doc = json.loads(self.rebase_state_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if doc.get("day") != self.now_fn().date().isoformat():
+            return []
+        lines = ["▲ 今日已强制恢复买入（%s）" % str(doc.get("at") or "")[11:19]]
+        for s in doc.get("shortfalls") or []:
+            lines.append("  请核查 %s：本链路持有 %s 股，账户只有 %s 股" % (s.get("symbol"), s.get("owned"), s.get("actual")))
+        return lines
+
     def can_exit(self):
         doc = self.status() or {}
         return self.link_state() == "STOPPED" and int(doc.get("open_orders") or 0) == 0
@@ -236,10 +260,108 @@ class RelayController:
                          "，".join("%s %s" % (k, v) for k, v in sorted(today.items())) or "无"))
             if doc.get("last_error"):
                 lines.append("最近错误：" + str(doc["last_error"])[:120])
+            lines.extend(self.forced_notice())
         tone = "ok" if link == "ACTIVE" and doc and doc.get("model_alive") and doc.get("sftp") == "OK" and \
             (doc.get("server") or {}).get("can_trade") else \
             ("warn" if link != "STOPPED" else "muted")
         return names[link], tone, lines
+
+
+class RebaseClient:
+    """一键对账: ask the server's reconciliation responder (tools/live_follow_rebase.py serve) over the restricted
+    SFTP account. ``check`` only reports; ``apply`` re-runs the same check on the server and rebuilds today's
+    basis when it passes. The server decides; the console never edits server state directly."""
+
+    INFLIGHT_WAIT_SECONDS = 60
+    INFLIGHT_RETRY_SECONDS = 5
+
+    def __init__(self, cfg, *, files_factory=None, now_fn=None, sleep=time.sleep, log_dir=None, state_path=None):
+        self.cfg = cfg
+        self.files_factory = files_factory or self._sftp
+        self.now_fn = now_fn or (lambda: datetime.now(SH))
+        self.sleep = sleep
+        self.log_dir = Path(log_dir) if log_dir else None
+        self.state_path = Path(state_path) if state_path else None
+
+    def _sftp(self):
+        from .transport import SftpFiles
+        c = self.cfg
+        return SftpFiles(c["sftp_host"], int(c.get("sftp_port", 22)), c["sftp_user"], c["sftp_key"],
+                         c["known_hosts"], c.get("sftp_root", "."))
+
+    def request(self, mode="check", accept_diff=False, note="", timeout=45.0, force=False, wait_inflight=None,
+                progress=None):
+        """Send one request; while the server reports orders in flight, re-ask every 5 s for up to 60 s."""
+        wait = self.INFLIGHT_WAIT_SECONDS if wait_inflight is None else wait_inflight
+        deadline = time.monotonic() + wait
+        while True:
+            res = self._request_once(mode, accept_diff, note, timeout, force)
+            if res.get("verdict") != "INFLIGHT" or time.monotonic() >= deadline:
+                return res
+            if progress:
+                progress("等待 %s 笔在途委托终结…" % res.get("inflight"))
+            self.sleep(self.INFLIGHT_RETRY_SECONDS)
+
+    def _request_once(self, mode, accept_diff, note, timeout, force):
+        if mode not in ("check", "apply") or (force and mode != "apply"):
+            raise ValueError("invalid mode")
+        now = self.now_fn()
+        rid = uuid4().hex
+        req = dict(schema="rebase_req_v1", id=rid, mode=mode, accept_diff=bool(accept_diff), force=bool(force),
+                   note=str(note)[:200],
+                   day=now.date().isoformat(), created_at=now.isoformat(),
+                   environment=self.cfg.get("environment"), bridge_mode=self.cfg.get("bridge_mode"),
+                   account_alias=self.cfg.get("account_alias"))
+        files = self.files_factory()
+        try:
+            files.publish_request("req-%s.json" % rid, json.dumps(req, ensure_ascii=False).encode("utf-8"))
+            deadline = time.monotonic() + timeout
+            while True:
+                self.sleep(1.0)
+                try:
+                    res = json.loads(files.read("rebase_result", "res-%s.json" % rid).decode("utf-8"))
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("服务器 %d 秒内未答复（服务器对账服务 hermes-live-follow-rebase 未运行？）"
+                                           % timeout)
+        finally:
+            try:
+                files.close()
+            except Exception:
+                pass
+        self._audit(req, res)
+        self._remember(res)
+        return res
+
+    def _remember(self, res):
+        """Keep today's forced-recovery shortfalls so the console can keep reminding the operator."""
+        if not self.state_path or res.get("verdict") != "FORCED":
+            return
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.state_path.with_name(self.state_path.name + ".tmp")
+            tmp.write_text(json.dumps(dict(day=res.get("day"), at=res.get("at"), shortfalls=res.get("shortfalls") or [],
+                                           diffs=[r for r in res.get("rows") or [] if not r.get("match")]),
+                                      ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.state_path)
+        except OSError:
+            pass
+
+    def _audit(self, req, res):
+        if not self.log_dir:
+            return
+        try:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            path = self.log_dir / ("rebase_%s.log" % self.now_fn().strftime("%Y%m%d"))
+            with open(path, "a", encoding="utf-8") as fp:
+                fp.write("%s %s accept_diff=%s force=%s verdict=%s\n" % (
+                    self.now_fn().isoformat(timespec="seconds"), req["mode"], req["accept_diff"], req["force"],
+                    res.get("verdict")))
+                for line in res.get("lines") or []:
+                    fp.write("    " + str(line) + "\n")
+        except OSError:
+            pass
 
 
 class CloseSnapshotScheduler:

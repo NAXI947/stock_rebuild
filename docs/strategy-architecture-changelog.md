@@ -1,5 +1,16 @@
 # 策略与架构变更记录
 
+## 2026-12-09 · 实盘链路：控制台「一键对账」与服务器对账应答 `hermes-live-follow-rebase`
+
+- **起因**：12/07、12/08 未上传收盘快照，12/09 开盘核对拿 12/05 收盘快照比对，12/08 本链路买入的 `159325.SZ` 17900 股被判 `POSITION_MISMATCH`，当日新买入暂停；09:38 人工核对后直接改服务器账本恢复。现役代码无对账入口。
+- **变更后**：控制台通道②新增「一键对账」。请求经受限 SFTP 账号写入 `rebase_req/`，独立服务 `hermes-live-follow-rebase`（`hermes_bridge`，systemd 沙箱只可写账本目录与两个请求目录）按「参照收盘快照 + 其后本链路成交 = 期望」逐只核对最新快照，答复 `rebase_result/`。确认后服务器重新核对，通过才写 `basis:<日>`（`ok=true`，本金按最新快照扣除非本链路市值）并记 `DAY_BASIS_MANUAL_REBASE`，写前做 SQLite 在线备份。
+- **门限**：快照 60 秒内、尾号一致，这两项不可强制。有在途委托时控制台每 5 秒重试，最多 60 秒。人工买卖差异、份额短缺（账户持股少于本链路持有）或没有收盘快照时可「强制恢复买入」（二次确认）：只把 `basis:<日>` 写为通过，本链路持股账本不改，卖出仍受账户可卖数约束，事件记 `DAY_BASIS_MANUAL_FORCE`，控制台当日持续提示短缺标的。请求须作用域一致、当日且 120 秒内，强制只能随 `apply` 提交；成功写入后 10 秒内重复提交拒绝。
+- **不变项**：现役 `hermes-live-follow`（12/06 版）代码、开盘核对规则、卖出与撤单流程、v2.2 策略与参数均不变；影子服务 `hermes-live-follow-shadow` 不受影响（其队列为 `shadow-mirror`）。仍需每个交易日 15:01 后上传收盘快照。
+- **入口**：`tools/live_follow_rebase.py`（`evaluate`、`serve_once`）、`qmt_bridge/relay_control.py`（`RebaseClient`）、`qmt_bridge/transport.py`（`publish_request`）、`qmt_bridge/sync_panel.py`（「一键对账」）、`deploy/hermes-live-follow-rebase.service`。
+- **验证**：`tests/test_live_follow_rebase.py` 14 项（只读、写入与备份、人工差异、份额短缺不强制即拒绝、强制短缺不改持股、无收盘快照强制、过期/尾号/在途不可强制、强制须随 apply、控制台往返、在途等待后强制并持续提示、作用域/过期/限流拒绝、应答超时）；与 `test_live_follow.py`、`test_pending_relay.py`、`test_qmt_position_sync.py`、`test_compact_transport.py` 在执行服务器镜像的断网一次性容器中 60 项通过、2 项跳过。真实环境：12/09 全天 5 笔本链路成交逐只核对通过（只读）；本机经 `sftp_qmt_auto` 往返 3.6 秒得到答复（盘后快照过期，按规则拒绝）。尚未在真实环境执行写入。
+- **回退**：`systemctl disable --now hermes-live-follow-rebase`；控制台按钮在服务停用时提示超时，不影响交易链路。
+- **说明文档**：[QMT 实盘链路](qmt-live-shm.md)。
+
 ## 2026-12-09 · 盘后发布 `f9037cf`：v2.2.1 修复合集、13:05 覆盖明细修复，`v221-20261210` 待切换
 
 - **发布内容**：应用 `f9037cf`（包含 `eb3c032`、`060a304`、`f3a3ae4`、`658439b` 与 13:05 覆盖明细修复）。[构建 48266455547](https://github.com/NAXI947/stock_rebuild/actions/runs/48266455547)（`verify`/`publish` 通过），[审批 48268559189](https://github.com/NAXI947/stock_rebuild/actions/runs/48268559189)；backend `sha256:eb103391…3a73929`，web `sha256:7d7129d8…1fec53b`；发布记录 `4321598a…`，迁移仍为 `0030`。自动化设置与 `84fb162` 相同。`deploy/`、`skills/`、迁移与 `qmt_bridge/` 自 `84fb162` 起无改动，OCTOP 守卫挂载与技能资产不变。

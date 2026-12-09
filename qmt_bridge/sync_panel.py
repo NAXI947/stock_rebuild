@@ -8,6 +8,7 @@ Manages the read-only FormulaOutput -> SFTP position sync worker with:
   - System tray integration (closing window hides to tray while keeping sync alive)
   - Channel 2: full-auto trading link (connect / pause new / disconnect) via relay_control
   - Close snapshot once after 15:01 (snapshot/close/<day>.json)
+  - 一键对账: server-side opening-check reconciliation and rebuild (tools/live_follow_rebase.py)
 """
 import argparse
 import ctypes
@@ -18,6 +19,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 import webbrowser
@@ -230,6 +232,10 @@ class SyncPanel:
                   relief="flat", padx=14, pady=6, cursor="hand2").pack(side="left", padx=(0, 8))
         tk.Button(lb, text="断开", command=self.link_disconnect, bg="#F2DEDA", fg=ERROR, font=(FONT, 10, "bold"),
                   relief="flat", padx=14, pady=6, cursor="hand2").pack(side="left")
+        self.rebase_btn = tk.Button(lb, text="一键对账", command=self.reconcile, bg=WHITE, fg=INK,
+                                    font=(FONT, 10, "bold"), relief="solid", bd=1, padx=14, pady=5, cursor="hand2")
+        self.rebase_btn.pack(side="left", padx=(16, 0))
+        self.rebase_busy = False
         hint = tk.Label(t2, font=(FONT, 9), fg=INK, bg=WHITE, justify="left", anchor="w", text=(
             "连接：服务器策略信号自动在 QMT 实盘下单\n"
             "暂停新开：只执行卖出和撤单，不再买入\n"
@@ -314,6 +320,116 @@ class SyncPanel:
         path.mkdir(parents=True, exist_ok=True)
         today = path / ("order_chain_%s.log" % datetime.now().strftime("%Y%m%d"))
         os.startfile(str(today if today.is_file() else path))
+
+    # ---------- 一键对账 ----------
+    REBASE_TITLES = {
+        "PASS": ("✔ 对账通过", "持仓与「收盘快照 + 本链路成交」逐只一致，可以恢复买入。"),
+        "ALREADY_OK": ("✔ 对账通过", "今日开盘核对本来就是通过状态，无需处理。"),
+        "APPLIED": ("✔ 已恢复买入", "服务器已重建今日基准，下一秒恢复买入。"),
+        "FORCED": ("▲ 已强制恢复买入", "服务器已重建今日基准，账本持股未改，差异已记入审计。"),
+        "DIFF": ("▲ 有差异", "有本链路成交解释不了的持仓变化，通常是人工买卖。确认后可强制恢复买入。"),
+        "SHORTFALL": ("▲ 份额短缺", "账户持股少于本链路持有，可能有人工卖出或回报缺失。可强制恢复买入，事后请核查。"),
+        "NO_REFERENCE": ("▲ 没有收盘快照", "服务器没有可用的收盘快照作参照。可强制恢复买入。"),
+        "INFLIGHT": ("✘ 仍有在途委托", "已等待 60 秒，在途委托仍未终结，请稍后再点「一键对账」。"),
+        "BLOCKED": ("✘ 暂不能对账", "快照过期、QMT 离线或账户尾号不符时不能恢复，处理后再点「一键对账」。"),
+        "REJECTED": ("✘ 请求被拒绝", "服务器拒绝了这次请求。"),
+    }
+    FORCEABLE = ("DIFF", "SHORTFALL", "NO_REFERENCE")
+
+    def reconcile(self):
+        if not self.relay.configured:
+            messagebox.showwarning("一键对账", "缺少 %LOCALAPPDATA%\\HermesQmtBridge\\relay\\config.json")
+            return
+        self._run_rebase("check")
+
+    def _run_rebase(self, mode, force=False):
+        if self.rebase_busy:
+            return
+        self.rebase_busy = True
+        box = {"progress": "对账中…" if mode == "check" else "恢复中…"}
+        self.rebase_btn.configure(state="disabled", text=box["progress"])
+
+        def work():
+            try:
+                box["res"] = self.relay.rebase(mode=mode, force=force, note="console",
+                                               progress=lambda text: box.__setitem__("progress", text))
+            except Exception as exc:
+                box["err"] = "%s: %s" % (type(exc).__name__, exc)
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+
+        def poll():
+            if worker.is_alive():
+                self.rebase_btn.configure(text=box["progress"])
+                self.root.after(200, poll)
+                return
+            self.rebase_busy = False
+            self.rebase_btn.configure(state="normal", text="一键对账")
+            self._show_rebase(box)
+
+        self.root.after(200, poll)
+
+    def _show_rebase(self, box):
+        if "err" in box:
+            messagebox.showerror("一键对账", "对账请求失败：\n" + box["err"])
+            return
+        res = box["res"]
+        verdict = res.get("verdict")
+        title, hint = self.REBASE_TITLES.get(verdict, ("对账结果：%s" % verdict, ""))
+        win = tk.Toplevel(self.root)
+        win.title("一键对账")
+        win.configure(bg=WHITE)
+        win.geometry("920x500")
+        win.minsize(640, 360)
+        win.transient(self.root)
+        tone = GREEN if title.startswith("✔") else (WARN if title.startswith("▲") else ERROR)
+        tk.Label(win, text=title, font=(FONT, 13, "bold"), fg=tone, bg=WHITE, anchor="w").pack(fill="x", padx=14,
+                                                                                               pady=(12, 0))
+        tk.Label(win, text=hint, font=(FONT, 9), fg=INK, bg=WHITE, anchor="w", justify="left",
+                 wraplength=860).pack(fill="x", padx=14)
+        bar = tk.Frame(win, bg=WHITE)
+        bar.pack(side="bottom", fill="x", padx=14, pady=(0, 12))   # packed first so buttons always stay visible
+        frame = tk.Frame(win, bg=WHITE)
+        frame.pack(fill="both", expand=True, padx=14, pady=8)
+        body = tk.Text(frame, font=("Consolas", 9), bg="#F6F9F8", fg=INK, relief="flat", wrap="none", padx=8, pady=6)
+        xs = ttk.Scrollbar(frame, orient="horizontal", command=body.xview)
+        body.configure(xscrollcommand=xs.set)
+        body.insert("1.0", "\n".join(res.get("lines") or []))
+        body.configure(state="disabled")
+        xs.pack(side="bottom", fill="x")
+        body.pack(fill="both", expand=True)
+
+        def restore():
+            if messagebox.askyesno("恢复买入", "服务器将重新核对一次，通过后重建今日基准，"
+                                   "本金 %s 元，并恢复自动买入。继续？" % res.get("capital"), parent=win):
+                win.destroy()
+                self._run_rebase("apply")
+
+        def force():
+            diffs = ["  %s 期望 %s 股，实际 %s 股" % (r["symbol"], r["expected"], r["actual"])
+                     for r in res.get("rows") or [] if not r.get("match")]
+            short = ["  %s 本链路持有 %s 股，账户只有 %s 股" % (s["symbol"], s["owned"], s["actual"])
+                     for s in res.get("shortfalls") or []]
+            text = "\n".join((["持仓差异："] + diffs if diffs else []) + (["份额短缺："] + short if short else [])
+                             + (["没有收盘快照作参照"] if verdict == "NO_REFERENCE" else []))
+            if not messagebox.askyesno("强制恢复买入（1/2）", "%s\n\n强制后开盘核对视为通过，按最新快照计算本金 %s 元，"
+                                       "账本持股不改，差异记入审计。继续？" % (text, res.get("capital")), parent=win):
+                return
+            if not messagebox.askyesno("强制恢复买入（2/2）", "最后确认：上述差异已知晓，立即恢复自动买入？",
+                                       icon="warning", parent=win):
+                return
+            win.destroy()
+            self._run_rebase("apply", force=True)
+
+        if verdict == "PASS":
+            tk.Button(bar, text="确认无误，恢复买入", command=restore, bg=GREEN, fg=WHITE,
+                      font=(FONT, 10, "bold"), relief="flat", padx=14, pady=5, cursor="hand2").pack(side="left")
+        elif verdict in self.FORCEABLE:
+            tk.Button(bar, text="强制恢复买入", command=force, bg="#FFF4E5", fg=WARN,
+                      font=(FONT, 10, "bold"), relief="flat", padx=14, pady=5, cursor="hand2").pack(side="left")
+        tk.Button(bar, text="关闭", command=win.destroy, bg=WHITE, fg=INK, font=(FONT, 9), relief="solid", bd=1,
+                  padx=12, pady=4, cursor="hand2").pack(side="right")
 
     def self_check(self):
         from .self_check import report_text, run

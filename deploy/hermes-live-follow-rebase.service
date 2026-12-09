@@ -1,0 +1,22 @@
+[Unit]
+Description=Hermes live-follow manual reconciliation responder (console 一键对账 via SFTP rebase_req/rebase_result)
+After=network.target hermes-live-follow.service
+
+[Service]
+Type=simple
+User=hermes_bridge
+Group=hermes_bridge
+SupplementaryGroups=sftp_qmt_auto
+WorkingDirectory=/opt/hermes-live-follow-rebase
+ExecStart=/opt/hermes-signal-bridge/.venv/bin/python -B /opt/hermes-live-follow-rebase/live_follow_rebase.py serve --config /opt/hermes-signal-bridge/live_follow.json
+UMask=0027
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/hermes-signal-bridge /srv/hermes-qmt-bridge/prod/live/auto/rebase_req /srv/hermes-qmt-bridge/prod/live/auto/rebase_result
+
+[Install]
+WantedBy=multi-user.target

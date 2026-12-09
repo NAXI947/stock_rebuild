@@ -166,7 +166,7 @@ DOWNGRADE = {"BULL_OFFENSE": "RANGE_ROTATION", "RANGE_ROTATION": "BEAR_DEFENSE",
 
 
 _OPEN, _AM_CLOSE, _PM_OPEN, _CLOSE = (h * 3600 + m * 60 for h, m in ((9, 30), (11, 30), (13, 0), (15, 0)))
-# v221 AI WEAK double confirmation: the quote must be this fresh (trading seconds) at report time.
+# v221 AI WEAK double confirmation: the last successful quote poll must be this recent (trading seconds).
 WEAK_QUOTE_MAX_AGE = 120
 
 
@@ -184,22 +184,27 @@ def trading_seconds(at):
     return _AM_CLOSE - _OPEN + min(s, _CLOSE) - _PM_OPEN
 
 
-def weak_confirmation(quote, at):
+def weak_confirmation(quote, at, *, polled_at=None, paused=False):
     """Program price check for a v221 AI WEAK: ``None`` confirms, otherwise the skip reason.
 
-    The quote must be from the report day, observed no later than the report, at most
-    WEAK_QUOTE_MAX_AGE trading seconds old, tradeable and priced. Price below the intraday
-    VWAP confirms; without a VWAP the previous close is the fallback line.
+    The stored quote must be from the report day, observed no later than the report, tradeable
+    and priced, and the account must not be paused. Freshness uses ``polled_at``, the account
+    event time of the last successful frame that carried the ETF as tradeable (``observed_at``
+    is the last trade and does not move for a quiet ETF): same day, not after the report and at
+    most WEAK_QUOTE_MAX_AGE trading seconds before it. Price below the intraday VWAP confirms;
+    without a VWAP the previous close is the fallback line.
     """
     at = moment(at)
     try:
         observed = moment(quote["observed_at"]) if quote else None
         price = decimal(quote["price_cny"]) if quote else None
+        polled = moment(polled_at) if polled_at else None
     except (KeyError, TypeError, ValueError, InvalidOperation):
-        observed = price = None
-    if (observed is None or price is None or price <= 0 or quote.get("tradeable") is not True
+        observed = price = polled = None
+    if (paused or observed is None or price is None or price <= 0 or quote.get("tradeable") is not True
             or observed.date() != at.date() or observed > at
-            or trading_seconds(at) - trading_seconds(observed) > WEAK_QUOTE_MAX_AGE):
+            or polled is None or polled.date() != at.date() or polled > at
+            or trading_seconds(at) - trading_seconds(polled) > WEAK_QUOTE_MAX_AGE):
         return "SKIP_WEAK_QUOTE_UNAVAILABLE"
     avg = vwap(quote)
     if avg is not None:

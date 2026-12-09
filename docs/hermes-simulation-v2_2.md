@@ -44,7 +44,7 @@ worker 只运行模拟账户（`HERMES_EXECUTION_BACKEND` 仅支持 `sim`）。�
 | 红灯买入 | `sys_risk` 事件进入 `RED`：14:05 前撤全部待买、清空队列；14:05 起只撤早午盘（或缺 `slot`）的待买，尾盘单置 `fast_exit`。红灯期间早午盘轮次记 `SKIP_INTRADAY_SYS_RISK` 不入队，尾盘轮次照常入队并置 `fast_exit`。解除不恢复已撤订单。前一交易日的红灯不影响当日。 |
 | 红灯卖出 | 持仓当日可卖时，基准线无卖出理由后再用低一档的盈利保护线只读判定保本、移动止盈与减半；硬止损和时间退出只看基准线。卖单记 `trigger_lines`（`BASE`/`OVERLAY`），覆盖单记 `sys_risk_event`。解除后：未触发的覆盖自动失效，已发出未成交的卖单不撤。 |
 | 减半 | 订单保存 `trigger_target`，次日 09:40 起按 `0.6×trigger_target` 复核；减半成交后用基准线初始化移动止盈；复核撤单保留已启动的移动止盈，下一帧低于该线即整仓退出。 |
-| AI 转弱双重确认 | 持仓级。T+0 锁仓日的 `WEAK` 记 `SKIP_WEAK_T0_LOCKED`，09:35 轮的 `WEAK` 记 `SKIP_WEAK_MORNING_SLOT`，均不计转弱、不卖；09:35 轮的 `UP` 也不清零。10:35 起会新增转弱日或生成卖单的 `WEAK` 需报价有效（当日、不晚于报告、≤120 交易秒、可交易）且现价低于 VWAP（缺 VWAP 时低于昨收），否则记 `SKIP_WEAK_QUOTE_UNAVAILABLE`/`SKIP_WEAK_ABOVE_VWAP`/`SKIP_WEAK_ABOVE_PREV_CLOSE`，已有转弱日保留，同日后续轮次可补记。顺延到次日的首弱减半单开盘直接撤销（`OVERNIGHT_REVIEW_CANCELLED`，保留移动止盈）；跨日清仓与 `AI_RETREAT` 不变。价格站稳 VWAP 期间转弱计数推迟，由价格规则兜底。 |
+| AI 转弱双重确认 | 持仓级。T+0 锁仓日的 `WEAK` 记 `SKIP_WEAK_T0_LOCKED`，09:35 轮的 `WEAK` 记 `SKIP_WEAK_MORNING_SLOT`，均不计转弱、不卖；09:35 轮的 `UP` 也不清零。10:35 起会新增转弱日或生成卖单的 `WEAK` 需报价有效（成交时刻为当日且不晚于报告、可交易、账户未暂停，最近一次成功行情轮询距报告 ≤120 交易秒；轮询时刻由快照事件记入持仓 `quote_polled_at`，无新成交也刷新）且现价低于 VWAP（缺 VWAP 时低于昨收），否则记 `SKIP_WEAK_QUOTE_UNAVAILABLE`/`SKIP_WEAK_ABOVE_VWAP`/`SKIP_WEAK_ABOVE_PREV_CLOSE`，已有转弱日保留，同日后续轮次可补记。顺延到次日的首弱减半单开盘直接撤销（`OVERNIGHT_REVIEW_CANCELLED`，保留移动止盈）；跨日清仓与 `AI_RETREAT` 不变。价格站稳 VWAP 期间转弱计数推迟，由价格规则兜底。 |
 | FAST_EXIT | 红灯期间或尾盘红灯轮次开出的持仓 `fast_exit=sys_risk_at_open=True`，此后每个盘前（日常重算和门限版本两分支）都按弱势档套线。 |
 | 修订切换 | 环境改为 `v221-*` 后 worker 以待切换启动，下一交易日 09:00 盘前写 `strategy_revision` 事件，同一事务更新账户 body 与 config。切换前开仓的持仓继续按旧修订退出。 |
 

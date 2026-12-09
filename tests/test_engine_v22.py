@@ -824,6 +824,49 @@ class V221Engine(TestCase):
         self.s["quotes"][self.code] = dict(stored, observed_at=DAYS[0] + "T13:04:50+08:00")  # yesterday's quote
         self.assertEqual(self.weak(1, "13:05:00", "13:05"), "SKIP_WEAK_QUOTE_UNAVAILABLE")
 
+    def frame(self, day, hour, observed, price="9.95", avg="10.05", **fields):
+        """A monitor snapshot frame at ``hour`` whose quote was last traded at ``observed``."""
+        e = event("snapshot", day, hour)
+        raw = dict(price_cny=price, observed_at=DAYS[day] + "T" + observed + "+08:00", tradeable=True,
+                   pre_close_cny="10", low_cny="9.8", high_cny="10.3", volume_shares="1000000",
+                   amount_cny=str(D(avg) * 1000000)) | fields
+        e["quotes"] = {self.code: raw}
+        self.run_event(e)
+
+    def test_sparse_etf_freshness_follows_the_poll_not_the_last_trade(self):
+        pos = self.opened()
+        self.frame(1, "14:28:12", "14:28:09")
+        self.assertEqual(pos["quote_polled_at"], DAYS[1] + "T14:28:12+08:00")
+        self.assertEqual(self.weak(1, "14:30:13", "14:30"), "SKIP_WEAK_QUOTE_UNAVAILABLE")  # 121 s since the poll
+        for clock in ("14:31:00", "14:32:05"):                                # no new trade, still polled
+            self.frame(1, clock, "14:28:09")
+        self.assertEqual(self.s["quotes"][self.code]["observed_at"], DAYS[1] + "T14:28:09+08:00")
+        self.assertEqual(pos["quote_polled_at"], DAYS[1] + "T14:32:05+08:00")
+        self.weak(1, "14:32:12", "14:30")
+        self.assertEqual(self.order()["reason"], "AI_FIRST_WEAK_REDUCE")
+
+    def test_halted_frame_paused_account_and_old_trades_are_unavailable(self):
+        pos = self.opened()
+        self.frame(1, "10:34:50", "10:34:45")
+        self.frame(1, "10:34:55", "10:34:45", tradeable=False)                 # halted: poll clock cleared
+        self.assertIsNone(pos["quote_polled_at"])
+        self.assertEqual(self.weak(1, "10:35:00", "10:35"), "SKIP_WEAK_QUOTE_UNAVAILABLE")
+        self.frame(1, "13:04:50", "13:04:45")
+        self.s["paused"] = True
+        self.assertEqual(self.weak(1, "13:05:00", "13:05"), "SKIP_WEAK_QUOTE_UNAVAILABLE")
+        self.s["paused"] = False
+        self.s["quotes"][self.code]["observed_at"] = DAYS[0] + "T14:50:00+08:00"   # fresh poll, stale trade day
+        self.assertEqual(self.weak(1, "13:05:01", "13:05"), "SKIP_WEAK_QUOTE_UNAVAILABLE")
+        self.assertEqual(rules.weak_confirmation(self.s["quotes"][self.code] | {"observed_at": DAYS[1] + "T13:04:45+08:00"},
+                                                 DAYS[1] + "T13:05:02+08:00", polled_at=DAYS[1] + "T13:05:03+08:00"),
+                         "SKIP_WEAK_QUOTE_UNAVAILABLE")                          # poll after the report
+
+    def test_old_revision_positions_carry_no_poll_clock(self):
+        self.s = engine.account("50000")
+        pos = self.opened()
+        self.frame(1, "10:34:50", "10:34:45")
+        self.assertNotIn("quote_polled_at", pos)
+
     def test_weak_that_changes_nothing_is_not_checked(self):
         pos = self.opened()
         pos.update(reduced=True, weak_days=[DAYS[1]])

@@ -1,6 +1,7 @@
 """OCTOP v2.2.1 minute breadth collection, isolation, publication and account events (section 5.1/5.3)."""
 from dataclasses import replace
 from datetime import datetime, timedelta
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -30,7 +31,7 @@ class Provider:
     """Fake 018/041 responses; ``up`` and ``board`` set the next minute's breadth and board return sign."""
 
     def __init__(self):
-        self.up, self.positive, self.calls = 3000, 70, []
+        self.up, self.positive, self.calls, self.drift = 3000, 130, [], 0
 
     def __call__(self, request, timeout=None):
         url = urlsplit(request.full_url)
@@ -39,8 +40,9 @@ class Provider:
             return {"errcode": "0", "list": {"SZJS": str(self.up), "XDJS": str(5000 - self.up), "ZTJS": "40",
                                               "DTJS": "2"}}
         offset = int(dict(parse_qsl(url.query))["Index"])
-        rows = [[str(800000 + i), f"板块{i}", 1, "1.5" if i < self.positive else "-0.8"] for i in range(130)]
-        return {"errcode": "0", "list": rows[offset:offset + 60], "Day": [DAY], "Count": 130}
+        rows = [[str(800000 + i), f"板块{i}", 1, "1.5" if i < self.positive else "-0.8"] for i in range(243)]
+        start = max(0, offset - self.drift)       # ranking drift: later pages repeat earlier boards
+        return {"errcode": "0", "list": rows[start:start + 120], "Day": [DAY], "Count": 243}
 
 
 @unittest.skipUnless(os.environ.get("STAGE2_TEST_ENV_FILE"), "requires isolated PostgreSQL and Redis")
@@ -61,7 +63,7 @@ class IntradayBreadthTest(unittest.TestCase):
         (root / "018_breadth.json").write_text(json.dumps(
             {"专属接口链接": "https://apphwshhq.longhuvip.com/w1/api/index.php?a=GetZsReal"}), encoding="utf-8")
         (root / "041_boards.json").write_text(json.dumps(
-            {"专属接口链接": "https://apphq.longhuvip.com/w1/api/index.php?a=RealRankingInfo&st=60&Type=1&Order=1&Index=0"}),
+            {"专属接口链接": "https://apphq.longhuvip.com/w1/api/index.php?a=RealRankingInfo&st=120&Type=1&Order=1&Index=0"}),
             encoding="utf-8")
         self.provider = Provider()
         self.now = clock("10:00:05")
@@ -166,6 +168,15 @@ class IntradayBreadthTest(unittest.TestCase):
         self.assertIsNone(again["account_event"])
         self.assertEqual(len([a for a in self.account.read()["audit"] if a["reason"].startswith("SYS_RISK_")]),
                          len(events))
+
+    def test_ranking_drift_duplicates_still_give_a_board_ratio(self):
+        self.provider.drift = 3
+        self.task.tick()
+        with self.live._connect() as conn:
+            from modules.strategy_hermes.stage2.intraday_breadth import read_samples
+            sample = read_samples(conn, DAY)[-1]
+        self.assertEqual(sample["board_up_ratio"], Decimal(130) / Decimal(243))
+        self.assertEqual(load(self.live)["state"], "NORMAL")
 
     def test_trading_clock(self):
         self.assertEqual(trading_seconds(clock("09:30:00")), 0)

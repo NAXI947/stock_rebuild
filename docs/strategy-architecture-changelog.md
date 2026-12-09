@@ -1,5 +1,21 @@
 # 策略与架构变更记录
 
+## 2026-12-09 · OCTOP v2.2.1：041 分页去重与转弱确认按轮询时刻判时效（并入 `v221-*`）
+
+- **阶段**：调测服务器通过后推送 GitHub；执行服务器未发布（与 `eb3c032`、`060a304`、`f3a3ae4` 一并待批）。
+- **起因（12/09 影子观测）**：
+  - 041 同一分钟 5 页中 45 个分钟出现 3–5 个重复板块（排行在翻页间变动），原规则整分钟弃用 `board_up_ratio`，连续缺失使红灯状态 7 次短暂变为 `DATA_STALE_SILENT`（共 12 个分钟，含红灯期间 10:15、10:18）。
+  - 转弱确认的 120 秒时效按 `observed_at`（最后成交时刻）计算；`159253.SZ` 当日 25 次成交间隔超过 120 秒，14:05、14:30 两轮报告时最新成交分别已过 186、243 秒，`f3a3ae4` 会记 `SKIP_WEAK_QUOTE_UNAVAILABLE`。
+- **变更后**：
+  - `intraday_breadth.board_ratio`：同分钟分页按采集顺序合并、按板块编号去重（保留最后一次出现）；仍要求报告总数与交易日一致；去重后涨跌幅有效板块 `≥ MIN_BOARDS=200` 才计算，否则本分钟无效。
+  - 转弱确认：`observed_at` 为当日且不晚于报告、`tradeable=true`、`price>0`、`state.paused` 为假；120 交易秒时效改按 `pos.quote_polled_at`。该字段只写入 `v221-*` 持仓，由 `account_v22.quote()` 在每个有效的 `snapshot`/`quote` 事件中写为事件 `at`（ETF 可交易时，即使 `observed_at` 未推进；不可交易时清空），报告处理不读取 `QuoteMonitor` 内存态。旧修订持仓没有该字段。
+- **真实数据复测（执行服务器只读，临时容器、未改生产容器）**：
+  - 041：用 12/09 全部 1240 页重放，弃用分钟由 45 降为 0，`DATA_STALE_SILENT` 由 12 个分钟降为 0（7 次闪烁全部消除）。补回的分钟使条件 A 在 09:34:01 点亮（09:32–09:34 连续 3 个样本 `up_ratio` 17.5%–19.7%、板块上涨比例 4.5%–5.0%，其中 09:34 原被弃用），09:57 解除（`up_ratio` 35.6%）；10:06 条件 B 再次点亮（解除后窗口内板块上涨比例回落超过 20pp 至 14.8%），10:32 升级 A+B，收盘未解除。原规则因缺失分钟打断连续计数，09:34 这一轮未点亮。线上版与重锚版状态机对去重后样本给出同一时间线。
+  - `159253.SZ` 14:05/14:30：用当日 2015 个真实行情帧接收时刻与 137 条成交变化重建快照流，假设持仓于 12/08 开出（当日可卖）、两轮均为 `WEAK`。`f3a3ae4`：两轮 `SKIP_WEAK_QUOTE_UNAVAILABLE`；新规则：轮询时刻距报告 3–4 秒，进入量价判断，现价 1.073/1.071 高于 VWAP 1.0702，两轮记 `SKIP_WEAK_ABOVE_VWAP`。
+- **影响范围**：只影响 `v221-*` 账户与持仓；`v22-freeze-20261127` 与无修订账户的固定事件流回放逐字段不变。红灯在全市场普跌早盘会更早点亮，影响红灯期间的买入撤单与覆盖层卖出。
+- **入口**：`modules/strategy_hermes/stage2/intraday_breadth.py`（`board_ratio`、`MIN_BOARDS`）、`account_v22.py`（`quote`、`weak_v221`）、`ratchet_v22.py`（`weak_confirmation`）；测试 `tests/test_sys_risk_state.py`（`BoardRatio`）、`tests/test_intraday_breadth.py`（翻页重复）、`tests/test_engine_v22.py`（稀疏成交按轮询判时效、停牌帧清空、账户暂停、旧修订无该字段）。
+- **说明文档**：[现行策略 6.5](strategy-and-architecture.md)、[v2.2 模拟账户](hermes-simulation-v2_2.md)、[数据更新](data-updates.md)。
+
 ## 2026-12-09 · OCTOP v2.2.1：AI 转弱双重确认与早盘/隔夜防误杀（并入 `v221-*`）
 
 - **阶段**：调测服务器通过后推送 GitHub；执行服务器未发布（与 `eb3c032`、`060a304` 一并待批）。只对 `pos.strategy_revision` 为 `v221-*` 的持仓生效，生产账户仍为 `v22-freeze-20261127`。

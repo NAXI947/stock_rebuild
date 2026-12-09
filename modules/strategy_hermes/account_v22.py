@@ -294,7 +294,8 @@ def weak_v221(state, event, code, pos, day):
     if not new_day and not reason:
         return
     q = state["quotes"].get(code)
-    blocked = exits.weak_confirmation(q, event["at"])
+    blocked = exits.weak_confirmation(q, event["at"], polled_at=pos.get("quote_polled_at"),
+                                      paused=bool(state["paused"]))
     if blocked:
         record(state, event, blocked, code)
         return
@@ -676,6 +677,11 @@ def quote(state, event, calendar, dispatch=None):
     ):
         record(state, event, "SKIP_INVALID_QUOTE", code)
         return
+    held = state["positions"].get(code)
+    if held is not None and v221_position(held):
+        # Poll clock for the v221 WEAK freshness check (section 6.5): every successful frame that
+        # carries this ETF as tradeable refreshes it, even when no new trade advanced observed_at.
+        held["quote_polled_at"] = event["at"] if q.get("tradeable") is True else None
     previous = state["quotes"].get(code)
     if previous:
         prior = moment(previous["observed_at"])

@@ -5,7 +5,7 @@ from unittest import TestCase
 
 from modules.strategy_hermes.ratchet_v22 import SYS_RISK_DEFAULTS
 from modules.strategy_hermes.simulator import CHINA
-from modules.strategy_hermes.stage2.intraday_breadth import evaluate, trading_seconds
+from modules.strategy_hermes.stage2.intraday_breadth import MIN_BOARDS, board_ratio, evaluate, trading_seconds
 
 DAY = "2026-12-09"
 
@@ -186,3 +186,49 @@ class StateMachine(TestCase):
     def test_pure_and_defaults_are_the_revision_table(self):
         samples = series("10:00:00", [(".1", ".1")] * 3)
         self.assertEqual(evaluate(samples, clock("10:02:10")), evaluate(list(samples), clock("10:02:10"), SYS_RISK_DEFAULTS))
+
+
+def pages(boards, size=120, drift=0, total=243, day="2026-12-09"):
+    """041 pages of one minute; ``drift`` repeats the previous page's last boards (ranking moved)."""
+    out, offset = [], 0
+    while offset < len(boards):
+        start = max(0, offset - drift) if offset else 0
+        out.append(dict(reported_total=total, trade_days=[day], rows=boards[start:start + size]))
+        offset = start + size
+    return out
+
+
+def boards(n, positive):
+    return [[str(800000 + i), f"板块{i}", 1, "1.5" if i < positive else "-0.8"] for i in range(n)]
+
+
+class BoardRatio(TestCase):
+    def test_duplicates_across_pages_are_merged_and_the_last_occurrence_wins(self):
+        rows = boards(243, 120)
+        first = pages(rows, drift=4)
+        self.assertEqual(sum(len(p["rows"]) for p in first) - 243, 8)          # 4 repeats on each later page
+        self.assertEqual(board_ratio(first), D(120) / D(243))
+        flipped = [dict(p, rows=[list(r) for r in p["rows"]]) for p in first]
+        flipped[1]["rows"][0][3] = "-0.5"                                      # board 116 repeated, now negative
+        self.assertEqual(board_ratio(flipped), D(119) / D(243))
+
+    def test_at_least_min_boards_with_a_known_return(self):
+        self.assertEqual(MIN_BOARDS, 200)
+        rows = boards(243, 100)
+        for row in rows[:43]:
+            row[3] = None                                                      # 200 known returns remain
+        self.assertEqual(board_ratio(pages(rows)), D(57) / D(200))
+        rows[43][3] = "nan"
+        self.assertIsNone(board_ratio(pages(rows)))                            # 199 known
+        self.assertIsNone(board_ratio(pages(boards(199, 100), total=199)))
+
+    def test_inconsistent_pages_are_rejected(self):
+        mixed = pages(boards(243, 100))
+        mixed[1]["reported_total"] = 244
+        self.assertIsNone(board_ratio(mixed))
+        other_day = pages(boards(243, 100))
+        other_day[2]["trade_days"] = ["2026-12-08"]
+        self.assertIsNone(board_ratio(other_day))
+        broken = pages(boards(243, 100))
+        broken[0]["rows"][5] = ["800005", "板块5", 1]
+        self.assertIsNone(board_ratio(broken))

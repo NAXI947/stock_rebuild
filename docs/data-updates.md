@@ -16,7 +16,7 @@
 
 新闻窗口（P2）的开盘啦 095/096/097 原始页和妙想结果也不走日更队列：由 OCTOP 新闻定时任务触发，worker 新闻线程按窗口抓取，原始页存 `supplier_market_batches`（`scope.purpose=news`），保留 180 天，见[新闻窗口](news-pipeline.md)。
 
-盘中系统性风险红灯（OCTOP v2.2.1）的分钟数据也不走日更队列：worker 独立线程在交易日 09:25–11:31、12:59–15:01 每分钟采开盘啦 018 一次、041 全部分页，存 `supplier_market_batches`（`scope.purpose=intraday-breadth / intraday-boards`），请求记入 `collection_requests`（`intraday-breadth:<日>:<HHMM>`、`intraday-boards:<日>:<HHMM>`），不补采、不回填，见[现行策略 6.5 与 8](strategy-and-architecture.md)。
+盘中系统性风险红灯（OCTOP v2.2.1）的分钟数据也不走日更队列：worker 独立线程在交易日 09:25–11:31、12:59–15:01 每分钟采开盘啦 018 一次、041 全部分页（同分钟分页按板块编号去重，去重后有效板块 ≥200 才计算板块上涨比例），存 `supplier_market_batches`（`scope.purpose=intraday-breadth / intraday-boards`），请求记入 `collection_requests`（`intraday-breadth:<日>:<HHMM>`、`intraday-boards:<日>:<HHMM>`），不补采、不回填，见[现行策略 6.5 与 8](strategy-and-architecture.md)。
 
 ETF 历史统计（`etf_statistics_daily/adj`）也不走本页的日更队列：10:00 主维护、14:15 复核与 15:35–16:30 盘后 `eod_history` 三个维护窗口采集，见 [ETF 资料维护](etf-reference-maintenance.md)。
 

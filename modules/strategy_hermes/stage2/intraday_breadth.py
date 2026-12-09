@@ -31,6 +31,8 @@ COLLECT = ((time(9, 25), time(11, 31)), (time(12, 59), time(15, 1)))
 PUBLISH = (time(9, 25), time(15, 1))
 PAGE_LIMIT = 6
 STATES = ("NORMAL", "RED", "DATA_STALE_SILENT")
+# A minute's board ratio needs at least this many distinct boards with a known return.
+MIN_BOARDS = 200
 
 
 # ---------- trading clock ----------
@@ -62,23 +64,27 @@ def breadth_sample(body, collected_at):
 
 
 def board_ratio(pages):
-    """Share of boards with a positive return among boards whose return is known; complete pages only."""
-    ids, positive, known, totals, days = set(), 0, 0, set(), set()
+    """Share of boards with a positive return among boards whose return is known.
+
+    The minute's pages (in collection order) are merged by board id and the last occurrence wins:
+    the ranking can move between page requests, so a board may appear on two pages. The ratio
+    needs one reported total, one trade day and at least MIN_BOARDS distinct boards with a known
+    return; otherwise the minute has no board ratio.
+    """
+    rows, totals, days = {}, set(), set()
     for body in pages:
         totals.add(body.get("reported_total"))
         days.update(body.get("trade_days") or ())
         for row in body.get("rows") or ():
-            if not isinstance(row, list) or len(row) < 4 or str(row[0]) in ids:
+            if not isinstance(row, list) or len(row) < 4:
                 return None
-            ids.add(str(row[0]))
-            value = _ratio(row[3])
-            if value is None or not value.is_finite():
-                continue
-            known += 1
-            positive += value > 0
-    if len(totals) != 1 or len(days) != 1 or next(iter(totals)) != len(ids) or not known:
+            rows[str(row[0])] = row
+    if len(totals) != 1 or len(days) != 1:
         return None
-    return Decimal(positive) / Decimal(known)
+    values = [value for value in (_ratio(row[3]) for row in rows.values()) if value is not None and value.is_finite()]
+    if len(values) < MIN_BOARDS:
+        return None
+    return Decimal(sum(value > 0 for value in values)) / Decimal(len(values))
 
 
 def read_samples(conn, day, cache=None):

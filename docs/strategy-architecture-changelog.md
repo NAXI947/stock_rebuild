@@ -1,8 +1,17 @@
 # 策略与架构变更记录
 
+## 2026-12-09 · 盘后发布 `f9037cf`：v2.2.1 修复合集、13:05 覆盖明细修复，`v221-20261210` 待切换
+
+- **发布内容**：应用 `f9037cf`（包含 `eb3c032`、`060a304`、`f3a3ae4`、`658439b` 与 13:05 覆盖明细修复）。[构建 48266455547](https://github.com/NAXI947/stock_rebuild/actions/runs/48266455547)（`verify`/`publish` 通过），[审批 48268559189](https://github.com/NAXI947/stock_rebuild/actions/runs/48268559189)；backend `sha256:eb103391…3a73929`，web `sha256:7d7129d8…1fec53b`；发布记录 `4321598a…`，迁移仍为 `0030`。自动化设置与 `84fb162` 相同。`deploy/`、`skills/`、迁移与 `qmt_bridge/` 自 `84fb162` 起无改动，OCTOP 守卫挂载与技能资产不变。
+- **发布前验证**：调测服务器隔离 PostgreSQL/Redis 按 CI 方式运行：迁移 OK、后端 1334 项 OK（跳过 9）、ETF v3.2 验收 OK、前端 39 项通过；`tests_octop/` 60 项在 OCTOP 1.0.2 同摘要镜像（`c15e792f…`，断网、源码只读）中通过。
+- **修订切换**：部署环境 `MODEL_STRATEGY_REVISION_CONFIG` 改为 `v221-20261210`（`fallback_atr` 与 `v22-freeze-20261127` 相同，`sys_risk` 为 6.5 节参数全表，经新镜像 `validate_revision`/`revision_upgrade_allowed` 校验）。worker 以“待切换”启动：账户 `body/config` 仍为 `v22-freeze-20261127`，无待买单与队列，预计 2026-12-10 09:00 盘前写入 `strategy_revision` 事件。
+- **数据库凭据**：发布前轮换 `stock_v4_prod` 口令（SCRAM 摘要经 stdin 写入，口令不出现在命令行或日志），更新部署 `.env`（0600），并按发布脚本的暂停与收尾流程重建当时的 `84fb162` 容器，随后正式发布。轮换后 `stock_v4_prod` 连接均为重建后建立，数据库无认证失败；两份旧口令登录均被拒绝。6 个含旧口令的备份已 `shred` 删除。1Panel 未登记该库口令。
+- **月报容器**：按新 worker 镜像与新口令重新部署，源码目录 `monthly-review/releases/f9037cf-v221`，`test` 30 项通过，`status` 正常。
+- **实盘旁路**：现役 `hermes-live-follow`（12/06 版）不变。新增隔离旁路 `hermes-live-follow-shadow`（专用用户 `hermes_shadow`，`f9037cf` 的 `qmt_bridge`，`full_auto`），`queue_root` 为无人读取的 `prod/live/shadow-mirror`，账本为现役账本 17:23 的只读备份副本；`hermes-live-follow-shadow-mirror` 每秒单向复制心跳与账户快照。systemd 沙箱与文件权限双重禁止其读写现役 `pending/`、`control/`、`receipts/` 与现役 SQLite；启动后现役队列与账本指纹不变，Redis `snap:hermes:intraday_risk` 读取正常。12/10 全天影子观测，替换现役服务须另行批准。
+
 ## 2026-12-09 · OCTOP 原生研判：板块覆盖不符时返回可修正明细
 
-- **阶段**：纳入 2026-12-09 盘后发布，与 `eb3c032`、`060a304`、`f3a3ae4`、`658439b` 一并发布；合并后须在调测服务器重跑完整回归并通过 GitHub `verify`/`publish`。不改 `deploy/octop_native_guard.py`、研判技能或提交契约。
+- **阶段**：已于 2026-12-09 17:19 随 `f9037cf` 发布到执行服务器（见上条发布记录）。不改 `deploy/octop_native_guard.py`、研判技能或提交契约，OCTOP 守卫挂载与技能资产无需同步。首个生效轮次为 2026-12-10 09:35。
 - **起因**：2026-12-09 13:05 轮（`9f306f97-c4ec-4488-9664-85cb1dcecaf3`）READY 返回 20 个板块，模型 7 次提交均只含 `research_sector_ids` 中的 10 个板块。后端以“每个输入板块恰好一项”拒绝，但 MCP 只返回 `TOOL_ARGUMENT_OR_BUSINESS_RULE_REJECTED`，模型无法定位缺项，13:15:10 记为 `NATIVE_ROUND_DEADLINE / ANALYZE`。
 - **变更前**：覆盖缺失、多出或重复时抛出普通文本错误，MCP 统一隐藏为 `TOOL_ARGUMENT_OR_BUSINESS_RULE_REJECTED`。
 - **变更后**：后端抛出 `DECISIONS_SECTOR_COVERAGE_MISMATCH`。`stock_hermes_submit` 的 `TOOL_ERROR` 增加 `details`：`expected_count`、`submitted_count`、`missing_sector_ids`、`extra_sector_ids`、`duplicate_sector_ids`；返回的 ID 只保留 `[A-Za-z0-9_.:-]{1,128}` 格式，每类至多 300 项，被省略时给出 `omitted_counts`。`next_action` 明确 `research_sector_ids` 只限定可附 `research` 的板块。

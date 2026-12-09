@@ -7,7 +7,7 @@
 | 项目 | 现行值或行为 |
 | --- | --- |
 | 自动模拟账户 | `MODEL_EVALUATION_RULE=hermes_signal_cycle_v2_2`，参考本金 `C=50,000.00` 元，多个 ETF 共用一个现金账本。 |
-| 现行修订 | `MODEL_STRATEGY_REVISION_CONFIG.id = v22-freeze-20261127`，开仓订单绑定修订、费用规则和来源证据。代码同时支持 OCTOP v2.2.1 修订 `v221-YYYYMMDD`（见 6.5），部署环境改为该修订后，在下一交易日 09:00 盘前切换。 |
+| 现行修订 | `MODEL_STRATEGY_REVISION_CONFIG.id = v22-freeze-20261127`（部署环境已于 2026-12-09 改为 `v221-20261210`，2026-12-10 09:00 盘前切换），开仓订单绑定修订、费用规则和来源证据。代码同时支持 OCTOP v2.2.1 修订 `v221-YYYYMMDD`（见 6.5），部署环境改为该修订后，在下一交易日 09:00 盘前切换。 |
 | 市场与 ETF | `REGIME_MODE=DUAL`，`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`。五轮使用 OCTOP，研判事实协议 `scoped-facts-v2`。 |
 | 新单成本 | `fee_rate=0.0001`，`minimum_fee=5.00`，`slippage_bps=1`。本次切换前已建立的周期沿用其 `GROSS` 费用快照。 |
 | 时钟 | 交易日按沪深日历和 `Asia/Shanghai`。分别保留轮次计划时刻、事实观测时刻、实际可用时刻、报告发布时间、报价/盘口源时刻与处理时刻。回放的输入按当时已知事实冻结。 |

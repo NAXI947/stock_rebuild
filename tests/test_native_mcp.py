@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import psycopg
 
 from modules.strategy_hermes.native_mcp import application, tools_schema, MAX_BODY
+from modules.strategy_hermes.stage2.native_rounds import DecisionCoverageError
 
 REQUEST_ID='pv-fdca36cb1f92865c64fc233747999a35ecb1fa42'
 
@@ -67,6 +68,16 @@ class NativeMCP(unittest.TestCase):
             "arguments":{"run_id":"round","decisions":json.dumps(decisions)}}))
         self.queue.submit.assert_called_once_with("round",decisions)
         self.assertFalse(body["result"]["isError"])
+
+    def test_submit_coverage_rejection_returns_sector_ids_for_same_session_repair(self):
+        self.queue.submit.side_effect=DecisionCoverageError(['kaipanla:801001','kaipanla:801004'],['kaipanla:801001'])
+        _, body=self.request(dict(jsonrpc="2.0",id=7,method="tools/call",params={"name":"stock_hermes_submit",
+            "arguments":{"run_id":"round","decisions":"[]"}}))
+        result=json.loads(body["result"]["content"][0]["text"])
+        self.assertTrue(body["result"]["isError"])
+        self.assertEqual(result["error"],"DECISIONS_SECTOR_COVERAGE_MISMATCH")
+        self.assertEqual(result["details"]["missing_sector_ids"],["kaipanla:801004"])
+        self.assertIn("research_sector_ids只限定可附research的板块",result["next_action"])
 
     def test_maintenance_schema_is_opt_in_and_research_contract_unchanged(self):
         original = tools_schema()

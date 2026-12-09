@@ -12,7 +12,7 @@ from unittest.mock import patch
 from modules.strategy_hermes.ledger import encode
 from modules.strategy_hermes.simulator import moment
 from modules.strategy_hermes.stage2.native_rounds import (
-    NativeRounds, _alert_analysis_size, _bounded_native_analysis, _native_model_sector, _request, _validate_decisions,
+    DecisionCoverageError, NativeRounds, _alert_analysis_size, _bounded_native_analysis, _native_model_sector, _request, _validate_decisions,
     native_tick,
 )
 import test_stage2_postgres as fixtures
@@ -27,6 +27,19 @@ class SubmissionValidation(unittest.TestCase):
             with self.subTest(decisions=decisions), self.assertRaises(ValueError):
                 _validate_decisions(decisions,dict(evidence={A:{}}))
         _validate_decisions([row],dict(evidence={A:{}}))
+
+    def test_coverage_rejection_lists_missing_extra_and_duplicate_sector_ids(self):
+        row = dict(phase='UNKNOWN',evidence_refs=['current'])
+        expected = {'kaipanla:801001':{},'kaipanla:801004':{},'kaipanla:801027':{}}
+        decisions = [{**row,'sector_id':'kaipanla:801027'},{**row,'sector_id':'kaipanla:801027'},
+                     {**row,'sector_id':'kaipanla:809999'},{**row,'sector_id':'bad id\nignored'}]
+        with self.assertRaises(DecisionCoverageError) as caught:
+            _validate_decisions(decisions,dict(evidence=expected))
+        self.assertEqual(str(caught.exception),'DECISIONS_SECTOR_COVERAGE_MISMATCH')
+        self.assertEqual(caught.exception.details,dict(
+            expected_count=3,submitted_count=4,missing_sector_ids=['kaipanla:801001','kaipanla:801004'],
+            extra_sector_ids=['kaipanla:809999'],duplicate_sector_ids=['kaipanla:801027'],
+            omitted_counts=dict(missing=0,extra=1,duplicate=0)))
 
     def test_v3_model_view_keeps_choices_and_fact_references_without_repeated_audit_metadata(self):
         pair = dict(known_exposure='0.16', max_possible_exposure='0.16', upper_bound_status='PROVEN',
@@ -403,8 +416,11 @@ class NativeRoundIntegration(unittest.TestCase):
 
     def test_submission_validation_preserves_ready_inputs_for_correction(self):
         ready = self.prepare()
-        with self.assertRaisesRegex(ValueError,'every input sector'):
+        with self.assertRaises(DecisionCoverageError) as caught:
             self.queue.submit(ready['run_id'],[])
+        self.assertEqual(str(caught.exception),'DECISIONS_SECTOR_COVERAGE_MISMATCH')
+        self.assertEqual(caught.exception.details['submitted_count'],0)
+        self.assertEqual(len(caught.exception.details['missing_sector_ids']),caught.exception.details['expected_count'])
         self.assertEqual(self.queue.status(ready['run_id'])['state'],'READY')
         decisions = self.decisions(ready)
         self.queue.submit(ready['run_id'],decisions)

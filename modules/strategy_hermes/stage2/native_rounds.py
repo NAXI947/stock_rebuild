@@ -8,6 +8,7 @@ from decimal import Decimal
 import json
 import logging
 import os
+import re
 from uuid import UUID, uuid4
 
 import psycopg
@@ -81,6 +82,38 @@ def _job_table(conn, ns, run_id):
     return 'native_round_recovery_jobs' if row and row[0] else 'native_round_jobs'
 
 
+_COVERAGE_ID = re.compile(r'[A-Za-z0-9_.:-]{1,128}')
+_COVERAGE_LIST_LIMIT = 300
+
+
+class DecisionCoverageError(ValueError):
+    """The submitted sector set differs from the frozen input set; details are bounded IDs only."""
+
+    def __init__(self, expected, submitted):
+        super().__init__('DECISIONS_SECTOR_COVERAGE_MISMATCH')
+        expected_set, seen, duplicate = set(expected), set(), []
+        for sector_id in submitted:
+            if sector_id in seen and sector_id not in duplicate:
+                duplicate.append(sector_id)
+            seen.add(sector_id)
+        missing = [sector_id for sector_id in expected if sector_id not in seen]
+        extra = list(dict.fromkeys(sector_id for sector_id in submitted if sector_id not in expected_set))
+
+        def bounded(values):
+            safe = [value for value in values if _COVERAGE_ID.fullmatch(value)]
+            return safe[:_COVERAGE_LIST_LIMIT], len(values) - min(len(safe), _COVERAGE_LIST_LIMIT)
+
+        missing, missing_omitted = bounded(missing)
+        extra, extra_omitted = bounded(extra)
+        duplicate, duplicate_omitted = bounded(duplicate)
+        self.details = dict(expected_count=len(expected), submitted_count=len(submitted),
+                            missing_sector_ids=missing, extra_sector_ids=extra,
+                            duplicate_sector_ids=duplicate)
+        omitted = dict(missing=missing_omitted, extra=extra_omitted, duplicate=duplicate_omitted)
+        if any(omitted.values()):
+            self.details['omitted_counts'] = omitted
+
+
 def _validate_decisions(decisions, request):
     if not isinstance(decisions, list) or len(decisions) > 300:
         raise ValueError('decisions must be a bounded array')
@@ -101,8 +134,9 @@ def _validate_decisions(decisions, request):
         if not isinstance(refs, list) or len(refs) > 64 or any(not isinstance(ref,str) for ref in refs):
             raise ValueError('invalid evidence references')
         ids.append(item['sector_id'])
-    if len(ids) != len(set(ids)) or set(ids) != set(request['evidence']):
-        raise ValueError('decisions must cover every input sector exactly once')
+    expected = list(request['evidence'])
+    if len(ids) != len(set(ids)) or set(ids) != set(expected):
+        raise DecisionCoverageError(expected, ids)
 
 
 def _watch_product(row, brief):

@@ -72,6 +72,12 @@ def tool_error(name,error):
         'stock_news_submit':'window_id复制READY回执；part为当前READY回执的part整数；scores为JSON数组字符串，每项按instructions填写，i取items中的序号。'}
     result=dict(state='TOOL_ERROR',tool=name,error=code,expected_arguments=expected[name],
                 next_action='在本会话剩余调用预算内按错误及已保存回执修正参数；不要编造ID、扩大范围或重建任务预算。')
+    details=getattr(error,'details',None)
+    if name=='stock_hermes_submit' and code=='DECISIONS_SECTOR_COVERAGE_MISMATCH' and isinstance(details,dict):
+        result['details']=details
+        result['next_action']=('按details补齐missing_sector_ids、删除extra_sector_ids并合并duplicate_sector_ids；'
+                               'decisions须覆盖READY回执analysis.sectors中的每个sector_id恰好一项，'
+                               'research_sector_ids只限定可附research的板块，不是提交范围。')
     return {'content':[{'type':'text','text':encode(result)}],'isError':True}
 
 

@@ -1,5 +1,16 @@
 # 策略与架构变更记录
 
+## 2026-12-09 · OCTOP 原生研判：板块覆盖不符时返回可修正明细
+
+- **阶段**：纳入 2026-12-09 盘后发布，与 `eb3c032`、`060a304`、`f3a3ae4`、`658439b` 一并发布；合并后须在调测服务器重跑完整回归并通过 GitHub `verify`/`publish`。不改 `deploy/octop_native_guard.py`、研判技能或提交契约。
+- **起因**：2026-12-09 13:05 轮（`9f306f97-c4ec-4488-9664-85cb1dcecaf3`）READY 返回 20 个板块，模型 7 次提交均只含 `research_sector_ids` 中的 10 个板块。后端以“每个输入板块恰好一项”拒绝，但 MCP 只返回 `TOOL_ARGUMENT_OR_BUSINESS_RULE_REJECTED`，模型无法定位缺项，13:15:10 记为 `NATIVE_ROUND_DEADLINE / ANALYZE`。
+- **变更前**：覆盖缺失、多出或重复时抛出普通文本错误，MCP 统一隐藏为 `TOOL_ARGUMENT_OR_BUSINESS_RULE_REJECTED`。
+- **变更后**：后端抛出 `DECISIONS_SECTOR_COVERAGE_MISMATCH`。`stock_hermes_submit` 的 `TOOL_ERROR` 增加 `details`：`expected_count`、`submitted_count`、`missing_sector_ids`、`extra_sector_ids`、`duplicate_sector_ids`；返回的 ID 只保留 `[A-Za-z0-9_.:-]{1,128}` 格式，每类至多 300 项，被省略时给出 `omitted_counts`。`next_action` 明确 `research_sector_ids` 只限定可附 `research` 的板块。
+- **不变项**：校验规则、提交字段、调用预算、READY 有效期、报告发布与恢复条件均不变；其他业务错误仍按原规则返回。
+- **入口**：`modules/strategy_hermes/stage2/native_rounds.py`（`DecisionCoverageError`、`_validate_decisions`）、`modules/strategy_hermes/native_mcp.py`（`tool_error`）。
+- **验证**：`tests/test_native_rounds.py` 覆盖缺失、多出、重复和非安全 ID；`tests/test_native_mcp.py` 覆盖 MCP 返回明细与修正提示；原生研判测试与完整回归在调测服务器隔离 PostgreSQL/Redis 中运行。
+- **说明文档**：[OCTOP 原生研判](octop-native-automation.md)。
+
 ## 2026-12-09 · OCTOP v2.2.1：041 分页去重与转弱确认按轮询时刻判时效（并入 `v221-*`）
 
 - **阶段**：调测服务器通过后推送 GitHub；执行服务器未发布（与 `eb3c032`、`060a304`、`f3a3ae4` 一并待批）。

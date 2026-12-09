@@ -51,9 +51,43 @@ def stream():
     return ev
 
 
-def run(revision):
+def turn(day, hour, slot, regime, states, key="w"):
+    """A report with no new choices that moves held sectors to ``states`` (sector id -> direction)."""
+    ev = report(day, hour, slot, regime, n=max(map(int, states)), key=key)
+    ev["choices"] = []
+    ev["sectors"] = {sid: dict(ev["sectors"][sid], state=direction) for sid, direction in states.items()}
+    return ev
+
+
+def weak_stream():
+    """AI WEAK paths of 2026-12-08/09 (159325.SZ): buy-day WEAK, carried first-weak reduce at
+    the open, 09:35 WEAK making the cross-day exit, 09:35 UP clearing and a later re-weakening."""
+    line = dict(prev_close="10", amount_cny="1005", volume_shares="100", low_cny="9.8", high_cny="10.3")
+    ev = [report(0, "13:05:00", "13:05", "RANGE_ROTATION", n=3, key="o")]
+    ev += [quote(i, hour="13:10:00", **line) for i in (1, 2, 3)]
+    ev.append(turn(0, "14:05:00", "14:05", "RANGE_ROTATION", {"1": "WEAK", "2": "WEAK", "3": "HOLD"}))
+    ev += [quote(i, hour="14:06:00", price="9.95", **line) for i in (1, 2)]
+    ev.append(dict(event("cutoff", 0, "14:55:00")))
+    ev.append(dict(event("premarket", 1, "09:00:00"), regime="RANGE_ROTATION"))
+    ev += [quote(1, day=1, hour="09:30:06", price="9.95", **line),
+           quote(2, day=1, hour="09:30:06", price="9.96", tradeable=False, **line),
+           quote(3, day=1, hour="09:30:06", price="10.0", **line)]
+    morning = turn(1, "09:39:34", "09:35", "RANGE_ROTATION", {"1": "WEAK", "2": "UP", "3": "WEAK"})
+    morning["data_at"] = morning["at"].replace("09:39:34", "09:35:00")
+    ev.append(morning)
+    ev += [quote(1, day=1, hour="09:40:56", price="10.05", **line), quote(2, day=1, hour="09:41:00", price="10.0", **line),
+           quote(3, day=1, hour="09:41:00", price="10.02", **line)]
+    ev.append(turn(1, "10:35:00", "10:35", "RANGE_ROTATION", {"2": "WEAK", "3": "WEAK"}, key="x"))
+    ev += [quote(2, day=1, hour="10:36:00", price="9.98", **line), quote(3, day=1, hour="10:36:00", price="9.97", **line)]
+    ev.append(dict(event("premarket", 2, "09:00:00"), regime="RANGE_ROTATION"))
+    ev.append(turn(2, "13:05:00", "13:05", "RANGE_ROTATION", {"2": "WEAK", "3": "WEAK"}, key="y"))
+    ev += [quote(2, day=2, hour="13:06:00", price="9.97", **line), quote(3, day=2, hour="13:06:00", price="9.96", **line)]
+    return ev
+
+
+def run(revision, build=stream):
     state = engine.account("50000", strategy_revision=deepcopy(revision)) if revision else engine.account("50000")
-    events = stream()
+    events = build()
     for e in events:
         apply(state, deepcopy(e), Calendar(DAYS))
     return events, state
@@ -62,7 +96,8 @@ def run(revision):
 if __name__ == "__main__":
     cases = {}
     for name, revision in (("freeze", REVISION), ("legacy", None)):
-        events, state = run(revision)
-        cases[name] = dict(revision=revision, events=events, state=state)
+        for suffix, build in (("", stream), ("_weak", weak_stream)):
+            events, state = run(revision, build)
+            cases[name + suffix] = dict(revision=revision, events=events, state=state)
     json.dump(dict(schema_version="v22-replay-golden-v1", source_commit=sys.argv[1], days=DAYS, cases=cases),
               open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=1, sort_keys=True)

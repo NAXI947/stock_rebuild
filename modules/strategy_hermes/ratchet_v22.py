@@ -4,7 +4,7 @@ from datetime import time
 from decimal import Decimal as D, InvalidOperation
 import re
 
-from .simulator import decimal, moment
+from .simulator import CHINA, decimal, moment
 
 VERSION = "hermes_signal_cycle_v2_2"
 FREEZE_REVISION = "v22-freeze-20261127"
@@ -163,6 +163,55 @@ _SYS_RATIOS = ("a_up_ratio", "a_board_up_ratio", "a_panic_up_ratio", "b_drop", "
 _SYS_CLOCKS = ("sample_from", "a_from", "b_from")
 # Regime one step weaker, used by the read-only RED sell overlay.
 DOWNGRADE = {"BULL_OFFENSE": "RANGE_ROTATION", "RANGE_ROTATION": "BEAR_DEFENSE", "BEAR_DEFENSE": "BEAR_DEFENSE"}
+
+
+_OPEN, _AM_CLOSE, _PM_OPEN, _CLOSE = (h * 3600 + m * 60 for h, m in ((9, 30), (11, 30), (13, 0), (15, 0)))
+# v221 AI WEAK double confirmation: the quote must be this fresh (trading seconds) at report time.
+WEAK_QUOTE_MAX_AGE = 120
+
+
+def trading_seconds(at):
+    """Seconds of continuous trading since 09:30 (lunch excluded, frozen at 11:30-13:00 and after 15:00).
+
+    Pre-open clocks are negative so that freshness still works for 09:25-09:30 warm-up samples.
+    """
+    at = at.astimezone(CHINA)
+    s = at.hour * 3600 + at.minute * 60 + at.second + at.microsecond / 1e6
+    if s <= _AM_CLOSE:
+        return s - _OPEN
+    if s < _PM_OPEN:
+        return _AM_CLOSE - _OPEN
+    return _AM_CLOSE - _OPEN + min(s, _CLOSE) - _PM_OPEN
+
+
+def weak_confirmation(quote, at):
+    """Program price check for a v221 AI WEAK: ``None`` confirms, otherwise the skip reason.
+
+    The quote must be from the report day, observed no later than the report, at most
+    WEAK_QUOTE_MAX_AGE trading seconds old, tradeable and priced. Price below the intraday
+    VWAP confirms; without a VWAP the previous close is the fallback line.
+    """
+    at = moment(at)
+    try:
+        observed = moment(quote["observed_at"]) if quote else None
+        price = decimal(quote["price_cny"]) if quote else None
+    except (KeyError, TypeError, ValueError, InvalidOperation):
+        observed = price = None
+    if (observed is None or price is None or price <= 0 or quote.get("tradeable") is not True
+            or observed.date() != at.date() or observed > at
+            or trading_seconds(at) - trading_seconds(observed) > WEAK_QUOTE_MAX_AGE):
+        return "SKIP_WEAK_QUOTE_UNAVAILABLE"
+    avg = vwap(quote)
+    if avg is not None:
+        return None if price < avg else "SKIP_WEAK_ABOVE_VWAP"
+    previous = quote.get("prev_close") or quote.get("pre_close_cny")
+    try:
+        previous = decimal(previous) if previous is not None else None
+    except (TypeError, ValueError, InvalidOperation):
+        previous = None
+    if previous is None or previous <= 0:
+        return "SKIP_WEAK_QUOTE_UNAVAILABLE"
+    return None if price < previous else "SKIP_WEAK_ABOVE_PREV_CLOSE"
 
 
 def is_v221(revision):
@@ -451,6 +500,9 @@ def overnight(order, pos, quote, morning_state, *, received_at=None):
         # v221 orders freeze the line that triggered them; older orders use the position target.
         target = order.get("trigger_target") or pos["lines"]["target"]
         return "FILL" if price / cost - 1 >= D(".6") * decimal(target) else "CANCEL"
+    if reason == "AI_FIRST_WEAK_REDUCE" and is_v221(pos.get("strategy_revision")):
+        # v221 never sells a carried first-weak reduce blind at the open; later rounds re-judge.
+        return "CANCEL"
     if order["action"] != "EXIT":
         return "FILL"
     trigger = decimal(order["trigger_price"]) if order.get("trigger_price") else None

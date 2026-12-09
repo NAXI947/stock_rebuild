@@ -3,7 +3,7 @@ from decimal import Decimal as D
 from unittest import TestCase
 
 from modules.strategy_hermes import account_v22 as engine, ratchet_v22 as rules
-from modules.strategy_hermes.simulator import Calendar
+from modules.strategy_hermes.simulator import Calendar, moment
 from modules.strategy_hermes.stage2.v22_replay import apply
 from test_engine_v22 import DAYS, candidate, published, quote
 
@@ -174,6 +174,7 @@ class FreezeRules(TestCase):
 # ---------------- OCTOP v2.2.1 revision rules (section 4.1) ----------------
 import json as _json
 import os as _os
+from datetime import timedelta as _timedelta
 from pathlib import Path as _Path
 from types import SimpleNamespace as _NS
 from unittest import skipUnless as _skip_unless
@@ -197,6 +198,42 @@ class V221Revision(TestCase):
                 for item in case["events"]:
                     apply(state, deepcopy(item), Calendar(fixture["days"]))
                 self.assertEqual(_json.loads(_json.dumps(state)), case["state"])
+
+    def test_weak_stream_under_v221_and_after_a_switch(self):
+        fixture = _json.loads(GOLDEN.read_text(encoding="utf-8"))
+        events, golden = fixture["cases"]["freeze_weak"]["events"], fixture["cases"]["freeze_weak"]["state"]
+        sales = lambda state: [(o["etf"], o["reason"], o["state"], o["at"]) for o in state["orders"] if o["action"] != "BUY"]
+        fresh = []                                     # the 5-second monitor's quote right before each round
+        for i, item in enumerate(events):
+            if item["kind"] == "report" and item["slot"] in ("10:35", "13:05"):
+                stamp = (moment(item["at"]) - _timedelta(seconds=5)).isoformat()
+                for later in events[i + 1:]:
+                    if later["kind"] != "quote":
+                        break
+                    q = deepcopy(later)
+                    q["at"] = q["data_at"] = q["quote"]["observed_at"] = stamp
+                    q["id"] += "-fresh"
+                    fresh.append((i, q))
+        stream = list(events)
+        for i, q in reversed(fresh):
+            stream.insert(i, q)
+        state = engine.account("50000", strategy_revision=deepcopy(V221))
+        for item in stream:
+            apply(state, deepcopy(item), Calendar(fixture["days"]))
+        skips = [(a["reason"], a["etf"]) for a in state["audit"] if a["reason"].startswith("SKIP_WEAK")]
+        self.assertEqual(skips, [("SKIP_WEAK_T0_LOCKED", "510001.SH"), ("SKIP_WEAK_T0_LOCKED", "510002.SH"),
+                                 ("SKIP_WEAK_MORNING_SLOT", "510001.SH"), ("SKIP_WEAK_MORNING_SLOT", "510003.SH")])
+        self.assertEqual([(etf, reason, st) for etf, reason, st, _ in sales(state)],
+                         [("510002.SH", "AI_FIRST_WEAK_REDUCE", "FILLED"), ("510003.SH", "AI_FIRST_WEAK_REDUCE", "FILLED"),
+                          ("510002.SH", "AI_WEAK_CROSS_DAY_2", "FILLED"), ("510003.SH", "AI_WEAK_CROSS_DAY_2", "FILLED")])
+        self.assertEqual(state["positions"]["510001.SH"]["weak_days"], [])  # no blind 09:30 sale, no 09:35 count
+        switched = engine.account("50000", strategy_revision=deepcopy(REVISION))
+        for item in events:
+            if item["kind"] == "premarket" and item["at"].startswith(DAYS[1]):
+                self.switch(switched)                   # positions opened before keep the frozen rules
+            apply(switched, deepcopy(item), Calendar(fixture["days"]))
+        self.assertEqual(switched["strategy_revision"]["id"], V221["id"])
+        self.assertEqual(sales(switched), sales(golden))
 
     def test_registered_revisions_and_upgrade_path(self):
         rules.validate_revision(REVISION)

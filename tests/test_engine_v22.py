@@ -703,6 +703,140 @@ class V221Engine(TestCase):
         self.review_cancel(None)
         self.assertIsNone(self.s["positions"][self.code]["trailing_price"])
 
+    # ---- AI WEAK double confirmation (v2.2.1 weak patch) ----
+    def vq(self, day, hour, price, avg="10.05", **fields):
+        """Quote whose intraday VWAP is ``avg`` (prev_close 10, range 9.8-10.3)."""
+        line = dict(prev_close="10", low_cny="9.8", high_cny="10.3", volume_shares="1000000",
+                    amount_cny=str(D(avg) * 1000000)) if avg else {}
+        self.run_event(quote(day=day, hour=hour, price=price, **(line | fields)))
+
+    def weak(self, day, hour, slot, direction="WEAK"):
+        r = self.report(day=day, hour=hour, slot=slot)
+        r.update(choices=[], sectors={"1": dict(state=direction)})
+        self.run_event(r)
+        return self.s["audit"][-1]["reason"] if self.s["audit"] else None
+
+    def test_weak_on_the_buy_day_is_not_counted(self):
+        pos = self.opened()
+        self.vq(0, "14:04:30", "9.95")
+        self.assertEqual(self.weak(0, "14:05:00", "14:05"), "SKIP_WEAK_T0_LOCKED")
+        self.assertEqual((pos["weak_days"], self.order()), ([], None))
+
+    def test_morning_slot_neither_counts_nor_clears_and_exit_still_retreats(self):
+        pos = self.opened()
+        pos["weak_days"] = [DAYS[0]]
+        self.vq(1, "09:35:05", "9.95")                                     # below VWAP 10.05
+        self.assertEqual(self.weak(1, "09:39:34", "09:35"), "SKIP_WEAK_MORNING_SLOT")
+        self.assertEqual((pos["weak_days"], self.order()), ([DAYS[0]], None))
+        self.weak(1, "09:40:00", "09:35", "UP")                            # the 09:35 pulse keeps the count
+        self.assertEqual(pos["weak_days"], [DAYS[0]])
+        self.assertEqual(self.s["morning"][self.code][1], "UP")
+        self.weak(1, "09:41:00", "09:35", "EXIT")
+        self.assertEqual(self.order()["reason"], "AI_RETREAT")
+
+    def test_up_from_1035_still_clears_weak_days(self):
+        pos = self.opened()
+        pos["weak_days"] = [DAYS[0]]
+        self.weak(1, "10:35:00", "10:35", "UP")
+        self.assertEqual(pos["weak_days"], [])
+
+    def test_carried_first_weak_reduce_is_cancelled_at_the_open_keeping_trailing(self):
+        for revision, expected in ((V221, "CANCELLED"), (None, "FILLED")):
+            self.s = engine.account("50000", strategy_revision=revision) if revision else engine.account("50000")
+            pos = self.opened()
+            pos.update(peak="10.05", trailing_price="9.80", weak_days=[DAYS[1]])
+            sale = engine.record_admitted_sale(self.s, event("report", 1, "14:05:00"), self.code,
+                                               "AI_FIRST_WEAK_REDUCE", "9.95")
+            self.run_event(quote(day=2, hour="09:30:06", price="10.0"))
+            self.assertEqual(sale["state"], expected)
+            if revision:
+                self.assertEqual(sale["close_reason"], "OVERNIGHT_REVIEW_CANCELLED")
+                self.assertIsNotNone(pos["trailing_price"])
+                self.assertEqual((pos["reduced"], pos["weak_days"]), (False, [DAYS[1]]))
+
+    def test_carried_cross_day_exit_keeps_the_exit_review(self):
+        pos = self.opened()
+        sale = engine.record_admitted_sale(self.s, event("report", 1, "14:05:00"), self.code,
+                                           "AI_WEAK_CROSS_DAY_2", "9.95")
+        self.run_event(quote(day=2, hour="09:30:06", price="10.0"))
+        self.assertEqual((sale["state"], pos["reduced"]), ("PENDING", False))   # waits for 09:35 as before
+        self.run_event(quote(day=2, hour="09:35:06", price="10.0"))
+        self.assertEqual(sale["state"], "FILLED")
+
+    def test_above_vwap_blocks_then_a_later_round_below_vwap_confirms(self):
+        for prior, reason in (([], "AI_FIRST_WEAK_REDUCE"), ([DAYS[0]], "AI_WEAK_CROSS_DAY_2")):
+            self.s = engine.account("50000", strategy_revision=V221)
+            pos = self.opened()
+            pos["weak_days"] = list(prior)
+            self.vq(1, "10:34:30", "10.10")
+            self.assertEqual(self.weak(1, "10:35:00", "10:35"), "SKIP_WEAK_ABOVE_VWAP")
+            self.assertEqual((pos["weak_days"], self.order()), (prior, None))
+            self.vq(1, "13:04:30", "10.00")
+            self.weak(1, "13:05:00", "13:05")
+            self.assertEqual(pos["weak_days"], prior + [DAYS[1]])
+            self.assertEqual(self.s["orders"][-1]["reason"], reason)
+
+    def test_price_equal_to_vwap_is_blocked(self):
+        self.opened()
+        self.vq(1, "10:34:30", "10.05")
+        self.assertEqual(self.weak(1, "10:35:00", "10:35"), "SKIP_WEAK_ABOVE_VWAP")
+
+    def test_previous_close_is_the_fallback_without_vwap(self):
+        for field in ("prev_close", "pre_close_cny"):
+            for price, blocked in (("9.95", None), ("10.0", "SKIP_WEAK_ABOVE_PREV_CLOSE")):
+                self.s = engine.account("50000", strategy_revision=V221)
+                pos = self.opened()
+                self.vq(1, "10:34:30", price, avg=None, **{field: "10.0"})
+                self.assertIsNone(rules.vwap(self.s["quotes"][self.code]))
+                audit = self.weak(1, "10:35:00", "10:35")
+                if blocked:
+                    self.assertEqual((audit, pos["weak_days"]), (blocked, []))
+                else:
+                    self.assertEqual(self.order()["reason"], "AI_FIRST_WEAK_REDUCE")
+        self.s = engine.account("50000", strategy_revision=V221)
+        self.opened()
+        self.vq(1, "10:34:30", "9.95", avg=None)
+        self.assertEqual(self.weak(1, "10:35:00", "10:35"), "SKIP_WEAK_QUOTE_UNAVAILABLE")
+
+    def test_quote_must_be_fresh_tradeable_and_from_the_report_day(self):
+        cases = [
+            ("10:32:59", {}, "10:35:00", "SKIP_WEAK_QUOTE_UNAVAILABLE"),          # 121 trading seconds
+            ("10:33:00", {}, "10:35:00", "AI_FIRST_WEAK_REDUCE"),                 # 120 seconds
+            ("11:29:30", {}, "13:01:00", "AI_FIRST_WEAK_REDUCE"),                 # lunch excluded: 90 seconds
+            ("11:28:30", {}, "13:01:00", "SKIP_WEAK_QUOTE_UNAVAILABLE"),          # 150 seconds
+            ("10:34:30", {"tradeable": False}, "10:35:00", "SKIP_WEAK_QUOTE_UNAVAILABLE"),
+        ]
+        for observed, fields, at, expected in cases:
+            with self.subTest(observed=observed, at=at, fields=fields):
+                self.s = engine.account("50000", strategy_revision=V221)
+                self.opened()
+                self.vq(1, observed, "9.95", **fields)
+                slot = "13:05" if at >= "13:00" else "10:35"
+                audit = self.weak(1, at, slot)
+                got = self.order()["reason"] if self.order() else audit
+                self.assertEqual(got, expected)
+        self.s = engine.account("50000", strategy_revision=V221)
+        self.opened()
+        self.vq(1, "10:36:00", "9.95")                                          # observed after the report
+        self.assertEqual(self.weak(1, "10:35:00", "10:35"), "SKIP_WEAK_QUOTE_UNAVAILABLE")
+        stored = self.s["quotes"].pop(self.code)
+        self.assertEqual(self.weak(1, "13:05:00", "13:05"), "SKIP_WEAK_QUOTE_UNAVAILABLE")
+        self.s["quotes"][self.code] = dict(stored, observed_at=DAYS[0] + "T13:04:50+08:00")  # yesterday's quote
+        self.assertEqual(self.weak(1, "13:05:00", "13:05"), "SKIP_WEAK_QUOTE_UNAVAILABLE")
+
+    def test_weak_that_changes_nothing_is_not_checked(self):
+        pos = self.opened()
+        pos.update(reduced=True, weak_days=[DAYS[1]])
+        before = len(self.s["audit"])
+        self.weak(1, "13:05:00", "13:05")                                        # no quote at all
+        self.assertEqual((len(self.s["audit"]), self.order()), (before, None))
+
+    def test_old_revision_still_counts_the_morning_round(self):
+        self.s = engine.account("50000")
+        pos = self.opened()
+        self.weak(1, "09:35:00", "09:35")
+        self.assertEqual((pos["weak_days"], self.order()["reason"]), ([DAYS[1]], "AI_FIRST_WEAK_REDUCE"))
+
     # ---- buy side (5.6) ----
     def test_red_before_1405_cancels_buys_and_clears_queue_without_revival(self):
         self.run_event(self.report(4))

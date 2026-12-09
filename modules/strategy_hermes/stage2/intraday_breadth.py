@@ -16,7 +16,7 @@ import logging
 import psycopg
 
 from ..ledger import encode, fingerprint
-from ..ratchet_v22 import SYS_RISK_DEFAULTS, is_v221
+from ..ratchet_v22 import SYS_RISK_DEFAULTS, is_v221, trading_seconds
 from ..simulator import CHINA, moment
 from .market_bootstrap import ProbeError, capture_request, fetch, normalize_kaipanla, save
 from .market_panorama import normalize_background
@@ -30,23 +30,11 @@ REDIS_KEY = "snap:hermes:intraday_risk"
 COLLECT = ((time(9, 25), time(11, 31)), (time(12, 59), time(15, 1)))
 PUBLISH = (time(9, 25), time(15, 1))
 PAGE_LIMIT = 6
-OPEN, AM_CLOSE, PM_OPEN, CLOSE = (h * 3600 + m * 60 for h, m in ((9, 30), (11, 30), (13, 0), (15, 0)))
 STATES = ("NORMAL", "RED", "DATA_STALE_SILENT")
 
 
 # ---------- trading clock ----------
-def trading_seconds(at):
-    """Seconds of continuous trading since 09:30 (lunch excluded, frozen at 11:30-13:00 and after 15:00).
-
-    Pre-open clocks are negative so that freshness still works for 09:25-09:30 warm-up samples.
-    """
-    at = at.astimezone(CHINA)
-    s = at.hour * 3600 + at.minute * 60 + at.second + at.microsecond / 1e6
-    if s <= AM_CLOSE:
-        return s - OPEN
-    if s < PM_OPEN:
-        return AM_CLOSE - OPEN
-    return AM_CLOSE - OPEN + min(s, CLOSE) - PM_OPEN
+# trading_seconds lives in ratchet_v22 (shared with the v221 WEAK quote freshness check).
 
 
 def _clock(text):

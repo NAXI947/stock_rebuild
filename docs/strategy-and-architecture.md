@@ -43,7 +43,7 @@
 | --- | --- | --- |
 | `NEW` / `STRENGTHEN` | `UP` | 显式 ETF 选择才可进入准入检查。非重复 `UP` 清空该主板块持仓的减弱日。 |
 | `MAINTAIN` 或重复证据沿用 | `HOLD` 或沿用的有效方向 | 无新买入授权时继续等待。重复证据不产生新的加强次数，也不清空减弱日。 |
-| `WEAKEN` | `WEAK` | 撤销该板块待买。首个不同减弱交易日且未减仓，申请减半。第二个不同减弱交易日申请清仓。 |
+| `WEAKEN` | `WEAK` | 撤销该板块待买。首个不同减弱交易日且未减仓，申请减半。第二个不同减弱交易日申请清仓。`v221-*` 持仓的转弱计数另需程序量价确认，见 6.5。 |
 | `RETREAT` | `EXIT` | 从活动轮动链移除，撤销该板块待买，对关联持仓申请清仓。 |
 | 缺席、未覆盖、事件先行或待核实 | 无新有效方向 | 保留可追溯的最后有效方向、持仓与弱日计数，价格风控仍独立判断。 |
 
@@ -203,7 +203,7 @@ effective_drawdown = drawdown × 0.75 if peak ≥ cost × (1 + high) else drawdo
 | 开盘至 09:35 前 | 仅在 `last≤stop_price` 时触发 `STOP_LOSS_HIT`。 |
 | 09:35 起 | 先更新峰值及保护，按 `BREAKEVEN_PROTECT` → `STOP_LOSS_HIT` → `TRAILING_TAKE_PROFIT` → 时间退出 → `TARGET_PROFIT_REDUCE` 比较。价位线以 `≤` 命中，目标触发以 `gain≥target`。 |
 | 14:05 起 | `held_days` 为 `买入交易日 < d ≤ 当前交易日` 的交易日数。`held_days≥max_days` 时，若当日最近有效判断为非重复 `UP`，或浮盈达到持仓绑定的实测 ATR，则豁免该次持有上限；这一分支优先于滞涨。未到上限且达到滞涨天数、`gain < stagnant_return` 时退出。 |
-| 报告触发 | 退潮 `AI_RETREAT` 全清，首弱 `AI_FIRST_WEAK_REDUCE` 减半，第二个弱交易日 `AI_WEAK_CROSS_DAY_2` 全清。已有待清仓单优先，新增全清可替换待减仓。 |
+| 报告触发 | 退潮 `AI_RETREAT` 全清，首弱 `AI_FIRST_WEAK_REDUCE` 减半，第二个弱交易日 `AI_WEAK_CROSS_DAY_2` 全清。已有待清仓单优先，新增全清可替换待减仓。`v221-*` 持仓的 `WEAK` 只在 10:35 起的轮次、当日可卖且现价低于 VWAP（缺 VWAP 用昨收）时计数，见 6.5。 |
 
 减仓量 `floor((全部剩余份额 / 2)/100)×100`，少于 100 份记录 `BELOW_TRADING_UNIT`。清仓使用全部余量，撮合取 `min(剩余目标,可卖批次数量)`。买入批次从下一交易日起可卖，T+1 等待保留 `WAIT_T1`，停牌或缺可用买一时保留等待。14:56:30 起不新建卖单，14:57 起不进行当日卖出撮合。[持仓 `on_price` 和重算](../modules/strategy_hermes/ratchet_v22.py) · [订单优先级与撮合](../modules/strategy_hermes/account_v22.py)
 
@@ -242,6 +242,11 @@ effective_drawdown = drawdown × 0.75 if peak ≥ cost × (1 + high) else drawdo
 - **卖出覆盖层（新修订持仓，`RED` 且当日可卖）**：`on_price()` 先按 `pos.lines` 运行；无卖出理由时，用低一档（强→震荡→弱→弱）的 `arm/target/drawdown/high` 与 `pos.lines` 逐项取更紧值做只读判定，不改 `pos`：覆盖保本（峰值收益 ≥ arm，现价 ≤ `cost×1.005`，20% 品种 1.010）、覆盖移动止盈（峰值收益 ≥ target，现价 ≤ `peak×(1−drawdown×k)`，`peak≥cost×(1+high)` 时 `k=0.75`）、覆盖减半（未减半且现价收益 ≥ target）。硬止损与时间退出只用基准线。卖单记 `trigger_lines=OVERLAY/BASE`，覆盖单另记 `sys_risk_event`。
 - **减半**：`TARGET_PROFIT_REDUCE` 订单快照 `trigger_target`（覆盖或基准 target）；次日 09:40 起按 `现价/成本−1 ≥ 0.6×trigger_target` 复核（旧单回退 `pos.lines.target`）。新修订持仓减半成交后 `trailing_price=max(现值,trailing(pos))`；复核撤单不再清空已启动的移动止盈。
 - **买入端（新修订账户）**：点亮时刻 <14:05 撤全部待买单并清空队列（`SKIP_INTRADAY_SYS_RISK`）；≥14:05 只撤早午盘或缺 `slot` 的待买单，尾盘单置 `fast_exit`。红灯期间早午盘轮次候选记 `SKIP_INTRADAY_SYS_RISK`，尾盘轮次入队并置 `fast_exit`。成交时 `fast_exit = 候选标记 或 当前为 RED`，`sys_risk_at_open` 同值并随 `snap:hermes:cycle_positions` 发布。解除不恢复已撤订单。
+- **AI 转弱双重确认（持仓级，`pos.strategy_revision` 为 `v221-*`）**：`latest_direction`、`morning`、`evidence_keys` 照常记录；`EXIT` 在任何轮次照常触发 `AI_RETREAT`。
+  1. 持仓 T+0 锁仓（`sale_locked_today`，全部剩余批次次日起才可卖）时的 `WEAK` 记 `SKIP_WEAK_T0_LOCKED`；`event.slot == "09:35"` 的 `WEAK` 记 `SKIP_WEAK_MORNING_SLOT`（按轮次标签判定，与实际发布时刻无关）。两者都不追加 `weak_days`、不发卖单。09:35 轮的非重复 `UP` 也不清空 `weak_days`；`weak_days` 的累计与清空从 10:35 轮起生效，转弱卖单只由 10:35、13:05、14:05、14:30 四轮驱动。
+  2. 其余 `WEAK` 只有在会新增当日 `weak_days` 或会生成卖单（满 2 日 `AI_WEAK_CROSS_DAY_2`；首次且未减仓 `AI_FIRST_WEAK_REDUCE`；已有待清仓单或待减仓单时不再新建同级单）时才做量价确认，否则不记审计。确认读 `state.quotes[code]`：须为报告当日、观测不晚于报告时刻、距报告不超过 `WEAK_QUOTE_MAX_AGE=120` 个交易秒（午休剔除，`ratchet_v22.trading_seconds`）、`tradeable=true` 且 `price>0`，否则记 `SKIP_WEAK_QUOTE_UNAVAILABLE`。`price < VWAP`（`ratchet_v22.vwap`）通过；`price ≥ VWAP` 记 `SKIP_WEAK_ABOVE_VWAP`。VWAP 无效时回退 `prev_close`（再缺用 `pre_close_cny`）：`price <` 昨收通过，否则记 `SKIP_WEAK_ABOVE_PREV_CLOSE`；昨收也缺记 `SKIP_WEAK_QUOTE_UNAVAILABLE`。拦截不清除已有 `weak_days`，同日后续轮次跌破 VWAP 且仍为 `WEAK` 时补记当日并按原规则减仓或清仓。实现 `account_v22.weak_v221`、`ratchet_v22.weak_confirmation`。
+  3. 因停牌或无买一顺延到次日的 `AI_FIRST_WEAK_REDUCE` 在次日首个复核报价直接撤单（`overnight()` 返回 `CANCEL`，`close_reason=OVERNIGHT_REVIEW_CANCELLED`），不清空已启动的 `trailing_price`，`reduced` 与 `weak_days` 不变，由当日 10:35 起的轮次重新判定。跨日清仓 `AI_WEAK_CROSS_DAY_2` 与其他 `EXIT` 维持原隔夜复核。
+  4. 已知后果：价格全天站稳 VWAP 时转弱计数推迟，期间由 5 秒价格通道（硬止损、保本、目标减半、移动止盈、14:05 时间退出、红灯覆盖）兜底；报价断流超过 120 个交易秒时该轮转弱不计。
 - **FAST_EXIT**：`fast_exit=True` 的持仓在每个盘前（日常重算与门限版本两分支）一律按 `BEAR_DEFENSE` 套档，止损随之收紧。
 - 已知后果：减半复核整仓退出与 FAST_EXIT 收紧会提高卖出频率。阈值为经验值，尚无历史分钟数据回测。解除后重锚使同一次冲击只点亮一轮，需相对解除后的新峰值再回落 25pp（或板块在解除后的窗口内回落 20pp）才会再次点亮。
 

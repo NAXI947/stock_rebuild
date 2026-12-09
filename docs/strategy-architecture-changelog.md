@@ -1,5 +1,20 @@
 # 策略与架构变更记录
 
+## 2026-12-09 · OCTOP v2.2.1：AI 转弱双重确认与早盘/隔夜防误杀（并入 `v221-*`）
+
+- **阶段**：调测服务器通过后推送 GitHub；执行服务器未发布（与 `eb3c032`、`060a304` 一并待批）。只对 `pos.strategy_revision` 为 `v221-*` 的持仓生效，生产账户仍为 `v22-freeze-20261127`。
+- **复盘依据（执行服务器只读核对）**：`159325.SZ`（主板块 `kaipanla:801001`）12/08 13:05 轮 `UP` 买入 11700 份（13:10 成交）；14:05 轮（14:07:50 发布）判 `WEAK`，T+0 锁仓下挂出 `AI_FIRST_WEAK_REDUCE`（触发价 0.843，`WAIT_T1`）；`overnight()` 对非 `EXIT` 隔夜单直接放行，12/09 09:30:06 减半 5800 份（约 0.840）。09:35 轮（09:39:34 发布，截点 09:35:08）再判 `WEAK`，当日记为第 2 个转弱日，`AI_WEAK_CROSS_DAY_2`（触发价 0.849）于 09:40:56 清仓 5900 份（约 0.847）。09:39:30 报价 0.849，高于 VWAP 0.8427。
+- **变更前**：任何轮次的 `WEAK` 都计入 `weak_days` 并直接下单，包括买入当日与 09:35 轮；隔夜首弱减半单开盘无条件成交。
+- **变更后**（`v221-*` 持仓）：
+  - T+0 锁仓日的 `WEAK` 记 `SKIP_WEAK_T0_LOCKED`，09:35 轮的 `WEAK` 记 `SKIP_WEAK_MORNING_SLOT`（按 `event.slot` 判定），不计转弱、不卖；09:35 轮的 `UP` 也不清零 `weak_days`。`EXIT`（`AI_RETREAT`）各轮不变。
+  - 10:35 起会新增转弱日或生成卖单的 `WEAK` 需程序量价确认：报价为当日、不晚于报告、距报告 ≤120 交易秒（午休剔除）、`tradeable=true`、`price>0`，否则 `SKIP_WEAK_QUOTE_UNAVAILABLE`；`price<VWAP` 通过，否则 `SKIP_WEAK_ABOVE_VWAP`；VWAP 无效时以 `prev_close`/`pre_close_cny` 为线，否则 `SKIP_WEAK_ABOVE_PREV_CLOSE`。不改变持仓状态的 `WEAK` 不确认、不记审计。拦截保留已有 `weak_days`，同日后续轮次可补记。
+  - 顺延到次日的 `AI_FIRST_WEAK_REDUCE` 次日首个复核报价撤单（`OVERNIGHT_REVIEW_CANCELLED`），保留已启动的 `trailing_price`，`reduced`/`weak_days` 不变；`AI_WEAK_CROSS_DAY_2` 等 `EXIT` 维持原隔夜复核（非急跌 09:35 前等待）。
+  - `trading_seconds` 移到 `ratchet_v22`，`intraday_breadth` 改为引用（行为不变）。
+- **已知后果**：价格全天站稳 VWAP 时转弱计数推迟，期间由 5 秒价格通道（硬止损、保本、目标减半、移动止盈、14:05 时间退出、红灯覆盖）兜底；报价断流超过 120 交易秒的轮次转弱不计。
+- **验证**：`tests/test_engine_v22.py`（`V221Engine` 新增 11 例：T+0、09:35 `WEAK`/`UP`/`EXIT`、10:35 起 `UP` 清零、10:35 拦截后 13:05 补记（首弱与跨日两种）、等于 VWAP 拦截、昨收两种字段回退、120 秒边界与跨午休、不可交易/晚于报告/缺失/隔日报价、无状态变化不审计、隔夜首弱撤单与旧修订照常成交、隔夜跨日清仓仍按原复核、旧修订 09:35 照常计数）；`tests/test_v22_freeze_rules.py` 新增 v221 下的转弱事件流与切换后旧持仓按旧规则退出。固定回放 `tests/fixtures/v22_replay_golden_40ea665.json` 增加 `freeze_weak`/`legacy_weak`（买入当日转弱、隔夜首弱减半、09:35 转弱跨日清仓、09:35 `UP` 清零后再转弱），由 `40ea665` 生成，新代码逐字段一致，原 `freeze`/`legacy` 两例内容不变。生产 12/08 13:09–12/09 09:40 的 1014 笔真实 5 秒报价（`v22_quotes`，盘口按最新价补齐）加 4 轮真实板块方向回放：旧修订复现减半与跨日清仓，新修订两次 `WEAK` 分别记 `SKIP_WEAK_T0_LOCKED`、`SKIP_WEAK_MORNING_SLOT`，持仓保持 11700 份。
+- **入口**：`modules/strategy_hermes/account_v22.py`（`weak_v221`、`report`）、`ratchet_v22.py`（`weak_confirmation`、`trading_seconds`、`WEAK_QUOTE_MAX_AGE`、`overnight`）、`stage2/intraday_breadth.py`、`tools/v22_replay_golden.py`。
+- **说明文档**：[现行策略 2.3、6.2、6.5](strategy-and-architecture.md)、[v2.2 模拟账户](hermes-simulation-v2_2.md)、[研判到买卖链路](hermes-研判到买卖链路.md)。
+
 ## 2026-12-08 · ETF 日线覆盖：盘后 `eod_history` 维护窗口与白名单优先选品
 
 - **阶段**：调测服务器通过后推送 GitHub；执行服务器未发布（随 `eb3c032` 一并待批）。

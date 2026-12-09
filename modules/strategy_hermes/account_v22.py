@@ -273,6 +273,37 @@ def allows_reentry(state, event, row, signal, calendar):
                 and close < moment(signal["data_as_of"]) <= moment(event["data_at"]) <= moment(event["at"]))
 
 
+def weak_v221(state, event, code, pos, day):
+    """v221 AI WEAK: T+0 lock and the 09:35 round never count; other rounds need a price check.
+
+    Only a WEAK that would add today to weak_days or admit a sale is checked; a block never
+    clears earlier weak days, so a later round of the same day can still confirm.
+    """
+    if sale_locked_today(pos["book"], moment(event["at"]).date()):
+        record(state, event, "SKIP_WEAK_T0_LOCKED", code)
+        return
+    if event["slot"] == "09:35":
+        record(state, event, "SKIP_WEAK_MORNING_SLOT", code)
+        return
+    new_day = day not in pos["weak_days"]
+    count = len(pos["weak_days"]) + new_day
+    reason = "AI_WEAK_CROSS_DAY_2" if count >= 2 else None if pos["reduced"] else "AI_FIRST_WEAK_REDUCE"
+    existing = active(state, code)
+    if reason and existing and (existing["action"] == "EXIT" or reason == "AI_FIRST_WEAK_REDUCE"):
+        reason = None  # record_admitted_sale would keep the active order unchanged
+    if not new_day and not reason:
+        return
+    q = state["quotes"].get(code)
+    blocked = exits.weak_confirmation(q, event["at"])
+    if blocked:
+        record(state, event, blocked, code)
+        return
+    if new_day:
+        pos["weak_days"].append(day)
+    if reason:
+        request_sale(state, event, code, reason, q["price_cny"])
+
+
 def report(state, event, calendar=None):
     if event["regime"] not in CAPS:
         raise ValueError("unknown market regime")
@@ -288,6 +319,12 @@ def report(state, event, calendar=None):
         state["latest_direction"][code] = [day, direction, signal.get("duplicate_evidence", False)]
         if event["slot"] == "09:35":
             state["morning"][code] = [day, direction, event["at"]]
+        if v221_position(pos):
+            if direction == "WEAK":
+                weak_v221(state, event, code, pos, day)
+                continue
+            if direction == "UP" and event["slot"] == "09:35":
+                direction = "HOLD"  # the 09:35 five-minute pulse neither counts nor clears weak days
         if direction == "UP" and not signal.get("duplicate_evidence"):
             pos["weak_days"] = []
         if direction == "WEAK" and day not in pos["weak_days"]:

@@ -7,21 +7,16 @@ from collections import defaultdict
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from hashlib import sha256
 import json
 import re
-from urllib.parse import urlsplit
-from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 import psycopg
-from xlrd.biffh import XLRDError
 
 from ..ledger import encode, fingerprint
 from ..left_right_backfill import Interrupted
 from ..simulator import CHINA, CODE, decimal, moment
-from .build_sources import stock_identity, csi_evidence, CSI
+from .build_sources import stock_identity
 from .cni_weights import apply_reference as complete_cni_basis, identity as cni_identity, provider_code as cni_code
-from .cni_weights import historical_url, historical_evidence, matches_historical_weights
 from .discovery import select_directions
 from .market_bootstrap import ProbeError, save as save_market
 from .membership_refresh import _page
@@ -34,7 +29,11 @@ from .tushare_bootstrap import INDEX_CODE, SourceFailure, Tushare, etf_display_n
 MAX_SECTORS = 8
 MAX_PENDING_MEMBERS = 256
 MAX_PAGES = 8
-MAX_INDEXES = 8
+# Index weights per maintenance run: Tushare index_weight is one or two requests per index, so 24
+# fits the 120-request task budget next to catalogue, members and AUM work.
+MAX_INDEXES = 24
+WEIGHT_ROTATION_SLOTS = 12
+WEIGHT_RECHECK_DAYS = 28
 VERSION = 'etf-reference-maintenance-v1'
 
 
@@ -145,31 +144,17 @@ def _catalog_fields(product):
 
 
 def _catalog_review(mapping, body, state):
-    """Separate a valid source catalog from relationships outside this adapter."""
+    """Validate the shape of a Tushare catalogue batch; rows without a usable index are simply not mapped."""
     rows = body.get('rows') if isinstance(body, dict) else None
     if not isinstance(rows, list):
         raise SourceFailure('catalog rows malformed', kind='FIELD_MISMATCH')
-    review = dict(count=0, reasons={}, samples=[])
     for row in rows:
         if (not isinstance(row, dict) or not {'ts_code', 'index_code', 'list_status'} <= row.keys()
                 or row['list_status'] != state or not isinstance(row['ts_code'], str)
                 or not re.fullmatch(r'[0-9]{6}\.[A-Z]{2,8}', row['ts_code'])
                 or (row['index_code'] is not None and not isinstance(row['index_code'], str))):
             raise SourceFailure('catalog fields or requested status mismatch', kind='FIELD_MISMATCH')
-        code, index = row['ts_code'], row['index_code']
-        reason = None
-        if not CODE.fullmatch(code):
-            reason = 'product_scope'
-        elif not _supported_catalog_index(index) and not mapping['products'].get(code, {}).get('index_code'):
-            reason = 'missing_relationship' if not index else 'unsupported_index'
-        if reason:
-            review['count'] += 1
-            review['reasons'][reason] = review['reasons'].get(reason, 0) + 1
-            if len(review['samples']) < 5:
-                # Fixed identity fields only; arbitrary source text never enters diagnostics.
-                safe_index = index if index and re.fullmatch(r'[A-Z0-9_.-]{1,48}', index) else None
-                review['samples'].append(dict(ts_code=code, index_code=safe_index, list_status=state, reason=reason))
-    return review
+    return None
 
 
 def _catalog_retry_cache(ledger, pending, state, now):
@@ -261,7 +246,7 @@ def _daily_display_names(ledger, updated, config, now, request, checkpoint, summ
 
 
 def _catalog_maintenance(ledger, updated, config, now, day, request, checkpoint, summary, policy, *, market=None):
-    summary['catalog_review'] = deepcopy(updated.get('catalog_review', {}))
+    updated.pop('catalog_review', None)
     quotes = _quote_codes(market)
     for state in ('L', 'D', 'P'):
         key = 'catalog:' + state
@@ -278,19 +263,18 @@ def _catalog_maintenance(ledger, updated, config, now, day, request, checkpoint,
         try:
             body, available = cached or _obtain(ledger, 'etf_basic', {'list_status':state}, config, now,
                 request, checkpoint, refresh=bool(policy and policy.pending[key]['attempts'] > 1))
-            review = _catalog_review(updated, body, state)
+            _catalog_review(updated, body, state)
             rows = body['rows']
             valid = [r for r in rows if CODE.fullmatch(r['ts_code'])
                      and _supported_catalog_index(r['index_code'])]
             receipt = save_reference(ledger, 'etf_basic',
                 {'list_status':state, 'maintenance_day':now.date().isoformat()}, rows, valid) if valid else None
             count, excluded = catalog_updates(updated, rows, available, receipt['batch'] if receipt else None)
-            review.update(source_batch=body.get('source_batch'), source_available_at=available.isoformat(),
-                          rows=len(rows), status='MANUAL_REVIEW' if excluded else 'CURRENT')
-            updated.setdefault('catalog_review', {})[state] = review
-            summary['catalog_review'][state] = deepcopy(review)
+            # Rows without a tracked index (Tushare fills it later) cannot map to a sector; they
+            # are counted, not queued for anyone.
             _record(summary, 'catalog', state, 'UPDATED' if count else 'EMPTY' if not rows else 'CURRENT',
-                    changed=count, manual_review_count=excluded, source_batch=body.get('source_batch'))
+                    changed=count, unmapped_rows=excluded, rows=len(rows), source_batch=body.get('source_batch'),
+                    source_available_at=available.isoformat())
             if policy:
                 policy.succeeded(key, day.isoformat())
             if state == 'L' and policy:
@@ -337,8 +321,12 @@ def weight_basis(rows, index, first, last, classes, previous=None, *, identity_b
     same_weights = (previous.get('as_of_date') == normalized['weight_date']
                     and {r['code']: decimal(r['weight']) for r in previous.get('rows', ())}
                     == {r['code']: decimal(r['weight']) for r in current})
-    result = dict(as_of_date=normalized['weight_date'], rows=current, complete=False,
-                  completeness_basis='SOURCE_WEIGHTS_UNVERIFIED', source='tushare:index_weight')
+    # Tushare republishes the index provider's own monthly weights. A full set sums to 100%;
+    # anything short of that is a partial batch and stays unverified.
+    full_set = abs(total - 1) <= Decimal('.005')
+    result = dict(as_of_date=normalized['weight_date'], rows=current, complete=full_set,
+                  completeness_basis='TUSHARE_INDEX_WEIGHT' if full_set else 'SOURCE_WEIGHTS_UNVERIFIED',
+                  source='tushare:index_weight')
     if same_weights:
         result.update({k: deepcopy(v) for k, v in previous.items()
                        if k not in ('rows', 'available_at', 'source_batches')})
@@ -437,7 +425,7 @@ def _aum_maintenance(ledger, mapping, calendar, config, now, day, request, check
                                              _aum_valid_until(calendar, source_day))
                 value = source_day.isoformat()
                 key = 'aum:'+value
-                if count and not invalid and (key in policy.pending or
+                if count and (key in policy.pending or
                         policy.checks.get(key, {}).get('target') != value):
                     policy.succeeded(key, value)
                     _record(summary, 'aum', value, 'CURRENT', changed=count, rejected=0)
@@ -459,11 +447,10 @@ def _aum_maintenance(ledger, mapping, calendar, config, now, day, request, check
             count, invalid = aum_updates(mapping, body['rows'], target, available, _aum_valid_until(calendar, target))
             if not count:
                 raise SourceFailure('size batch has no usable products', kind='FIELD_MISMATCH')
-            if invalid:
-                policy.failed(key, dict(error_kind='FIELD_MISMATCH'))
-            else:
-                policy.succeeded(key, value)
-            _record(summary, 'aum', value, 'PARTIAL' if invalid else 'UPDATED', changed=count, rejected=invalid)
+            # Rows for ETFs outside the mapping (money funds, new listings without an index)
+            # are expected in a whole-market size batch; the day is complete once products updated.
+            policy.succeeded(key, value)
+            _record(summary, 'aum', value, 'UPDATED', changed=count, rejected=invalid)
         except (SourceFailure, OSError, ValueError, TypeError, KeyError, psycopg.Error) as exc:
             diagnostic = error_diagnostic(exc)
             policy.failed(key, diagnostic)
@@ -522,7 +509,7 @@ def _weight_targets(mapping, held, sectors, now, day, policy):
                 if product.get('list_status','L') == 'L' and _supported_catalog_index(product.get('index_code'))}
     active = sorted(set(products.values()))
     if policy:
-        active = [index for index in active if policy.due('weights:'+index)]
+        active = [index for index in active if policy.due('weights:'+index, days=WEIGHT_RECHECK_DAYS)]
     members = set().union(*(_formal_members(mapping, sid, now)[0] for sid in sectors))
     explicit = set().union(*(_explicit_relations(mapping, sid, now) for sid in sectors))
     # A reviewed attribution is the only way into a broad sector. Its weights must be on hand before
@@ -545,7 +532,7 @@ def _weight_targets(mapping, held, sectors, now, day, policy):
         active = active[shift:] + active[:shift]
     ranked = sorted(active, key=tier)
     ordinary = [i for i in ranked if tier(i) == 3]
-    reserved = ordinary[:2]
+    reserved = ordinary[:WEIGHT_ROTATION_SLOTS]
     selected = list(dict.fromkeys(ranked[:MAX_INDEXES-len(reserved)] + reserved + ranked))[:MAX_INDEXES]
     if policy:
         deferred = [i for i in ranked if i not in selected]
@@ -750,45 +737,6 @@ def _members(ledger, mapping, market, identities, identity_batch, priorities, da
                 policy.failed(key, error_diagnostic(exc))
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-OFFICIAL_DOMAINS = ('sse.com.cn', 'szse.cn', 'csindex.com.cn', 'cnindex.com.cn')
-
-
-def official_url(value):
-    """Only https URLs on the exchanges' and index providers' own hosts are fetched."""
-    if not isinstance(value, str) or not 0 < len(value) <= 2048:
-        raise ValueError('UNAPPROVED_OFFICIAL_URL')
-    address = urlsplit(value)
-    try:
-        port = address.port
-    except ValueError:
-        raise ValueError('UNAPPROVED_OFFICIAL_URL') from None
-    host = (address.hostname or '').lower()
-    if (address.scheme != 'https' or address.username is not None or address.password is not None
-            or port not in (None, 443) or address.fragment or not address.path
-            or not any(host == domain or host.endswith('.' + domain) for domain in OFFICIAL_DOMAINS)):
-        raise ValueError('UNAPPROVED_OFFICIAL_URL')
-    return value
-
-
-def _official_bytes(url):
-    try:
-        url = official_url(url)
-    except ValueError as exc:
-        raise SourceFailure('unapproved rule reference host') from exc
-    # Each counted operation makes one HTTP request, including when a server
-    # redirects. A later controlled job may review a changed reference URL.
-    with build_opener(_NoRedirect()).open(Request(url, headers={'User-Agent':'stock-v4-reference-maintenance/1.0'}), timeout=10) as response:
-        content = response.read(8 * 1024 * 1024 + 1)
-    if not content or len(content) > 8 * 1024 * 1024:
-        raise SourceFailure('rule reference size invalid')
-    return content
-
-
 # The issuer identifies this as a bond index. Its archived batches are separate
 # from the stock weights used for ETF exposures.
 BOND_REFERENCES = {
@@ -850,22 +798,20 @@ def _exchange_basis(ledger, index, first, day, now, config, request, checkpoint,
     return basis, available, receipt
 
 
-def _absolute_weight_proof(basis, index, receipt, official_codes=None):
+def _absolute_weight_proof(basis, index, receipt):
     """Batch facts showing un-normalised full-index weights, or None.
 
-    A total inside the source range is not such a fact by itself: a subset that
-    was re-normalised also sums to one, so a partial batch needs the official
-    constituent set (or count) to show members are missing and weight is left.
+    A full source set (weights summing to 100%) is the proof. A partial batch only
+    carries one when a documented sample count shows members are missing and the
+    total leaves weight for them.
     """
     codes = {row['code'] for row in basis['rows']}
     total = sum((decimal(row['weight']) for row in basis['rows']), Decimal(0))
     expected = (basis.get('index_identity') or {}).get('expected_count')
     short = total < 1 - Decimal('.005')
     if basis.get('complete') is True:
-        evidence, official = 'COMPLETE_OFFICIAL_SET', len(codes)
-    elif official_codes is not None and codes < set(official_codes) and short:
-        evidence, official = 'OFFICIAL_SET_SUBSET', len(set(official_codes))
-    elif official_codes is None and type(expected) is int and len(codes) < expected and short:
+        evidence, official = 'COMPLETE_SOURCE_SET', len(codes)
+    elif type(expected) is int and len(codes) < expected and short:
         evidence, official = 'OFFICIAL_COUNT_SUBSET', expected
     else:
         return None
@@ -945,48 +891,7 @@ def _maintain(ledger, mapping, market, calendar, config, captures, now, request,
                     if policy:
                         policy.failed(key, dict(error_kind='DATE_MISMATCH'))
                     continue
-                official = None
-                history = historical_url(index, basis['as_of_date'])
-                if not basis['complete'] and (history or not cni_code(index)):
-                    try:
-                        scope = dict(index=index, period=now.date().isoformat())
-                        cached = _cached(ledger,'weight_constituents',scope)
-                        evidence, evidence_at = _read_market(ledger, cached[0]) if cached else (None, None)
-                        if not evidence or (history and evidence.get('source') != history):
-                            def check_constituents(index=index,scope=scope):
-                                url = history or CSI + index.split('.')[0] + 'cons.xls'
-                                try:
-                                    raw = _official_bytes(url)
-                                    evidence = (historical_evidence(raw, index, basis['as_of_date']) if history
-                                                else csi_evidence(raw, index.split('.')[0], url))
-                                except (XLRDError,ValueError,TypeError,IndexError):
-                                    raise SourceFailure('constituent document unavailable') from None
-                                return save_market(ledger,'maintenance','weight_constituents',scope,evidence,
-                                                   len(evidence['codes']),None,datetime.now(CHINA))
-                            checkpoint()
-                            response = request('maintenance:weight_constituents',scope,check_constituents)
-                            if response.get('status') != 'SAVED':
-                                raise SourceFailure.from_receipt(response)
-                            evidence, evidence_at = _read_market(ledger,response['receipt']['batch'])
-                        known = sum((decimal(r['weight']) for r in basis['rows']),Decimal(0))
-                        dated = date.fromisoformat(basis['as_of_date']) <= date.fromisoformat(evidence['as_of']) <= day
-                        complete = (set(evidence['codes']) == {r['code'] for r in basis['rows']}
-                                    and dated and abs(known-1) <= Decimal('.005'))
-                        if dated:
-                            official = evidence['codes']
-                        if history and complete and matches_historical_weights(basis, index, evidence):
-                            basis.update(complete=True, completeness_basis='CNI_HISTORICAL_WEIGHT_MATCH',
-                                         cni_evidence=dict(source=evidence['source'], as_of=evidence['as_of'],
-                                                           sha256=evidence['sha256'], collected_at=evidence_at.isoformat()))
-                        elif complete and not history:
-                            basis.update(complete=True,completeness_basis='CSI_SET_MATCH',
-                                         csi_evidence={**{k:v for k,v in evidence.items() if k!='codes'},
-                                                       'collected_at':evidence_at.isoformat()})
-                        if basis['complete'] or (dated and official and not history):
-                            available = max(available, evidence_at)
-                    except (SourceFailure,OSError,ValueError,TypeError,KeyError,psycopg.Error) as exc:
-                        _record(summary,'weight_evidence',index,'NOT_CHECKED',error=type(exc).__name__, **error_diagnostic(exc))
-                proof = _absolute_weight_proof(basis, index, receipt, official)
+                proof = _absolute_weight_proof(basis, index, receipt)
                 inherited = basis.get('absolute_weight_proof')
                 if proof:
                     basis['absolute_weight_proof'] = proof
@@ -994,8 +899,7 @@ def _maintain(ledger, mapping, market, calendar, config, captures, now, request,
                           and inherited.get('as_of_date') == basis['as_of_date']):
                     # Unchanged rows keep a proof derived from them; a legacy blanket mark is not one.
                     basis.pop('absolute_weight_proof', None)
-                prior_complete = (old.get('complete') is True and
-                                  (not history or old.get('completeness_basis') == 'CNI_HISTORICAL_WEIGHT_MATCH'))
+                prior_complete = old.get('complete') is True
                 if prior_complete and basis.get('complete') is not True:
                     # A new partial source is retained for audit/next review;
                     # it does not erase the last verified calculation basis.
@@ -1011,7 +915,6 @@ def _maintain(ledger, mapping, market, calendar, config, captures, now, request,
                     continue
                 same = (basis.get('as_of_date') == old.get('as_of_date') and basis.get('rows') == old.get('rows')
                         and basis.get('complete') == old.get('complete')
-                        and (not history or basis.get('cni_evidence') == old.get('cni_evidence'))
                         and basis.get('index_identity') == old.get('index_identity')
                         and bool(basis.get('absolute_weight_proof')) == bool(old.get('absolute_weight_proof'))
                         # Only a partial basis reads its proof, so only there must a derived one be stored.
@@ -1095,9 +998,7 @@ def _finish(mapping, updated, summary):
     deferred_text = f'；本轮名额外{deferred}个板块待后续维护' if deferred else ''
     if overflow:
         deferred_text += f'；待补队列容量已满，另{overflow}个板块未纳入队列'
-    catalog_review = sum(row.get('count', 0) for row in summary.get('catalog_review', {}).values())
-    catalog_text = f'；目录另有{catalog_review}条产品范围或指数关联待人工整理' if catalog_review else ''
-    summary['message'] = f'资料更新{refreshed}项{retained_text}，待补{pending}项{deferred_text}；映射含{len(updated["sectors"])}板块、{len(updated["products"])}只ETF，其中{summary["admitted_products"]}只可准入、{summary["unverified_products"]}只未准入{catalog_text}。'
+    summary['message'] = f'资料更新{refreshed}项{retained_text}，待补{pending}项{deferred_text}；映射含{len(updated["sectors"])}板块、{len(updated["products"])}只ETF，其中{summary["admitted_products"]}只可准入、{summary["unverified_products"]}只未准入。'
     return updated, summary
 
 

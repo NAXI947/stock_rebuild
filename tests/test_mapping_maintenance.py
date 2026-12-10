@@ -20,7 +20,7 @@ def mapping():
                           verified_at='2026-11-13T12:00:00+08:00'))},
                 sectors={SID:dict(sector_name='银行',members=['600000.SH'],reported_count=1,
                                   unresolved_count=0,as_of_date='2026-11-13',source_batches=['old'])},
-                weights={INDEX:dict(as_of_date='2026-10-30',complete=True,completeness_basis='CSI_SET_MATCH',
+                weights={INDEX:dict(as_of_date='2026-10-30',complete=True,completeness_basis='TUSHARE_INDEX_WEIGHT',
                                     rows=[dict(code='600000.SH',weight='1',mainboard=True)])})
 
 
@@ -100,9 +100,11 @@ class CatalogAndWeights(TestCase):
         rows=[dict(index_code=INDEX,con_code='600000.SH',trade_date='20261030',weight='100')]
         result=maintenance.weight_basis(rows,INDEX,date(2026,10,1),NOW.date(),{},old)
         self.assertTrue(result['complete'])
-        self.assertEqual(result['completeness_basis'],'CSI_SET_MATCH')
+        self.assertEqual(result['completeness_basis'],'TUSHARE_INDEX_WEIGHT')
         self.assertTrue(result['rows'][0]['mainboard'])
         result=maintenance.weight_basis([dict(rows[0],trade_date='20261113')],INDEX,date(2026,10,1),NOW.date(),{},old)
+        self.assertTrue(result['complete'])                     # a full-total observation is complete on its own
+        result=maintenance.weight_basis([dict(rows[0],trade_date='20261113',weight='60')],INDEX,date(2026,10,1),NOW.date(),{},old)
         self.assertFalse(result['complete'])
 
     def test_aum_converts_source_unit_once_and_preserves_source_date(self):
@@ -152,8 +154,8 @@ class CatalogAndWeights(TestCase):
     def test_index_weight_reserved_rotation_advances_ordinary_targets_under_priority_pressure(self):
         """T26-a for index weights: more held indexes than slots never starve the due ordinary ones."""
         from modules.strategy_hermes.stage2.reference_policy import ReferencePolicy
-        held = ['5100%02d.SH' % n for n in range(12)]
-        ordinary = ['000%03d.SH' % n for n in range(900, 906)]
+        held = ['5100%02d.SH' % n for n in range(30)]
+        ordinary = ['000%03d.SH' % n for n in range(900, 930)]
         data = dict(version='rotation', sectors={}, weights={}, products={
             **{code: dict(index_code='000%03d.SH' % n, list_status='L') for n, code in enumerate(held)},
             **{'5120%02d.SH' % n: dict(index_code=index, list_status='L') for n, index in enumerate(ordinary)}})
@@ -165,8 +167,8 @@ class CatalogAndWeights(TestCase):
                 selected = maintenance._weight_targets(data, held, [], NOW, day, None)
                 self.assertEqual(len(selected), maintenance.MAX_INDEXES)
                 self.assertEqual(len(set(selected)), maintenance.MAX_INDEXES)
-                self.assertEqual(len(priority.intersection(selected)), maintenance.MAX_INDEXES - 2)
-                self.assertEqual(len(set(ordinary).intersection(selected)), 2)
+                self.assertEqual(len(priority.intersection(selected)), maintenance.MAX_INDEXES - maintenance.WEIGHT_ROTATION_SLOTS)
+                self.assertEqual(len(set(ordinary).intersection(selected)), maintenance.WEIGHT_ROTATION_SLOTS)
                 advanced.update(set(ordinary).intersection(selected))
             self.assertEqual(advanced, set(ordinary))
             policy = ReferencePolicy(data, NOW, 'market')
@@ -289,62 +291,46 @@ class PartialMaintenance(TestCase):
         prior['last_failed_trade_date']=NOW.date().isoformat()
         self.assertIsNone(maintenance._source_missing_since(prior,dict(error_kind='NOT_PUBLISHED'),NOW))
 
-    def weight_run(self,weights,official,*,previous=None):
-        """One close maintenance with a real index_weight batch and an optional official CSI set."""
+    def weight_run(self,weights,*,previous=None):
+        """One close maintenance with a real index_weight batch; no provider other than Tushare is consulted."""
         ledger=SimpleNamespace(ns='test',_connect=FakeConnection)
         current=mapping();current['weights']={INDEX:previous} if previous else {}
         rows=[dict(index_code=INDEX,con_code=code,trade_date='20261030',weight=value) for code,value in weights.items()]
-        evidence=dict(codes=sorted(official),as_of='2026-11-13',url='https://www.csindex.com.cn/cons.xls') if official else None
         def request(source,scope,operation):
-            return dict(status='FAILED',error_kind='CONNECTION_FAILED')
+            self.fail('weights must not issue requests beyond the Tushare batch: '+source)
         with patch.object(maintenance,'_priorities',return_value=([ETF],[SID])),\
              patch.object(maintenance,'stock_identity',return_value=({},{})),\
              patch.object(maintenance,'_catalog_maintenance'),patch.object(maintenance,'_members'),\
+             patch.object(maintenance,'_aum_maintenance'),\
              patch.object(maintenance,'_obtain',return_value=({'rows':rows},NOW)),\
-             patch.object(maintenance,'save_reference',return_value={'batch':'weight-batch'}),\
-             patch.object(maintenance,'_cached',return_value=('constituents',) if evidence else None),\
-             patch.object(maintenance,'_read_market',return_value=(evidence,NOW)):
+             patch.object(maintenance,'save_reference',return_value={'batch':'weight-batch'}):
             result,status=maintenance.maintain(ledger,current,None,['2026-11-13','2026-11-16'],
                                                 'private',None,NOW,request,lambda:None)
         return result['weights'].get(INDEX) or {},status
 
-    def test_absolute_weight_proof_needs_batch_facts_not_only_a_total_in_range(self):
+    def test_full_tushare_weight_set_is_complete_without_an_official_constituent_file(self):
         full={'600000.SH':'60','600036.SH':'40'}
-        basis,_=self.weight_run(full,set(full))
+        basis,status=self.weight_run(full)
         self.assertTrue(basis['complete'])
-        self.assertEqual(basis['absolute_weight_proof']['evidence'],'COMPLETE_OFFICIAL_SET')
-        # Official set shows a missing member and the batch leaves weight for it.
-        basis,_=self.weight_run({'600000.SH':'60'},set(full))
+        self.assertEqual(basis['completeness_basis'],'TUSHARE_INDEX_WEIGHT')
+        self.assertEqual(basis['absolute_weight_proof']['evidence'],'COMPLETE_SOURCE_SET')
+        self.assertEqual(status['weights'][INDEX]['status'],'UPDATED')
+        self.assertNotIn('weight_evidence',status)
+        # A short batch stays unverified and, without a documented sample count, carries no proof.
+        basis,status=self.weight_run({'600000.SH':'60'})
         self.assertFalse(basis['complete'])
-        self.assertEqual({k:basis['absolute_weight_proof'][k] for k in
-                          ('scope','index_code','as_of_date','source_ref','evidence','row_count','official_count','weight_total')},
-            dict(scope='FULL_INDEX_ABSOLUTE',index_code=INDEX,as_of_date='2026-10-30',source_ref='weight-batch',
-                 evidence='OFFICIAL_SET_SUBSET',row_count=1,official_count=2,weight_total='0.6'))
-        for name,weights,official in (
-                ('no official set this run',{'600000.SH':'60'},None),
-                ('subset already sums to one',{'600000.SH':'100'},set(full)),
-                ('constituent outside the official set',{'600000.SH':'60','000001.SZ':'10'},set(full))):
-            with self.subTest(name):
-                basis,status=self.weight_run(weights,official)
-                self.assertFalse(basis['complete'])
-                self.assertNotIn('absolute_weight_proof',basis)
-                self.assertEqual((status.get('weight_evidence') or {}).get(INDEX,{}).get('status'),
-                                 None if official else 'NOT_CHECKED')
+        self.assertEqual(basis['completeness_basis'],'SOURCE_WEIGHTS_UNVERIFIED')
+        self.assertNotIn('absolute_weight_proof',basis)
 
-    def test_unchanged_rows_drop_a_legacy_blanket_proof_but_keep_a_derived_one(self):
+    def test_unchanged_rows_drop_a_legacy_blanket_proof(self):
         rows=[dict(code='600000.SH',weight='0.6',mainboard=None,mainboard_source_batch=None)]
         old=dict(as_of_date='2026-10-30',rows=rows,complete=False,completeness_basis='SOURCE_WEIGHTS_UNVERIFIED',
                  source='tushare:index_weight',available_at='2026-11-13T10:00:00+08:00',source_batches=['old'])
         legacy=dict(scope='FULL_INDEX_ABSOLUTE',index_code=INDEX,as_of_date='2026-10-30',source_ref='old')
-        basis,_=self.weight_run({'600000.SH':'60'},None,previous={**old,'absolute_weight_proof':legacy})
+        basis,_=self.weight_run({'600000.SH':'60'},previous={**old,'absolute_weight_proof':legacy})
         self.assertNotIn('absolute_weight_proof',basis)
-        # A proof derived over a legacy mark is stored, so a later run without the official set keeps it.
-        basis,_=self.weight_run({'600000.SH':'60'},{'600000.SH','600036.SH'},previous={**old,'absolute_weight_proof':legacy})
-        self.assertEqual(basis['absolute_weight_proof']['evidence'],'OFFICIAL_SET_SUBSET')
-        kept,_=self.weight_run({'600000.SH':'60'},None,previous=basis)
-        self.assertEqual(kept['absolute_weight_proof'],basis['absolute_weight_proof'])
-        derived={**legacy,'evidence':'OFFICIAL_SET_SUBSET','row_count':1,'official_count':2,'weight_total':'0.6'}
-        basis,_=self.weight_run({'600000.SH':'60'},None,previous={**old,'absolute_weight_proof':derived})
+        derived={**legacy,'evidence':'OFFICIAL_COUNT_SUBSET','row_count':1,'official_count':2,'weight_total':'0.6'}
+        basis,_=self.weight_run({'600000.SH':'60'},previous={**old,'absolute_weight_proof':derived})
         self.assertEqual(basis['absolute_weight_proof'],derived)
 
     def test_cni_partial_proof_uses_documented_sample_count(self):

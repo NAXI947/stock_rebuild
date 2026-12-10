@@ -93,14 +93,13 @@ class CatalogFlow(TestCase):
             summary = self.run_catalog(data)
             self.assertEqual(source.call_count, 3)
             self.assertFalse(data['reference_maintenance']['pending'])
-            self.assertEqual(summary['catalog']['L']['manual_review_count'], 3)
-            self.assertEqual(summary['catalog_review']['L']['reasons'],
-                dict(unsupported_index=1, product_scope=1, missing_relationship=1))
-            self.assertEqual(summary['catalog_review']['L']['source_batch'], 'raw-L')
+            self.assertEqual((summary['catalog']['L']['unmapped_rows'], summary['catalog']['L']['rows']), (3, 4))
+            self.assertEqual(summary['catalog']['L']['source_batch'], 'raw-L')
+            self.assertNotIn('catalog_review', summary)
             retry = self.run_catalog(data, NOW.replace(hour=14, minute=15), 'retry')
             self.run_catalog(data, NOW+timedelta(days=6))
             self.assertEqual(source.call_count, 3)
-        self.assertEqual(retry['catalog_review'], summary['catalog_review'])
+        self.assertNotIn('catalog_review', data)
         self.assertTrue(ReferencePolicy(data, NOW+timedelta(days=7), 'market').due('catalog:L'))
         self.assertEqual(set(data['products']), {ETF, '159998.SZ'})
         self.assertEqual(data['products'][ETF]['rule'], rule)
@@ -108,7 +107,7 @@ class CatalogFlow(TestCase):
         self.assertIsNone(data['products']['159998.SZ']['rule']['scope'])
         _, report = maintenance._finish(data, deepcopy(data), retry)
         self.assertEqual(report['status'], 'READY')
-        self.assertIn('3条产品范围或指数关联待人工整理', report['message'])
+        self.assertNotIn('待人工整理', report['message'])
 
     def test_previous_field_failure_is_reclassified_from_saved_batch_even_when_exhausted(self):
         data = mapping()
@@ -128,8 +127,8 @@ class CatalogFlow(TestCase):
         source.assert_not_called()
         save.assert_not_called()
         self.assertFalse(policy.pending)
-        self.assertEqual(result['catalog_review']['L']['source_batch'], 'raw-before-release')
-        self.assertEqual(result['catalog_review']['L']['source_available_at'], (NOW-timedelta(seconds=30)).isoformat())
+        self.assertEqual(result['catalog']['L']['source_batch'], 'raw-before-release')
+        self.assertEqual(result['catalog']['L']['source_available_at'], (NOW-timedelta(seconds=30)).isoformat())
         self.assertEqual(set(data['products']), {ETF})
 
     def test_wrong_status_or_malformed_rows_remain_retryable_without_partial_product_changes(self):
@@ -166,14 +165,17 @@ class CatalogFlow(TestCase):
         self.assertEqual(policy.pending['catalog:L']['error_details'], {'http_status':503})
         self.assertNotIn('private source message', str(result))
 
-    def test_review_samples_are_bounded_and_unknown_source_text_is_not_copied(self):
+    def test_catalog_shape_is_validated_and_unknown_indexes_are_not_mapped(self):
         rows = [dict(ts_code=f'{158001+i:06}.SZ', index_code='unknown/private?token=x',
                      list_status='L', csname='private source text') for i in range(8)]
-        review = maintenance._catalog_review(mapping(), {'rows':rows}, 'L')
-        self.assertEqual(review['count'], 8)
-        self.assertEqual(len(review['samples']), 5)
-        self.assertTrue(all(row['index_code'] is None for row in review['samples']))
-        self.assertNotIn('private', str(review))
+        self.assertIsNone(maintenance._catalog_review(mapping(), {'rows':rows}, 'L'))
+        data = mapping()
+        self.assertEqual(maintenance.catalog_updates(data, rows, NOW), (0, 8))
+        self.assertEqual(set(data['products']), {ETF})
+        for bad in ({'rows': None}, {'rows': [dict(ts_code='158001.SZ', list_status='L')]},
+                    {'rows': [dict(ts_code='158001.SZ', index_code=None, list_status='D')]}):
+            with self.assertRaises(SourceFailure):
+                maintenance._catalog_review(mapping(), bad, 'L')
 
     def test_catalog_obtain_retains_raw_batch_reference_for_review_traceability(self):
         class Raw(Connection):
@@ -313,20 +315,23 @@ class ReferenceFlow(TestCase):
         self.assertEqual(data['products'][ETF]['stats']['aum_as_of'],'2026-11-17')
         self.assertFalse(data['reference_maintenance']['pending'])
 
-    def test_partial_cached_size_is_fetched_again_in_next_slot(self):
+    def test_size_batch_with_some_unusable_rows_is_complete_for_the_day(self):
         data = mapping()
         ledger = SimpleNamespace(_connect=Connection)
         def obtain(*args,**kwargs):
             return {'rows':[dict(ts_code=ETF,trade_date='20261116',total_size='10',total_share='1'),
                 dict(ts_code=ETF,trade_date='20261116',total_size=None,total_share='1')]},NOW
+        summary = {}
         with patch.object(maintenance,'_obtain',side_effect=obtain) as source:
             maintenance._aum_maintenance(ledger,data,DAYS,'config',NOW,date(2026,11,16),None,
-                lambda:None,{},ReferencePolicy(data,NOW,'market'))
+                lambda:None,summary,ReferencePolicy(data,NOW,'market'))
             later = NOW.replace(hour=14,minute=15)
             maintenance._aum_maintenance(ledger,data,DAYS,'config',later,date(2026,11,16),None,
                 lambda:None,{},ReferencePolicy(data,later,'retry'))
-        self.assertFalse(source.call_args_list[0].kwargs['refresh'])
-        self.assertTrue(source.call_args_list[1].kwargs['refresh'])
+        # Products were updated, so the day is done; rows without a size are counted, not retried.
+        self.assertEqual(source.call_count, 1)
+        self.assertEqual((summary['aum']['2026-11-16']['status'], summary['aum']['2026-11-16']['rejected']), ('UPDATED', 1))
+        self.assertFalse(data['reference_maintenance']['pending'])
 
     def test_legacy_size_is_marked_historical_only_in_new_mapping(self):
         original = mapping()

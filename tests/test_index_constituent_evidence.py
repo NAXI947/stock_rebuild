@@ -1,13 +1,10 @@
 from datetime import date
-from io import BytesIO
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
-from xml.etree import ElementTree as ET
-from zipfile import ZipFile
 
 from modules.strategy_hermes.stage2.build_sources import CSI, csi_evidence
-from modules.strategy_hermes.stage2.cni_weights import apply_reference, historical_evidence, matches_historical_weights
+from modules.strategy_hermes.stage2.cni_weights import apply_reference
 from modules.strategy_hermes.stage2.mapping_maintenance import weight_basis
 
 
@@ -35,42 +32,20 @@ class IndexConstituentEvidence(TestCase):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
                 parse_csi(rows)
 
-    def workbook(self, code, day="2026-10-30"):
-        sheet = ET.Element("worksheet")
-        data = ET.SubElement(sheet, "sheetData")
-        for i in range(101):
-            row = ET.SubElement(data, "row")
-            values = ("日期", "样本代码", "权重（%）") if i == 0 else (day, f"{i:06d}", "1.00")
-            for column, value in zip("ABF", values):
-                cell = ET.SubElement(row, "c", r=f"{column}{i+1}", t="inlineStr")
-                ET.SubElement(ET.SubElement(cell, "is"), "t").text = value
-        file = BytesIO()
-        with ZipFile(file, "w") as archive:
-            archive.writestr("xl/workbook.xml", f'<workbook><sheets><sheet name="{code}_cons"/></sheets></workbook>')
-            archive.writestr("xl/worksheets/sheet1.xml", ET.tostring(sheet))
-        return file.getvalue()
-
-    def test_shenzhen_100_and_value_require_same_index_date_members_and_weights(self):
+    def test_cni_identity_is_attached_and_completeness_follows_the_weight_total(self):
         day = date(2026, 10, 30)
-        for code in ("399330", "399348"):
+        for code in ("399330", "399348", "399006"):
             index = code + ".SZ"
             rows = [dict(index_code=index, con_code=f"{i:06d}.SZ", trade_date="20261030", weight="1")
                     for i in range(1, 101)]
-            raw = self.workbook(code)
-            with self.assertRaises(ValueError):
-                historical_evidence(raw, "399348.SZ" if code == "399330" else "399330.SZ", day.isoformat())
-            with self.assertRaises(ValueError):
-                historical_evidence(raw, index, "2026-11-25")
-            evidence = historical_evidence(raw, index, day.isoformat())
             for count in (99, 100):
                 with self.subTest(index=index, count=count):
                     basis = weight_basis(rows[:count], index, day, day, {})
                     apply_reference(basis, index)
-                    self.assertFalse(basis["complete"])
-                    self.assertEqual(matches_historical_weights(basis, index, evidence), count == 100)
+                    self.assertEqual(basis["complete"], count == 100)
+                    self.assertEqual(basis["completeness_basis"],
+                                     "TUSHARE_INDEX_WEIGHT" if count == 100 else "SOURCE_WEIGHTS_UNVERIFIED")
                     self.assertEqual(basis["as_of_date"], "2026-10-30")
                     self.assertEqual(basis["source"], "tushare:index_weight")
                     self.assertEqual(basis["index_identity"]["source_ref"],
                                      f"https://www.cnindex.com.cn/docs/gz_{code}.pdf")
-            evidence["weights_pct"]["000001.SZ"] = "0.99"
-            self.assertFalse(matches_historical_weights(basis, index, evidence))

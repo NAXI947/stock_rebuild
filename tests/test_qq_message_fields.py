@@ -19,13 +19,6 @@ class MessageFields(unittest.TestCase):
         self.assertIn('产品准入：1180只可准入 / 315只未准入',text)
         self.assertNotIn('核验队列',text)
 
-    def test_catalog_relationship_review_is_visible_without_source_failure(self):
-        fields=maintenance_fields(dict(mode='market'),dict(items=[dict(dataset='mapping',status='READY')],
-            mapping_details=dict(catalog={'L':dict(status='CURRENT')},
-                catalog_review={'L':dict(count=302),'D':dict(count=128),'P':dict(count=24)})), 'SUCCEEDED')
-        self.assertTrue(any('454条产品范围或指数关联待人工整理' in line for line in fields['items']))
-        self.assertFalse(fields['pending_items'])
-
     def test_weight_gap_counts_only_strategy_products(self):
         from modules.strategy_hermes.stage2.penetration import missing_strategy_weights
         from modules.strategy_hermes.simulator import moment

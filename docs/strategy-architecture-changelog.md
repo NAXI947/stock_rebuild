@@ -1,5 +1,16 @@
 # 策略与架构变更记录
 
+## 2026-12-10 · 指数权重以 Tushare 为唯一来源；目录无指数行不再“待人工整理”；规模采集部分行不再按失败重试
+
+- **起因**：生产映射 1443 只在市 ETF 跟踪 395 个指数，有权重的只有 84 个（完整 76），只覆盖 392 只；14:30 轮 21 个板块的 `coverage_gaps` 全是 `WEIGHTS_UNVERIFIED: indexes 313, products 1054`。权重拿到后还要下载中证 `cons.xls` 成份清单（国证另要历史权重文件）完全一致才算“完整”，月末换样与清单发布时点错开即 `FIELD_MISMATCH`，7 个有 30–100 行权重的指数因此不能用；每轮只有 8 个指数名额、2 个轮换位，已有指数每 7 天复查又占名额。目录回执每天写“465 条产品范围或指数关联待人工整理”，实为 291 条 Tushare 尚未填 `index_code` 的行（新上市 ETF、货币基金），没有任何人能整理。`etf_share_size` 批次只要有一个产品行缺规模就按 `FIELD_MISMATCH` 重试到 4 次，11-16 起每天一条挂在待补队列。TickFlow 已核对：只有标的元数据、申万行业池和 ETF 池（`CN_ETF`/`CN_ETF_KCB`/`CN_ETF_HK`），没有 ETF→指数关系和指数成份权重，不能替代 Tushare。
+- **变更后**：
+  - `weight_basis`：权重和在 100%±0.5% 内即 `complete=True, completeness_basis=TUSHARE_INDEX_WEIGHT`；否则 `SOURCE_WEIGHTS_UNVERIFIED`。删除 `_maintain` 里的官方成份清单/历史权重核对块、`_official_bytes/official_url/_NoRedirect`、`cni_weights` 的 `historical_*`；`_absolute_weight_proof` 只剩 `COMPLETE_SOURCE_SET` 与按登记样本数的 `OFFICIAL_COUNT_SUBSET`。`MAX_INDEXES` 8 → 24，轮换位 2 → 12（`WEIGHT_ROTATION_SLOTS`），复查 7 天 → 28 天（`WEIGHT_RECHECK_DAYS`）。按每日两轮估算，311 个未覆盖指数约 7 个交易日补齐。
+  - 目录：`_catalog_review` 只校验批次形状，不再生成 `catalog_review`（映射与回执中均删除）；无指数的行在 `catalog` 条目里计 `unmapped_rows`。
+  - 规模：`etf_share_size` 批次只要有产品更新即 `UPDATED`，缺规模的行计入 `rejected`，不再重试、不进待补队列。
+- **影响范围**：板块暴露的计算口径不变，只是能计算的指数变多；研判上下文每板块仍最多 8 只候选 + 8 只观察。原 `CSI_SET_MATCH` 的 75 个权重保持有效（`complete=True` 不因 basis 字段变化而失效）。
+- **入口**：`stage2/mapping_maintenance.py`、`stage2/cni_weights.py`、`qq_message_fields.py`；测试 `tests/test_mapping_maintenance.py`、`tests/test_reference_cadence.py`、`tests/test_index_constituent_evidence.py`、`tests/test_qq_message_fields.py`。
+- **说明文档**：[ETF 资料维护](etf-reference-maintenance.md)、[ETF 代表性](etf-v3.2.md)、[现行策略 3](strategy-and-architecture.md)。
+
 ## 2026-12-10 · 产品准入改为目录 + 交易所规则表自动判定；删除逐只官方材料审阅（product_verification / product_materials）
 
 - **阶段**：已于 2026-12-10 21:05 发布到执行服务器。应用 `54bcabf`（[构建 48549270795](https://github.com/NAXI947/stock_rebuild/actions/runs/48549270795)，[审批 48551159486](https://github.com/NAXI947/stock_rebuild/actions/runs/48551159486)，发布记录 `0f6dd923…`，backend `sha256:a3c78a04…`，web `sha256:1e3380ca…`，迁移仍为 `0030`，自动化设置与 `f9037cf` 相同）。21:08 运行 `product_admission --apply`：映射 `maintained-78044ac…` → `maintained-48d5cd6b…`，1209 只可准入 / 286 只未准入，`product_entry_reason` 实测 1209 只为空（234 只 `PRODUCT_RULE_UNVERIFIED`、52 只 `PRODUCT_NOT_LISTED`）。OCTOP 维护专家 `ATAPBR` 系统提示与标记经 API 更新为 v2（10:00、14:15 任务不变），守卫挂载切到 `.stock-qq/54bcabf/`，OCTOP 容器 21:11 重建后 healthy。12-11 09:35 为首个按新准入运行的轮次。

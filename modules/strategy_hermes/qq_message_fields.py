@@ -127,10 +127,6 @@ def maintenance_fields(body, result, state):
                              for group, label in groups if detail.get(group))
             else:
                 lines.append(_item_line(item))
-            catalog_review=sum(row.get('count',0) for row in (detail.get('catalog_review') or {}).values()
-                               if isinstance(row,dict))
-            if catalog_review:
-                lines.append(f'📝 目录关联：{catalog_review}条产品范围或指数关联待人工整理')
             cached=detail.get('cache_members') or {}
             if cached.get('error'):
                 lines.append('⏳ 本地成员缓存：缓存校验失败，保留当前映射')

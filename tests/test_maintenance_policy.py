@@ -36,6 +36,17 @@ class MaintenancePolicy(unittest.TestCase):
             for mode in ('market','retry'):
                 self.assertFalse(allowed_window(mode,NOW.replace(hour=hour,minute=minute)))
 
+    def test_previous_session_history_runs_at_five_before_the_six_oclock_collectors(self):
+        # Tushare publishes same-day bars hours after the close at a variable time; the history-only
+        # run collects the previous session at 05:00 and finishes before the 06:00 data update.
+        self.assertEqual(maintenance.ACTIVE_MODES['eod_history'],'05:00')
+        self.assertTrue(allowed_window('eod_history',NOW.replace(hour=5,minute=0)))
+        self.assertTrue(allowed_window('eod_history',NOW.replace(hour=5,minute=44)))
+        for hour,minute in ((4,59),(5,45),(6,0),(10,0),(15,35),(15,40),(16,0),(16,29)):
+            self.assertFalse(allowed_window('eod_history',NOW.replace(hour=hour,minute=minute)))
+        calendar=['2026-11-13','2026-11-16','2026-11-17']
+        self.assertEqual(completed_session(calendar,NOW.replace(hour=5,minute=0)),'2026-11-16')
+
     def reference(self,mode,ages,previous,*,broken_config=False):
         def execute(sql,params):
             age=ages[params[0]]

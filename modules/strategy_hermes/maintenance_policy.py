@@ -3,15 +3,17 @@ from datetime import time
 
 from .simulator import CHINA
 
-ACTIVE_MODES = {'market': '10:00', 'retry': '14:15', 'eod_history': '15:35'}
-# ETF daily history only, submitted by the worker after the close; no references or mapping work.
+ACTIVE_MODES = {'eod_history': '05:00', 'market': '10:00', 'retry': '14:15'}
+# ETF daily history only, submitted by the worker at 05:00 on the next trading day for the previous
+# completed session; no references or mapping work. Tushare publishes same-day bars hours after the
+# close at a variable time, so nothing Tushare-dependent runs on the session's own day.
 HISTORY_ONLY_MODES = {'eod_history'}
 MANUAL_MODES = {'verify': '手动静态核验', 'materials': '手动官方材料采集'}
 LEGACY_MODES = {'close': '18:00', 'review': '21:00', 'preopen': '08:45'}
 MODES = {**LEGACY_MODES, **ACTIVE_MODES, **MANUAL_MODES, 'weight_repair':'指定失败项补采'}
-WINDOWS = {'market': (time(10), time(10, 15)),
-           'retry': (time(14, 15), time(14, 27)),
-           'eod_history': (time(15, 35), time(16, 30))}
+WINDOWS = {'eod_history': (time(5), time(5, 45)),
+           'market': (time(10), time(10, 15)),
+           'retry': (time(14, 15), time(14, 27))}
 
 
 def allowed_window(mode, now):

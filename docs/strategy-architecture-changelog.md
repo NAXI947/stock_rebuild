@@ -1,5 +1,18 @@
 # 策略与架构变更记录
 
+## 2026-12-10 · Tushare 日线采集改到次一交易日 05:00；候选日线空页不再记作“无日线”
+
+- **阶段**：代码与测试在调测服务器 CI 容器（`octop221-backend:prod-efc0e3e`，隔离 PG/Redis）通过，待推送 GitHub；执行服务器未发布。
+- **起因（执行服务器首个 `eod_history` 交易日 12-10 的观察）**：15:40 任务 `lr-backfill-93f0288…` 48 只 `fund_daily`/`fund_adj` 全部返回 24 行（11-06～12-09），缺 12-10 当天，48/48 PARTIAL，96 次物理请求对当日覆盖无增量，并发出 48 行“部分完成”的 QQ 回执；16:56 同一凭据实测两接口已有 12-10。候选日线 `fund_daily_market` 同日 16:30 请求：12-04、12-07、12-08、12-10 在 16:30–16:33 有数据，12-09 在 16:34:58 返回 0 行。Tushare 当日日线在收盘后数小时、时间不固定才入库。
+- **第二个缺陷**：`candidate_outcomes.bars_complete` 把“任一页行数 < 2000”当作该日完整，12-09 的 0 行首页被当成“完整且无任何 ETF 日线”，之后不再补取；12-10 16:58 打标签时 12-08 轮次 34 条、12-07 轮次 4 条、12-04 轮次 2 条共 40 条 `candidate_outcomes` 被写成 `NO_BAR`（终态，原逻辑不再为 NO_BAR 补取日线）。
+- **变更后**：
+  - `eod_history` 窗口 15:35–16:30 → 次一交易日 05:00–05:45，worker 05:00 后提交，`business_date` 为前一已收盘交易日，选品、预算（48 只 / 96 次）、通知规则不变；在 06:00 数据更新与 LEFT/RIGHT 补采之前完成。`maintenance_attempt` 在交易日 15:35 之后不再返回任何模式。
+  - 候选日线：某交易日的日线从次日 05:00 起才可取（`BARS_READY`=05:00，当日 ≥05:00 取到昨日，<05:00 取到前日）；刷新线程交易日在 09:00 前和 15:10–23:30 运行。首页 0 行不算完整，`missing_bar_page` 从第 0 页重取；`NO_BAR` 候选保留在补取与重标范围内，对应日线补齐后自动重标。发布后 12-09 日线会在首个 05:00 槽补齐并重标上述 40 条，不需要手工改数据。
+- **影响范围**：ETF 历史统计与候选日线的采集时点；研判、模拟账户、实盘、月报采集器不变。月报采集器（`tools/monthly_daily.py`）16:10 仍会对当日提出请求，缺失日次日自动补，本次未改。
+- **入口**：`modules/strategy_hermes/maintenance_policy.py`、`etf_maintenance.py`（`EodHistoryTrigger.SUBMIT_FROM`）、`stage2/etf_statistics.py`、`stage2/candidate_outcomes.py`、`runtime.py`；测试 `tests/test_maintenance_policy.py`、`tests/test_etf_statistics.py`（`AfterCloseHistory`）、`tests/test_etf_maintenance.py`（`eod_run` 三例）、`tests/test_candidate_outcomes.py`。
+- **说明文档**：[ETF 资料维护](etf-reference-maintenance.md)、[数据更新](data-updates.md)、[研判对比](candidate-validation.md)、[现行策略 P0-B](strategy-and-architecture.md)。
+- **同日核对的非缺陷状态**：核验队列 129 待审阅 / 40 需复核 / 1 待材料，自 11-20 累积，日均新增 3–14 个目标、发布约 1 个；人工补材料与人工审核目前只有运维 CLI `product_verification import`（需自备官方文件与完整 dossier）和 OCTOP 模型工具，工作台无入口，待另行设计。
+
 ## 2026-12-10 · OCTOP 模型源切换为 Magpie → Trae CN `deepseek-v4.1-flash-max`；13:05 轮因输出截断未提交
 
 - **起因**：10:35 轮在供应商「汇飞智能」（sapis.cn）失败（上游「服务暂时不可用」），11:37 停用 sapis.cn 两个供应商，11:43 四个专家切到新供应商 `magpie_tel`（调测服务器 Magpie 网关 `http://106.53.186.201/v1` → Trae CN）的 `trae-cn/deepseek-v4.1-flash`。13:05 轮 READY 后的研判调用输出到 16,000 tokens 即 `finish_reason=length`（其中思考 13,473），`stock_hermes_submit` 未发出，守卫以 `STOCK_NATIVE_ROUND_NOT_COMMITTED` 结束，后台 run `18be2e31` 停在 READY 至 13:15 过期；QQ 收到「原生会话异常」状态通知。该轮无决策，不满足发布失败恢复条件，当日 13:05 报告缺失。

@@ -286,7 +286,7 @@ def _worker(ledger, cache):
     eod_history = None
     if collect:
         from .etf_maintenance import EodHistoryTrigger, MaintenanceQueue
-        # After-close ETF daily history (15:35-16:30), submitted to the same maintenance queue.
+        # Previous-session ETF daily history (05:00-05:45 next trading day), submitted to the same maintenance queue.
         eod_history = EodHistoryTrigger(MaintenanceQueue(ledger, _file("APP_CALENDAR_FILE"), paused=paused),
                                         enabled=lambda: external_enabled())
     backfill = BackfillExecutor(update_queue,

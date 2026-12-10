@@ -35,9 +35,12 @@ MAX_PAGES = 4
 DAILY_BAR_REQUESTS = 24
 ROUNDS_PER_TICK = 2
 ENTRY_PHASES = priority_guard.ENTRY_PHASES
-# After the close and before the next session; rounds, quotes and maintenance own the trading day.
+# Outside the session on trading days; rounds, quotes and maintenance own 09:00-15:10.
 ACTIVE_FROM, ACTIVE_UNTIL = time(15, 10), time(23, 30)
-BARS_READY = time(16, 30)
+MORNING_UNTIL = time(9)
+# Tushare publishes a session's bars hours after the close at a variable time (observed from 16:30
+# to after 16:35). A session's bars are requested from 05:00 on the following calendar day.
+BARS_READY = time(5)
 
 
 def _number(value):
@@ -219,8 +222,13 @@ def stored_pages(conn, day):
 
 
 def bars_complete(pages):
-    """A day is complete once a page returned fewer rows than a full page."""
-    return any(count < PAGE_ROWS for count, _ in pages.values()) and all(page in pages for page in range(len(pages)))
+    """A day is complete once a page returned fewer rows than a full page.
+
+    An empty first page means the provider has not published that session yet; it is
+    requested again later instead of counting as a day without bars.
+    """
+    return (pages.get(0, (0, None))[0] > 0 and any(count < PAGE_ROWS for count, _ in pages.values())
+            and all(page in pages for page in range(len(pages))))
 
 
 def load_bars(ledger, days):
@@ -308,8 +316,13 @@ def sessions_after(days, day, count=SESSIONS):
 
 
 def closed_days(days, now):
+    """Sessions whose bars may be requested: before today, and before yesterday until 05:00."""
     today = now.date().isoformat()
-    return [day for day in days if day < today or (day == today and now.time() >= BARS_READY)]
+    ready = [day for day in days if day < today]
+    if now.time() < BARS_READY:
+        yesterday = (now.date() - timedelta(days=1)).isoformat()
+        ready = [day for day in ready if day < yesterday]
+    return ready
 
 
 ACCOUNT_SQL = """
@@ -412,13 +425,15 @@ def missing_bar_page(ledger, days, now, run_key=None):
             """SELECT DISTINCT s.trade_date::text FROM candidate_scores s LEFT JOIN candidate_outcomes o
                  ON o.ns = s.ns AND o.report_id = s.report_id AND o.engine = s.engine
                 AND o.sector_id = s.sector_id AND o.etf = s.etf AND o.label_version = %s
-               WHERE s.ns = %s AND (o.status IS NULL OR o.status NOT IN ('COMPLETE','NO_BAR'))""",
+               WHERE s.ns = %s AND (o.status IS NULL OR o.status <> 'COMPLETE')""",
             (LABEL_VERSION, ledger.ns)).fetchall()]
+        # NO_BAR candidates stay in scope: a day whose stored bars are complete requests nothing,
+        # while a day the provider had not yet published is retried from its first page.
         for day in sorted({item for entry in entries for item in sessions_after(days, entry) if item in closed}):
             pages = stored_pages(conn, day)
             if pages and bars_complete(pages):
                 continue
-            page = 0 if not pages else max(pages) + 1
+            page = 0 if not pages or pages[0][0] == 0 else max(pages) + 1
             if page >= MAX_PAGES or fingerprint(bar_scope(day, page)) in tried:
                 continue
             return day, page
@@ -445,7 +460,7 @@ class CandidateOutcomeRefresh:
             days = trading_days(self.calendar)
             today = now.date().isoformat()
             trading_today = today in days
-            if trading_today and not ACTIVE_FROM <= now.time() <= ACTIVE_UNTIL:
+            if trading_today and not (now.time() < MORNING_UNTIL or ACTIVE_FROM <= now.time() <= ACTIVE_UNTIL):
                 self.status = dict(state="WAITING_CLOSE")
                 return self.status
             projected = project(self.ledger)

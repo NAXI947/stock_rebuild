@@ -517,7 +517,7 @@ class MaintenanceIntegration(unittest.TestCase):
 
     def eod_run(self, day, status):
         from modules.strategy_hermes import etf_maintenance as maintenance
-        frozen=moment(stamp(day,'15:41'))
+        frozen=moment(stamp(day,'05:01'))
         prepared=self.queue.prepare('eod_history',now=frozen)
         claim=self.queue.queue.claim()
         executor=SimpleNamespace(queue=self.queue.queue,stop=Event(),paused=lambda:False,external_enabled=lambda:True,
@@ -525,7 +525,7 @@ class MaintenanceIntegration(unittest.TestCase):
         class Clock(datetime):
             @classmethod
             def now(cls,tz=None):return frozen
-        forbidden=AssertionError('after-close history must not touch references, materials or mapping')
+        forbidden=AssertionError('history-only maintenance must not touch references, materials or mapping')
         refresh=Mock(return_value=dict(status=status))
         with patch.object(maintenance,'datetime',Clock), \
              patch.object(maintenance,'_reference',side_effect=forbidden), \
@@ -538,40 +538,44 @@ class MaintenanceIntegration(unittest.TestCase):
             state=execute_job(executor,claim)
         return prepared,state,select,refresh
 
-    def test_after_close_history_runs_alone_inside_its_own_budget(self):
+    def test_next_morning_history_runs_alone_inside_its_own_budget(self):
         from modules.strategy_hermes.etf_maintenance import EOD_MAX_REQUESTS
         from modules.strategy_hermes.stage2.etf_statistics import ATTEMPT_PRODUCTS
         self.assertEqual(EOD_MAX_REQUESTS,2*ATTEMPT_PRODUCTS['eod_history'])
-        self.assertEqual(self.queue.prepare('eod_history',now=moment(stamp(D2,'14:40')))['state'],'SKIPPED')
+        for hour in ('04:59','05:45','14:40','15:41','16:00'):   # never on the session's own afternoon
+            self.assertEqual(self.queue.prepare('eod_history',now=moment(stamp(D2,hour)))['state'],'SKIPPED')
         prepared,state,select,refresh=self.eod_run(D2,'READY')
         self.assertEqual((prepared['state'],prepared['request_budget']),('QUEUED',96))
+        self.assertEqual(prepared['business_date'],D1)                 # previous session, scheduled on D2
         self.assertEqual(state,'SUCCEEDED')
         self.assertEqual(select.call_args.kwargs['limit'],48)
         self.assertEqual([c.kwargs['attempt'] for c in refresh.call_args_list],['eod_history','eod_history'])
-        self.assertEqual(self.queue.prepare('eod_history',now=moment(stamp(D2,'16:00')))['run_id'],prepared['run_id'])
+        self.assertEqual(self.queue.prepare('eod_history',now=moment(stamp(D2,'05:30')))['run_id'],prepared['run_id'])
         with self.store._connect() as conn:
             self.assertEqual(conn.execute('SELECT count(*) FROM outbox WHERE ns=%s',(self.ns,)).fetchone()[0],0)
             self.assertEqual(conn.execute('SELECT count(*) FROM maintained_mappings WHERE ns=%s',(self.ns,)).fetchone()[0],0)
 
-    def test_after_close_history_notifies_only_when_incomplete(self):
+    def test_next_morning_history_notifies_only_when_incomplete(self):
         prepared,state,_,_=self.eod_run(D2,'PARTIAL')
         self.assertEqual(state,'PARTIAL')
         with self.store._connect() as conn:
             self.assertEqual(conn.execute('SELECT count(*) FROM outbox WHERE ns=%s',(self.ns,)).fetchone()[0],1)
 
-    def test_worker_submits_after_close_history_once_per_trading_day(self):
+    def test_worker_submits_previous_session_history_once_per_trading_day(self):
         from modules.strategy_hermes.etf_maintenance import EodHistoryTrigger
-        clock={'now':moment(stamp(D2,'15:36'))}
+        clock={'now':moment(stamp(D2,'04:59'))}
         trigger=EodHistoryTrigger(self.queue,enabled=lambda:True,clock=lambda:clock['now'])
-        self.assertIsNone(trigger.tick())                                 # before 15:40: nothing submitted
-        clock['now']=moment(stamp(D2,'15:41'))
+        self.assertIsNone(trigger.tick())                                 # before 05:00: nothing submitted
+        clock['now']=moment(stamp(D2,'05:01'))
         first=trigger.tick()
         self.assertEqual((first['state'],first['mode']),('QUEUED','eod_history'))
-        clock['now']=moment(stamp(D2,'15:50'))
+        clock['now']=moment(stamp(D2,'05:20'))
+        self.assertEqual(trigger.tick(),first)
+        clock['now']=moment(stamp(D2,'15:41'))                            # the session's own afternoon never submits
         self.assertEqual(trigger.tick(),first)
         with self.store._connect() as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM left_right_backfill_jobs WHERE ns=%s",(self.ns,)).fetchone()[0],1)
-        disabled=EodHistoryTrigger(self.queue,enabled=lambda:False,clock=lambda:moment(stamp(D1,'15:45')))
+        disabled=EodHistoryTrigger(self.queue,enabled=lambda:False,clock=lambda:moment(stamp(D1,'05:05')))
         self.assertIsNone(disabled.tick())
 
     def test_native_trigger_is_idempotent_and_intraday_is_skipped(self):

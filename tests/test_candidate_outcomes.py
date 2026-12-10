@@ -81,6 +81,18 @@ class Labels(unittest.TestCase):
         self.assertEqual(list(bars), ["A"])
         self.assertTrue(co.bars_complete({0: (co.PAGE_ROWS, {}), 1: (12, {})}))
         self.assertFalse(co.bars_complete({0: (co.PAGE_ROWS, {})}))
+        # An empty first page is a session the provider has not published yet, not a day without bars.
+        self.assertFalse(co.bars_complete({0: (0, {})}))
+
+    def test_session_bars_are_requested_from_five_the_next_day(self):
+        days = ["2031-03-03", "2031-03-04", "2031-03-05", "2031-03-07"]
+        at = lambda d, h, m=0: datetime(2031, 3, d, h, m, tzinfo=CHINA)
+        self.assertEqual(co.closed_days(days, at(5, 16, 30)), ["2031-03-03", "2031-03-04"])   # 03-05 closed, not yet published
+        self.assertEqual(co.closed_days(days, at(5, 23, 30)), ["2031-03-03", "2031-03-04"])
+        self.assertEqual(co.closed_days(days, at(6, 4, 59)), ["2031-03-03", "2031-03-04"])
+        self.assertEqual(co.closed_days(days, at(6, 5)), ["2031-03-03", "2031-03-04", "2031-03-05"])
+        self.assertEqual(co.closed_days(days, at(8, 3)), ["2031-03-03", "2031-03-04", "2031-03-05"])  # 03-07 waits for 03-08 05:00
+        self.assertEqual(co.closed_days(days, at(8, 5)), days)
 
 
 @unittest.skipUnless(ENV, "set STAGE2_TEST_ENV_FILE to run PostgreSQL integration")
@@ -141,8 +153,11 @@ class CandidatePipeline(unittest.TestCase):
         self.assertEqual(co.project(self.store), 1)
         self.assertEqual(co.project(self.store), 0)  # idempotent
         days = ["2031-03-03", "2031-03-04", "2031-03-05", "2031-03-06"]
-        now = datetime(2031, 3, 6, 17, 0, tzinfo=CHINA)
+        now = datetime(2031, 3, 7, 5, 10, tzinfo=CHINA)
         self.assertEqual(co.missing_bar_page(self.store, days, now), ("2031-03-04", 0))
+        self.store_bars("2031-03-04", [])                                  # provider had not published yet
+        self.assertEqual(co.missing_bar_page(self.store, days, now), ("2031-03-04", 0))
+        self.assertEqual(co.refresh_labels(self.store, days, now), 0)   # no NO_BAR from an empty page
         self.store_bars("2031-03-04", [dict(ts_code="A", open=1.0, high=1.01, low=0.99, close=1.005),
                                        dict(ts_code="C", open=0.99, high=1.0, low=0.975, close=0.98)])
         self.assertEqual(co.refresh_labels(self.store, days, now), 2)
@@ -165,7 +180,7 @@ class CandidatePipeline(unittest.TestCase):
         self.seed_round()
         co.project(self.store)
         days = ["2031-03-03", "2031-03-04", "2031-03-05", "2031-03-06"]
-        now = datetime(2031, 3, 4, 17, 0, tzinfo=CHINA)
+        now = datetime(2031, 3, 5, 5, 0, tzinfo=CHINA)
         run = "candidate-outcomes:test-" + uuid4().hex[:8]
         self.addCleanup(self.clean_requests, run)
         self.assertEqual(co.missing_bar_page(self.store, days, now, run), ("2031-03-04", 0))
@@ -193,9 +208,12 @@ class CandidatePipeline(unittest.TestCase):
                 days={f"2031-03-{d:02d}": d not in (1, 2, 8, 9) for d in range(1, 32)})))
             job = co.CandidateOutcomeRefresh(self.store, None, calendar)
             self.assertEqual(job.tick(0, now=datetime(2031, 3, 3, 11, 0, tzinfo=CHINA))["state"], "WAITING_CLOSE")
+            self.assertEqual(job.tick(500, now=datetime(2031, 3, 3, 9, 0, tzinfo=CHINA))["state"], "WAITING_CLOSE")
             self.seed_round()
             status = job.tick(1000, now=datetime(2031, 3, 3, 15, 30, tzinfo=CHINA))
             self.assertEqual((status["state"], status["projected_rounds"]), ("UPDATED", 1))
+            # The 05:00 morning slot of a trading day is active so the previous session's bars can be requested.
+            self.assertIn(job.tick(2000, now=datetime(2031, 3, 4, 5, 5, tzinfo=CHINA))["state"], ("UPDATED", "UP_TO_DATE"))
 
 
 if __name__ == "__main__":

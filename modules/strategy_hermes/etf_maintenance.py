@@ -25,7 +25,7 @@ from .maintenance_policy import (ACTIVE_MODES, HISTORY_ONLY_MODES, LEGACY_MODES,
 TERMINAL = {'SUCCEEDED','PARTIAL','FAILED','CANCELLED','SKIPPED','PAUSED'}
 MAX_REQUESTS = 120
 MAX_SECONDS = 12 * 60
-# After-close ETF daily history: at most 48 products, one fund_daily and one fund_adj request each.
+# Next-morning ETF daily history (previous session): at most 48 products, one fund_daily and one fund_adj request each.
 EOD_MAX_PRODUCTS = 48
 EOD_MAX_REQUESTS = 2 * EOD_MAX_PRODUCTS
 GOOD_STATES = {'READY','OK','EMPTY','CURRENT','UNCHANGED','UPDATED','STORED','ALREADY_STORED','NOT_DUE'}
@@ -626,7 +626,7 @@ def execute_job(executor,claim):
             WHERE ns=%s AND job_id=%s AND claim_token=%s AND status='RUNNING'
                 AND lease_until>clock_timestamp() RETURNING status""",
             (state,encode(result),state,queue.ns,claim.job_id,claim.token)).fetchone()
-        # The daily after-close history run only notifies when it did not fully succeed.
+        # The daily history-only run only notifies when it did not fully succeed.
         notify=not history_only or saved and saved[0]!='SUCCEEDED'
         if (saved and notify and saved[0] not in ('CANCELLED','QUEUED')
                 and os.environ.get('ENABLE_QQ_PUSH','false').lower()=='true'):
@@ -638,7 +638,7 @@ def execute_job(executor,claim):
 
 
 class EodHistoryTrigger:
-    """Submit the after-close ETF history job to the unified maintenance queue once per trading day.
+    """Submit the previous-session ETF history job to the unified maintenance queue once per trading day.
 
     The job itself runs in the BackfillExecutor with its own request budget, lease and receipts.
     """
@@ -649,8 +649,9 @@ class EodHistoryTrigger:
         self.day = None
         self.status = None
 
-    # Inside the 15:35-16:30 window, after the 15:35 LEFT/RIGHT refresh has taken its first requests.
-    SUBMIT_FROM = time(15, 40)
+    # Inside the 05:00-05:45 window of the next trading day: Tushare publishes a session's bars hours
+    # after the close at a variable time, and the 06:00 data update and LEFT/RIGHT backfill follow.
+    SUBMIT_FROM = time(5)
 
     def tick(self, _monotonic=None):
         now = self.clock().astimezone(CHINA)

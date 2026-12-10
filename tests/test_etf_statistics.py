@@ -331,7 +331,7 @@ class ObservedTurnoverPostgres(TestCase):
             self.store,[code],calendar,datetime(2031,3,5,10,35,tzinfo=CHINA))[code]],["90000000","90000000"])
 
 class AfterCloseHistory(TestCase):
-    """OCTOP v2.2.1 P0-B coverage: tier-one selection and the 15:35-16:30 after-close attempt."""
+    """OCTOP v2.2.1 P0-B coverage: tier-one selection and the 05:00 next-morning history attempt."""
 
     def ledger(self, held=(), pending=(), recommended=()):
         from contextlib import nullcontext
@@ -382,13 +382,17 @@ class AfterCloseHistory(TestCase):
         with patch.object(stats, "product_entry_reason", side_effect=lambda p, now: None if "a" in p else "PAUSED"):
             self.assertEqual(stats.entry_ready(mapping, AT), {"512480.SH"})
 
-    def test_after_close_attempt_window_and_48_product_budget(self):
+    def test_next_morning_attempt_window_and_48_product_budget(self):
         from modules.strategy_hermes.maintenance_policy import allowed_window, maintenance_attempt
-        day = date(2026, 10, 22)
+        # The session 2026-10-22 closed; its bars are collected at 05:00 on the next trading day.
+        day = date(2026, 10, 23)
         at = lambda h, m: datetime.combine(day, time(h, m), CHINA)
-        self.assertEqual(maintenance_attempt(at(15, 40)), "eod_history")
-        self.assertIsNone(maintenance_attempt(at(15, 34)))
-        self.assertIsNone(maintenance_attempt(at(16, 30)))
+        self.assertEqual(maintenance_attempt(at(5, 0)), "eod_history")
+        self.assertEqual(maintenance_attempt(at(5, 44)), "eod_history")
+        self.assertIsNone(maintenance_attempt(at(4, 59)))
+        self.assertIsNone(maintenance_attempt(at(5, 45)))
+        for hour, minute in ((15, 40), (16, 0), (16, 30)):             # nothing Tushare-dependent on the session day
+            self.assertIsNone(maintenance_attempt(at(hour, minute)))
         self.assertFalse(allowed_window("eod_history", at(10, 5)))
         calls = []
         budget = SimpleNamespace(new_calls=0)
@@ -397,14 +401,15 @@ class AfterCloseHistory(TestCase):
             calls.append((source, scope["end_date"], limit))
             return {"status": "STORED", "batch": "b", "rows": 21}
         budget.call = bounded
-        days = DAYS + ["2026-10-22"]
+        days = DAYS + ["2026-10-22", "2026-10-23"]
         with patch.object(stats, "research_products", return_value={CODE: 1}), \
              patch.object(stats.Path, "is_file", return_value=True), \
              patch.object(stats, "RequestLog", return_value=budget), \
              patch.object(stats, "_stored_window", return_value={CODE: {}}):
-            result = stats.refresh(SimpleNamespace(ns="test"), "private", {"products": {CODE: {}}}, days, at(15, 40),
+            result = stats.refresh(SimpleNamespace(ns="test"), "private", {"products": {CODE: {}}}, days, at(5, 10),
                                    symbols=[CODE], attempt="eod_history")
         self.assertEqual(result["attempt"], "eod_history")
-        # The closed session itself is in the window, so the next 09:35 already has T-20..T-1 stored.
+        self.assertEqual(result["history_as_of"], "2026-10-22")
+        # The previous session is the last day of the window, so 09:35 the same morning has T-20..T-1 stored.
         self.assertEqual({(source, end, limit) for source, end, limit in calls},
                          {("tushare:etf_statistics_daily", "20261022", 48), ("tushare:etf_statistics_adj", "20261022", 48)})

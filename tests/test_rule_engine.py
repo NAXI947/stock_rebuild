@@ -122,7 +122,8 @@ class RuleProjection(unittest.TestCase):
              dict(bars=co.normalize_bars([dict(ts_code=c, open=1.0, high=1.03, low=0.99, close=1.02)
                                           for c in ("A", "A2", "B", "C")]), raw_rows=4), 4, None, datetime.now(CHINA))
         self.addCleanup(self.clean_bars)
-        self.assertGreaterEqual(co.refresh_labels(self.store, days, datetime(2031, 3, 4, 17, 0, tzinfo=CHINA)), 4)
+        # The 03-04 session's bars count from 05:00 the next day (Tushare publishes same-day bars late).
+        self.assertGreaterEqual(co.refresh_labels(self.store, days, datetime(2031, 3, 5, 5, 0, tzinfo=CHINA)), 4)
         labelled = co.summary(self.store, "2031-03-01", "2031-03-31", engine="RULE")
         self.assertEqual(labelled["by_queue"]["Q1"]["target_first"], "1.0000")
         self.assertEqual(labelled["daily"][0]["trade_date"], "2031-03-03")

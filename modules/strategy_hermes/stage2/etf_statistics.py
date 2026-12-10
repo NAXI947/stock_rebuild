@@ -16,7 +16,8 @@ from .provider_errors import error_diagnostic
 
 VERSION = "etf-history-v1"
 MAX_PRODUCTS = 24
-# The after-close maintenance attempt (maintenance_policy 'eod_history') may cover twice as many.
+# The next-morning history attempt (maintenance_policy 'eod_history', 05:00 for the previous session)
+# may cover twice as many.
 ATTEMPT_PRODUCTS = {"eod_history": 48}
 FETCH_DAYS = 25
 ATR_LAG_DAYS = 3

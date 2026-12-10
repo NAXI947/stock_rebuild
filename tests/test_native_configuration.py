@@ -13,13 +13,15 @@ from tempfile import TemporaryDirectory
 
 
 class NativeConfiguration(unittest.TestCase):
-    def test_maintenance_review_loop_adds_no_schedule_and_keeps_model_call_cap(self):
+    def test_maintenance_expert_has_two_tools_and_no_review_loop(self):
         config=maintenance_bundle('provider/model')
         self.assertEqual([job['trigger'] for job in config['jobs']],['cron:0 10 * * mon-fri','cron:15 14 * * mon-fri'])
         prompt=config['agent']['system_prompt']
-        for text in ('最多24次模型调用','stock_etf_verification_context','stock_etf_verification_submit',
-                     'mode=verify','NEEDS_MATERIALS','不通过新ID重置预算'):
+        for text in ('最多24次模型调用','stock_etf_maintenance_prepare','stock_etf_maintenance_status','交易所规则表'):
             self.assertIn(text,prompt)
+        for text in ('stock_etf_verification_context','stock_etf_verification_submit','mode=verify','materials'):
+            self.assertNotIn(text,prompt)
+        self.assertEqual(config['schema'],'stock-v4-etf-maintenance-v2')
         self.assertEqual(config['agent']['max_input_length'],128000)
 
     def test_reviewed_native_budget_and_fact_contract_are_deployed_together(self):

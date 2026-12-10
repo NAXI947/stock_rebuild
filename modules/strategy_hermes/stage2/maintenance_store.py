@@ -64,6 +64,4 @@ def publish_mapping(ledger, mapping, summary, at=None, *, connection=None, expec
             raise ValueError('MAPPING_PARENT_CONFLICT')
         conn.execute('INSERT INTO maintained_mappings(ns,version,available_at,body,summary) VALUES(%s,%s,%s,%s,%s)',
                      (ledger.ns,mapping['version'],at,encode(mapping),encode(summary)))
-        from ..product_verification import complete_publications
-        complete_publications(ledger, conn, mapping, at)
     return True

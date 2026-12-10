@@ -46,22 +46,38 @@ class CatalogAndWeights(TestCase):
                 with self.assertRaises(SourceFailure):
                     maintenance._bond_reference(None,index,date(2026,9,24),date(2026,11,25),None,NOW,None,None)
 
-    def test_catalog_keeps_verified_rule_but_changes_invalidate_only_the_product(self):
+    def test_catalog_rows_decide_admission_from_type_name_and_exchange_rules(self):
         data = mapping()
-        original = deepcopy(data['products'][ETF]['rule'])
-        row = dict(ts_code=ETF,index_code=INDEX,csname='银行ETF',list_status='L',etf_type='股票型',list_date='20170101')
+        row = dict(ts_code=ETF,index_code=INDEX,csname='银行ETF',index_name='中证银行',list_status='L',etf_type='纯境内',list_date='20170101')
         maintenance.catalog_updates(data,[row],NOW)
-        self.assertEqual(data['products'][ETF]['rule'], original)
+        rule = data['products'][ETF]['rule']
+        self.assertEqual((rule['verified'],rule['scope'],rule['price_limit_ratio'],rule['settlement_cycle'],data['products'][ETF]['trade_unit']),
+                         (True,'domestic_passive_sector','0.1','T+1',100))
+        self.assertEqual(rule['verified_at'], NOW.isoformat())              # the catalogue observation, not the clock
         before = deepcopy(data)
         self.assertEqual(maintenance.catalog_updates(data,[row],NOW+timedelta(days=1)), (0,0))
-        self.assertEqual(data,before)
+        self.assertEqual(data,before)                                      # deterministic: same row, same mapping
         maintenance.catalog_updates(data,[dict(row,index_code='000300.SH')],NOW)
-        self.assertFalse(data['products'][ETF]['rule']['verified'])
+        self.assertEqual((data['products'][ETF]['rule']['verified'],data['products'][ETF]['rule']['index_code']),(True,'000300.SH'))
         self.assertEqual(data['weights'],before['weights'])
-        maintenance.catalog_updates(data,[dict(row,ts_code='159999.SZ')],NOW)
-        self.assertFalse(data['products']['159999.SZ']['rule']['verified'])
+        maintenance.catalog_updates(data,[dict(row,ts_code='159999.SZ',etf_type=None)],NOW)
+        self.assertEqual(data['products']['159999.SZ']['rule']['reason'],'CATALOG_TYPE_UNKNOWN')
         self.assertIsNone(data['products']['159999.SZ']['rule']['scope'])
         self.assertNotIn('trade_unit',data['products']['159999.SZ'])
+        maintenance.catalog_updates(data,[dict(row,ts_code='159998.SZ',csname='创业板人工智能ETF',index_name='创业板人工智能')],NOW)
+        self.assertEqual(data['products']['159998.SZ']['rule']['price_limit_ratio'],'0.2')
+        maintenance.catalog_updates(data,[dict(row,ts_code='588200.SH',csname='科创芯片ETF')],NOW)
+        self.assertEqual(data['products']['588200.SH']['rule']['basis']['price_limit_basis'],'CODE_PREFIX_588')
+        maintenance.catalog_updates(data,[dict(row,ts_code='159997.SZ',csname='中证A500增强策略ETF',index_name='中证A500')],NOW)
+        self.assertEqual(data['products']['159997.SZ']['rule']['reason'],'NAME_EXCLUDED:增强')
+        maintenance.catalog_updates(data,[dict(row,ts_code='513100.SH',csname='纳指ETF',etf_type='QDII')],NOW)
+        self.assertEqual(data['products']['513100.SH']['rule']['reason'],'CATALOG_TYPE_QDII')
+
+    def test_maintain_leaves_uncatalogued_fixture_rules_alone(self):
+        from modules.strategy_hermes.stage2.product_admission import admit_products
+        data = mapping()
+        self.assertEqual(admit_products(data), (1, 0))
+        self.assertEqual(data, mapping())
 
     def test_delisting_without_index_retires_known_product_and_bad_rows_are_local(self):
         data=mapping()

@@ -10,7 +10,6 @@ import psycopg
 from modules.strategy_hermes.native_mcp import application, tools_schema, MAX_BODY
 from modules.strategy_hermes.stage2.native_rounds import DecisionCoverageError
 
-REQUEST_ID='pv-fdca36cb1f92865c64fc233747999a35ecb1fa42'
 
 
 class NativeMCP(unittest.TestCase):
@@ -85,15 +84,13 @@ class NativeMCP(unittest.TestCase):
         self.assertEqual([tool["name"] for tool in original],
                          ["stock_hermes_prepare", "stock_hermes_submit", "stock_hermes_status"])
         self.assertEqual(combined[:3], original)
-        self.assertEqual(len(combined), 7)
+        self.assertEqual(len(combined), 5)
         prepare, status = combined[3:5]
         self.assertEqual(prepare["name"], "stock_etf_maintenance_prepare")
         self.assertEqual(status["name"], "stock_etf_maintenance_status")
         self.assertEqual(prepare["inputSchema"]["required"], ["mode"])
-        self.assertEqual(prepare["inputSchema"]["properties"]["mode"]["enum"], ["market", "retry", "materials", "verify"])
-        self.assertEqual(prepare['inputSchema']['properties']['request_ids']['type'],'string')
-        self.assertIn('JSON数组字符串',prepare['inputSchema']['properties']['request_ids']['description'])
-        self.assertEqual(prepare['inputSchema']['properties']['target_codes']['type'],'string')
+        self.assertEqual(prepare["inputSchema"]["properties"]["mode"]["enum"], ["market", "retry"])
+        self.assertEqual(list(prepare["inputSchema"]["properties"]), ["mode"])
         self.assertEqual(status["inputSchema"]["required"], ["run_id"])
         self.assertEqual(status["inputSchema"]["properties"]["run_id"]["maxLength"], 80)
         for tool in combined:
@@ -102,45 +99,18 @@ class NativeMCP(unittest.TestCase):
         _, listed = self.request(dict(jsonrpc="2.0", id=7, method="tools/list"))
         self.assertEqual(listed["result"]["tools"], combined)
 
-    def test_static_verification_scope_and_review_reach_only_bounded_service(self):
-        maintenance=Mock()
-        self.app=application(self.queue,'x'*48,wait_seconds=0,maintenance=maintenance)
-        maintenance.prepare.return_value=dict(state='QUEUED',run_id='verification-job')
-        self.request(dict(jsonrpc='2.0',id=20,method='tools/call',params=dict(
-            name='stock_etf_maintenance_prepare',arguments=dict(mode='verify',request_ids=[REQUEST_ID]))))
-        maintenance.prepare.assert_called_once_with('verify',request_ids=[REQUEST_ID])
-        self.request(dict(jsonrpc='2.0',id=24,method='tools/call',params=dict(
-            name='stock_etf_maintenance_prepare',arguments=dict(mode='materials',target_codes=['588100.SH']))))
-        maintenance.prepare.assert_called_with('materials',target_codes=['588100.SH'])
-        maintenance.context.return_value=dict(state='AWAITING_REVIEW',target_id='target-one')
-        self.request(dict(jsonrpc='2.0',id=21,method='tools/call',params=dict(
-            name='stock_etf_verification_context',arguments=dict(target_id='target-one'))))
-        maintenance.context.assert_called_once_with('target-one')
-        review=dict(decision='NEEDS_MATERIALS',reason='范围证据未取得')
-        maintenance.submit_review.return_value=dict(state='NEEDS_MATERIALS',target_id='target-one')
-        self.request(dict(jsonrpc='2.0',id=22,method='tools/call',params=dict(
-            name='stock_etf_verification_submit',arguments=dict(target_id='target-one',review=json.dumps(review)))))
-        maintenance.submit_review.assert_called_once_with('target-one',review)
-        for invalid in (review,'{"decision":"APPROVE","decision":"NEEDS_MATERIALS"}'):
-            _,result=self.request(dict(jsonrpc='2.0',id=23,method='tools/call',params=dict(
-                name='stock_etf_verification_submit',arguments=dict(target_id='target-one',review=invalid))))
-            self.assertTrue(result['result']['isError'])
-        maintenance.submit_review.assert_called_once()
-        self.assertFalse(self.queue.mock_calls)
-
     def test_maintenance_dispatch_uses_only_maintenance_service(self):
         maintenance = Mock()
         self.app = application(self.queue, "x" * 48, wait_seconds=0, maintenance=maintenance)
-        for mode in ("market", "retry", "materials", "verify"):
+        for mode in ("market", "retry"):
             receipt = dict(state="PARTIAL", mode=mode, run_id="maintenance-test",
                            feedback="成功项已保存，缺口保留旧值", qq={"state": "SENT", "delivery_receipt": "test-qq"})
             maintenance.prepare.return_value = receipt
-            options={'request_ids':[REQUEST_ID]} if mode=='verify' else {}
             _, body = self.request(dict(jsonrpc="2.0", id=8, method="tools/call",
-                params={"name": "stock_etf_maintenance_prepare", "arguments": {"mode": mode,**options}}))
+                params={"name": "stock_etf_maintenance_prepare", "arguments": {"mode": mode}}))
             self.assertEqual(json.loads(body["result"]["content"][0]["text"]), receipt)
             self.assertFalse(body["result"]["isError"])
-            maintenance.prepare.assert_called_with(mode,**options)
+            maintenance.prepare.assert_called_with(mode)
         maintenance.status.return_value = dict(state="FAILED", mode="close", run_id="maintenance-test", error="SOURCE_UNAVAILABLE")
         _, body = self.request(dict(jsonrpc="2.0", id=9, method="tools/call",
             params={"name": "stock_etf_maintenance_status", "arguments": {"run_id": "maintenance-test"}}))
@@ -166,52 +136,19 @@ class NativeMCP(unittest.TestCase):
         self.assertFalse(maintenance.mock_calls)
         self.assertFalse(self.queue.mock_calls)
 
-    def test_actual_octop_scope_string_and_legacy_arrays_share_strict_list_input(self):
-        maintenance=Mock();maintenance.prepare.return_value=dict(state='QUEUED',run_id='existing-job')
-        self.app=application(self.queue,'x'*48,wait_seconds=0,maintenance=maintenance)
-        for field,mode,item in [('request_ids','verify',REQUEST_ID),('target_codes','materials','512480.SH')]:
-            for value in ([item],item,json.dumps([item])):
-                with self.subTest(field=field,value=value):
-                    _,body=self.request(dict(jsonrpc='2.0',id=30,method='tools/call',params=dict(
-                        name='stock_etf_maintenance_prepare',arguments={'mode':mode,field:value})))
-                    self.assertFalse(body['result']['isError'])
-                    maintenance.prepare.assert_called_with(mode,**{field:[item]})
-        self.assertFalse(self.queue.mock_calls)
-
-    def test_malformed_scope_returns_tool_error_without_starting_work_or_notification(self):
-        maintenance=Mock();self.app=application(self.queue,'x'*48,wait_seconds=0,maintenance=maintenance)
-        invalid=[None,'ALL','',REQUEST_ID+','+REQUEST_ID,'[]','[',json.dumps([REQUEST_ID]*2),
-                 json.dumps(['pv-'+format(i,'040x') for i in range(9)]),'[null]',[[REQUEST_ID]],{'id':REQUEST_ID}]
-        with patch('modules.strategy_hermes.qq_task_notices.enqueue_status') as notify:
-            for value in invalid:
-                _,body=self.request(dict(jsonrpc='2.0',id=31,method='tools/call',params=dict(
-                    name='stock_etf_maintenance_prepare',arguments=dict(mode='verify',request_ids=value))))
-                self.assertNotIn('error',body)
-                self.assertTrue(body['result']['isError'])
-                receipt=json.loads(body['result']['content'][0]['text'])
-                self.assertEqual((receipt['state'],receipt['error']),('TOOL_ERROR','INVALID_REQUEST_IDS_FORMAT'))
-                self.assertIn('JSON数组字符串',receipt['expected_arguments'])
-            _,body=self.request(dict(jsonrpc='2.0',id=34,method='tools/call',params=dict(
-                name='stock_etf_maintenance_prepare',arguments=dict(mode='verify'))))
-            self.assertTrue(body['result']['isError'])
-            self.assertEqual(json.loads(body['result']['content'][0]['text'])['error'],'REQUEST_IDS_REQUIRED_FOR_VERIFY')
-            notify.assert_not_called()
-        self.assertFalse(maintenance.mock_calls)
-        self.assertFalse(self.queue.mock_calls)
-
     def test_known_business_error_can_be_corrected_in_the_same_application(self):
-        maintenance=Mock();maintenance.prepare.side_effect=[ValueError('verification request not found'),
-            dict(state='QUEUED',run_id='original-verification',requests_used=17,request_budget=120)]
+        maintenance=Mock();maintenance.prepare.side_effect=[ValueError('unknown maintenance mode'),
+            dict(state='QUEUED',run_id='original-maintenance',requests_used=17,request_budget=120)]
         self.app=application(self.queue,'x'*48,wait_seconds=0,maintenance=maintenance)
         with patch('modules.strategy_hermes.qq_task_notices.enqueue_status') as notify:
             outputs=[]
-            for item in ('pv-'+'0'*40,REQUEST_ID):
+            for mode in ('verify','market'):
                 _,body=self.request(dict(jsonrpc='2.0',id=32,method='tools/call',params=dict(
-                    name='stock_etf_maintenance_prepare',arguments=dict(mode='verify',request_ids=item))))
+                    name='stock_etf_maintenance_prepare',arguments=dict(mode=mode))))
                 outputs.append(body)
             notify.assert_not_called()
         self.assertNotIn('error',outputs[0])
-        self.assertEqual(json.loads(outputs[0]['result']['content'][0]['text'])['error'],'VERIFICATION_REQUEST_NOT_FOUND')
+        self.assertEqual(json.loads(outputs[0]['result']['content'][0]['text'])['error'],'UNKNOWN_MAINTENANCE_MODE')
         self.assertFalse(outputs[1]['result']['isError'])
         self.assertEqual(json.loads(outputs[1]['result']['content'][0]['text'])['requests_used'],17)
         _,unknown=self.request(dict(jsonrpc='2.0',id=33,method='unknown/method'))

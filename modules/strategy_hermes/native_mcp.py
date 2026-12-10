@@ -32,37 +32,15 @@ class ToolBusy(Exception):
     """All execution slots for this class of authenticated tools are occupied."""
 
 
-def scope_list(value,field):
-    """Normalize OCTOP's string transport before the unchanged service boundary."""
-    pattern=r'pv-[0-9a-f]{40}' if field=='request_ids' else r'[0-9]{6}\.(?:SH|SZ)'
-    if isinstance(value,str):
-        if len(value)>2048:raise ValueError('INVALID_'+field.upper()+'_FORMAT')
-        text=value.strip()
-        if text.startswith('['):
-            try:value=json.loads(text)
-            except ValueError:raise ValueError('INVALID_'+field.upper()+'_FORMAT') from None
-        else:value=[text]
-    if (not isinstance(value,list) or not 1<=len(value)<=8
-            or any(not isinstance(item,str) or re.fullmatch(pattern,item) is None for item in value)
-            or len(set(value))!=len(value)):
-        raise ValueError('INVALID_'+field.upper()+'_FORMAT')
-    return value
-
-
 def tool_error(name,error):
     """Tool validation is recoverable; never expose arbitrary exception text."""
     message=str(error)
-    translated={'verification request not found':'VERIFICATION_REQUEST_NOT_FOUND',
-        'invalid verification request IDs':'INVALID_REQUEST_IDS_FORMAT','unknown maintenance mode':'UNKNOWN_MAINTENANCE_MODE',
-        'target scope requires materials mode':'TARGET_CODES_REQUIRE_MATERIALS',
-        'verification scope requires verify mode':'REQUEST_IDS_REQUIRE_VERIFY'}
+    translated={'unknown maintenance mode':'UNKNOWN_MAINTENANCE_MODE'}
     code=translated.get(message,message)
     if re.fullmatch(r'[A-Z][A-Z0-9_]*(?::[A-Za-z0-9_.:-]{1,100})?',code) is None:
         code='TOOL_ARGUMENT_OR_BUSINESS_RULE_REJECTED'
     expected={
-        'stock_etf_maintenance_prepare':'mode为market/retry/materials/verify；verify必须显式提供request_ids，target_codes仅materials，均用1至8项唯一值的JSON数组字符串。例如request_ids=\'["pv-0123456789abcdef0123456789abcdef01234567"]\'或target_codes=\'["512480.SH"]\'。ID须复制已有申请回执，ETF须有已保存真实关联。',
-        'stock_etf_verification_submit':'target_id复制context回执；review为符合review_contract的JSON对象字符串，只引用已存官方文档定位和原文。',
-        'stock_etf_verification_context':'target_id复制维护队列中已有的目标ID。',
+        'stock_etf_maintenance_prepare':'mode为market或retry，须与本次指令一致；不接受其他参数。',
         'stock_etf_maintenance_status':'run_id复制prepare返回的原任务ID。',
         'stock_hermes_prepare':'slot为09:35/10:35/13:05/14:05/14:30之一，须与本次指令一致。',
         'stock_hermes_submit':'run_id复制原prepare回执；decisions为完整JSON数组字符串，遵循该回执的instructions。',
@@ -92,14 +70,10 @@ def tools_schema(maintenance=False, news=False):
     ]
     if maintenance:
         research.extend([
-            {"name":"stock_etf_maintenance_prepare", "description":"提交有界ETF资料维护任务。market/retry对应10:00主维护/14:15缺项复核。materials是手动官方静态材料采集，只读已保存关联，不采行情。verify是手动静态官方回核，仅处理已导入申请，可在盘外运行，不采行情。verify必须显式传request_ids，最多8项；重复请求复用原预算。QUEUED/RUNNING后用status等待。仅market或materials成功或部分完成时，verification中AWAITING_REVIEW须context取得原文并审阅；满足逐字段证据才submit，再以返回request_id调用verify；证据不足保留待审阅。",
-             "inputSchema":{"type":"object","additionalProperties":False,"required":["mode"],"properties":{"mode":{"type":"string","enum":["market","retry","materials","verify"]},"request_ids":{"type":"string","maxLength":2048,"description":"verify必填，1至8个已导入申请ID的JSON数组字符串，ID逐字复制回执；例如[\"pv-0123456789abcdef0123456789abcdef01234567\"]。单个合法ID字符串也兼容，不传逗号分隔文本或ALL。"},"target_codes":{"type":"string","maxLength":2048,"description":"仅materials使用，1至8个唯一ETF代码的JSON数组字符串，例如[\"512480.SH\",\"588100.SH\"]。单个合法代码字符串也兼容；服务端检查已保存的真实关联。"}}}},
+            {"name":"stock_etf_maintenance_prepare", "description":"提交有界ETF资料维护任务。market/retry对应10:00主维护/14:15缺项复核：基础目录与日历、板块成员、指数权重、ETF历史统计与规模。产品准入由服务端按Tushare目录和交易所规则表自动判定，无需审阅材料。QUEUED/RUNNING后用status等待。",
+             "inputSchema":{"type":"object","additionalProperties":False,"required":["mode"],"properties":{"mode":{"type":"string","enum":["market","retry"]}}}},
             {"name":"stock_etf_maintenance_status", "description":"读取ETF资料维护任务进度、最终回执与QQ状态。处理时最多等待50秒；只转述已保存的结果。",
              "inputSchema":{"type":"object","additionalProperties":False,"required":["run_id"],"properties":{"run_id":{"type":"string","maxLength":80}}}},
-            {"name":"stock_etf_verification_context", "description":"读取已登记目标的官方材料与逐字段审阅契约。只引用返回的文档标签、内容摘要和页码定位；身份、范围、指数、交易单位、实际涨跌幅和T+1须逐项有证据。未提供或有冲突的事实保持待核，不根据名称或目录自动批准。",
-             "inputSchema":{"type":"object","additionalProperties":False,"required":["target_id"],"properties":{"target_id":{"type":"string","minLength":1,"maxLength":80}}}},
-            {"name":"stock_etf_verification_submit", "description":"提交依据context已存官方原文完成的逐字段审阅JSON字符串。遵循context返回的review_contract并保留证据定位；只生成待回核申请，不授予交易资格。返回request_id后调用maintenance_prepare(mode=verify,request_ids=申请ID的JSON数组字符串)，再读取status确认实际发布或错误。",
-             "inputSchema":{"type":"object","additionalProperties":False,"required":["target_id","review"],"properties":{"target_id":{"type":"string","minLength":1,"maxLength":80},"review":{"type":"string","maxLength":65536}}}},
         ])
     if news:
         research.extend(NEWS_TOOLS)
@@ -179,22 +153,12 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None, n
             result = wait(lambda: queue.submit(args["run_id"], decisions))
         elif name == "stock_hermes_status" and set(args) == {"run_id"}:
             result = wait(lambda: queue.status(args["run_id"]))
-        elif maintenance is not None and name == "stock_etf_maintenance_prepare" and set(args) in ({"mode"},{"mode","request_ids"},{"mode","target_codes"}):
+        elif maintenance is not None and name == "stock_etf_maintenance_prepare" and set(args) == {"mode"}:
             from .etf_maintenance import TERMINAL as MAINTENANCE_TERMINAL
-            if args['mode']=='verify' and 'request_ids' not in args:
-                raise ValueError('REQUEST_IDS_REQUIRED_FOR_VERIFY')
-            options={key:scope_list(args[key],key) for key in ('request_ids','target_codes') if key in args}
-            result = wait(lambda: maintenance.prepare(args['mode'],**options),maintenance,MAINTENANCE_TERMINAL)
+            result = wait(lambda: maintenance.prepare(args['mode']),maintenance,MAINTENANCE_TERMINAL)
         elif maintenance is not None and name == "stock_etf_maintenance_status" and set(args) == {"run_id"}:
             from .etf_maintenance import TERMINAL as MAINTENANCE_TERMINAL
             result = wait(lambda: maintenance.status(args['run_id']),maintenance,MAINTENANCE_TERMINAL)
-        elif maintenance is not None and name == 'stock_etf_verification_context' and set(args)=={'target_id'}:
-            result=maintenance.context(args['target_id'])
-        elif maintenance is not None and name == 'stock_etf_verification_submit' and set(args)=={'target_id','review'}:
-            if not isinstance(args['review'],str) or len(args['review'])>65536:
-                raise ValueError('REVIEW_JSON_STRING_REQUIRED')
-            review=json.loads(args['review'],object_pairs_hook=unique_object)
-            result=maintenance.submit_review(args['target_id'],review)
         elif news is not None and name == "stock_news_prepare" and set(args) == {"window"}:
             from .stage2.news_rounds import TERMINAL as NEWS_TERMINAL
             result = wait(lambda: news.prepare(args["window"]), news, NEWS_TERMINAL)

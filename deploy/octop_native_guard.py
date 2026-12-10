@@ -16,9 +16,7 @@ from langchain.agents.middleware import AgentMiddleware
 
 SERVER = "stock-v4-rounds"
 TOOLS = frozenset(f"{SERVER}_stock_hermes_{operation}" for operation in ("prepare", "submit", "status"))
-MAINTENANCE_TOOLS = frozenset(
-    [f"{SERVER}_stock_etf_maintenance_{op}" for op in ('prepare','status')]
-    + [f"{SERVER}_stock_etf_verification_{op}" for op in ('context','submit')])
+MAINTENANCE_TOOLS = frozenset(f"{SERVER}_stock_etf_maintenance_{op}" for op in ('prepare','status'))
 NEWS_TOOLS = frozenset(f"{SERVER}_stock_news_{operation}" for operation in ("prepare", "submit", "status"))
 MAX_MODEL_CALLS = 20
 NEWS_MODEL_CALLS = 8
@@ -183,67 +181,6 @@ def receipts(content, depth=0):
     return []
 
 
-def verification_receipts(state,operation):
-    def unpack(content,depth=0):
-        if depth>8:return []
-        if isinstance(content,str):
-            try:return unpack(json.loads(content),depth+1)
-            except (ValueError,TypeError):return []
-        if isinstance(content,list):
-            return [row for item in content for row in unpack(item,depth+1)]
-        if not isinstance(content,dict) or content.get('isError') is True:return []
-        if isinstance(content.get('state'),str):return [content]
-        return [row for key in ('content','text','result','structuredContent') if key in content
-                for row in unpack(content[key],depth+1)]
-    result=[]
-    for message in current_messages(state):
-        if kind_of(message)=='tool' and name_of(message)==f'{SERVER}_stock_etf_verification_{operation}':
-            result.extend(unpack(message.get('content') if isinstance(message,dict) else message.content))
-    return result
-
-
-def submitted_verification_ids(state):
-    """Only a validated submit tool receipt authorizes follow-up static checks."""
-    return {row['request_id'] for row in verification_receipts(state,'submit')
-            if row.get('state')=='PENDING' and isinstance(row.get('request_id'),str)}
-
-
-def verification_scope(value):
-    """OCTOP transports arrays as strings; retain the same bounded ID set."""
-    if isinstance(value,str):
-        if len(value)>2048:return None
-        text=value.strip()
-        if text.startswith('['):
-            try:value=json.loads(text)
-            except ValueError:return None
-        else:value=[text]
-    if (not isinstance(value,list) or not 1<=len(value)<=8
-            or any(not isinstance(item,str) or re.fullmatch(r'pv-[0-9a-f]{40}',item) is None for item in value)
-            or len(set(value))!=len(value)):
-        return None
-    return value
-
-
-def check_verification_progress(state,observed,mode):
-    calls=sum(kind_of(message) in ('ai','assistant') for message in current_messages(state))
-    primary = next((row for row in reversed(observed) if row.get('mode') == mode), {})
-    awaiting={row.get('target_id') for receipt in [primary]
-              if mode in ('market','materials') and receipt.get('state') in ('SUCCEEDED','PARTIAL')
-              for row in (receipt.get('verification') or {}).get('items',[])
-              if row.get('state')=='AWAITING_REVIEW' and row.get('target_id')}
-    context={row.get('target_id') for row in verification_receipts(state,'context')}
-    reviewed={row.get('target_id') for row in verification_receipts(state,'submit')
-              if row.get('state') in ('PENDING','PUBLISHED','REVIEW_REQUIRED')}
-    if awaiting and calls<22 and not awaiting.intersection(context,reviewed):
-        raise RuntimeError('STOCK_NATIVE_VERIFICATION_REVIEW_REQUIRED')
-    pending=submitted_verification_ids(state)
-    checked={rid for row in observed if row.get('mode')=='verify'
-             and row.get('state') in ('SUCCEEDED','PARTIAL','FAILED','CANCELLED','SKIPPED')
-             for rid in row.get('verification_request_ids',[])}
-    if pending-checked and calls<23:
-        raise RuntimeError('STOCK_NATIVE_VERIFICATION_NOT_CHECKED')
-
-
 def etf_format_feedback(request):
     call = request.tool_call
     if call.get("name") != f"{SERVER}_stock_hermes_submit":
@@ -352,13 +289,7 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
             return
         if (request.tool_call["name"].endswith("_prepare")
                 and request.tool_call.get("args", {}).get('mode' if maintenance else 'slot') != (slot.split(':',1)[1] if maintenance else slot)):
-            args=request.tool_call.get('args',{})
-            ids=verification_scope(args.get('request_ids'))
-            # Malformed/missing scope reaches MCP's recoverable tool error;
-            # the endpoint requires explicit valid IDs before invoking service.
-            if not (maintenance and args.get('mode')=='verify'
-                    and (ids is None or set(ids)<=submitted_verification_ids(request.state))):
-                raise RuntimeError("STOCK_NATIVE_SLOT_MISMATCH")
+            raise RuntimeError("STOCK_NATIVE_SLOT_MISMATCH")
 
     def wrap_tool_call(self, request, handler):
         self._check_tool(request)
@@ -393,11 +324,7 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
                 if isinstance(reason,str) and re.fullmatch(r'[a-zA-Z][a-zA-Z0-9_]{0,63}',reason):
                     raise RuntimeError(f"STOCK_NATIVE_MAINTENANCE_{last['state']}:{reason}")
                 raise RuntimeError('STOCK_NATIVE_MAINTENANCE_NOT_COMMITTED')
-            check_verification_progress(state,observed,expected)
-            followup=(last.get('mode')=='verify' and any(row.get('mode')==expected
-                      and row.get('state') in ('SUCCEEDED','PARTIAL') for row in observed)
-                      and bool(submitted_verification_ids(state)))
-            if (last.get('mode') != expected and not followup) or last.get('state') not in ('SUCCEEDED','PARTIAL','SKIPPED'):
+            if last.get('mode') != expected or last.get('state') not in ('SUCCEEDED','PARTIAL','SKIPPED'):
                 raise RuntimeError('STOCK_NATIVE_MAINTENANCE_NOT_COMMITTED')
             if last['state'] != 'SKIPPED' and not last.get('run_id'):
                 raise RuntimeError('STOCK_NATIVE_MAINTENANCE_NOT_COMMITTED')

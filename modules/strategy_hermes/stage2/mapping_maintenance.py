@@ -25,6 +25,7 @@ from .cni_weights import historical_url, historical_evidence, matches_historical
 from .discovery import select_directions
 from .market_bootstrap import ProbeError, save as save_market
 from .membership_refresh import _page
+from .product_admission import admit_products, apply_admission
 from .member_history import assemble_members, cached_members, saved_pages, usable_members
 from .provider_errors import error_diagnostic
 from .reference_policy import ReferencePolicy
@@ -34,7 +35,6 @@ MAX_SECTORS = 8
 MAX_PENDING_MEMBERS = 256
 MAX_PAGES = 8
 MAX_INDEXES = 8
-MAX_RULE_DOCUMENTS = 8
 VERSION = 'etf-reference-maintenance-v1'
 
 
@@ -121,23 +121,27 @@ def catalog_updates(mapping, rows, available, batch=None):
             invalid += 1
             continue
         item = deepcopy(old)
-        relationship_changed = bool(old) and old.get('index_code') != index
-        classification_changed = bool(old.get('source_classification')) and old['source_classification'] != row.get('etf_type')
         item.update(index_code=index, name=row.get('csname') or old.get('name') or code,
+                    index_name=row.get('index_name') or old.get('index_name'),
                     list_status=state, source_classification=row.get('etf_type'),
                     list_date=row.get('list_date'))
         if batch and cni_code(index):
             item['index_identity'] = cni_identity(index)
-        if not old or relationship_changed or classification_changed or state != 'L':
-            item['rule'] = dict(verified=False, index_code=index, scope=None,
-                                reason='PRODUCT_DELISTED' if state == 'D' else 'PRODUCT_REFERENCE_REQUIRES_VERIFICATION')
-        if item != old:
+        if not old or _catalog_fields(item) != _catalog_fields(old) or not item.get('catalog_available_at'):
             item['catalog_available_at'] = available.isoformat()
             if batch:
                 item['catalog_batch'] = batch
+        # Admission is a pure function of the catalogue row and the exchange rule table.
+        apply_admission(code, item)
+        if item != old:
             mapping['products'][code] = item
             changed += 1
     return changed, invalid
+
+
+def _catalog_fields(product):
+    return {key: value for key, value in product.items()
+            if key not in ('rule', 'trade_unit', 'catalog_available_at', 'catalog_batch')}
 
 
 def _catalog_review(mapping, body, state):
@@ -513,7 +517,6 @@ def _source_missing_since(prior, diagnostic, now):
 
 
 def _weight_targets(mapping, held, sectors, now, day, policy):
-    from ..product_materials import material_seed_config
     from .penetration import _dated_weights, _explicit_relations, _formal_members
     products = {code: product['index_code'] for code, product in mapping['products'].items()
                 if product.get('list_status','L') == 'L' and _supported_catalog_index(product.get('index_code'))}
@@ -527,8 +530,6 @@ def _weight_targets(mapping, held, sectors, now, day, policy):
     explicit |= {row['index_code'] for row in (mapping.get('etf_taxonomy') or {}).get('rows', ())
                  if row.get('evidence_refs') and moment(row['available_at']) <= now}
     top = {products[code] for code in held if code in products}
-    _, seed_codes = material_seed_config(mapping)
-    seeds = {products[code] for code in seed_codes if code in products}
 
     def tier(index):
         if index in top:
@@ -537,7 +538,7 @@ def _weight_targets(mapping, held, sectors, now, day, policy):
         basis = _dated_weights(raw, now)
         if index in explicit or (basis and sum(basis[2][code] for code in members.intersection(basis[2])) >= Decimal('.03')):
             return 1
-        return 2 if index in seeds else 3
+        return 3
 
     if active:
         shift = day.toordinal() * 2 % len(active)
@@ -754,8 +755,27 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+OFFICIAL_DOMAINS = ('sse.com.cn', 'szse.cn', 'csindex.com.cn', 'cnindex.com.cn')
+
+
+def official_url(value):
+    """Only https URLs on the exchanges' and index providers' own hosts are fetched."""
+    if not isinstance(value, str) or not 0 < len(value) <= 2048:
+        raise ValueError('UNAPPROVED_OFFICIAL_URL')
+    address = urlsplit(value)
+    try:
+        port = address.port
+    except ValueError:
+        raise ValueError('UNAPPROVED_OFFICIAL_URL') from None
+    host = (address.hostname or '').lower()
+    if (address.scheme != 'https' or address.username is not None or address.password is not None
+            or port not in (None, 443) or address.fragment or not address.path
+            or not any(host == domain or host.endswith('.' + domain) for domain in OFFICIAL_DOMAINS)):
+        raise ValueError('UNAPPROVED_OFFICIAL_URL')
+    return value
+
+
 def _official_bytes(url):
-    from ..product_verification import official_url
     try:
         url = official_url(url)
     except ValueError as exc:
@@ -767,10 +787,6 @@ def _official_bytes(url):
     if not content or len(content) > 8 * 1024 * 1024:
         raise SourceFailure('rule reference size invalid')
     return content
-
-
-def _rule_hash(url):
-    return sha256(_official_bytes(url)).hexdigest()
 
 
 # The issuer identifies this as a bond index. Its archived batches are separate
@@ -1032,55 +1048,6 @@ def _maintain(ledger, mapping, market, calendar, config, captures, now, request,
             _record(summary,'aum',day.isoformat(),'UPDATED' if count else 'UNAVAILABLE',changed=count,rejected=invalid)
         except (SourceFailure,OSError,ValueError,TypeError,KeyError,psycopg.Error) as exc:
             _record(summary,'aum',day.isoformat(),'RETAINED',error=type(exc).__name__)
-    # Source hashes are checked weekly. A document change requests review; a
-    # hash match never grants approval to an unverified product.
-    if mode == 'close' or (policy and not repair_indexes):
-        week = f'{now.isocalendar().year}-W{now.isocalendar().week}'
-        count = 0
-        for code in list(dict.fromkeys(held + sorted(updated['products']))):
-            rule = updated['products'][code].get('rule') or {}
-            if rule.get('verified') is not True:
-                continue
-            for label, evidence in (rule.get('evidence') or {}).items():
-                if count >= MAX_RULE_DOCUMENTS:
-                    break
-                if not isinstance(evidence,dict) or not evidence.get('sha256'):
-                    continue
-                url = evidence.get('download') or evidence.get('url')
-                if not url:
-                    continue
-                key = 'rules:'+code+':'+label
-                if policy and (not policy.due(key) or not policy.begin(key, day.isoformat())):
-                    continue
-                scope = dict(url=url, week=week)
-                try:
-                    cached = _cached(ledger,'rule_hash',scope)
-                    if cached:
-                        body, at = _read_market(ledger,cached[0])
-                    else:
-                        def check_document(url=url,scope=scope):
-                            digest = _rule_hash(url)
-                            return save_market(ledger,'maintenance','rule_hash',scope,{'sha256':digest},1,None,datetime.now(CHINA))
-                        checkpoint()
-                        receipt = request('maintenance:rule_hash',scope,check_document)
-                        count += 1
-                        if receipt.get('status') != 'SAVED':
-                            raise SourceFailure.from_receipt(receipt)
-                        body, at = _read_market(ledger,receipt['receipt']['batch'])
-                    same = body['sha256'] == evidence['sha256']
-                    _record(summary,'rules',code+':'+label,'UNCHANGED' if same else 'REVIEW_REQUIRED',checked_at=at.isoformat())
-                    if not same:
-                        rule['review_required'] = True
-                        rule['review_reason'] = 'OFFICIAL_REFERENCE_CHANGED'
-                        # Keep the last explicit rule until a reviewed replacement
-                        # is published; a document hash is not a trading rule.
-                    if policy:
-                        policy.succeeded(key, day.isoformat())
-                except (SourceFailure,OSError,ValueError,TypeError,KeyError,psycopg.Error) as exc:
-                    diagnostic = error_diagnostic(exc)
-                    _record(summary,'rules',code+':'+label,'NOT_CHECKED',error=type(exc).__name__, **diagnostic)
-                    if policy:
-                        policy.failed(key, diagnostic)
     if policy:
         summary['retry_queue'] = policy.report()
     return _finish(mapping,updated,summary)
@@ -1106,6 +1073,7 @@ def _finish(mapping, updated, summary):
         cursor['pending_overflow_count'] = overflow
         member_scope.update(pending_count=len(cursor['pending']), overflow_count=overflow)
     summary['unverified_products'] = sum(p.get('rule',{}).get('verified') is not True for p in updated['products'].values())
+    summary['admitted_products'] = len(updated['products']) - summary['unverified_products']
     if updated != mapping:
         updated['parent_mapping_version'] = mapping['version']
         updated['version'] = 'maintained-' + fingerprint({k:v for k,v in updated.items() if k != 'version'})[:32]
@@ -1129,13 +1097,15 @@ def _finish(mapping, updated, summary):
         deferred_text += f'；待补队列容量已满，另{overflow}个板块未纳入队列'
     catalog_review = sum(row.get('count', 0) for row in summary.get('catalog_review', {}).values())
     catalog_text = f'；目录另有{catalog_review}条产品范围或指数关联待人工整理' if catalog_review else ''
-    summary['message'] = f'资料更新{refreshed}项{retained_text}，待补{pending}项{deferred_text}；映射含{len(updated["sectors"])}板块、{len(updated["products"])}只ETF，其中{summary["unverified_products"]}只产品规则待核验{catalog_text}。'
+    summary['message'] = f'资料更新{refreshed}项{retained_text}，待补{pending}项{deferred_text}；映射含{len(updated["sectors"])}板块、{len(updated["products"])}只ETF，其中{summary["admitted_products"]}只可准入、{summary["unverified_products"]}只未准入{catalog_text}。'
     return updated, summary
 
 
 def maintain(ledger, mapping, market, calendar, config, captures, now, request, checkpoint, mode='close', *, repair_indexes=None):
     """Keep completed item changes even when the shared budget/window ends."""
     updated, summary = deepcopy(mapping), {'mode':mode,'version':VERSION}
+    # Admission follows the current rule table; a table change republishes every product.
+    admit_products(updated)
     try:
         return _maintain(ledger,mapping,market,calendar,config,captures,now,request,checkpoint,mode,updated,summary,repair_indexes)
     except Interrupted as exc:

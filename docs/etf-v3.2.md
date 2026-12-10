@@ -10,14 +10,14 @@ OCTOP 准备新轮次时冻结一份策略，包括映射版本、产业归属�
 | 板块与指数关联 | 对冻结成员和已知指数权重求交集并加总权重。完整输入给出实际暴露，部分权重给出已知下限。已知暴露至少 15% 才能进入新开仓候选。 |
 | 大板块 | 成员数达到 300 时，还须有生效的产业归属或显式板块—指数关系。仅有成员重合的配对标为 `BROAD_SECTOR_UNATTRIBUTED`。 |
 | 成交额 | 取研判日之前最近 5 个已收盘交易日。查询范围内至少有一条该日 14:00 起的观测才计该日，各产品取自己已保存的最后一条累计成交额。至少 3 日有效且均值达到 500 万元。缺日数标为 `TURNOVER_UNAVAILABLE`，不足金额标为 `LOW_TURNOVER_REJECTED`。报告保留均值与日数；AUM 和 ADV 是另外的资料。 |
-| 产品及成交 | 仅纳入已核验的境内被动行业或主题 ETF。发布和待买成交还会核对现行产品资料，成交另依账户、有效报价、盘口和交易规则判断。已持仓退出按周期规则处理。 |
+| 产品及成交 | 仅纳入按目录与交易所规则表准入的境内被动行业或主题 ETF（[ETF 资料维护](etf-reference-maintenance.md)）。发布和待买成交还会核对现行产品资料，成交另依账户、有效报价、盘口和交易规则判断。已持仓退出按周期规则处理。 |
 
 部分权重只有在已核验板块成员、掌握权重总量且具备来源证明时才给出可能暴露上界。国证等目标指数沿用 Tushare `index_weight`，官方样本数或成份清单用于核对完整性。未知权重和产品资料缺项保留在对应配对。
 
 ## 维护与验证
 
 - 候选池激活工具先核验 158012.SZ、159176.SZ、159325.SZ、159582.SZ 四只产品及至少六只合格产品，再追加映射。同一策略已启用时返回 `CURRENT`。测试服务器 11 月 24 日验收了七只产品。
-- 当前归属查已发布映射，材料与登记流程见 [产品核验](etf-product-verification.md)、[产业归属登记](etf-taxonomy-registration.md) 和 [资料维护](etf-reference-maintenance.md)。
+- 当前归属查已发布映射，登记流程见 [产业归属登记](etf-taxonomy-registration.md)，准入与维护见 [资料维护](etf-reference-maintenance.md)。
 - 冻结和配对计算见 [etf_representativeness.py](../modules/strategy_hermes/stage2/etf_representativeness.py)，成交额取样见 [etf_statistics.py](../modules/strategy_hermes/stage2/etf_statistics.py)，强制激活入口见 [native_rounds.py](../modules/strategy_hermes/stage2/native_rounds.py)。
 
 以下回放使用隔离测试库和保存的真实轮次档案。激活命令会写入所选环境，使用其私有配置文件。

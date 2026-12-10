@@ -8,7 +8,6 @@ import os
 import unittest
 from unittest.mock import patch
 
-from modules.strategy_hermes import product_materials
 from modules.strategy_hermes.simulator import moment
 from modules.strategy_hermes.stage2 import native_rounds, worker
 from modules.strategy_hermes.stage2.etf_representativeness import (
@@ -27,7 +26,6 @@ import test_etf_support_facts as support
 import test_entry_admission as admission_tests
 import test_etf_maintenance as maintenance_tests
 import test_native_rounds as native_tests
-import test_product_verification as verification_tests
 import test_research_facts as research
 import test_stage1 as stage1
 import test_stage2_postgres as postgres_tests
@@ -297,31 +295,6 @@ class Acceptance(unittest.TestCase):
                     representation=pairs)
                 self.assertEqual({row["sector_id"] for row in result["candidates"]}, set(sources))
                 self.assertEqual({row["direction"] for row in result["sectors"].values()}, {"NEW"})
-
-    def test_t26f_seed_gates_are_independent_of_trading_rules(self):
-        self.mapping["products"][OTHER] = dict(index_code="missing", rule=dict(verified=False))
-        enabled = "159002.SZ"
-        off = "159003.SZ"
-        unlisted = "159004.SZ"
-        for code in (enabled, off, unlisted):
-            self.mapping["products"][code] = deepcopy(self.mapping["products"][OTHER])
-        self.mapping["products"][ETF]["rule"]["verified"] = False
-        self.mapping["etf_material_seeds"] = dict(
-            seed_config_version="version", source_ref="fixture",
-            targets=[dict(etf=enabled, materials_enabled=True, reason="fixture"),
-                     dict(etf=off, materials_enabled=False, reason="fixture")],
-        )
-        with patch("modules.strategy_hermes.stage2.mapping_maintenance._priorities",
-                   return_value=([], [SID])), patch.object(product_materials, "_target_history", return_value=({}, set())):
-            selected = {c for c, _ in product_materials.associated_targets(None, self.mapping, AT)}
-            self.assertEqual(selected, {ETF, enabled})
-            result = evaluated(self.market, self.mapping, {SID: [ETF, enabled]})
-            self.assertEqual(result["candidates"], [])
-            with patch.dict(os.environ, ETF_REPRESENTATIVENESS_MODE="V3_ENFORCE"), \
-                 patch("modules.strategy_hermes.product_materials.Path.read_text", side_effect=FileNotFoundError):
-                self.mapping.pop("etf_material_seeds")
-                selected = {c for c, _ in product_materials.associated_targets(None, self.mapping, AT)}
-                self.assertEqual(selected, {ETF})
 
     def test_t29_35_members_9_10_boundaries_and_partial_inputs(self):
         for size, exposure, members_complete, weights_complete, expected in (
@@ -803,76 +776,9 @@ class AdmissionAcceptance(unittest.TestCase):
 
 
 @unittest.skipUnless(postgres_tests.ENV, "requires isolated PostgreSQL/Redis")
-class MaintenanceAcceptance(unittest.TestCase):
-    setUp = verification_tests.PersistedReview.setUp
-    clean = verification_tests.PersistedReview.clean
-
-    def submit(self, code, content, now):
-        body = verification_tests.dossier()
-        body["etf_code"] = code
-        digest = sha256(content).hexdigest()
-        body["documents"]["prospectus"].update(url=self.evidence_url, sha256=digest)
-        return verification_tests.verification.submit(
-            self.store, body, {digest: content}, self.map, operator="acceptance-test", now=now)["request_id"]
-
-    def apply(self, now, mode, digest):
-        requests = []
-
-        class Clock(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return now+timedelta(seconds=2)
-
-        def request(source, scope, operation):
-            requests.append((source, scope))
-            return dict(status="SAVED", receipt=operation())
-
-        with patch("modules.strategy_hermes.stage2.mapping_maintenance._rule_hash", return_value=digest), \
-             patch.object(verification_tests.verification, "datetime", Clock):
-            _, summary = verification_tests.verification.apply_queued(
-                self.store, self.map, deepcopy(self.map), {"mode": mode}, now,
-                request, lambda: None, clock=lambda: now+timedelta(seconds=4))
-        return summary, requests
-
-    def test_t26b_eight_older_missing_documents_do_not_occupy_slots(self):
-        now = verification_tests.NOW
-        for i in range(8):
-            code = f"{588110+i}.SH"
-            content = f"Missing document {i} in fixture".encode()
-            self.map["products"][code] = deepcopy(self.map["products"][verification_tests.ETF])
-            self.submit(code, content, now + timedelta(seconds=i))
-            with self.store._connect() as conn:
-                conn.execute("DELETE FROM product_verification_documents WHERE ns=%s AND sha256=%s",
-                             (self.ns, sha256(content).hexdigest()))
-        ready = verification_tests.ETF
-        req = self.submit(ready, verification_tests.CONTENT, now+timedelta(seconds=8))
-        summary, requests = self.apply(now+timedelta(seconds=9), "market", verification_tests.DIGEST)
-        self.assertEqual(len(requests), 1)
-        self.assertEqual(summary["product_verification"][ready]["request_id"], req)
-        self.assertEqual(summary["product_verification"][ready]["status"], "UPDATED")
-
-    def test_t26d_new_midday_review_advances_in_afternoon_slot(self):
-        now = verification_tests.NOW
-        code = verification_tests.ETF
-        first = self.submit(code, verification_tests.CONTENT, now)
-        morning, requests = self.apply(now, "market", "f"*64)
-        self.assertEqual(len(requests), 1)
-        self.assertNotEqual(morning["product_verification"][code]["status"], "UPDATED")
-        content = b"New reviewed fixture document"
-        replaced = self.submit(code, content, now.replace(hour=12))
-        self.assertNotEqual(replaced, first)
-        digest = sha256(content).hexdigest()
-        afternoon, requests = self.apply(now.replace(hour=14, minute=15), "retry", digest)
-        self.assertEqual(afternoon["product_verification"][code]["request_id"], replaced)
-        self.assertEqual(afternoon["product_verification"][code]["status"], "UPDATED")
-        self.assertEqual(len(requests), 1)
-
-
-@unittest.skipUnless(postgres_tests.ENV, "requires isolated PostgreSQL/Redis")
 class MaintenanceBudgetAcceptance(unittest.TestCase):
     setUp = maintenance_tests.MaintenanceIntegration.setUp
     clean = maintenance_tests.MaintenanceIntegration.clean
-    seed_material_revision = maintenance_tests.MaintenanceIntegration.seed_material_revision
 
     def test_t26c_morning_network_failure_and_retry_slot_count_separately(self):
         from modules.strategy_hermes.stage2.maintenance_store import live_mapping, publish_mapping
@@ -922,60 +828,6 @@ class MaintenanceBudgetAcceptance(unittest.TestCase):
                                     result={"items":[]})
             self.assertEqual(self.queue.prepare(mode, now=now)["run_id"], claim.job_id)
         self.assertEqual(counts, ["market", "retry"])
-
-    def test_t26e_cross_day_unrelated_mapping_does_not_reissue_exhausted_task(self):
-        from modules.strategy_hermes.stage2.maintenance_store import live_mapping, publish_mapping
-        from modules.strategy_hermes.stage2.reference_policy import ReferencePolicy
-
-        job_id, changes, now = self.seed_material_revision()
-        deferred, cooldown, exhausted = ('weights:deferred', 'weights:cooldown', 'weights:exhausted')
-        previous = deepcopy(self.map)
-        policy = ReferencePolicy(previous, now, "market")
-        policy.defer(deferred, now.date().isoformat())
-        policy.begin(cooldown, now.date().isoformat())
-        policy.failed(cooldown, {"error_kind":"CONFIRMED_SOURCE_MISSING"})
-        for days_ago in (4, 3, 2, 1):
-            old = ReferencePolicy(previous, now-timedelta(days=days_ago), "market")
-            self.assertTrue(old.due(exhausted))
-            old.begin(exhausted, old.now.date().isoformat())
-            old.failed(exhausted, {"error_kind":"CONNECTION_FAILED"})
-        previous["version"] = "before-unrelated-update"
-        publish_mapping(self.store, previous, {}, now)
-        later = now+timedelta(days=1)
-        updated = deepcopy(previous)
-        updated.update(version="after-unrelated-update", parent_mapping_version=previous["version"],
-                       unrelated_note="isolated fixture")
-        publish_mapping(self.store, updated, {}, later)
-        same_day_retry = ReferencePolicy(previous, now.replace(hour=14, minute=15), "retry")
-        self.assertTrue(same_day_retry.due(deferred))
-        self.assertFalse(same_day_retry.due(cooldown))
-        after = ReferencePolicy(live_mapping(self.store, self.mapping, later), later, "market")
-        self.assertTrue(after.due(deferred))
-        self.assertEqual((after.pending[deferred]["attempts"], after.pending[deferred]["error_kind"]), (0, "DEFERRED"))
-        self.assertTrue(after.due(cooldown))
-        self.assertEqual(after.pending[cooldown]["attempts"], 1)
-        self.assertFalse(after.due(exhausted))
-        self.assertEqual(after.pending[exhausted]["attempts"], 4)
-
-        with self.store._connect() as conn:
-            conn.execute("UPDATE left_right_backfill_jobs SET requests_used=120, elapsed_seconds=720 "
-                         "WHERE ns=%s AND job_id=%s", (self.ns,job_id))
-        with patch.dict(os.environ, APP_MAPPING_FILE=str(self.mapping)), \
-             patch("modules.strategy_hermes.product_materials.associated_targets", return_value=[("512480.SH", ["chip"])]), \
-             patch("modules.strategy_hermes.product_materials.source_upgrades", return_value=changes):
-            for when in (now, later, later):
-                result = self.queue.prepare("materials", now=when, target_codes=["512480.SH"])
-                self.assertEqual((result["run_id"], result["state"]), (job_id, "PARTIAL"))
-        with self.store._connect() as conn:
-            budget = conn.execute("SELECT requests_used,elapsed_seconds FROM left_right_backfill_jobs "
-                                  "WHERE ns=%s AND job_id=%s", (self.ns,job_id)).fetchone()
-            requests, = conn.execute("SELECT count(*) FROM left_right_backfill_requests "
-                                     "WHERE ns=%s AND job_id=%s", (self.ns,job_id)).fetchone()
-        self.assertEqual(budget, (120,720))
-        self.assertEqual(requests, 5)
-        new_job = self.queue.prepare("market", now=self.now)
-        self.assertNotEqual(new_job["run_id"], job_id)
-        self.assertEqual(self.queue.queue.get(new_job["run_id"])["requests_used"], 0)
 
 @unittest.skipUnless(postgres_tests.ENV, "requires isolated PostgreSQL/Redis")
 class NativeAcceptance(unittest.TestCase):

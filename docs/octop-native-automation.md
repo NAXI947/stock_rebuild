@@ -8,7 +8,7 @@ OCTOP 的「板块轮动与 ETF 穿透」专家持有五个周一至周五的任
 2. 专家按 `READY` 回执的指令判断方向，调用 `stock_hermes_submit(run_id, decisions)` 提交 JSON。守卫只检查 ETF 字段格式：`etf_choices` 至多 3 个不重复代码；`buy_priority` 可省略，填写时须为全轮唯一正整数。不合格时返回 `ETF_FIELDS_INVALID` 供同会话修正。后端要求 `decisions` 覆盖 `analysis.sectors` 中每个 `sector_id` 恰好一项；覆盖不符时返回 `DECISIONS_SECTOR_COVERAGE_MISMATCH`，`details` 列出缺失、多出和重复的板块 ID，供同会话补齐。`research_sector_ids` 只限定可附 `research` 的板块，不是提交范围。worker 用冻结事实校验选择，保存报告、信号及对应 Outbox。提交原文和原始证据留存；工作台与 QQ 展示程序渲染的事实。[研判到买卖链路](hermes-研判到买卖链路.md)
 3. 专家调用 `stock_hermes_status(run_id)`，以 `PUBLISHED` 回执和报告编号确认发布。失败时读取对应阶段、错误及 QQ 状态。报告发布、Redis 投递、QQ 投递各有回执，QQ 重试复用原发送内容。[通知模板](qq-message-templates.md)
 
-原生 MCP 通过共享 Docker 网络监听 `http://stock-v4-backend.internal:8001/mcp`。维护请求、研判状态轮询、研判准备与提交、新闻窗口各有独立的有界处理容量，单次长轮询最多 50 秒。研判专家仅有上述三个工具，维护专家仅有维护 prepare/status 和官方核验 context/submit 四个工具，新闻专家仅有 `stock_news_prepare/status/submit` 三个工具。[MCP 服务](../modules/strategy_hermes/native_mcp.py) · [工具与预算](../deploy/octop_native_guard.py)
+原生 MCP 通过共享 Docker 网络监听 `http://stock-v4-backend.internal:8001/mcp`。维护请求、研判状态轮询、研判准备与提交、新闻窗口各有独立的有界处理容量，单次长轮询最多 50 秒。研判专家仅有上述三个工具，维护专家仅有维护 prepare/status 两个工具（标记 `stock-v4-etf-maintenance-v2`），新闻专家仅有 `stock_news_prepare/status/submit` 三个工具。[MCP 服务](../modules/strategy_hermes/native_mcp.py) · [工具与预算](../deploy/octop_native_guard.py)
 
 ## 配置与验收
 

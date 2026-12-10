@@ -17,9 +17,9 @@ from .left_right_backfill import BackfillQueue, Interrupted, QueueFull, LOCK, CA
 from .stage2.maintenance_store import live_mapping, publish_mapping
 from .stage2.penetration import missing_strategy_weights
 from .stage2.reference_runtime import runtime_calendar, calendar_status
-from .qq_message_fields import maintenance_fields, verification_lines
+from .qq_message_fields import maintenance_fields
 from .qq_templates import MESSAGE_FORMAT
-from .maintenance_policy import (ACTIVE_MODES, HISTORY_ONLY_MODES, LEGACY_MODES, MANUAL_MODES, MODES,
+from .maintenance_policy import (ACTIVE_MODES, HISTORY_ONLY_MODES, LEGACY_MODES, MODES,
                                  allowed_window, completed_session)
 
 TERMINAL = {'SUCCEEDED','PARTIAL','FAILED','CANCELLED','SKIPPED','PAUSED'}
@@ -29,13 +29,10 @@ MAX_SECONDS = 12 * 60
 EOD_MAX_PRODUCTS = 48
 EOD_MAX_REQUESTS = 2 * EOD_MAX_PRODUCTS
 GOOD_STATES = {'READY','OK','EMPTY','CURRENT','UNCHANGED','UPDATED','STORED','ALREADY_STORED','NOT_DUE'}
-VERIFY_RETRY_NOTE='本次官方请求已消耗预算；重复verify只返回原回执，待下一原维护窗口（10:00/14:15）回核。'
-SOURCE_UPGRADE_KEYS=('material_source_upgrade','material_source_upgrade_records')
 
 
 def _notification_key(job_id,result):
-    upgrade=result.get('material_source_upgrade') or {}
-    return 'maintenance:'+job_id+(':source:'+upgrade['fingerprint'] if upgrade else '')
+    return 'maintenance:'+job_id
 
 
 class MaintenanceQueue:
@@ -77,22 +74,14 @@ class MaintenanceQueue:
             mode='weight_repair', parent_job_id=parent_id, repair_indexes=sorted(targets),
             scheduled_date=period, business_date=day.isoformat(), version='etf-weight-repair-v1'), min(remaining,MAX_REQUESTS,8*len(targets)))
 
-    def prepare(self,mode,*,now=None,request_ids=None,target_codes=None):
+    def prepare(self,mode,*,now=None):
         now=(now or datetime.now(CHINA)).astimezone(CHINA)
         if mode in LEGACY_MODES:
             return dict(state='SKIPPED',mode=mode,reason='SCHEDULE_REPLACED')
-        if mode not in ACTIVE_MODES and mode not in MANUAL_MODES:
+        if mode not in ACTIVE_MODES:
             raise ValueError('unknown maintenance mode')
         if self.paused():
             return dict(state='PAUSED',mode=mode)
-        if target_codes is not None and mode!='materials':
-            raise ValueError('target scope requires materials mode')
-        if mode == 'verify':
-            return self._prepare_verify(now,request_ids)
-        if request_ids is not None:
-            raise ValueError('verification scope requires verify mode')
-        if mode == 'materials':
-            return self._prepare_materials(now,target_codes)
         if not allowed_window(mode,now):
             return dict(state='SKIPPED',mode=mode,reason='OUTSIDE_MAINTENANCE_WINDOW',next_slot=MODES[mode])
         days=runtime_calendar(self.ledger,self.calendar,now)
@@ -109,171 +98,6 @@ class MaintenanceQueue:
             return dict(state='SKIPPED',mode=mode,reason='MAINTENANCE_QUEUE_FULL',hermes='CONTINUES')
         return self.status(job['job_id'])
 
-    def _prepare_materials(self,now,target_codes):
-        """Persist one scope per genuine association/version/review invalidation.
-
-        Target state changes made by this job never create a fresh budget.
-        A later observed document mismatch permits a distinct, auditable scope.
-        """
-        from .product_materials import associated_targets, material_seed_config
-        from .stage2.mapping_maintenance import _priorities
-        with self.ledger._connect() as lock:
-            lock.execute('SELECT pg_advisory_lock(hashtextextended(%s,0))',(self.ledger.ns+':materials-trigger',))
-            mapping=live_mapping(self.ledger,Path(os.environ.get('APP_MAPPING_FILE','/app/data/etf-mapping.json')),now)
-            targets=associated_targets(self.ledger,mapping,now,target_codes=target_codes)
-            codes=[row[0] for row in targets]
-            seed_version, seeds = material_seed_config(mapping)
-            # Automatic selection rotates only in a new logical maintenance
-            # scope, never merely because this batch reached AWAITING_REVIEW.
-            held,sectors=_priorities(self.ledger)
-            scope=(dict(target_codes=sorted(target_codes)) if target_codes is not None
-                   else dict(held=sorted(held),sectors=sorted(sectors)))
-            invalidation_codes=sorted(target_codes) if target_codes is not None else list(mapping['products'])
-            invalidations=lock.execute('''SELECT DISTINCT ON (etf_code) request_id,result->>'reason' FROM product_verification_requests
-                WHERE ns=%s AND etf_code=ANY(%s::text[]) AND state='REVIEW_REQUIRED'
-                AND result->>'reason' LIKE 'OFFICIAL_DOCUMENT_CHANGED:%%'
-                ORDER BY etf_code,created_at DESC LIMIT 8''',(self.ledger.ns,invalidation_codes)).fetchall()
-            # An unrelated mapping publication must not turn the same missing
-            # official rule into a new logical task or a fresh request budget.
-            scoped=lock.execute("""SELECT job_id FROM left_right_backfill_jobs WHERE ns=%s
-                AND body->>'task'='etf_maintenance' AND body->>'mode'='materials'
-                AND body->'material_scope'=%s::jsonb ORDER BY created_at DESC,job_id DESC LIMIT 1""",
-                (self.ledger.ns,encode(scope))).fetchone()
-            if scoped:
-                applies,reason=self._resume_material_sources(scoped[0],mapping,now,[row[0] for row in invalidations])
-                if applies:
-                    receipt=self.status(scoped[0])
-                    if reason:receipt['next_action']=reason
-                    return receipt
-            identity=fingerprint([mapping['version'],scope,invalidations])
-            prior=lock.execute('SELECT job_id FROM left_right_backfill_jobs WHERE ns=%s AND request_id=%s',
-                               (self.ledger.ns,'etf-materials-'+identity[:40])).fetchone()
-            if prior:return self.status(prior[0])
-            body=dict(request_id='etf-materials-'+identity[:40],task='etf_maintenance',mode='materials',
-                expected_mapping_version=mapping['version'],material_targets=codes,material_scope=scope,
-                material_invalidations=[row[0] for row in invalidations],
-                business_date=now.date().isoformat(),scheduled_date=now.date().isoformat(),version='etf-static-materials-v1')
-            seed_targets = [code for code, sectors in targets if not sectors and code in seeds]
-            if seed_targets:
-                body.update(seed_config_version=seed_version, material_seed_targets=seed_targets)
-            try:job=self.queue.enqueue(body,MAX_REQUESTS)
-            except QueueFull:
-                return dict(state='SKIPPED',mode='materials',reason='MAINTENANCE_QUEUE_FULL',hermes='CONTINUES')
-            return self.status(job['job_id'])
-
-    def _resume_material_sources(self,job_id,mapping,now,invalidations):
-        """One controlled static-source revision, using the original task ledger."""
-        from .product_materials import source_upgrades, product_basis
-        with self.ledger._connect() as conn, conn.transaction():
-            conn.execute(LOCK)
-            row=conn.execute('''SELECT body,status,cancel_requested,requests_used,request_budget,
-                elapsed_seconds,result FROM left_right_backfill_jobs WHERE ns=%s AND job_id=%s FOR UPDATE''',
-                (self.ledger.ns,job_id)).fetchone()
-            if not row:return False,None
-            body,status,cancelled,used,budget,elapsed,details=row
-            body=json.loads(body) if isinstance(body,str) else body
-            details=json.loads(details) if isinstance(details,str) else details or {}
-            targets=body.get('material_targets') or []
-            if not targets:return False,None
-            if set(body.get('material_invalidations') or [])!=set(invalidations):return False,None
-            records=details.get('material_source_upgrade_records') or []
-            changes=source_upgrades(self.ledger,mapping,targets)
-            if not changes:
-                # A completed replacement no longer appears as a URL delta.
-                # Its durable target/basis still owns this logical task, even
-                # after another product has published a newer mapping parent.
-                recorded={change['target_id']:change['etf_code'] for record in records for change in record.get('changes',[])}
-                for target_id,code in recorded.items():
-                    product=mapping['products'].get(code)
-                    if code not in targets or not product:return False,None
-                    basis=product_basis(product)
-                    if target_id!='pt-'+fingerprint([code,basis])[:40]:return False,None
-                    target=conn.execute('SELECT etf_code,product_basis FROM product_verification_targets WHERE ns=%s AND target_id=%s',
-                                        (self.ledger.ns,target_id)).fetchone()
-                    if not target or target[0]!=code or (json.loads(target[1]) if isinstance(target[1],str) else target[1])!=basis:
-                        return False,None
-                return bool(recorded),None
-            if any(change.get('etf_code') not in targets for change in changes):
-                raise ValueError('SOURCE_UPGRADE_OUTSIDE_FROZEN_SCOPE')
-            def identity(change):
-                return [change[key] for key in ('etf_code','target_id','label','url')]
-            attempted={fingerprint(identity(change)) for record in records for change in record.get('changes',[])}
-            changes=[change for change in changes if fingerprint(identity(change)) not in attempted]
-            if not changes:return True,None
-            if cancelled or status not in ('PARTIAL','SUCCEEDED'):
-                return True,None
-            if used>=budget or elapsed>=MAX_SECONDS:
-                return True,'原材料任务预算已用尽；保留现有回执，待下一原维护窗口处理。'
-            if conn.execute("SELECT count(*) FROM left_right_backfill_jobs WHERE status IN ('QUEUED','RUNNING')").fetchone()[0]>=CAPACITY:
-                return True,'维护队列已满；本次未重排，稍后查询并沿原材料任务续补。'
-            changes=sorted(changes,key=lambda change:tuple(identity(change)))
-            upgrade=dict(fingerprint=fingerprint([identity(change) for change in changes]),changes=changes,
-                         requested_at=now.isoformat(),previous_status=status)
-            details.update(material_source_upgrade=upgrade,material_source_upgrade_records=[*records,upgrade])
-            conn.execute('''UPDATE left_right_backfill_jobs SET status='QUEUED',result=%s,error_code=NULL,
-                finished_at=NULL WHERE ns=%s AND job_id=%s''',(encode(details),self.ledger.ns,job_id))
-        return True,None
-
-    def _prepare_verify(self,now,request_ids):
-        """Freeze imported application IDs; repeats reuse the original job budget."""
-        with self.ledger._connect() as lock:
-            lock.execute('SELECT pg_advisory_lock(hashtextextended(%s,0))',(self.ledger.ns+':verification-trigger',))
-            return self._enqueue_verify(now,request_ids)
-
-    def _enqueue_verify(self,now,request_ids):
-        from .product_verification import ACTIVE, MAX_REQUESTS as MAX_PRODUCTS, queue_snapshot
-        if request_ids is not None and (not isinstance(request_ids,list) or not 1<=len(request_ids)<=MAX_PRODUCTS
-                or any(not isinstance(key,str) or not 1<=len(key)<=80 for key in request_ids)
-                or len(set(request_ids))!=len(request_ids)):
-            raise ValueError('invalid verification request IDs')
-        with self.ledger._connect() as conn:
-            if request_ids is None:
-                request_ids=[row[0] for row in conn.execute('''SELECT request_id FROM product_verification_requests
-                    WHERE ns=%s AND state=ANY(%s::text[]) ORDER BY created_at,request_id LIMIT %s''',
-                    (self.ledger.ns,list(ACTIVE),MAX_PRODUCTS))]
-            elif conn.execute('SELECT count(*) FROM product_verification_requests WHERE ns=%s AND request_id=ANY(%s::text[])',
-                              (self.ledger.ns,request_ids)).fetchone()[0]!=len(request_ids):
-                raise ValueError('verification request not found')
-            if request_ids:
-                prior=conn.execute('''SELECT job_id,body->'verification_request_ids' FROM left_right_backfill_jobs WHERE ns=%s
-                    AND body->>'task'='etf_maintenance' AND body->>'mode'='verify'
-                    AND body->'verification_request_ids' ?| %s::text[] ORDER BY created_at LIMIT 8''',
-                    (self.ledger.ns,request_ids)).fetchall()
-            else:prior=[]
-        if prior:
-            assigned=set()
-            for job_id,raw in prior:
-                ids=json.loads(raw) if isinstance(raw,str) else raw
-                if set(request_ids)<=set(ids):return self.status(job_id)
-                assigned.update(ids)
-            return dict(state='SKIPPED',mode='verify',reason='VERIFICATION_SCOPE_ALREADY_ASSIGNED',
-                        existing_run_id=prior[0][0],existing_run_ids=[row[0] for row in prior],
-                        unbound_request_ids=sorted(set(request_ids)-assigned),
-                        verification=queue_snapshot(self.ledger,request_ids=request_ids))
-        if not request_ids:
-            return dict(state='SKIPPED',mode='verify',reason='NO_IMPORTED_VERIFICATION_REQUESTS',
-                        verification=queue_snapshot(self.ledger))
-        mapping=live_mapping(self.ledger,Path(os.environ.get('APP_MAPPING_FILE','/app/data/etf-mapping.json')),now)
-        ids=sorted(request_ids)
-        identity=fingerprint([ids,mapping['version']])
-        body=dict(request_id='etf-verify-'+identity[:40],task='etf_maintenance',mode='verify',
-            verification_request_ids=ids,expected_mapping_version=mapping['version'],
-            business_date=now.date().isoformat(),scheduled_date=now.date().isoformat(),version='etf-static-verification-v1')
-        try:job=self.queue.enqueue(body,MAX_REQUESTS)
-        except QueueFull:
-            return dict(state='SKIPPED',mode='verify',reason='MAINTENANCE_QUEUE_FULL',hermes='CONTINUES')
-        return self.status(job['job_id'])
-
-    def context(self,target_id):
-        from .product_verification import review_context
-        return review_context(self.ledger,target_id)
-
-    def submit_review(self,target_id,review):
-        from .product_verification import submit_review
-        if self.paused():
-            return dict(state='PAUSED',target_id=target_id,reason='RELEASE_PAUSED')
-        return submit_review(self.ledger,target_id,review)
-
     def status(self,run_id):
         job=self.queue.get(run_id)
         if job.get('task')!='etf_maintenance':
@@ -281,30 +105,15 @@ class MaintenanceQueue:
         details=job.get('result') or {}
         result=dict(run_id=run_id,state=job['status'],mode=job['mode'],business_date=job['business_date'],
                     requests_used=job['requests_used'],request_budget=job['request_budget'],
-                    result={k:details[k] for k in ('mapping','progress','hermes','items','verification',*SOURCE_UPGRADE_KEYS) if k in details},error=job.get('error_code'))
-        from .product_verification import queue_snapshot
-        result['verification']=queue_snapshot(self.ledger,request_ids=job.get('verification_request_ids'))
-        if job.get('verification_request_ids'):
-            result['verification_request_ids']=job['verification_request_ids']
-            result['expected_mapping_version']=job['expected_mapping_version']
-        result['result']['verification']=result['verification']
-        retry_note=(VERIFY_RETRY_NOTE if job['mode']=='verify' and job['status'] in TERMINAL
-                    and result['verification'].get('counts',{}).get('WAITING_DOCUMENTS') else None)
-        if retry_note:result['next_action']=retry_note
+                    result={k:details[k] for k in ('mapping','progress','hermes','items') if k in details},error=job.get('error_code'))
         if isinstance(job.get('result'),dict):
-            result['feedback']=feedback(job,details|{'verification':result['verification'],
-                'next_action':retry_note or details.get('next_action')},state=job['status'])
+            result['feedback']=feedback(job,details,state=job['status'])
         with self.ledger._connect() as conn:
             event_key=_notification_key(run_id,details)
             row=conn.execute("SELECT state,attempts,error_code,delivery_receipt FROM outbox WHERE ns=%s AND event_key=%s AND target='octop'",
                              (self.ledger.ns,event_key)).fetchone()
-            previous=(conn.execute("SELECT state,attempts,error_code,delivery_receipt FROM outbox WHERE ns=%s AND event_key=%s AND target='octop'",
-                (self.ledger.ns,'maintenance:'+run_id)).fetchone() if details.get('material_source_upgrade') else None)
         result['qq']=dict(state=row[0],attempts=row[1],error=row[2],receipt=json.loads(row[3]) if isinstance(row[3],str) else row[3]) if row else dict(state='NOT_QUEUED')
         result['qq']['event_key']=event_key
-        if previous:
-            result['qq']['previous_notification']=dict(state=previous[0],is_current_revision=False,
-                event_key='maintenance:'+run_id,receipt=json.loads(previous[3]) if isinstance(previous[3],str) else previous[3])
         return result
 
 
@@ -319,9 +128,6 @@ def feedback(body,result,*,state=None):
            ('映射 '+str(mapping['sectors'])+'板块／'+str(mapping['products'])+'只ETF／'+str(mapping['weights'])+'个指数'
             if mapping else '映射待核（本轮未完成读取）'),
            '版本 '+str(mapping.get('version','本轮未读取'))]
-    lines.extend(verification_lines(result.get('verification')))
-    if result.get('material_source_upgrade'):
-        lines.append('官方静态资料源续补：沿用原任务、原请求预算及累计耗时；本次通知按源版本单独记录。')
     if result.get('next_action'):lines.append(result['next_action'])
     for item in entries[:12]:
         lines.append(str(item.get('label',item.get('dataset','资料')))+'：'+str(item.get('message') or item.get('status','UNKNOWN'))[:100])
@@ -336,7 +142,7 @@ def feedback(body,result,*,state=None):
            for key,value in weights.items() if value.get('as_of')]
     if dated:lines.append('权重来源 '+ '；'.join(dated[:4]))
     issues=[]
-    for group in ('members','weights','aum','rules','weight_evidence'):
+    for group in ('members','weights','aum','weight_evidence'):
         for key,value in (detail.get(group) or {}).items():
             if value.get('status') in GOOD_STATES:
                 continue
@@ -435,12 +241,11 @@ def execute_job(executor,claim):
     queue=executor.queue
     mode=claim.body['mode']
     repair=mode=='weight_repair'
-    static=mode in MANUAL_MODES or repair
+    static=repair
     history_only=mode in HISTORY_ONLY_MODES
     started=monotonic()
     result=dict(items=[],progress={},hermes='CONTINUES')
     prior=queue.get(claim.job_id).get('result') or {}
-    result.update({key:prior[key] for key in SOURCE_UPGRADE_KEYS if key in prior})
     def checkpoint():
         if not queue.pulse(claim):
             raise Interrupted('LEASE_LOST_OR_CANCELLED')
@@ -456,11 +261,9 @@ def execute_job(executor,claim):
         if not static and not allowed_window(claim.body['mode'],datetime.now(CHINA)):
             raise Interrupted('MAINTENANCE_WINDOW_ENDED')
     def request(source,scope,operation):
-        permitted={'verify':{'maintenance:rule_verification'},
-                   'materials':{'maintenance:official_discovery','maintenance:official_material'},
-                   'weight_repair':{'maintenance:index_weight','maintenance:weight_constituents'}}
+        permitted={'weight_repair':{'maintenance:index_weight','maintenance:weight_constituents'}}
         if static and source not in permitted[mode]:
-            raise ValueError('STATIC_VERIFICATION_SOURCE_FORBIDDEN')
+            raise ValueError('STATIC_REPAIR_SOURCE_FORBIDDEN')
         checkpoint()
         receipt=queue.request(claim,source,scope,operation)
         if (repair and receipt.get('status')=='FAILED'
@@ -498,14 +301,10 @@ def execute_job(executor,claim):
                                           for rank,code in enumerate(targets,1)}
             progress('HISTORY_SCOPE_SAVED')
         market={}
-        if mode!='verify' and not repair and not history_only:
+        if not repair and not history_only:
             with queue.ledger._connect() as conn:
                 row=conn.execute("SELECT body FROM snapshot_state WHERE ns=%s AND dataset='market'",(queue.ns,)).fetchone()
             market=json.loads(row[0]) if row and isinstance(row[0],str) else row[0] if row else {}
-        # Explicit reviewed evidence has priority inside this same task budget.
-        # A large catalog/member backlog must not starve first verification.
-        from copy import deepcopy
-        from .product_verification import apply_queued, prepare_materials
         if repair:
             progress('WEIGHTS')
             targets=claim.body['repair_indexes']
@@ -524,43 +323,13 @@ def execute_job(executor,claim):
             summary.update(status='READY' if count==len(targets) else 'PARTIAL',
                            parent_job_id=claim.body['parent_job_id'],message=f'原任务指定的 {len(targets)} 个指数已处理，{count} 个核验通过。')
         elif history_only:
-            updated,summary=mapping,dict(status='CURRENT',message='盘后只补ETF日线，不检查资料')
-            verification_summary={}
-        elif mode=='materials':
-            progress('PRODUCT_MATERIALS')
-            if claim.body['material_targets']:
-                options={}
-                if result.get('material_source_upgrade'):
-                    options['source_upgrades']=result['material_source_upgrade']['changes']
-                result['verification']=prepare_materials(queue.ledger,mapping,market,datetime.now(CHINA),request,checkpoint,
-                                                        target_codes=claim.body['material_targets'],**options)
-            checkpoint()
-            updated,summary=mapping,dict(status='CURRENT',message='官方材料已检查；产品资格由审阅及回核决定')
-            verification_summary={}
+            # No reference work, but a changed admission rule table still republishes the products.
+            from .stage2.product_admission import republish_admission
+            updated,summary=republish_admission(mapping,mode)
         else:
-            progress('PRODUCT_VERIFICATION')
-            options={'request_ids':claim.body['verification_request_ids']} if mode=='verify' else {}
-            verified,verification_summary=apply_queued(queue.ledger,mapping,deepcopy(mapping),
-                {'mode':mode},datetime.now(CHINA),request,checkpoint,**options)
-        if mode=='verify':
-            updated,summary=verified,verification_summary
-        elif not static and not history_only:
-            progress('PRODUCT_MATERIALS')
-            try:
-                result['verification']=prepare_materials(queue.ledger,verified,market,datetime.now(CHINA),request,checkpoint)
-            except (ValueError, TypeError, KeyError, OSError, psycopg.Error) as exc:
-                result['items'].append(dict(dataset='product_materials',status='FAILED',message=type(exc).__name__))
             progress('MAPPING')
-            updated,summary=maintain(queue.ledger,verified,market,calendar,executor.config,executor.captures,
+            updated,summary=maintain(queue.ledger,mapping,market,calendar,executor.config,executor.captures,
                                     now,request,checkpoint,mode=claim.body['mode'])
-        if not static and verification_summary.get('product_verification'):
-            summary['product_verification']=verification_summary['product_verification']
-            if verification_summary.get('interrupted'):
-                summary.setdefault('interrupted',verification_summary['interrupted'])
-            from .stage2.mapping_maintenance import _finish
-            # One final version and the original published parent, even when
-            # ordinary maintenance created an intermediate candidate version.
-            updated,summary=_finish(mapping,updated,summary)
         result['mapping_details']=summary
         if updated['version']!=mapping['version']:
             # Budget exhaustion may publish completed items; cancellation or a
@@ -608,13 +377,6 @@ def execute_job(executor,claim):
     except (ValueError,TypeError,KeyError,OSError,RuntimeError,psycopg.Error) as exc:
         result['items'].append(dict(dataset='maintenance',status='FAILED',message=type(exc).__name__))
         state='PARTIAL' if result.get('mapping') else 'FAILED'
-    from .product_verification import queue_snapshot
-    result['verification']=queue_snapshot(queue.ledger,request_ids=claim.body.get('verification_request_ids'))
-    if mode in MANUAL_MODES and state in TERMINAL and result['verification'].get('counts',{}).get('WAITING_DOCUMENTS'):
-        result['next_action']=VERIFY_RETRY_NOTE
-    if not repair and not history_only and state=='SUCCEEDED' and any(count for name,count in result['verification'].get('counts',{}).items()
-                                  if name not in ('PUBLISHED','SUPERSEDED')):
-        state='PARTIAL'
     result['feedback']=feedback(claim.body,result,state=state)
     # Save feedback and terminal job result together. QQ retries do not run maintenance again.
     with queue.ledger._connect() as conn, conn.transaction():

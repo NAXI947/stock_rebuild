@@ -16,7 +16,7 @@ import time
 from unittest.mock import patch
 
 SCHEMA = "stock-v4-native-rounds-v1"
-MAINTENANCE_SCHEMA = "stock-v4-etf-maintenance-v1"
+MAINTENANCE_SCHEMA = "stock-v4-etf-maintenance-v2"
 SERVER = "stock-v4-rounds"
 MCP_URL = "http://stock-v4-backend.internal:8001/mcp"
 WORKSPACE = "/data/.octop/stock-native-workspace"
@@ -146,8 +146,7 @@ async def configure(args, bundle, token):
                 raise RuntimeError("STOCK_NATIVE_MCP_PROBE_FAILED:" + safe_code)
             names = {item.get("name") for item in probe.get("tools", [])}
             research = {f"stock_hermes_{op}" for op in ("prepare", "submit", "status")}
-            combined = research | {"stock_etf_maintenance_prepare", "stock_etf_maintenance_status",
-                                   "stock_etf_verification_context", "stock_etf_verification_submit"}
+            combined = research | {"stock_etf_maintenance_prepare", "stock_etf_maintenance_status"}
             if (names != combined if marker == MAINTENANCE_SCHEMA else names not in (research, combined)):
                 raise RuntimeError("STOCK_NATIVE_MCP_TOOL_SET_MISMATCH")
             old = connector.get_custom_servers(source.user_id)

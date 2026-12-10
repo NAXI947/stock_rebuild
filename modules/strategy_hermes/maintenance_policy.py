@@ -8,9 +8,10 @@ ACTIVE_MODES = {'eod_history': '05:00', 'market': '10:00', 'retry': '14:15'}
 # completed session; no references or mapping work. Tushare publishes same-day bars hours after the
 # close at a variable time, so nothing Tushare-dependent runs on the session's own day.
 HISTORY_ONLY_MODES = {'eod_history'}
-MANUAL_MODES = {'verify': '手动静态核验', 'materials': '手动官方材料采集'}
-LEGACY_MODES = {'close': '18:00', 'review': '21:00', 'preopen': '08:45'}
-MODES = {**LEGACY_MODES, **ACTIVE_MODES, **MANUAL_MODES, 'weight_repair':'指定失败项补采'}
+# Product verification modes ('verify', 'materials') were removed with the per-product
+# document review; admission now follows the catalogue and exchange rule table.
+LEGACY_MODES = {'close': '18:00', 'review': '21:00', 'preopen': '08:45', 'verify': '已停用', 'materials': '已停用'}
+MODES = {**LEGACY_MODES, **ACTIVE_MODES, 'weight_repair':'指定失败项补采'}
 WINDOWS = {'eod_history': (time(5), time(5, 45)),
            'market': (time(10), time(10, 15)),
            'retry': (time(14, 15), time(14, 27))}

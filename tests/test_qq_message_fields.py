@@ -12,16 +12,12 @@ from modules.strategy_hermes.qq_message_fields import maintenance_fields, status
 
 
 class MessageFields(unittest.TestCase):
-    def test_verification_feedback_keeps_durable_states_and_request_identity(self):
-        snapshot=dict(counts={'NEEDS_MATERIALS':2,'AWAITING_REVIEW':1,'PENDING':1,'PUBLISHED':1,'REVIEW_REQUIRED':1},
-            items=[dict(etf_code='588100.SH',request_id='pv-first',state='PUBLISHED',published_version='new-map'),
-                   dict(etf_code='512480.SH',request_id='pv-second',state='REVIEW_REQUIRED',reason='OFFICIAL_DOCUMENT_CHANGED'),
-                   dict(etf_code='159001.SZ',target_id='target-third',state='AWAITING_REVIEW')],omitted=3)
-        fields=maintenance_fields(dict(mode='verify'),dict(verification=snapshot), 'PARTIAL')
+    def test_admission_counts_replace_the_verification_queue(self):
+        fields=maintenance_fields(dict(mode='market'),dict(items=[dict(dataset='mapping',status='READY')],
+            mapping_details=dict(catalog={'L':dict(status='CURRENT')},admitted_products=1180,unverified_products=315)), 'SUCCEEDED')
         text='\n'.join(fields['items'])
-        self.assertEqual(fields['slot'],'手动静态核验')
-        for phrase in ('待材料2','待审阅1','待回核1','已发布1','需复核1','588100.SH','pv-first','new-map','pv-second','OFFICIAL_DOCUMENT_CHANGED','target-third','其余3项'):
-            self.assertIn(phrase,text)
+        self.assertIn('产品准入：1180只可准入 / 315只未准入',text)
+        self.assertNotIn('核验队列',text)
 
     def test_catalog_relationship_review_is_visible_without_source_failure(self):
         fields=maintenance_fields(dict(mode='market'),dict(items=[dict(dataset='mapping',status='READY')],
@@ -62,14 +58,14 @@ class MessageFields(unittest.TestCase):
                           catalog={'L': dict(status='UPDATED'), 'D': dict(status='CURRENT')},
                           members={'bank': dict(status='RETAINED', error='SourceFailure')},
                           weights={'399986.SZ': dict(status='UPDATED', as_of='2026-10-30', pending_as_of='2026-11-13')},
-                          unverified_products=1466))
+                          admitted_products=29,unverified_products=1466))
         before = deepcopy(result)
         fields = maintenance_fields(body, result, 'PARTIAL')
         self.assertEqual(result, before)
         self.assertEqual(fields['status'], '🟡 部分完成')
         self.assertEqual(fields['calendar_end'], '2027-12-31')
         self.assertIn('待补1项', '\n'.join(fields['items']))
-        self.assertIn('1466只待核验', '\n'.join(fields['items']))
+        self.assertIn('29只可准入 / 1466只未准入', '\n'.join(fields['items']))
         self.assertIn('bank', fields['pending_items'])
         self.assertIn('2026-10-30', fields['weight_sources'])
         self.assertIn('新期资料待核验', fields['weight_sources'])

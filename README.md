@@ -10,7 +10,7 @@ OCTOP 驱动 Hermes 五轮研判。系统保存板块判断和 ETF 证据，由 
 | 看懂一轮研判如何形成买卖意图 | [Hermes 研判到买卖](docs/hermes-研判到买卖链路.md) |
 | 核对模拟账户、风控、盘口与成交 | [v2.2 模拟账户](docs/hermes-simulation-v2_2.md) |
 | 解释某只 ETF 为什么入选、观察或暂停买入 | [配对代表性与入场条件](docs/etf-v3.2.md) · [板块与 ETF 信息页](docs/sector-etf-info.md) |
-| 维护 ETF 资料和映射 | [维护队列](docs/etf-reference-maintenance.md) · [产品资料核验](docs/etf-product-verification.md) · [大板块产业归属登记](docs/etf-taxonomy-registration.md) |
+| 维护 ETF 资料和映射 | [维护队列与产品准入](docs/etf-reference-maintenance.md) · [大板块产业归属登记](docs/etf-taxonomy-registration.md) |
 | 查行情覆盖、补采或盘后信号 | [数据覆盖日历](docs/data-coverage-calendar.md) · [数据更新与补采](docs/data-updates.md) · [LEFT/RIGHT 与热门板块](docs/left-right-hot-sectors.md) · [大盘全景](docs/大盘全景_实现与验收.md) |
 | 运行 QMT 实盘链路、Windows 控制台和打包换机 | [QMT 实盘链路](docs/qmt-live-shm.md) · [新电脑安装](deploy/windows/README-安装说明.md) |
 | 配置五轮自动化、通知或生产发布 | [OCTOP 配置](docs/octop-native-automation.md) · [QQ 模板](docs/qq-message-templates.md) · [采集与通知配置](deploy/AUTOMATION.md) · [发布与回退](deploy/README.md) |

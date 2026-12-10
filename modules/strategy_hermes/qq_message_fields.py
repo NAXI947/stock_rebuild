@@ -108,45 +108,14 @@ def _short_items(items, maximum):
     return [*items[:maximum - 1], f'⋯ 其余{len(items) - maximum + 1}项见维护详情']
 
 
-VERIFICATION_STATES = {
-    'NEEDS_MATERIALS': '待材料', 'AWAITING_REVIEW': '待审阅', 'PENDING': '待回核',
-    'WAITING_DOCUMENTS': '待文件回核', 'VERIFIED': '待发布', 'PUBLISHED': '已发布',
-    'REVIEW_REQUIRED': '需复核', 'NEEDS_REBASE': '待版本协调', 'SUPERSEDED': '已替换',
-}
-
-
-def verification_lines(snapshot):
-    """Render the durable target/application queue, including exact identifiers."""
-    if not isinstance(snapshot,dict):
-        return []
-    counts=snapshot.get('counts') or {}
-    rows=snapshot.get('items') or []
-    parts=[VERIFICATION_STATES.get(state,state)+str(count) for state,count in counts.items() if count]
-    lines=['🗂️ 核验队列：'+' / '.join(parts)] if parts else ['🗂️ 核验队列：暂无已登记目标或申请']
-    for row in rows[:4]:
-        state=row.get('state','UNKNOWN')
-        code=_line(row.get('etf_code') or row.get('etf'),16)
-        identifier=_line(row.get('request_id') or row.get('target_id'),80)
-        text=('✅ ' if state=='PUBLISHED' else '⏳ ')+code+' '+VERIFICATION_STATES.get(state,state)
-        if identifier:text+=' ['+identifier+']'
-        reason=row.get('reason') or row.get('error_code')
-        if reason:text+=' · '+_line(ERRORS.get(reason,reason),72)
-        if state=='PUBLISHED' and row.get('published_version'):
-            text+=' · '+_line(row['published_version'],48)
-        lines.append(text)
-    omitted=max(0,len(rows)-4)+snapshot.get('omitted',0)
-    if omitted:lines.append(f'⋯ 其余{omitted}项见核验队列详情')
-    return lines
-
-
 def maintenance_fields(body, result, state):
     """Use the worker's terminal state, including a failure before a mapping exists."""
     mapping = result.get('mapping') or {}
     detail = result.get('mapping_details') or {}
     source_items = result.get('items') or []
     groups = (('catalog', 'ETF目录'), ('members', '板块成员'), ('weights', '指数权重'),
-              ('aum', 'ETF规模（日批次）'), ('rules', '产品规则'), ('weight_evidence', '权重依据'))
-    lines = verification_lines(result.get('verification'))
+              ('aum', 'ETF规模（日批次）'), ('weight_evidence', '权重依据'))
+    lines = []
     missing_weights = mapping.get('missing_strategy_weights')
     if type(missing_weights) is int and missing_weights > 0:
         lines.append(f'⏳ 策略范围内{missing_weights}只ETF缺可用成分权重')
@@ -181,9 +150,10 @@ def maintenance_fields(body, result, state):
             overflow = (detail.get('members_scope') or {}).get('overflow_count', 0)
             if overflow:
                 lines.append(f'⏳ 待补队列已满：另{overflow}个板块未纳入队列')
+            admitted = detail.get('admitted_products')
             unverified = detail.get('unverified_products')
-            if type(unverified) is int and unverified > 0 and not result.get('verification'):
-                lines.append(f'⏳ 产品交易规则：{unverified}只待核验')
+            if type(admitted) is int and type(unverified) is int:
+                lines.append(f'🧾 产品准入：{admitted}只可准入 / {unverified}只未准入（按目录与交易所规则表）')
         else:
             lines.append(_item_line(item))
     if not lines:

@@ -1,5 +1,22 @@
 # 策略与架构变更记录
 
+## 2026-12-10 · 产品准入改为目录 + 交易所规则表自动判定；删除逐只官方材料审阅（product_verification / product_materials）
+
+- **阶段**：调测服务器 CI 容器全量回归通过后推送 GitHub，当晚发布到执行服务器并重新发布映射，12-11 起按新准入运行。
+- **起因**：逐只审阅招募说明书的准入流水线运行三周，1495 只产品只发布 31 只、可开仓约 25 只；队列 129 待审阅 / 40 需复核，日均发布 1 只。审阅六个字段里三个（交易单位、涨跌幅、T+1）是交易所级常量却要求每只单独引用原文，22 条需复核卡在这三项；身份与跟踪指数在 Tushare `etf_basic` 目录里本来就有。没有人工补材料或人工审核渠道。
+- **变更前**：`catalog_updates` 给新产品写 `PRODUCT_REFERENCE_REQUIRES_VERIFICATION`；材料由 `official_product_sources.json` 种子 + 交易所自动发现抓取，OCTOP 维护专家用 `stock_etf_verification_context/submit` 审阅并提交申请，`verify` 任务回核后在发布事务里置 `PUBLISHED`；已发布规则每 7 天哈希巡检文档，变化即 `review_required`。
+- **变更后**：
+  - 新增 `modules/strategy_hermes/stage2/product_admission.py`：纯函数按目录行判定准入（`etf_type=纯境内`、在市、有指数、名称不含增强/主动/量化/QDII/跨境/港股/沪港深/沪深港/港深/恒生/北证/北交/债/货币/黄金/白银/原油/期货/商品），写入 `rule`（`scope=domestic_passive_sector`、`settlement_cycle=T+1`、`price_limit_ratio` 默认 `0.1`，代码 588 开头或名称含创业/科创/双创/创成长/创蓝筹/创价值为 `0.2`、`verified_at/available_at`=目录取得时间、`effective_at`=2026-07-06、`verification_method=CATALOG_EXCHANGE_RULES_V1`、`rules_version=exchange-rules-v1`、`basis`）和 `trade_unit=100`；未准入的记 `reason`。`catalog_updates` 每行调用；`maintain()` 开头对全部有目录来源的产品重判；`eod_history` 任务在规则表变化时也重新发布映射；运维入口 `python -B -m modules.strategy_hermes.stage2.product_admission --apply`。没有目录来源字段（`source_classification`）的产品保留原规则。
+  - 下游 `product_entry_reason`、下单数量、T+1、ATR 回退表、退出线的 20% 系数均不改，直接读同一组 `rule` 字段。
+  - 按生产映射 `maintained-78044ac…`（1495 只）干跑：准入 1209（10% 983、20% 226）；未准入 286：港股 85、增强 56、未上市 50、债 40、沪港深/沪深港 39、QDII 13、黄金产业股票 6（含港股通成分）、退市 2、大宗商品股票 1。原 31 只已发布产品全部仍准入。
+  - **删除**：`product_materials.py`、`product_verification.py`、`official_product_sources.json`、`etf_material_seeds.json`；`etf_maintenance.py` 的 `materials`/`verify` 模式、`_prepare_materials`/`_resume_material_sources`/`_prepare_verify`/`context`/`submit_review`、PRODUCT_MATERIALS/PRODUCT_VERIFICATION 阶段与核验队列回执；`mapping_maintenance.py` 的每周规则文档哈希巡检与材料种子优先级；`native_mcp.py` 的 `stock_etf_verification_context/submit` 工具及 `request_ids/target_codes` 参数；`deploy/octop_native_guard.py` 的审阅进度守卫；`qq_message_fields.verification_lines`；测试 `test_product_materials.py`、`test_product_verification.py` 及其他文件中的相关用例；文档 `docs/etf-product-verification.md`。`maintenance_policy.MANUAL_MODES` 移除，`verify`/`materials` 归入 `LEGACY_MODES`（旧任务记录仍可读）。
+  - 数据库 `product_verification_targets/requests/documents` 三张表与历史记录保留，不写删表迁移；31 条 PUBLISHED 申请作为历史证据留存。
+  - OCTOP 维护专家重新安装：标记 `stock-v4-etf-maintenance-v1` → `v2`，系统提示只保留 prepare/status 两个工具；`tools/configure_octop_maintenance.py`、`tools/octop_native_local.py` 同步。
+- **影响范围**：可开仓产品从约 25 只扩大到约 1200 只，研判上下文不变（每板块仍最多 8 只候选 + 8 只观察，由 `prepare_etf_facts` 限幅），变化只在候选的 `execution_eligibility`；ETF 历史统计第一层白名单随之扩大，按已存历史最旧者优先轮换，缺 20 日历史的候选在震荡档按 `DAILY_TREND_UNKNOWN` 放行。QQ 维护回执不再有“核验队列”段，改为“产品准入：N 只可准入 / M 只未准入”。模拟账户、实盘、月报不变。
+- **入口**：`stage2/product_admission.py`、`stage2/mapping_maintenance.py`（`catalog_updates`、`maintain`、`official_url`）、`etf_maintenance.py`、`native_mcp.py`、`qq_message_fields.py`、`maintenance_policy.py`、`deploy/octop_native_guard.py`、`tools/configure_octop_maintenance.py`；测试 `tests/test_product_admission.py`、`tests/test_mapping_maintenance.py`、`tests/test_etf_maintenance.py`、`tests/test_native_mcp.py`、`tests/test_maintenance_guard.py`、`tests/test_native_configuration.py`、`tests/test_qq_message_fields.py`、`tools/etf_v32_acceptance.py`。
+- **说明文档**：[CLAUDE.md](../CLAUDE.md)、[ETF 资料维护](etf-reference-maintenance.md)、[ETF 代表性](etf-v3.2.md)、[OCTOP 自动化](octop-native-automation.md)、[现行策略 3](strategy-and-architecture.md)、[README](../README.md)。
+- **待办**：交易所公布 20% 名单或修订规则时手工更新 `product_admission.py` 的规则表并提升版本；目录 `etf_type` 为空的产品（目录 291 条，当前映射内 0 条）待 Tushare 补字段后自动准入。
+
 ## 2026-12-10 · Tushare 日线采集改到次一交易日 05:00；候选日线空页不再记作“无日线”
 
 - **阶段**：代码与测试在调测服务器 CI 容器（`octop221-backend:prod-efc0e3e`，隔离 PG/Redis）通过，待推送 GitHub；执行服务器未发布。

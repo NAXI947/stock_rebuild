@@ -26,7 +26,9 @@ MARKER = "stock-v4-native-rounds-v1"
 WORKSPACE = "/data/.octop/stock-native-workspace"
 SLOTS = ("09:35", "10:35", "13:05", "14:05", "14:30")
 MAX_INPUT_LENGTH = 128000
-MAX_OUTPUT_TOKENS = 28000
+# Upstream trae-cn/deepseek-v4.1-flash-max allows 64,000 output tokens; the plain flash ID is capped at 16,000.
+MAX_OUTPUT_TOKENS = 32000
+DEFAULT_MODEL_REF = "magpie_tel/trae-cn/deepseek-v4.1-flash-max"
 MODEL_CALLS_PER_ROUND = 20
 GRAPH_RECURSION_LIMIT = 768
 
@@ -176,7 +178,8 @@ def main():
     parser.add_argument("--api-token-file", type=Path)
     parser.add_argument("--mcp-token-file", type=Path,
                         default=Path("/opt/1panel/apps/local/stock-system/data/octop-native.token"))
-    parser.add_argument("--model-ref", required=True, help="Verified my-stock resolved provider/model reference")
+    parser.add_argument("--model-ref", default=DEFAULT_MODEL_REF,
+                        help="Verified OCTOP provider/model reference (default: magpie_tel/trae-cn/deepseek-v4.1-flash-max)")
     parser.add_argument("--result-file", type=Path)
     parser.add_argument("--bundle-file", type=Path, help="Write credential-free bundle for the official local CLI runtime")
     parser.add_argument("--workspace-host-dir", type=Path, help="Host mount for the dedicated OCTOP native workspace")

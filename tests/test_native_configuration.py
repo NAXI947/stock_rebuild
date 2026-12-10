@@ -24,7 +24,7 @@ class NativeConfiguration(unittest.TestCase):
 
     def test_reviewed_native_budget_and_fact_contract_are_deployed_together(self):
         body = agent_body("provider/model", system_prompt())
-        self.assertEqual(body["max_tokens"], 28000)
+        self.assertEqual(body["max_tokens"], 32000)
         self.assertEqual(body["max_input_length"], 128000)
         self.assertEqual(body["max_iters"], 768)
         self.assertTrue(body["system_prompt"].startswith(SYSTEM_PROMPT_MARKER))

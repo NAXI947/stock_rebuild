@@ -19,8 +19,9 @@ from tools.configure_octop_native import Client, MCP_URL, SERVER, WORKSPACE, sec
 NAME = "热点新闻研判"
 MARKER = "stock-v4-news-windows-v1"
 SKILL = ROOT / "skills" / "news-event-scorer" / "SKILL.md"
-PROVIDER = "octop新闻分析"
-MODEL = "deepseek-v4.1-flash"
+# 2026-12-10: the sapis.cn providers were disabled; all experts share the Magpie -> Trae CN model.
+PROVIDER = "magpie_tel"
+MODEL = "trae-cn/deepseek-v4.1-flash-max"
 WINDOWS = {"N0": "08:50", "N1": "09:28", "N2": "10:28", "N3": "12:58", "N4": "13:58", "N5": "14:23"}
 MAX_INPUT_LENGTH = 128000
 MAX_OUTPUT_TOKENS = 16000

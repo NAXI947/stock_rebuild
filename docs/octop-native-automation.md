@@ -12,7 +12,9 @@ OCTOP 的「板块轮动与 ETF 穿透」专家持有五个周一至周五的任
 
 ## 配置与验收
 
-- 研判任务使用 `--model-ref` 指定的专用专家模型。每轮最多 20 次模型调用，每次最多 240 秒，持久轮次期限 600 秒。研判专家的输入与输出配置分别为 128,000、28,000，图节点预算 `max_iters=768`。ETF 资料维护每次任务最多 24 次模型调用。
+- **模型源（2026-12-10 起）**：OCTOP 供应商 `magpie_tel`（`http://106.53.186.201/v1`，调测服务器上的 Magpie 网关，转发到 Trae CN 账户），模型 `trae-cn/deepseek-v4.1-flash-max`（上游输出上限 64,000，OCTOP 条目填 `context_window=1000000`、`max_tokens=32000`）。研判、ETF 资料维护、热点新闻研判与投研小助手四个专家都用这个模型引用；`--model-ref` 传 `magpie_tel/trae-cn/deepseek-v4.1-flash-max`。换模型时先在 Magpie 的 Trae CN 供应商勾选对应模型，再在 OCTOP 供应商里添加同名条目并切换专家默认模型，未勾选的模型 Magpie 返回 403 `model unticked`。
+- **不要用 `trae-cn/deepseek-v4.1-flash`**：该模型 ID 上游硬性限制输出 16,000 tokens，请求里的 `max_tokens`、OCTOP 条目里的最大输出都提不上去（直连实测 `max_tokens=32000` 仍在 16,000 处 `finish_reason=length`）。READY 后的研判调用思考常占 1.2 万～2 万 tokens，会在调用 `stock_hermes_submit` 前被截断，以 `STOCK_NATIVE_ROUND_NOT_COMMITTED` 失败（2026-12-10 13:05 轮）。OCTOP 供应商条目里的 `max_tokens` 只用于界面上下文环和输入预算，不写进请求；写进请求的 `max_tokens` 只来自专家配置。
+- 每轮最多 20 次模型调用，每次最多 240 秒，持久轮次期限 600 秒。研判专家的输入与输出配置分别为 128,000、32,000，图节点预算 `max_iters=768`。ETF 资料维护每次任务最多 24 次模型调用。
 - 研判规则在 OCTOP 维护：「编辑专家 → 技能列表 → a-share-hotspot-scout」，对应工作区 `/data/.octop/stock-native-workspace/.octop/skills/a-share-hotspot-scout/SKILL.md`。专家保存的系统提示只有标记 `<<STOCK_NATIVE_RESEARCH_SKILL>>`，[守卫](../deploy/octop_native_guard.py)在每次研判调用模型前读取该技能全文替换标记，并去掉专家无法使用的技能列表说明。保存后下一次模型调用即生效，建议在非交易时段修改。
 - 技能须为 UTF-8、2,000～64,000 字节，并包含 `stock_hermes_submit`、`etf_choices`、`evidence_refs`。通过检查的版本另存为 `.octop/stock-native-skill.last-good.md`；当前技能缺失或不合格时改用该版本并记 `STOCK_NATIVE_SKILL_FALLBACK reason=…`，两者都不可用时本轮以 `STOCK_NATIVE_SKILL_UNAVAILABLE` 失败。
 - 每轮第一次模型调用记一行 `STOCK_NATIVE_SKILL slot=… sha256=… bytes=… source=workspace|last_good:<原因>`，用 `docker logs 1Panel-octop-6ivR 2>&1 | grep STOCK_NATIVE_SKILL` 查看各轮实际所用版本。READY 指令只写技能名与契约版本，不带摘要。
@@ -29,6 +31,16 @@ python -B -m unittest discover -s tests -p test_compact_research.py -v
 python -B -m unittest discover -s tests -p test_delivery_failure_receipt.py -v
 ```
 
+## 失败后不会自动重试
+
+三层都没有失败自动重试，失败只记录、通知，等下一轮：
+
+- OCTOP 定时任务：到点执行一次，异常只写 `last_status=error` 和审计 `cron.run_failed`，不重跑；错过触发时刻超过 60 秒即跳过本次。
+- 守卫：同一会话内只允许模型修正可恢复的工具错误（`ETF_FIELDS_INVALID`、`DECISIONS_SECTOR_COVERAGE_MISMATCH` 等）；会话结束时没有 `PUBLISHED`/`SKIPPED` 回执就以 `STOCK_NATIVE_*` 失败，不再拉起新会话。
+- 后端：每个交易日每个 slot 只有一条 `native_round_jobs`，再次 `stock_hermes_prepare` 返回已有记录的状态（含 FAILED），不会重新准备；轮次期限 600 秒到期记 `NATIVE_ROUND_DEADLINE`。唯一的二次机会是下节的人工恢复授权，且只覆盖 PUBLISH 阶段失败。
+
+失败回执由后端 `receive_native_failure` 入队一条 QQ 状态通知（`🟠 原生会话异常` 或 FAILED），每个 run 一条。
+
 ## 恢复当日发布失败的轮次
 
 当原任务在 `PUBLISH` 阶段失败且留有已校验的冻结输入和决策，可在同一交易日 09:30 至 15:00 前（含午休）登记一次恢复授权。要求原任务仅尝试一次、报告尚未入账、没有其他轮次正在运行、没有更晚轮次已发布。[恢复条件](../modules/strategy_hermes/stage2/native_recovery.py)
@@ -43,7 +55,7 @@ python -B -m modules.strategy_hermes.stage2 --env-file /private/stage2.env --inp
 
 ## 新闻窗口专家（P2）
 
-- 专家「热点新闻研判」（标记 `stock-v4-news-windows-v1`）使用供应商「octop新闻分析」的 `deepseek-v4.1-flash`，系统提示为[新闻打分技能](../skills/news-event-scorer/SKILL.md)。该模型条目配置 `reasoning_config`（`default_mode=disabled`，`adapter=thinking`），OCTOP 请求时带 `thinking: {type: disabled}`。
+- 专家「热点新闻研判」（标记 `stock-v4-news-windows-v1`）自 2026-12-10 起与研判专家同用 `magpie_tel/trae-cn/deepseek-v4.1-flash-max`（此前为供应商「octop新闻分析」的 `deepseek-v4.1-flash`，该供应商已停用），系统提示为[新闻打分技能](../skills/news-event-scorer/SKILL.md)。原模型条目配置 `reasoning_config`（`default_mode=disabled`，`adapter=thinking`）让 OCTOP 请求带 `thinking: {type: disabled}`；新供应商条目尚未配置该项，12-10 的 12:58、13:58 窗口打分调用仍有思考 token，需用 `tools/configure_octop_news.py --apply` 补上或在 OCTOP 供应商条目手工添加。
 - 6 个定时任务：08:50、09:28、10:28、12:58、13:58、14:23，周一至周五，每次新建会话，安装时为停用状态。指令格式为「执行热点新闻研判 N1，北京时间09:28。…」，守卫据此只放行新闻工具，每个窗口最多 8 次模型调用，以本窗口的 `PUBLISHED` 或服务端 `SKIPPED` 为完成条件。
 - 配置：`python3 -B tools/configure_octop_news.py --apply --api-token-file <令牌文件>`（或在能读取 OCTOP 管理员环境变量的位置运行，自动登录取令牌）；启用：再加 `--enable-cron`。工具读回核验系统提示、模型、思考开关和任务指令。
 - 守卫文件变更后，需要把新的 `deploy/octop_native_guard.py` 放到 OCTOP 宿主的 `.stock-qq/<版本>/assets/stock_native_rounds.py`，更新 compose 挂载并重建 OCTOP 容器；只在非交易时段操作。新闻任务不绑定 OCTOP 失败回执；开盘啦断源和窗口失败由 MCP 回执触发，每类每天最多 1 条 QQ 状态通知，其余在工作台「研判对比」页查看。

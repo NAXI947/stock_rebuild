@@ -1,5 +1,13 @@
 # 策略与架构变更记录
 
+## 2026-12-10 · OCTOP 模型源切换为 Magpie → Trae CN `deepseek-v4.1-flash-max`；13:05 轮因输出截断未提交
+
+- **起因**：10:35 轮在供应商「汇飞智能」（sapis.cn）失败（上游「服务暂时不可用」），11:37 停用 sapis.cn 两个供应商，11:43 四个专家切到新供应商 `magpie_tel`（调测服务器 Magpie 网关 `http://106.53.186.201/v1` → Trae CN）的 `trae-cn/deepseek-v4.1-flash`。13:05 轮 READY 后的研判调用输出到 16,000 tokens 即 `finish_reason=length`（其中思考 13,473），`stock_hermes_submit` 未发出，守卫以 `STOCK_NATIVE_ROUND_NOT_COMMITTED` 结束，后台 run `18be2e31` 停在 READY 至 13:15 过期；QQ 收到「原生会话异常」状态通知。该轮无决策，不满足发布失败恢复条件，当日 13:05 报告缺失。
+- **定位**：Magpie 直连实测 `trae-cn/deepseek-v4.1-flash` 带 `max_tokens=32000` 仍在 16,000 处截断（13:53、13:58 两次），是上游对该模型 ID 的硬上限；OCTOP 供应商条目的 `max_tokens` 只用于界面与输入预算，不进请求。`deepseek-v4.1-flash-max`（上游输出 64,000）实测 20,528 tokens `finish_reason=stop`。
+- **变更后**：Magpie 的 Trae CN 只勾选 `deepseek-v4.1-flash-max`；OCTOP `magpie_tel` 启用 `trae-cn/deepseek-v4.1-flash-max`（`context_window=1000000`、`max_tokens=32000`），停用 `-flash` 条目；研判、ETF 资料维护、热点新闻研判、投研小助手默认模型均为 `magpie_tel/trae-cn/deepseek-v4.1-flash-max`。14:05 轮在新模型下研判调用输出 18,823 tokens（思考 16,301）后正常提交，`PUBLISHED`，报告 `octop-da0032d8b9e0b87e2696aef1516e`。
+- **仓库同步**：`tools/configure_octop_native.py` 默认 `--model-ref` 改为新引用，`MAX_OUTPUT_TOKENS` 28,000 → 32,000；`tools/configure_octop_news.py` 供应商/模型常量改为 `magpie_tel` / `trae-cn/deepseek-v4.1-flash-max`；`tests/test_native_configuration.py` 同步；文档 [OCTOP 原生研判](octop-native-automation.md)、[新闻流水线](news-pipeline.md)。`tests.test_native_configuration` 3 项在调测服务器 `octop221-backend:prod-efc0e3e` 镜像内通过。工具只改常量，未对 OCTOP 执行 `--apply`。
+- **待办**：新闻专家在新供应商条目下没有 `reasoning_config`（关闭思考），12-10 12:58、13:58 窗口打分调用仍有思考 token；需运行 `tools/configure_octop_news.py --apply` 或在 OCTOP 条目手工补上。定时任务三层（OCTOP cron、守卫、后端轮次）均无失败自动重试，见 [OCTOP 原生研判](octop-native-automation.md)。
+
 ## 2026-12-09 · 实盘链路：控制台「一键对账」与服务器对账应答 `hermes-live-follow-rebase`
 
 - **起因**：12/07、12/08 未上传收盘快照，12/09 开盘核对拿 12/05 收盘快照比对，12/08 本链路买入的 `159325.SZ` 17900 股被判 `POSITION_MISMATCH`，当日新买入暂停；09:38 人工核对后直接改服务器账本恢复。现役代码无对账入口。

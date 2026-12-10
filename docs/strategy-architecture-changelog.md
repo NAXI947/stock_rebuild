@@ -2,6 +2,7 @@
 
 ## 2026-12-10 · 指数权重以 Tushare 为唯一来源；目录无指数行不再“待人工整理”；规模采集部分行不再按失败重试
 
+- **阶段**：已于 2026-12-10 22:12 发布到执行服务器。应用 `e7c9ba9`（[构建 48561305728](https://github.com/NAXI947/stock_rebuild/actions/runs/48561305728)，[审批 48563503734](https://github.com/NAXI947/stock_rebuild/actions/runs/48563503734)，发布记录 `0e685d60…`，backend `sha256:2308e88b…`，web `sha256:9c36334a…`，迁移仍为 `0030`）。生产映射里 7 个 `SOURCE_WEIGHTS_UNVERIFIED` 权重的总和均在 100%±0.5% 内，12-11 10:00 主维护即按新口径转为完整；其余 311 个指数按每轮 24 个补齐。调测服务器 CI 容器：迁移 OK、全量 1274 例 OK（跳过 9）、ETF v3.2 验收 OK、前端 39/39。
 - **起因**：生产映射 1443 只在市 ETF 跟踪 395 个指数，有权重的只有 84 个（完整 76），只覆盖 392 只；14:30 轮 21 个板块的 `coverage_gaps` 全是 `WEIGHTS_UNVERIFIED: indexes 313, products 1054`。权重拿到后还要下载中证 `cons.xls` 成份清单（国证另要历史权重文件）完全一致才算“完整”，月末换样与清单发布时点错开即 `FIELD_MISMATCH`，7 个有 30–100 行权重的指数因此不能用；每轮只有 8 个指数名额、2 个轮换位，已有指数每 7 天复查又占名额。目录回执每天写“465 条产品范围或指数关联待人工整理”，实为 291 条 Tushare 尚未填 `index_code` 的行（新上市 ETF、货币基金），没有任何人能整理。`etf_share_size` 批次只要有一个产品行缺规模就按 `FIELD_MISMATCH` 重试到 4 次，11-16 起每天一条挂在待补队列。TickFlow 已核对：只有标的元数据、申万行业池和 ETF 池（`CN_ETF`/`CN_ETF_KCB`/`CN_ETF_HK`），没有 ETF→指数关系和指数成份权重，不能替代 Tushare。
 - **变更后**：
   - `weight_basis`：权重和在 100%±0.5% 内即 `complete=True, completeness_basis=TUSHARE_INDEX_WEIGHT`；否则 `SOURCE_WEIGHTS_UNVERIFIED`。删除 `_maintain` 里的官方成份清单/历史权重核对块、`_official_bytes/official_url/_NoRedirect`、`cni_weights` 的 `historical_*`；`_absolute_weight_proof` 只剩 `COMPLETE_SOURCE_SET` 与按登记样本数的 `OFFICIAL_COUNT_SUBSET`。`MAX_INDEXES` 8 → 24，轮换位 2 → 12（`WEIGHT_ROTATION_SLOTS`），复查 7 天 → 28 天（`WEIGHT_RECHECK_DAYS`）。按每日两轮估算，311 个未覆盖指数约 7 个交易日补齐。

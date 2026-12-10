@@ -2,7 +2,7 @@
 
 ## 2026-12-10 · 产品准入改为目录 + 交易所规则表自动判定；删除逐只官方材料审阅（product_verification / product_materials）
 
-- **阶段**：调测服务器 CI 容器全量回归通过后推送 GitHub，当晚发布到执行服务器并重新发布映射，12-11 起按新准入运行。
+- **阶段**：已于 2026-12-10 21:05 发布到执行服务器。应用 `54bcabf`（[构建 48549270795](https://github.com/NAXI947/stock_rebuild/actions/runs/48549270795)，[审批 48551159486](https://github.com/NAXI947/stock_rebuild/actions/runs/48551159486)，发布记录 `0f6dd923…`，backend `sha256:a3c78a04…`，web `sha256:1e3380ca…`，迁移仍为 `0030`，自动化设置与 `f9037cf` 相同）。21:08 运行 `product_admission --apply`：映射 `maintained-78044ac…` → `maintained-48d5cd6b…`，1209 只可准入 / 286 只未准入，`product_entry_reason` 实测 1209 只为空（234 只 `PRODUCT_RULE_UNVERIFIED`、52 只 `PRODUCT_NOT_LISTED`）。OCTOP 维护专家 `ATAPBR` 系统提示与标记经 API 更新为 v2（10:00、14:15 任务不变），守卫挂载切到 `.stock-qq/54bcabf/`，OCTOP 容器 21:11 重建后 healthy。12-11 09:35 为首个按新准入运行的轮次。
 - **起因**：逐只审阅招募说明书的准入流水线运行三周，1495 只产品只发布 31 只、可开仓约 25 只；队列 129 待审阅 / 40 需复核，日均发布 1 只。审阅六个字段里三个（交易单位、涨跌幅、T+1）是交易所级常量却要求每只单独引用原文，22 条需复核卡在这三项；身份与跟踪指数在 Tushare `etf_basic` 目录里本来就有。没有人工补材料或人工审核渠道。
 - **变更前**：`catalog_updates` 给新产品写 `PRODUCT_REFERENCE_REQUIRES_VERIFICATION`；材料由 `official_product_sources.json` 种子 + 交易所自动发现抓取，OCTOP 维护专家用 `stock_etf_verification_context/submit` 审阅并提交申请，`verify` 任务回核后在发布事务里置 `PUBLISHED`；已发布规则每 7 天哈希巡检文档，变化即 `review_required`。
 - **变更后**：
@@ -19,7 +19,7 @@
 
 ## 2026-12-10 · Tushare 日线采集改到次一交易日 05:00；候选日线空页不再记作“无日线”
 
-- **阶段**：代码与测试在调测服务器 CI 容器（`octop221-backend:prod-efc0e3e`，隔离 PG/Redis）通过，待推送 GitHub；执行服务器未发布。
+- **阶段**：`dc8c121` 随 `54bcabf` 于 2026-12-10 21:05 发布到执行服务器（见上条）；12-11 05:00 为首个 `eod_history` 新窗口，候选日线 12-09 缺口在同一槽补齐。
 - **起因（执行服务器首个 `eod_history` 交易日 12-10 的观察）**：15:40 任务 `lr-backfill-93f0288…` 48 只 `fund_daily`/`fund_adj` 全部返回 24 行（11-06～12-09），缺 12-10 当天，48/48 PARTIAL，96 次物理请求对当日覆盖无增量，并发出 48 行“部分完成”的 QQ 回执；16:56 同一凭据实测两接口已有 12-10。候选日线 `fund_daily_market` 同日 16:30 请求：12-04、12-07、12-08、12-10 在 16:30–16:33 有数据，12-09 在 16:34:58 返回 0 行。Tushare 当日日线在收盘后数小时、时间不固定才入库。
 - **第二个缺陷**：`candidate_outcomes.bars_complete` 把“任一页行数 < 2000”当作该日完整，12-09 的 0 行首页被当成“完整且无任何 ETF 日线”，之后不再补取；12-10 16:58 打标签时 12-08 轮次 34 条、12-07 轮次 4 条、12-04 轮次 2 条共 40 条 `candidate_outcomes` 被写成 `NO_BAR`（终态，原逻辑不再为 NO_BAR 补取日线）。
 - **变更后**：

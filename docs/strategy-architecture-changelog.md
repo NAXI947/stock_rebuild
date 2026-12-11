@@ -1,5 +1,18 @@
 # 策略与架构变更记录
 
+## 2026-12-11 · 修复 QMT 早盘 5 位成交时间导致实盘记账 400 漏记，并补同步收盘快照成交
+
+- **阶段**：宿主机 `hermes-qmt-position-sync`（`/opt/hermes-signal-bridge/sync_to_workspace.py`，原文件备份为 `.bak-20261211`）已于 2026-12-11 09:08 热更并重启，完成 12-09、12-10 共 14 笔成交回填；后端、本机上传器与 QMT 只读模型的代码改动已提交仓库，容器镜像待非交易时段按发布手册发布，QMT 模型待下次粘贴更新。
+- **起因**：QMT `m_strTradeTime` 在 10:00 前返回 5 位（如 `93009`）。后端 `_normalize_deal_time` 只接受 6 位，抛 `ValueError`，接口返回 400。快照已先提交、成交循环中断：12-09 起累计约 5.4 万次 400，12-09 漏 3 笔早盘卖出，12-10 的 11 笔全部漏记。当日实时快照不含前几日成交，同步恢复后也无法自愈。「实盘记账」5 只策略 ETF 全部显示 `LEDGER_DIFF`。实盘下单链路（`live_follow`）账本不受影响。
+- **变更后**：
+  - 中继 `sync_to_workspace.py`：推送前把 5 位成交时间补成 6 位；启动后按 `--backfill-close-days`（默认 7，0 为关闭）回放 `snapshot/close/*.json` 中有成交的快照，非 200 时下一轮重试；成交按 `request_id` 幂等，旧 `snapshot_at` 不覆盖最新持仓。
+  - 后端 `qmt_position_sync._normalize_deal_time` 兼容 5 位时间；`ingest_snapshot` 对单笔成交做异常隔离，非法成交计入返回值 `deals_invalid`，不再中断同快照其他成交。
+  - 本机 `tools/qmt_pos_sftp_sync.py` 与 `qmt_position_readonly_model.py`（纯 ASCII）上传前同样补零。
+- **入口**：`qmt_bridge/sync_to_workspace.py`、`modules/strategy_hermes/qmt_position_sync.py`、`tools/qmt_pos_sftp_sync.py`、`qmt_bridge/qmt_position_readonly_model.py`；测试 `tests/test_qmt_position_sync.py`、`tests/test_sync_to_workspace.py`。
+- **验证**：线上回填日志 12-09 记 3 笔、12-10 记 11 笔，均 200；对账视图 `ledger_diff_count=0`、`incomplete_count=0`，`actual_trades` 共 22 笔，各标的 QMT 与账本股数差为 0。本机 56 项（含 live_follow、pending_relay、shm）OK；调测服务器隔离 PostgreSQL：迁移 OK，`test_qmt_position_sync`、`test_sync_to_workspace`、`test_workspace_web` OK。
+- **说明文档**：[QMT 实盘链路](qmt-live-shm.md)、[现行策略与系统架构](strategy-and-architecture.md)。
+- **待办**：发布镜像；QMT 只读模型重新粘贴；「目标偏差」未按实盘系数 k 换算，未在本次处理。
+
 ## 2026-12-10 · 指数权重以 Tushare 为唯一来源；目录无指数行不再“待人工整理”；规模采集部分行不再按失败重试
 
 - **阶段**：已于 2026-12-10 22:12 发布到执行服务器。应用 `e7c9ba9`（[构建 48561305728](https://github.com/NAXI947/stock_rebuild/actions/runs/48561305728)，[审批 48563503734](https://github.com/NAXI947/stock_rebuild/actions/runs/48563503734)，发布记录 `0e685d60…`，backend `sha256:2308e88b…`，web `sha256:9c36334a…`，迁移仍为 `0030`）。生产映射里 7 个 `SOURCE_WEIGHTS_UNVERIFIED` 权重的总和均在 100%±0.5% 内，12-11 10:00 主维护即按新口径转为完整；其余 311 个指数按每轮 24 个补齐。调测服务器 CI 容器：迁移 OK、全量 1274 例 OK（跳过 9）、ETF v3.2 验收 OK、前端 39/39。

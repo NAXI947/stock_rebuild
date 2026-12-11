@@ -70,6 +70,8 @@ def _normalize_deal_time(deal):
         return moment(str(deal["at"])).isoformat()
     day_raw = re.sub(r"[^0-9]", "", str(deal.get("day") or ""))
     time_raw = re.sub(r"[^0-9]", "", str(deal.get("time") or ""))
+    if len(time_raw) == 5:
+        time_raw = "0" + time_raw
     if len(day_raw) != 8 or len(time_raw) != 6:
         raise ValueError("invalid deal timestamp")
     iso = f"{day_raw[:4]}-{day_raw[4:6]}-{day_raw[6:8]}T{time_raw[:2]}:{time_raw[2:4]}:{time_raw[4:6]}+08:00"
@@ -216,6 +218,7 @@ def ingest_snapshot(ledger, doc, *, allowed_etfs, account_alias=None, sync_actua
     deals_skipped = 0
     deals_ignored_non_strategy = 0
     deals_conflicts = 0
+    deals_invalid = 0
     allowed_set = set(body["allowed_etfs"])
 
     if sync_actual_trades and isinstance(doc.get("deals"), list):
@@ -230,21 +233,21 @@ def ingest_snapshot(ledger, doc, *, allowed_etfs, account_alias=None, sync_actua
             side = str(deal.get("side") or "").strip().upper()
             if side not in ("BUY", "SELL"):
                 continue
-            qty = _nonneg_int(deal.get("quantity", 0))
-            if qty <= 0:
-                continue
-            executed_at = _normalize_deal_time(deal)
-            req_id = _deal_request_id(deal, executed_at)
-            trade_row = dict(
-                request_id=req_id,
-                etf=sym,
-                side=side,
-                executed_at=executed_at,
-                price_cny=str(deal.get("price")),
-                quantity=qty,
-                fees_cny=deal.get("fees_cny"),
-            )
             try:
+                qty = _nonneg_int(deal.get("quantity", 0))
+                if qty <= 0:
+                    continue
+                executed_at = _normalize_deal_time(deal)
+                req_id = _deal_request_id(deal, executed_at)
+                trade_row = dict(
+                    request_id=req_id,
+                    etf=sym,
+                    side=side,
+                    executed_at=executed_at,
+                    price_cny=str(deal.get("price")),
+                    quantity=qty,
+                    fees_cny=deal.get("fees_cny"),
+                )
                 _, created = actual_trades.record_from_sync(ledger, trade_row, rules=fee_rules)
                 if created:
                     deals_recorded += 1
@@ -252,6 +255,8 @@ def ingest_snapshot(ledger, doc, *, allowed_etfs, account_alias=None, sync_actua
                     deals_skipped += 1
             except actual_trades.FillConflict:
                 deals_conflicts += 1
+            except (ValueError, TypeError, ArithmeticError):
+                deals_invalid += 1
 
     return dict(
         stored=stored,
@@ -266,6 +271,7 @@ def ingest_snapshot(ledger, doc, *, allowed_etfs, account_alias=None, sync_actua
         deals_skipped=deals_skipped,
         deals_ignored_non_strategy=deals_ignored_non_strategy,
         deals_conflicts=deals_conflicts,
+        deals_invalid=deals_invalid,
     )
 
 

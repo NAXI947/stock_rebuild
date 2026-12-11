@@ -9,7 +9,7 @@
 | 执行服务器 | v2.2 模拟账户（`stock-v4-worker`，只支持 `HERMES_EXECUTION_BACKEND=sim`） | 完整策略：准入、大盘档位、预算、止盈止损、减仓、清仓。只用于策略计算与胜率，不受实盘影响。 |
 | 执行服务器 | `hermes-live-follow`（[live_follow.py](../qmt_bridge/live_follow.py)） | 从 Redis 读取模拟周期，按实盘资金换算份额，向 `pending/` 发指令、向 `control/` 发撤单，消费回执并在本地 SQLite 记录实盘份额。 |
 | 执行服务器 | `hermes-live-follow-rebase`（[live_follow_rebase.py](../tools/live_follow_rebase.py) `serve`） | 「一键对账」应答：校验控制台请求，按收盘快照加本链路成交核对最新快照，确认后重建当日开盘基准。不改 `live_follow` 代码。 |
-| 执行服务器 | `hermes-qmt-position-sync`（[sync_to_workspace.py](../qmt_bridge/sync_to_workspace.py)） | 把 Windows 上传的持仓快照写入工作台（`POST /api/v2/workspace/qmt-sync`），供「实盘记账」三方对账。 |
+| 执行服务器 | `hermes-qmt-position-sync`（[sync_to_workspace.py](../qmt_bridge/sync_to_workspace.py)） | 把 Windows 上传的持仓快照写入工作台（`POST /api/v2/workspace/qmt-sync`），供「实盘记账」三方对账。转发前把 QMT 早盘（10:00 前）5 位成交时间补成 6 位 `HHMMSS`；启动后按最近 7 日 `snapshot/close/*.json` 幂等补同步遗漏成交（旧 `snapshot_at` 不覆盖最新持仓快照）。单笔格式非法的成交只计入 `deals_invalid`，不影响同一快照的其他成交。 |
 | 本机 Windows | 控制台通道② + [pending_relay.py](../qmt_bridge/pending_relay.py) | 经 SFTP 拉取指令和撤单，只做收紧型本地检查后写入共享内存；从 QMT 日志读委托与成交，回传回执与心跳。 |
 | 本机 Windows | 控制台通道①（[qmt_pos_sftp_sync.py](../tools/qmt_pos_sftp_sync.py)） | 持续上传实时快照 `snapshot/latest_snapshot.json`；15:00:30 后上传一次收盘快照 `snapshot/close/<日期>.json`。 |
 | 大 QMT | `SHM_READER_MODEL`（[shm_reader_model.py](../qmt_bridge/shm_reader_model.py)） | 读共享内存，`passorder` 下单、`cancel` 撤单，不联网、不读写文件。 |

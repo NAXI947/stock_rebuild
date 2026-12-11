@@ -5,6 +5,7 @@ Strategy symbols = the configured list plus every symbol the live follower has b
 """
 import argparse
 import json
+import re
 import sqlite3
 from pathlib import Path
 import time
@@ -17,9 +18,29 @@ ALLOWED_BODY_FIELDS = {
 }
 
 
+def normalize_deal_times(deals):
+    """QMT returns pre-10:00 trade times as 5 digits (HMMSS); pad them to HHMMSS."""
+    out = []
+    for item in deals:
+        if not isinstance(item, dict):
+            out.append(item)
+            continue
+        copy = dict(item)
+        if not copy.get("at") and copy.get("time") not in (None, ""):
+            digits = re.sub(r"[^0-9]", "", str(copy["time"]))
+            if len(digits) == 5:
+                digits = "0" + digits
+            if digits:
+                copy["time"] = digits
+        out.append(copy)
+    return out
+
+
 def push_once(snap_path: Path, api_url: str, token: str, allowed_etfs: list[str]) -> tuple[int, str]:
     raw_doc = json.loads(snap_path.read_bytes().decode("utf-8"))
     doc = {k: v for k, v in raw_doc.items() if k in ALLOWED_BODY_FIELDS}
+    if isinstance(doc.get("deals"), list):
+        doc["deals"] = normalize_deal_times(doc["deals"])
     doc["allowed_etfs"] = allowed_etfs
     doc["sync_actual_trades"] = True
     raw = json.dumps(doc, ensure_ascii=False).encode("utf-8")
@@ -37,6 +58,26 @@ def push_once(snap_path: Path, api_url: str, token: str, allowed_etfs: list[str]
             return resp.status, resp.read().decode("utf-8")
     except error.HTTPError as exc:
         return exc.code, exc.read().decode("utf-8", errors="replace")
+
+
+def backfill_close_snapshots(close_dir, api_url, token, allowed_etfs, *, max_days=7) -> bool:
+    """Idempotently replay deals of the latest close snapshots (older snapshot_at never overwrites positions)."""
+    close_dir = Path(close_dir)
+    if max_days <= 0 or not close_dir.is_dir():
+        return True
+    all_ok = True
+    for close_file in sorted(close_dir.glob("*.json"))[-max_days:]:
+        try:
+            doc = json.loads(close_file.read_bytes().decode("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(doc.get("deals"), list) or not doc["deals"]:
+            continue
+        code, body = push_once(close_file, api_url, token, allowed_etfs)
+        print(f"SYNC_CLOSE_BACKFILL file={close_file.name} status={code} body={body}", flush=True)
+        if code != 200:
+            all_ok = False
+    return all_ok
 
 
 def live_symbols(ledger_path):
@@ -62,6 +103,8 @@ def main():
     ap.add_argument("--allowed-etfs", default="159253.SZ,515220.SH,512480.SH,512800.SH,515880.SH,159805.SZ")
     ap.add_argument("--live-ledger", default="/var/lib/hermes-signal-bridge/live_follow.sqlite")
     ap.add_argument("--interval", type=float, default=3.0)
+    ap.add_argument("--close-dir", default=None)
+    ap.add_argument("--backfill-close-days", type=int, default=7)
     ap.add_argument("--once", action="store_true")
     args = ap.parse_args()
 
@@ -69,9 +112,16 @@ def main():
     token_path = Path(args.token_file)
     allowed = [s.strip().upper() for s in args.allowed_etfs.split(",") if s.strip()]
     last_mtime = None
+    close_dir = Path(args.close_dir) if args.close_dir else snap_path.parent / "close"
+    close_backfilled = args.backfill_close_days <= 0
 
     while True:
         try:
+            if not close_backfilled:
+                token = token_path.read_text(encoding="utf-8").strip()
+                symbols = sorted(set(allowed) | set(live_symbols(args.live_ledger)))
+                close_backfilled = backfill_close_snapshots(
+                    close_dir, args.api_url, token, symbols, max_days=args.backfill_close_days)
             if snap_path.is_file():
                 mtime = snap_path.stat().st_mtime_ns
                 if args.once or mtime != last_mtime:

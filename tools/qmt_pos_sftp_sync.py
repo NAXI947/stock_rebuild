@@ -67,6 +67,17 @@ def maybe_upload_close(doc, raw, *, status_file, upload):
 BACKOFF_STEPS = (2.0, 5.0, 15.0, 30.0)
 
 
+def _pad_deal_times(deals):
+    out = []
+    for item in deals:
+        if isinstance(item, dict):
+            digits = "".join(ch for ch in str(item.get("time") or "") if ch.isdigit())
+            if len(digits) == 5:
+                item = dict(item, time="0" + digits)
+        out.append(item)
+    return out
+
+
 def build_bridge_snapshot(frame, *, environment, bridge_mode, account_alias):
     now_iso = datetime.now(SHANGHAI).isoformat(timespec="seconds")
     snap_at = frame.get("at") or now_iso
@@ -86,7 +97,7 @@ def build_bridge_snapshot(frame, *, environment, bridge_mode, account_alias):
         positions=frame.get("positions") or [],
         orders_count=int(frame.get("orders_count") or 0),
         deals_count=int(frame.get("deals_count") or 0),
-        deals=frame.get("deals") or [],
+        deals=_pad_deal_times(frame.get("deals") or []),
     )
 
 

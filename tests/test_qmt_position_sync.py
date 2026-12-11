@@ -67,6 +67,17 @@ class ClassifySnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incomplete snapshot status"):
             qmt_position_sync.classify_snapshot(bad, ALLOWED)
 
+    def test_five_digit_morning_deal_time_is_padded(self):
+        self.assertEqual(qmt_position_sync._normalize_deal_time(dict(day="20261209", time="93009")),
+                         "2026-12-09T09:30:09+08:00")
+        self.assertEqual(qmt_position_sync._normalize_deal_time(dict(day="20261210", time="93807")),
+                         "2026-12-10T09:38:07+08:00")
+        self.assertEqual(qmt_position_sync._normalize_deal_time(dict(day="20261210", time="110445")),
+                         "2026-12-10T11:04:45+08:00")
+        for bad_time in ("99999", ""):
+            with self.assertRaises(ValueError):
+                qmt_position_sync._normalize_deal_time(dict(day="20261210", time=bad_time))
+
 
 @unittest.skipUnless(ENV, "set STAGE2_TEST_ENV_FILE to run PostgreSQL sync tests")
 class QmtPositionSyncIntegrationTests(unittest.TestCase):
@@ -157,6 +168,24 @@ class QmtPositionSyncIntegrationTests(unittest.TestCase):
         trades = actual_trades.read(self.ledger, DAYS, moment("2026-12-02T16:00:00+08:00"))
         self.assertEqual(len(trades["fills"]), 2)
         self.assertNotIn("000833.SZ", {f["etf"] for f in trades["fills"]})
+
+    def test_bad_deal_does_not_block_later_deals(self):
+        snap = _sample_snapshot("2026-12-02T15:15:40+08:00")
+        snap["deals"] = [
+            dict(id="0000060004800001", symbol="515880.SH", side="BUY", quantity=100, price="0.448",
+                 amount="44.8", day="20261202", time="93807"),
+            dict(id="0000060004800002", symbol="515880.SH", side="BUY", quantity=100, price="0.448",
+                 amount="44.8", day="20261202", time="99999"),
+            dict(id="0000060004800003", symbol="515880.SH", side="BUY", quantity=200, price="0.449",
+                 amount="89.8", day="20261202", time="111517"),
+        ]
+        status, raw = self.request("POST", API + "/qmt-sync", dict(snap, allowed_etfs=ALLOWED))
+        self.assertEqual(status, 200, raw)
+        res = json.loads(raw)
+        self.assertEqual(res["deals_recorded"], 2)
+        self.assertEqual(res["deals_invalid"], 1)
+        trades = actual_trades.read(self.ledger, DAYS, moment("2026-12-02T16:00:00+08:00"))
+        self.assertEqual(sorted(f["quantity"] for f in trades["fills"]), [100, 200])
 
     def test_fee_rules_adjust_backfill_and_closed_pnl(self):
         # 1. Default fee rules & estimation

@@ -38,6 +38,13 @@ def _sym(row):
     return str(row.m_strInstrumentID) + "." + str(row.m_strExchangeID)
 
 
+def _pad_time(val):
+    s = str(val or "").strip()
+    if len(s) == 5 and s.isdigit():
+        return "0" + s
+    return s
+
+
 def _safe_rows(ContextInfo, kind):
     try:
         rows = get_trade_detail_data(ACCOUNT, "STOCK", kind)  # noqa: F821
@@ -127,7 +134,7 @@ def build_snapshot(ContextInfo, seq):
                 price=_num(getattr(d, "m_dPrice", 0.0) or 0.0),
                 amount=_num(getattr(d, "m_dTradeAmount", 0.0) or 0.0),
                 day=str(getattr(d, "m_strTradeDate", "")),
-                time=str(getattr(d, "m_strTradeTime", "")),
+                time=_pad_time(getattr(d, "m_strTradeTime", "")),
             )
             if fee_val is not None:
                 deal_row["fees_cny"] = fee_val
@@ -147,7 +154,7 @@ def build_snapshot(ContextInfo, seq):
                 traded=int(getattr(o, "m_nVolumeTraded", 0) or 0),
                 price=_num(getattr(o, "m_dLimitPrice", 0.0) or 0.0),
                 msg=str(getattr(o, "m_strCancelInfo", ""))[:40],
-                time=str(getattr(o, "m_strInsertTime", "")),
+                time=_pad_time(getattr(o, "m_strInsertTime", "")),
             ))
     except Exception as exc:
         statuses["ORDER"] = "FIELD_ERR:" + type(exc).__name__

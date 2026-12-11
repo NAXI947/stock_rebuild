@@ -10,6 +10,8 @@
 | `validation.txt` | 用已核实的联调结果生成人工验收消息。 |
 | `daily.txt` | 投研助手在 QQ 日常会话中的答复排版。 |
 
+模拟账户盘中执行回执（`【Hermes 模拟交易】` 的成交、撤单、候补转待买）不使用上述模板，由 [v22_execution_notices.py](../modules/strategy_hermes/stage2/v22_execution_notices.py) 在账户事务内按 `QQ_LIMIT` 分批冻结写入 Outbox。薄盘口撤单写作“盘口卖一总挂单 X 元低于流动性门槛 20,000 元”，释放的预占另列。研判简报里待买单的盘口复核状态由 [notifications.py](../modules/strategy_hermes/stage2/notifications.py) 的 `_quote_wait_label` 生成。
+
 ## 修改与重试
 
 - 每个 `{{字段名}}` 必须恰好出现一次。可修改文字、空行和多字段布局。每个模板最多 8 KiB、64 行，每行最多 300 字符。各类字段由 [qq_templates.py](../modules/strategy_hermes/qq_templates.py) 的 `FIELDS` 定义。

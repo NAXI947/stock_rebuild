@@ -395,7 +395,7 @@ def _quote_wait_label(last_block):
             "WAIT_BID": "等待买一报价",
             "WAIT_REVIEW": "等待隔夜复核",
             "SPREAD_TOO_WIDE": f"买卖价差超过{MAX_BOOK_SPREAD:.2%}，等待盘口复核",
-            "ASK_DEPTH_TOO_LOW": f"卖一挂单金额低于{MIN_ASK_DEPTH_CNY:,}元，等待盘口复核",
+            "ASK_DEPTH_TOO_LOW": f"盘口卖一总挂单低于流动性门槛{MIN_ASK_DEPTH_CNY:,}元，等待盘口复核",
             "MISSING_BOOK": "买卖盘报价不全，等待盘口复核",
             "CROSSED_BOOK": "买一价高于卖一价，等待盘口复核",
             "HALTED": "暂停交易，等待恢复",

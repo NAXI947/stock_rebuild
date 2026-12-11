@@ -20,7 +20,7 @@ worker 只运行模拟账户（`HERMES_EXECUTION_BACKEND` 仅支持 `sim`）。�
 ## 资金分配与撮合
 
 - 按大盘档位设置同时持仓及待买数量、资金使用上限。弱势为 2 只 / 40%，震荡为 3 只 / 70%，强势为 5 只 / 90%。每单预占同时受档位平均额度、本金的 25%、档位剩余额度和扣除已有预占后的现金限制。
-- 买单用参考价和 ATR 检查偏移。可交易、两侧报价有效、价差不高于中间价的 0.25%、卖一深度不少于 2 万元时，按卖一及账户费用规则算出买得起的整手数。薄盘口分 5 秒复查，首次加三次仍不达标，取消并释放预占。14:55 截止买入。
+- 买单用参考价和 ATR 检查偏移。可交易、两侧报价有效、价差不高于中间价的 0.25%、交易所盘口卖一总挂单（`ask1_depth_cny`）不少于 2 万元流动性门槛（与账户档位预占额度无关）时，按卖一及账户费用规则算出买得起的整手数。薄盘口分 5 秒复查，首次加三次仍不达标，取消并释放预占。14:55 截止买入。
 - 卖单按买一和可卖批次撮合，保留 T+1、停牌或无买盘的等待原因。14:56:30 起停止新建卖单，14:57 起停止当日卖出撮合。硬止损清仓的 ETF 当日暂停重开。[账户与撮合实现](../modules/strategy_hermes/account_v22.py)
 
 ## 持仓退出
@@ -54,7 +54,7 @@ worker 只运行模拟账户（`HERMES_EXECUTION_BACKEND` 仅支持 `sim`）。�
 
 启用官方采集时，worker 在交易时段按 5 秒节拍批量取 TickFlow `CN_ETF` 行情。正式轮次和待价补价复用已提交的当日报价。账户消费与行情接收分别运行，按待成交订单冻结盘口请求范围，单批最多 100 只。行情连续故障达阈值暂停新开仓并撤销待买，恢复后重置。14:30 轮失败时，对有一次减弱且当日报价低于成本的持仓记复核提醒。[行情监控](../modules/strategy_hermes/stage2/v22_monitor.py) · [风险事件](../modules/strategy_hermes/risk_v22.py)
 
-正式账户、事件回执和相关 ETF 报价分别保存在 `v22_accounts`、`v22_receipts`、`v22_quotes`。发布报告时在同一数据库事务写入账户变动、回执和待投递通知。相同事件 ID 和摘要可重试，摘要冲突回滚。市场快照和对应 Outbox 也同时提交，Redis 子进程负责投递。页面刷新、WebSocket 重连和回测均读取已保存结果。[发布事务](../modules/strategy_hermes/stage2/postgres.py) · [账户持久化](../modules/strategy_hermes/stage2/v22_replay.py)
+正式账户、事件回执和相关 ETF 报价分别保存在 `v22_accounts`、`v22_receipts`、`v22_quotes`。发布报告时在同一数据库事务写入账户变动、回执和待投递通知。模拟账户的成交、撤单和候补转待买 QQ 回执由[执行通知](../modules/strategy_hermes/stage2/v22_execution_notices.py)在同一账户事务内冻结写入 Outbox；薄盘口撤单写明“盘口卖一总挂单 X 元低于流动性门槛 20,000 元”，并另列释放的预占金额。相同事件 ID 和摘要可重试，摘要冲突回滚。市场快照和对应 Outbox 也同时提交，Redis 子进程负责投递。页面刷新、WebSocket 重连和回测均读取已保存结果。[发布事务](../modules/strategy_hermes/stage2/postgres.py) · [账户持久化](../modules/strategy_hermes/stage2/v22_replay.py)
 
 ## 冻结回放与验收
 

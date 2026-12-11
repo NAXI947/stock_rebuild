@@ -44,7 +44,7 @@ def cancellation_reason(change):
         spread = (ask - bid) / ((ask + bid) / 2)
         detail = f"买一 {bid}、卖一 {ask} 元，价差 {spread:.5%} 超过 {MAX_BOOK_SPREAD:.2%}"
     elif block == "ASK_DEPTH_TOO_LOW":
-        detail = f"卖一挂单金额 {change.get('ask_depth_cny') or 0} 元低于 {MIN_ASK_DEPTH_CNY:,} 元"
+        detail = f"盘口卖一总挂单 {decimal(change.get('ask_depth_cny') or 0):,.2f} 元低于流动性门槛 {MIN_ASK_DEPTH_CNY:,} 元"
     else:
         detail = BOOK_REASONS.get(block, block)
     return f"已重试 {change['retries']} 次，末次检查{detail}"
@@ -78,7 +78,7 @@ def transition_line(change):
                 spread = (ask - bid) / ((ask + bid) / 2)
                 reason += f"，买一 {bid}、卖一 {ask} 元，价差 {spread:.5%}（上限 {MAX_BOOK_SPREAD:.2%}）"
         if change.get("ask_depth_cny") is not None:
-            reason += f"，卖一挂单 {decimal(change['ask_depth_cny']):,.2f} 元"
+            reason += f"，盘口卖一总挂单 {decimal(change['ask_depth_cny']):,.2f} 元"
     elif change["action"] in ("REDUCE", "EXIT"):
         if change.get("trigger_price") is not None:
             reason += f"，触发时价格 {change['trigger_price']} 元"

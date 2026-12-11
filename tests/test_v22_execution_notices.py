@@ -10,6 +10,7 @@ from modules.strategy_hermes.v22_views import qq_buy_plan
 from modules.strategy_hermes.stage2 import outbox
 from modules.strategy_hermes.stage2.postgres import PostgresLedger
 from modules.strategy_hermes.stage2.settings import Settings
+from modules.strategy_hermes.stage2.notifications import _quote_wait_label
 from modules.strategy_hermes.stage2.v22_execution_notices import execution_payloads
 from modules.strategy_hermes.stage2.v22_replay import FrozenAccount, apply
 from test_engine_v22 import DAYS, candidate, published, quote
@@ -49,6 +50,21 @@ class ExecutionNotices(unittest.TestCase):
             self.assertEqual(filled["transitions"][0][field], actual[field])
         self.assertIn("买入成交", filled["text"])
         self.assertEqual(self.transitions(quote(3, hour="09:35:30")), [])
+
+    def test_ask_depth_cancellation_wait_label_and_fill_wording(self):
+        self.transitions(published(3))
+        for seconds in (5, 10, 15):
+            self.assertEqual(self.transitions(quote(hour=f"09:35:{seconds:02}", ask1_depth_cny="6724.00")), [])
+        self.assertEqual(self.state["orders"][0]["last_block"], "ASK_DEPTH_TOO_LOW")
+        self.assertEqual(_quote_wait_label("ASK_DEPTH_TOO_LOW"), "盘口卖一总挂单低于流动性门槛20,000元，等待盘口复核")
+        notice, = self.transitions(quote(hour="09:35:20", ask1_depth_cny="6724.00"))
+        cancelled = notice["transitions"][0]
+        self.assertEqual((cancelled["type"], cancelled["block"]), ("CANCELLED", "ASK_DEPTH_TOO_LOW"))
+        self.assertIn("已重试 3 次，末次检查盘口卖一总挂单 6,724.00 元低于流动性门槛 20,000 元", notice["text"])
+        self.assertIn("｜未成交，释放预占 10,000.00 元", notice["text"])
+        filled, = self.transitions(quote(3, hour="09:35:25", ask1_depth_cny="25000.00"))
+        self.assertIn("买入成交", filled["text"])
+        self.assertIn("盘口卖一总挂单 25,000.00 元", filled["text"])
 
     def test_promotion_rank_skips_existing_position_and_preserves_fallback_order(self):
         self.transitions(published())

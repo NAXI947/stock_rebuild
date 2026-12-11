@@ -1,5 +1,14 @@
 # 策略与架构变更记录
 
+## 2026-12-11 · 消除薄盘口（卖一深度不足）QQ 通知与复核标签的金额歧义
+
+- **阶段**：收盘后推送 main，本机、调测服务器（`/opt/workspace/stock-v4-source`）与执行服务器（`/opt/stock-v4-source`）三端对齐同一提交；生产容器镜像待按发布手册审批后切换，切换前线上仍为旧文案。
+- **起因（12-11 13:09:06 `517900.SH` 撤单回执）**：震荡档预占 `11,666.66` 元后，卖一 `1.640` 元仅 41 手（`6,724.00` 元），首次加 3 次复查均低于 `20,000` 元，按 `SKIP_THIN_BOOK / ASK_DEPTH_TOO_LOW` 撤单。旧文案“卖一挂单金额 6724.00 元低于 20,000 元｜释放预占 11,666.66 元”未说明前者是交易所盘口对手盘厚度、后者是流动性门槛，易误读为档位资金限制。
+- **变更后**：`v22_execution_notices.py` 撤单原因改为“盘口卖一总挂单 X 元低于流动性门槛 20,000 元”（千分位、两位小数），买入成交回执同步改为“盘口卖一总挂单 X 元”；`notifications.py` 的 `ASK_DEPTH_TOO_LOW` 等待标签改为“盘口卖一总挂单低于流动性门槛20,000元，等待盘口复核”。撮合公式、阈值、数据结构和历史回放不变。
+- **入口**：`modules/strategy_hermes/stage2/v22_execution_notices.py`、`modules/strategy_hermes/stage2/notifications.py`；测试 `tests/test_v22_execution_notices.py`（新增 `test_ask_depth_cancellation_wait_label_and_fill_wording`）。
+- **验证**：调测服务器隔离 CI 镜像：迁移 `OK`、后端 `Ran 1294 tests in 430.003s` 全部通过（`OK (skipped=11)`）、ETF v3.2 验收 `OK`、前端 39/39（`fail=0`）；定向 `test_v22_execution_notices.py` 5 项 `OK`（含新增用例）。
+- **说明文档**：[v2.2 模拟账户](hermes-simulation-v2_2.md)、[QQ 消息模板](qq-message-templates.md)、[现行策略与系统架构](strategy-and-architecture.md)。
+
 ## 2026-12-11 · QMT 模型 `HSHM-2.0.3` 实时 `ContextInfo` 栈绑定撤单修复与 `status.json` 写锁重试
 
 - **阶段**：已于 2026-12-11 收盘后推送 main，本机、调测服务器（`/opt/workspace/stock-v4-source`）与执行服务器（`/opt/stock-v4-source`）三端对齐同一提交；本机中继空闲进程已刷新待下次连接加载新代码，QMT 下单模型待下次开盘前粘贴更新为 `HSHM-2.0.3`（实盘模式）。

@@ -19,6 +19,7 @@ Signals (UTF-8 JSON, <= 1012 bytes):
     {"t":"ORDER","sid":"H<20hex>","cid":"lf-...","sym":"512480.SH","side":"BUY","qty":1000,
      "px":"1.206","exp":1796265631,"acct":"9072","day":"2026-12-07"}
     {"t":"CANCEL","sid":"H<20hex>","cid":"lf-...","exp":...,"acct":"9072","day":"2026-12-07"}
+    (optional "sysid":"<broker_order_sysid>" forwarded by pending_relay from HERMES_POS)
 ``sid`` is passed to passorder as userOrderId and comes back as the order/deal remark.
 """
 

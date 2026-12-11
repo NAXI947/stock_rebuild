@@ -46,6 +46,18 @@ def reason_text(code):
         return "开盘核对未通过：资产或持仓与收盘快照不一致（" + code.split(":", 1)[-1] + "）"
     if code.startswith("LINK:"):
         return "链路状态：" + code[5:]
+    if ": " in code:
+        sym, why = code.split(": ", 1)
+        per_sym = {
+            "MANUAL_INTERVENTION": f"{sym} 已手动撤单，今日暂停自动跟单（可用「一键对账」解除）",
+            "WAIT_UNFREEZE": f"{sym} 等待撤单份额解冻后再重报",
+            "SIM_WAIT_EXIT": f"{sym} 模拟盘待成交（WAIT_EXIT），等待模拟成交后再清仓",
+            "WAIT_T1": f"{sym} T+1 或可卖份额不足",
+            "FORCE_EXIT_ATTEMPTS": f"{sym} 清仓重试已达上限，请人工核查",
+            "NORMAL_SELL_DONE_TODAY": f"{sym} 今日减仓已尝试",
+        }
+        if why in per_sym:
+            return per_sym[why]
     return code
 
 

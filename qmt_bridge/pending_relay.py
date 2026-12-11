@@ -29,7 +29,7 @@ def machine_source():
     """state_source token identifying this PC (protocol token: [A-Za-z0-9_-])."""
     name = re.sub(r"[^A-Za-z0-9_-]", "-", os.environ.get("COMPUTERNAME") or "pc")[:40] or "pc"
     return "relay-" + name
-HSHM = re.compile(r"HSHM (ALIVE|ORDER|DRYRUN|REJECT|CANCEL|CANCEL_SKIP|INIT|ALIGN|CRC_FAIL)((?: [a-z_]+=\S*)*)")
+HSHM = re.compile(r"HSHM (ALIVE|ORDER|DRYRUN|REJECT|CANCEL_SKIP|CANCEL|INIT|ALIGN|CRC_FAIL)((?: [a-z_]+=\S*)*)")
 MODEL_NAME = re.compile(r"([^\\/\s]+)\.py_[0-9]+")      # QMT log: ...\\SHM_READER_MODEL_ACTION.py_00030044, output = ...
 LINE_TS = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
 FRAME = re.compile(r"HERMES_POS_SNAP_BEGIN ([0-9a-f]{8}) (\{.*?\}) HERMES_POS_SNAP_END")
@@ -47,6 +47,7 @@ DEFAULTS = dict(
     max_order_ratio="0.26",
     hard_max_order_cny=30000,
     max_daily_buys=10,
+    cancel_ack_window_seconds=45,
 )
 
 DDL = """
@@ -57,7 +58,7 @@ create table if not exists parent(id text primary key, sid text not null unique,
     filled integer not null default 0, final integer not null default 0, reason text, sysid text,
     last_digest text);
 create table if not exists control(id text primary key, parent text not null, raw blob not null,
-    received_at text not null, relayed_at text);
+    received_at text not null, relayed_at text, cancel_sysid text);
 create table if not exists outbox(name text primary key, raw blob not null, created_at text not null,
     sent_at text);
 create table if not exists hb_sent(seq integer primary key, name text not null, sent_at text not null,
@@ -136,6 +137,9 @@ class Relay:
         self.db = sqlite3.connect(str(db_path))
         self.db.row_factory = sqlite3.Row
         self.db.executescript(DDL)
+        cols = {r[1] for r in self.db.execute("pragma table_info(control)")}
+        if "cancel_sysid" not in cols:
+            self.db.execute("alter table control add column cancel_sysid text")
         self.db.commit()
         self.now_fn = now_fn or (lambda: datetime.now(SH))
         self.tail = log_tail or LogTail(self.cfg["qmt_log_dir"])
@@ -224,6 +228,19 @@ class Relay:
     def _parent(self, pid):
         return self.db.execute("select * from parent where id=?", (pid,)).fetchone()
 
+    def _known_sysid(self, par):
+        sysid = str(par["sysid"] or "").strip() if par is not None else ""
+        if sysid:
+            return sysid
+        if par is None:
+            return ""
+        for o in (self.frame or {}).get("orders", []):
+            if o.get("remark") == par["sid"]:
+                s = str(o.get("sysid") or "").strip()
+                if s:
+                    return s
+        return ""
+
     # ---------- inbound ----------
     def pull(self, now):
         for queue in ("control", "pending"):
@@ -246,7 +263,7 @@ class Relay:
                     self.chain.change("bad:" + queue + name, "BAD_MESSAGE", str(exc)[:120], now, queue=queue, file=name)
                     continue
                 if queue == "control":
-                    self.db.execute("insert or ignore into control values(?,?,?,?,NULL)",
+                    self.db.execute("insert or ignore into control(id,parent,raw,received_at,relayed_at) values(?,?,?,?,NULL)",
                                     (msg["control_id"], msg["client_order_id"], raw, now.isoformat()))
                     self.chain.write("RECV_CANCEL", now, cid=msg["client_order_id"], control=msg["control_id"],
                                      reason=msg.get("reason_code"))
@@ -293,15 +310,38 @@ class Relay:
             par = self._parent(c["parent"])
             if par is None:
                 continue        # the parent may arrive later; keep the control
+            sysid = ""
             if par["final"]:
                 pass
             elif par["published_at"] is None:
                 self.emit(par, "CANCELLED", now, reason="CANCELLED_BEFORE_SEND")
             else:
-                seq = self.pub.publish(dict(t="CANCEL", sid=par["sid"], cid=par["id"], day=par["trade_date"],
-                                            acct=self.cfg.get("account_tail", ""), exp=int(now.timestamp()) + 60))
-                self.chain.write("PUBLISH_CANCEL", now, cid=par["id"], sid=par["sid"], shm_seq=seq)
-            self.db.execute("update control set relayed_at=? where id=?", (now.isoformat(), c["id"]))
+                sysid = self._known_sysid(par)
+                sig = dict(t="CANCEL", sid=par["sid"], cid=par["id"], day=par["trade_date"],
+                           acct=self.cfg.get("account_tail", ""), exp=int(now.timestamp()) + 60)
+                if sysid:
+                    sig["sysid"] = sysid
+                seq = self.pub.publish(sig)
+                self.chain.write("PUBLISH_CANCEL", now, cid=par["id"], sid=par["sid"],
+                                 sysid=sysid or None, shm_seq=seq)
+            self.db.execute("update control set relayed_at=?, cancel_sysid=? where id=?",
+                            (now.isoformat(), sysid or None, c["id"]))
+            self.db.commit()
+        # follow-up CANCEL with sysid once HERMES_POS reports the broker order id
+        for c in self.db.execute(
+            "select * from control where relayed_at is not null and (cancel_sysid is null or cancel_sysid='')"
+        ).fetchall():
+            par = self._parent(c["parent"])
+            if par is None or par["final"] or par["published_at"] is None:
+                continue
+            sysid = self._known_sysid(par)
+            if not sysid:
+                continue
+            sig = dict(t="CANCEL", sid=par["sid"], cid=par["id"], sysid=sysid, day=par["trade_date"],
+                       acct=self.cfg.get("account_tail", ""), exp=int(now.timestamp()) + 60)
+            seq = self.pub.publish(sig)
+            self.chain.write("PUBLISH_CANCEL", now, cid=par["id"], sid=par["sid"], sysid=sysid, shm_seq=seq)
+            self.db.execute("update control set cancel_sysid=? where id=?", (sysid, c["id"]))
             self.db.commit()
         # new parents
         for par in self.db.execute("select * from parent where published_at is null and final=0").fetchall():
@@ -363,6 +403,9 @@ class Relay:
                     (now - at).total_seconds() <= 120:
                 self.chain.write("QMT_" + kind, now, cid=par["id"] if par else None, model=model,
                                  qmt_time=at.strftime("%H:%M:%S"), **{k: v for k, v in f.items()})
+            if kind == "CANCEL" and par is not None:
+                self.db.execute("update control set relayed_at=? where parent=?", (now.isoformat(), par["id"]))
+                self.db.commit()
             if par is None or par["final"]:
                 continue
             if kind == "ORDER":
@@ -400,6 +443,10 @@ class Relay:
             filled = sum(f["shares"] for f in fills)
             fee_value = money(fee) if fee > 0 else None
             if order is not None:
+                sysid = str(order.get("sysid") or "").strip()
+                if sysid and sysid != (par["sysid"] or ""):
+                    self.db.execute("update parent set sysid=? where id=?", (sysid, par["id"]))
+                    self.db.commit()
                 self.chain.change("order:" + par["id"], "QMT_ORDER_STATE",
                                   "%s/%s/%s" % (order.get("status"), order.get("traded"), order.get("volume")), now,
                                   cid=par["id"], sysid=order.get("sysid"), msg=order.get("msg") or None)
@@ -418,7 +465,23 @@ class Relay:
                     final = "PARTIAL_CANCELLED"
                 if final == "FILLED" and filled != par["qty"]:
                     final = "PARTIAL_CANCELLED" if filled else "CANCELLED"
-                self.emit(par, final, now, reason=None if final == "FILLED" else (order.get("msg") or None),
+                if final == "FILLED":
+                    reason = None
+                elif final in ("CANCELLED", "PARTIAL_CANCELLED"):
+                    ctl = self.db.execute(
+                        "select relayed_at from control where parent=? order by received_at desc limit 1",
+                        (par["id"],),
+                    ).fetchone()
+                    ack_win = int(self.cfg.get("cancel_ack_window_seconds", 45))
+                    is_ext = (
+                        ctl is None
+                        or not ctl["relayed_at"]
+                        or (now - clock(ctl["relayed_at"])).total_seconds() > ack_win
+                    )
+                    reason = "EXTERNAL_CANCEL" if is_ext else (order.get("msg") or "SERVER_CANCEL")
+                else:
+                    reason = order.get("msg") or None
+                self.emit(par, final, now, reason=reason,
                           fills=fills, fee=fee_value, child_state=final)
             elif filled:
                 self.emit(par, "PARTIAL_FILLED", now, fills=fills, fee=fee_value, child_state="PARTIAL_FILLED")

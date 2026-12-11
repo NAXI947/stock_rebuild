@@ -1,5 +1,19 @@
 # 策略与架构变更记录
 
+## 2026-12-11 · 实盘链路：修复 QMT 撤单查询异常、清仓卖单实时阶梯追单与解冻等待、券商端手工撤单自动锁定及外部平仓同步
+
+- **阶段**：已于 2026-12-11 午盘休市窗口推送 main，本机、调测服务器（/opt/workspace/stock-v4-source）与执行服务器（/opt/stock-v4-source）三端对齐同一提交；执行服务器 `hermes-live-follow`、`hermes-live-follow-rebase` 与 `hermes-live-follow-shadow` 已同步更新并重启；本机待 13:00 开盘前在 QMT 粘贴更新 `SHM_READER_MODEL`（`HSHM-2.0.2`）并重连控制台。
+- **起因（12-11 早盘 `515880.SH` 实盘现场）**：① 模拟周期处于 `WAIT_EXIT` 时 `live_follow` 在 `09:30:00` 提前触发 `CLOSE_ALL`，取昨日参考价算得地板 `0.402` 并锁死不随盘口下调，早盘实际低开至 `0.391~0.392` 导致挂单无法成交；② 服务器 8 秒超时发出 `CANCEL`，但 QMT 下单模型内调用 `get_trade_detail_data` 连续抛 `QUERY_AttributeError`（且 `pending_relay` 正则将 `CANCEL_SKIP` 误匹配为 `CANCEL`），自动撤单失效；③ `09:42:51` 人工在券商 APP 撤单后，`live_follow` 未区分外部人工撤单与系统超时撤单，趁持仓快照尚未解冻在 `09:42:53` 按 `sellable=100` 重报了 `100` 股 @ `0.402` 碎单。
+- **变更后**：
+  - `qmt_bridge/pending_relay.py` 与 `qmt_bridge/shm_reader_model.py`（`HSHM-2.0.2`，纯 ASCII）：修正 `CANCEL_SKIP` 正则顺序；`pending_relay` 从 `HERMES_POS` 帧记录柜台 `sysid` 并在共享内存 `CANCEL`（含事后补发）中直接携带，`HSHM-2.0.2` 拿到 `sysid` 直接调用 `cancel()`，绕开下单模型内 `get_trade_detail_data` 异常；无服务器撤单或距撤单超 45 秒的撤成回执标记 `reason_code="EXTERNAL_CANCEL"`。
+  - `qmt_bridge/live_follow.py`：模拟 `WAIT_EXIT` 期间记 `SIM_WAIT_EXIT` 等待模拟成交 `CLOSED` 后再触发 `CLOSE_ALL`；`CLOSE_ALL` 首次取实时快照市值均价与模拟价较小值、重报跟随实时快照均价并每次递减 `0.5%` 地板（`0.980 -> 0.975 -> ...`，下限 `0.90`）；撤单重报前若快照早于前单终结时刻或仍在 15 秒解冻窗口且可卖不足则等待（`WAIT_UNFREEZE`），避免报出碎单；识别 `EXTERNAL_CANCEL` 写入 `manual_lock`（`MANUAL_INTERVENTION`），当日暂停该标的自动下单；锁定或退出中周期检测到快照内非本链路外部手工 `SELL` 成交时幂等核销 `live_cycle.owned`（`EXTERNAL_SELL_SYNC` / `external_fill`），核销至 0 自动解锁。
+  - `tools/live_follow_rebase.py` 与 `qmt_bridge/relay_control.py`：对账纳入 `external_fill`；即使当日开盘核对已通过，存在 `manual_lock` 时也可通过「一键对账」确认解除（记 `MANUAL_LOCK_CLEARED`）；控制台补充中文状态提示。
+  - `tests/test_shm_reader_model.py` 与 `tests/test_shm_roundtrip.py`：共享内存测试段名改为按 PID 隔离，杜绝本机测试触碰现役 `hermes_signal_v2` 段。
+- **入口**：`qmt_bridge/live_follow.py`、`qmt_bridge/pending_relay.py`、`qmt_bridge/shm_reader_model.py`、`qmt_bridge/shm_protocol.py`、`qmt_bridge/relay_control.py`、`tools/live_follow_rebase.py`；测试 `tests/test_live_follow.py`、`tests/test_pending_relay.py`、`tests/test_shm_reader_model.py`、`tests/test_shm_roundtrip.py`、`tests/test_live_follow_rebase.py`。
+- **验证**：本机隔离单测 57 项 OK + `test_shm_roundtrip.py` 4 项 OK；调测服务器 CI 容器迁移 OK、全量 1289 项中 1288 项通过（跳过 11 项；推送对齐 Git LF 检出后在 `/opt/workspace/stock-v4-source` 复测 `test_native_configuration` + 实盘链路单测全部 OK）、`test_live_follow_rebase.py` 16 项 OK、12/11 `515880.SH` 全链路回放 OK、ETF v3.2 验收 OK、前端 39/39 OK。
+- **说明文档**：[QMT 实盘链路](qmt-live-shm.md)、[现行策略与系统架构](strategy-and-architecture.md)。
+- **待办（午盘休市通知后执行）**：① 提交并推送 GitHub `main`；② 执行服务器更新 `/opt/hermes-signal-bridge/qmt_bridge/` 与 `/opt/hermes-live-follow-rebase/live_follow_rebase.py` 并重启 `hermes-live-follow`、`hermes-live-follow-rebase`；③ 本机控制台先断开重启中继，并在 QMT 模型编辑器粘贴更新 `SHM_READER_MODEL`（`HSHM-2.0.2`，确认实盘模式）。
+
 ## 2026-12-11 · 修复 QMT 早盘 5 位成交时间导致实盘记账 400 漏记，并补同步收盘快照成交
 
 - **阶段**：宿主机 `hermes-qmt-position-sync`（`/opt/hermes-signal-bridge/sync_to_workspace.py`，原文件备份为 `.bak-20261211`）已于 2026-12-11 09:08 热更并重启，完成 12-09、12-10 共 14 笔成交回填；后端、本机上传器与 QMT 只读模型的代码改动已提交仓库，容器镜像待非交易时段按发布手册发布，QMT 模型待下次粘贴更新。

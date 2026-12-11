@@ -300,3 +300,38 @@ def test_console_waits_for_inflight_then_forces_and_reminds(tmp_path):
     assert notice[0].startswith("▲ 今日已强制恢复买入") and "159325.SZ" in notice[1]
     tomorrow = datetime(2026, 12, 10, 9, 0, tzinfo=SH)
     assert RelayController(cfg_path, now_fn=lambda: tomorrow).forced_notice() == []
+
+
+def test_rebase_clears_manual_lock_even_when_basis_already_ok(tmp_path):
+    cfg, ledger = _setup(tmp_path, GOOD)
+    db = sqlite3.connect(ledger)
+    db.execute("insert or replace into meta values('basis:2026-12-09', ?)",
+               (json.dumps(dict(day="2026-12-09", ok=True, reasons=[])),))
+    db.execute("create table if not exists manual_lock(cycle_key text primary key, symbol text not null,"
+               "trade_date text not null, reason text not null, parent_id text, locked_at text not null)")
+    db.execute("insert into manual_lock values('c1','159325.SZ','2026-12-09','EXTERNAL_CANCEL','p2','2026-12-09T09:35:00+08:00')")
+    db.commit()
+    db.close()
+    res = evaluate(cfg, day="2026-12-09", now=NOW, apply=False)
+    assert res["verdict"] == "PASS" and len(res["manual_locks"]) == 1
+    res2 = evaluate(cfg, day="2026-12-09", now=NOW, apply=True, note="unlock")
+    assert res2["verdict"] == "APPLIED"
+    db = sqlite3.connect(ledger)
+    assert db.execute("select count(*) from manual_lock").fetchone()[0] == 0
+    assert db.execute("select count(*) from event where kind='MANUAL_LOCK_CLEARED'").fetchone()[0] == 1
+    db.close()
+
+
+def test_rebase_reconciles_external_fill_without_shortfall(tmp_path):
+    # 159325.SZ had 9000 owned, user sold 9000 manually on APP (external_fill) -> actual 0 matches expected 0.
+    cfg, ledger = _setup(tmp_path, GOOD[:2], owned=0)
+    db = sqlite3.connect(ledger)
+    db.execute("create table if not exists external_fill(deal_id text primary key, cycle_key text not null,"
+               "symbol text not null, shares integer not null, price text, trade_date text not null,"
+               "traded_at text not null, recorded_at text not null)")
+    db.execute("insert into external_fill values('D1','c1','159325.SZ',9000,'0.850','2026-12-09',"
+               "'2026-12-09T09:36:00+08:00','2026-12-09T09:36:05+08:00')")
+    db.commit()
+    db.close()
+    res = evaluate(cfg, day="2026-12-09", now=NOW, apply=True, note="ext")
+    assert res["verdict"] == "APPLIED" and res["shortfalls"] == []

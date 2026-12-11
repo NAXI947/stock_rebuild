@@ -285,7 +285,7 @@ class SellTests(Base):
         r = self.go()
         self.assertIn("512480.SH: NORMAL_SELL_DONE_TODAY", r["blocked"])
 
-    def test_exit_sells_only_owned_and_retries_with_fixed_floor(self):
+    def test_exit_sells_only_owned_and_retries_with_live_step_down(self):
         held = self.own()
         self.positions[0]["status"] = "CLOSED"
         self.positions[0]["book"]["lots"][0]["remaining"] = 0
@@ -293,15 +293,109 @@ class SellTests(Base):
         self.go()
         first = self.pending()[0]
         self.assertEqual((first["action_type"], first["urgency"], first["target_shares"]), ("CLOSE_ALL", "FORCE_EXIT", 20000))
-        self.assertEqual(first["min_sell_price"], "1.078")
+        # min(live_px=1.000, sim_px=1.100) * 0.980 = 0.980
+        self.assertEqual(first["min_sell_price"], "0.980")
+        # Server issues TIMEOUT cancel after 8s, then receives PARTIAL_CANCELLED -> allowed to retry.
+        self.receipt(first["client_order_id"], "SUBMITTED")
+        self.now += timedelta(seconds=9)
+        self.heartbeat(); self.snap(positions=held)
+        self.go()
+        self.assertEqual(len(self.controls()), 1)
         self.receipt(first["client_order_id"], "PARTIAL_CANCELLED", filled=5000)
         (self.root / "pending" / (first["client_order_id"] + ".json")).unlink(missing_ok=True)
-        self.positions[0]["valuation"]["price_cny"] = "1.000"
+        # Market drops further; live snapshot shows 0.960/share and unfrozen remaining 15000.
+        held[0].update(total_shares=20000, sellable_shares=20000, market_value="19200")
         self.now += timedelta(seconds=1)
         self.heartbeat(); self.snap(positions=held)
         self.go()
         second = self.pending()[0]
-        self.assertEqual((second["target_shares"], second["min_sell_price"]), (15000, "1.078"))
+        # retry_step=1 -> floor ratio 0.980 - 0.005 = 0.975; 0.960 * 0.975 = 0.936
+        self.assertEqual((second["target_shares"], second["min_sell_price"]), (15000, "0.936"))
+
+    def test_wait_exit_waits_until_simulator_closes(self):
+        held = self.own()
+        self.positions[0]["status"] = "WAIT_EXIT"
+        self.positions[0]["book"]["lots"][0]["remaining"] = 10000
+        r = self.go()
+        self.assertIn("512480.SH: SIM_WAIT_EXIT", r["blocked"])
+        self.assertEqual(self.pending(), [])
+        self.positions[0]["status"] = "CLOSED"
+        self.positions[0]["book"]["lots"][0]["remaining"] = 0
+        self.positions[0]["book"]["fills"].append(dict(action="SELL", quantity=10000, raw_price="1.000", price="1.000"))
+        self.now += timedelta(seconds=1)
+        self.heartbeat(); self.snap(positions=held)
+        self.go()
+        self.assertEqual(len(self.pending()), 1)
+        self.assertEqual(self.pending()[0]["action_type"], "CLOSE_ALL")
+
+    def test_unfreeze_wait_blocks_100_share_fragment_after_cancel(self):
+        # Reproduce 12/11 515880.SH: 20100 total (20000 owned + 100 foreign), stale snapshot still freezes 20000.
+        held = self.own(shares=20000)
+        held[0].update(total_shares=20100, sellable_shares=20100, frozen_shares=0, market_value="7859.1")
+        self.positions[0]["status"] = "CLOSED"
+        self.positions[0]["book"]["lots"][0]["remaining"] = 0
+        self.positions[0]["book"]["fills"].append(dict(action="SELL", quantity=10000, raw_price="0.410", price="0.410"))
+        self.heartbeat(); self.snap(positions=held)
+        self.go()
+        first = self.pending()[0]
+        self.assertEqual(first["target_shares"], 20000)
+        self.receipt(first["client_order_id"], "SUBMITTED")
+        self.now += timedelta(seconds=9)
+        self.heartbeat(); self.snap(positions=held)
+        self.go()
+        self.assertEqual(len(self.controls()), 1)
+        # Cancel completes at t+10s, but snapshot is from t+9s (still shows frozen=20000, sellable=100).
+        self.now += timedelta(seconds=1)
+        self.receipt(first["client_order_id"], "CANCELLED", when=self.now)
+        (self.root / "pending" / (first["client_order_id"] + ".json")).unlink(missing_ok=True)
+        held[0].update(total_shares=20100, sellable_shares=100, frozen_shares=20000, market_value="7859.1")
+        self.heartbeat(when=self.now)
+        self.snap(positions=held, when=self.now - timedelta(seconds=1))
+        r = self.go()
+        self.assertIn("512480.SH: WAIT_UNFREEZE", r["blocked"])
+        self.assertEqual(self.pending(), [])
+        # Snapshot refreshes after unfreeze -> emits full 20000 shares at current live price (~0.391).
+        self.now += timedelta(seconds=3)
+        held[0].update(total_shares=20100, sellable_shares=20100, frozen_shares=0, market_value="7859.1")
+        self.heartbeat(when=self.now); self.snap(positions=held, when=self.now)
+        r2 = self.go()
+        self.assertEqual(len(r2["emitted"]), 1)
+        self.assertEqual(self.pending()[0]["target_shares"], 20000)
+
+    def test_manual_app_cancel_locks_symbol_and_external_sell_settles_owned(self):
+        held = self.own(shares=20000)
+        held[0].update(total_shares=20100, sellable_shares=20100, frozen_shares=0, market_value="7859.1")
+        self.positions[0]["status"] = "CLOSED"
+        self.positions[0]["book"]["lots"][0]["remaining"] = 0
+        self.positions[0]["book"]["fills"].append(dict(action="SELL", quantity=10000, raw_price="0.410", price="0.410"))
+        self.heartbeat(); self.snap(positions=held)
+        self.go()
+        first = self.pending()[0]
+        self.receipt(first["client_order_id"], "SUBMITTED")
+        self.go()
+        # Server sent CANCEL > 45s ago (or never sent): user manually cancelled on broker APP.
+        self.now += timedelta(seconds=60)
+        self.receipt(first["client_order_id"], "CANCELLED", when=self.now)
+        (self.root / "pending" / (first["client_order_id"] + ".json")).unlink(missing_ok=True)
+        self.heartbeat(when=self.now); self.snap(positions=held, when=self.now)
+        r = self.go()
+        self.assertIn("512480.SH: MANUAL_INTERVENTION", r["blocked"])
+        self.assertEqual(self.pending(), [])
+        # User sells 20000 manually on APP; QMT snapshot carries the deal and leaves 100 foreign shares.
+        self.now += timedelta(seconds=5)
+        held[0].update(total_shares=100, sellable_shares=100, frozen_shares=0, market_value="39.1")
+        deals = [dict(id="APP9001", sysid="999", remark="", symbol="512480.SH", side="SELL",
+                      quantity=20000, price="0.391", day=self.now.strftime("%Y%m%d"),
+                      time=self.now.strftime("%H%M%S"))]
+        doc = dict(snapshot_at=self.now.isoformat(), account_tail="9072",
+                   statuses=dict(ACCOUNT="OK", POSITION="OK", ORDER="OK", DEAL="OK"),
+                   total_asset="100000", cash_available="99960.9", positions=held, deals=deals)
+        (self.root / "snapshot" / "latest.json").write_text(json.dumps(doc), encoding="utf-8")
+        self.heartbeat(when=self.now)
+        r2 = self.go()
+        self.assertEqual(r2["manual_locks"], [])
+        self.assertEqual(self.ledger.cycles()["v22:512480.SH:2026-12-07"]["owned"], 0)
+        self.assertEqual(self.pending(), [])
 
     def test_t1_waits(self):
         self.positions.append(sim("512480.SH", at(9, 40), 10000, 10000))

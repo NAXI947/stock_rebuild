@@ -35,7 +35,7 @@ import zlib
 from ctypes import wintypes
 from decimal import Decimal, ROUND_HALF_UP
 
-VERSION = "HSHM-2.0.1"
+VERSION = "HSHM-2.0.2"
 DRY_RUN = False             # True only for drills: prints HSHM DRYRUN instead of calling passorder
 ACCOUNT = ""                # empty: use the account bound to the model run
 HARD_MAX_ORDER_CNY = 30000  # absolute per-order ceiling; raise only when live capital grows
@@ -69,7 +69,8 @@ _view = None
 _epoch = None
 _last_seq = 0
 _seen = set()
-_cancels = {}          # sid -> first seen unix time (retry until the order shows up)
+_cancels = {}          # sid -> {"ts": first_seen_ts, "sysid": sysid_str, "qerr": False}
+_cancel_done = set()
 _buys = {}             # day -> count of BUY passorder calls
 _last_alive = 0.0
 
@@ -117,6 +118,14 @@ def _in_session(side, now):
         return True
     cutoff = datetime.time(14, 55) if side == "BUY" else datetime.time(14, 56, 30)
     return datetime.time(13, 0) <= t < cutoff
+
+
+def _cancel_open(now):
+    if now.weekday() >= 5:
+        return False
+    t = now.time()
+    return (datetime.time(9, 30) <= t <= datetime.time(11, 30)
+            or datetime.time(13, 0) <= t <= datetime.time(15, 0))
 
 
 def _common_gate(sig, now_ts):
@@ -183,46 +192,79 @@ def _find_order(sid):
 
 
 def _try_cancel(sid, now_ts):
-    try:
-        row = _find_order(sid)
-    except Exception as exc:
-        _log("CANCEL_SKIP", sid=sid, reason="QUERY_" + type(exc).__name__)
-        return now_ts - _cancels.get(sid, now_ts) > CANCEL_RETRY_SECONDS
-    if row is None:
-        if now_ts - _cancels.get(sid, now_ts) > CANCEL_RETRY_SECONDS:
-            _log("CANCEL_SKIP", sid=sid, reason="ORDER_NOT_FOUND")
-            return True
+    entry = _cancels.get(sid) or {"ts": now_ts, "sysid": "", "qerr": False}
+    if not _cancel_open(datetime.datetime.now()):
+        entry["ts"] = now_ts
         return False
-    sysid = str(getattr(row, "m_strOrderSysID", ""))
+    started = entry["ts"]
+    sysid = str(entry.get("sysid") or "").strip()
+    if not sysid:
+        try:
+            row = _find_order(sid)
+        except Exception as exc:
+            if not entry.get("qerr"):
+                entry["qerr"] = True
+                _log("CANCEL_SKIP", sid=sid, reason="QUERY_" + type(exc).__name__)
+            return (now_ts - started) > CANCEL_RETRY_SECONDS
+        if row is None:
+            if (now_ts - started) > CANCEL_RETRY_SECONDS:
+                _log("CANCEL_SKIP", sid=sid, reason="ORDER_NOT_FOUND")
+                return True
+            return False
+        sysid = str(getattr(row, "m_strOrderSysID", "") or "").strip()
+        if not sysid:
+            if (now_ts - started) > CANCEL_RETRY_SECONDS:
+                _log("CANCEL_SKIP", sid=sid, reason="EMPTY_SYSID")
+                return True
+            return False
     try:
         ok = can_cancel_order(sysid, ACCOUNT, "STOCK")  # noqa: F821
     except Exception:
         ok = True
     if not ok:
+        _cancel_done.add(sid)
         _log("CANCEL_SKIP", sid=sid, sysid=sysid, reason="NOT_CANCELLABLE")
         return True
     if DRY_RUN:
+        _cancel_done.add(sid)
         _log("CANCEL", sid=sid, sysid=sysid, rc="DRYRUN")
         return True
     rc = cancel(sysid, ACCOUNT, "STOCK", _CTX)  # noqa: F821
+    _cancel_done.add(sid)
     _log("CANCEL", sid=sid, sysid=sysid, rc=rc)
     return True
 
 
 def _handle(sig, now_ts):
     kind, sid = sig.get("t"), sig.get("sid")
-    key = "%s:%s" % (kind, sid)
-    if not sid or key in _seen:
-        return
-    _seen.add(key)
     if kind == "ORDER":
+        key = "ORDER:%s" % sid
+        if not sid or key in _seen:
+            return
+        _seen.add(key)
         _order(sig, now_ts)
     elif kind == "CANCEL":
+        if not sid or sid in _cancel_done:
+            return
+        sysid = str(sig.get("sysid") or "").strip()
+        key = "CANCEL:%s:%s" % (sid, sysid)
+        if key in _seen:
+            return
+        _seen.add(key)
         reason = _common_gate(dict(sig, exp=now_ts + 1), now_ts)   # a cancel never expires
         if reason:
             return _log("CANCEL_SKIP", sid=sid, reason=reason)
-        _cancels[sid] = now_ts
+        cur = _cancels.get(sid)
+        if cur is None:
+            _cancels[sid] = {"ts": now_ts, "sysid": sysid, "qerr": False}
+        elif sysid and not cur.get("sysid"):
+            cur["sysid"] = sysid
+            cur["ts"] = now_ts
     else:
+        key = "%s:%s" % (kind, sid)
+        if not sid or key in _seen:
+            return
+        _seen.add(key)
         _log("REJECT", sid=sid, reason="BAD_KIND")
 
 

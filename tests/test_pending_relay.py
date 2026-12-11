@@ -299,6 +299,54 @@ class RelayUnit(Harness):
         self.assertTrue(status["model_alive"])
         self.assertFalse(status["model_dry"])
 
+    def test_parse_cancel_skip_and_followup_sysid_cancel(self):
+        self.assertEqual(
+            parse_line("2026-12-11 09:30:12 HSHM CANCEL_SKIP reason=QUERY_AttributeError sid=H1"),
+            ("HSHM", "CANCEL_SKIP", {"reason": "QUERY_AttributeError", "sid": "H1"}),
+        )
+        pid = self.put_parent()
+        sid = user_order_id(pid)
+        self.qmt("HSHM ALIVE dry=0", frame_line(self.frame))
+        self.relay.step()
+        ctl = dict(SCOPE, schema_version="qmt_bridge_v2", control_id="cx-1", control_type="CANCEL",
+                   client_order_id=pid, created_at=self.now.isoformat(), trade_date="2026-12-07")
+        (self.root / "control" / "cx-1.json").write_bytes(dump(ctl))
+        self.relay.step()
+        cancels = [x for x in self.pub.signals if x["t"] == "CANCEL"]
+        self.assertEqual(len(cancels), 1)
+        self.assertNotIn("sysid", cancels[0])
+        # Once HERMES_POS reports sysid, relay sends a follow-up CANCEL carrying sysid.
+        self.frame["orders"] = [dict(sysid="36502", remark=sid, status=50, volume=1000, traded=0)]
+        self.qmt("HSHM ALIVE dry=0", frame_line(self.frame))
+        self.relay.step()
+        cancels = [x for x in self.pub.signals if x["t"] == "CANCEL"]
+        self.assertEqual(len(cancels), 2)
+        self.assertEqual(cancels[1]["sysid"], "36502")
+
+    def test_external_cancel_marks_receipt_and_locks_follower(self):
+        self.tick()
+        self.positions.append({"id": "v22:512480.SH:2026-12-07", "etf": "512480.SH", "status": "OPEN",
+                               "opened_at": at(9, 59).isoformat(), "valuation": {"price_cny": "1.000"},
+                               "book": {"fills": [dict(action="BUY", quantity=10000, raw_price="1.000")],
+                                        "lots": [{"remaining": 10000}]}})
+        _, s = self.tick()
+        pid = s["emitted"][0]
+        sid = user_order_id(pid)
+        self.tick()
+        self.qmt("HSHM ORDER px=1.005 qty=20000 rc=0 side=BUY sid=%s sym=512480.SH" % sid)
+        # Broker reports status=54 CANCELLED with NO server control file -> external manual cancel.
+        self.frame["orders"] = [dict(sysid="S1", remark=sid, symbol="512480.SH", side="BUY", status=54,
+                                     volume=20000, traded=0, price="1.005")]
+        self.tick()
+        self.tick()
+        final = [r for r in self.receipts() if r["is_final"]]
+        self.assertEqual(final[-1]["reason_code"], "EXTERNAL_CANCEL")
+        locks = self.ledger.manual_locks("2026-12-07")
+        self.assertIn("v22:512480.SH:2026-12-07", locks)
+        self.assertEqual(self.ledger.cycles()["v22:512480.SH:2026-12-07"]["buy_done"], 1)
+        self.tick()
+        self.assertEqual(len([x for x in self.pub.signals if x["t"] == "ORDER"]), 1)
+
     def test_parse_line(self):
         self.assertEqual(parse_line("x HSHM REJECT reason=EXPIRED sid=H1"), ("HSHM", "REJECT", dict(reason="EXPIRED", sid="H1")))
 

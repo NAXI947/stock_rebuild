@@ -11,6 +11,9 @@ from types import SimpleNamespace
 if os.name == "nt":
     from qmt_bridge.shm_publisher import SignalPublisher
 
+# Never touch the live segment "hermes_signal_v2": tests use a PID-scoped section.
+TEST_SEG_NAME = "hermes_signal_v2_test_%d" % os.getpid()
+
 
 class FakeCtx:
     do_back_test = False
@@ -28,12 +31,13 @@ class Model(unittest.TestCase):
     def setUp(self):
         import qmt_bridge.shm_reader_model as m
         self.m = importlib.reload(m)
+        self.m.SEG_NAME = TEST_SEG_NAME
         self.calls, self.cancels, self.orders = [], [], []
         self.m.passorder = lambda *a: self.calls.append(a) or 0
         self.m.cancel = lambda *a: self.cancels.append(a) or True
         self.m.can_cancel_order = lambda *a: True
         self.m.get_trade_detail_data = lambda acct, kind, what: self.orders
-        self.pub = SignalPublisher(epoch=int(time.time()))
+        self.pub = SignalPublisher(name=TEST_SEG_NAME, epoch=int(time.time()))
         self.addCleanup(self.pub.close)
         self.pub.set_status("ACTIVE", 20000, 10)
         self.out = io.StringIO()
@@ -41,6 +45,7 @@ class Model(unittest.TestCase):
             self.m.init(FakeCtx())      # mounts and aligns
         self.day = dt.date.today().isoformat()
         self.m._in_session = lambda side, now: True
+        self.m._cancel_open = lambda now: True
 
     def tick(self):
         with redirect_stdout(self.out):
@@ -123,12 +128,33 @@ class Model(unittest.TestCase):
     def test_epoch_change_never_replays(self):
         self.order(sid="E1")
         self.pub.close()
-        self.pub = SignalPublisher(epoch=int(time.time()) + 5)
+        self.pub = SignalPublisher(name=TEST_SEG_NAME, epoch=int(time.time()) + 5)
         self.pub.set_status("ACTIVE", 20000, 10)
         self.order(sid="E2")
         log = self.tick()
         self.assertIn("HSHM ALIGN", log)
         self.assertEqual(self.calls, [])
+
+    def test_cancel_with_direct_sysid_bypasses_broken_order_query(self):
+        def broken_query(*a, **k):
+            raise AttributeError("'NoneType' object has no attribute 'request_id'")
+
+        self.m.get_trade_detail_data = broken_query
+        self.pub.publish(dict(t="CANCEL", sid="H10", cid="lf-x", exp=0, day=self.day, acct="9072"))
+        log = self.tick()
+        self.assertEqual(self.cancels, [])
+        self.assertIn("CANCEL_SKIP", log)
+        self.assertIn("QUERY_AttributeError", log)
+        # Follow-up CANCEL carrying sysid from HERMES_POS immediately cancels without get_trade_detail_data.
+        self.pub.publish(dict(t="CANCEL", sid="H10", cid="lf-x", sysid="36502", exp=0, day=self.day, acct="9072"))
+        log = self.tick()
+        self.assertEqual(self.cancels, [("36502", "135209072", "STOCK", self.m._CTX)])
+        self.assertIn("sysid=36502", log)
+
+    def test_reader_source_is_pure_ascii(self):
+        with open(self.m.__file__, "rb") as fp:
+            raw = fp.read()
+        self.assertTrue(all(b < 128 for b in raw))
 
 
 if __name__ == "__main__":

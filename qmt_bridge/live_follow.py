@@ -27,6 +27,7 @@ from pathlib import Path
 
 from .chain_log import ChainLog
 from .protocol import SYMBOL, clock, dump, load, require, scope as proto_scope, token, validate
+from .shm_protocol import user_order_id
 
 BUY_OPEN = (wall_time(9, 30), wall_time(11, 30), wall_time(13, 0), wall_time(14, 55))
 SELL_OPEN = (wall_time(9, 30), wall_time(11, 30), wall_time(13, 0), wall_time(14, 56, 30))
@@ -45,8 +46,12 @@ DEFAULTS = dict(
     sell_cancel_seconds=8,
     force_exit_attempts=6,
     force_exit_floor_ratio="0.98",
+    force_exit_retry_step="0.005",
+    force_exit_min_floor_ratio="0.90",
     normal_sell_floor_ratio="0.995",
     max_buy_ratio="1.005",
+    cancel_ack_window_seconds=45,
+    unfreeze_wait_seconds=15,
     heartbeat_ttl_seconds=15,
     snapshot_ttl_seconds=30,
     sys_risk_ttl_seconds=180,       # v2.2.1: older intraday-risk snapshots count as unknown (fail-closed)
@@ -95,7 +100,7 @@ create table if not exists live_cycle(cycle_key text primary key, symbol text no
 create table if not exists parent(id text primary key, cycle_key text not null, symbol text not null,
     side text not null, action text not null, urgency text not null, shares integer not null,
     amount text, trade_date text not null, attempt integer not null, sell_key text,
-    emitted_at text not null, submitted_at text, status text not null default 'EMITTED',
+    emitted_at text not null, submitted_at text, terminated_at text, status text not null default 'EMITTED',
     is_final integer not null default 0, filled integer not null default 0, last_rev integer not null default 0,
     cancel_sent_at text, cancel_reason text, raw blob not null);
 create table if not exists receipt(name text primary key, parent text not null, rev integer not null,
@@ -104,6 +109,11 @@ create table if not exists event(id integer primary key autoincrement, at text n
     detail text not null);
 create table if not exists skipped_cycle(cycle_key text primary key, symbol text not null, reason text not null,
     created_at text not null);
+create table if not exists manual_lock(cycle_key text primary key, symbol text not null,
+    trade_date text not null, reason text not null, parent_id text, locked_at text not null);
+create table if not exists external_fill(deal_id text primary key, cycle_key text not null,
+    symbol text not null, shares integer not null, price text, trade_date text not null,
+    traded_at text not null, recorded_at text not null);
 """
 
 
@@ -155,6 +165,9 @@ class LiveLedger:
         self.db = sqlite3.connect(str(path))
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        pcols = {r[1] for r in self.db.execute("pragma table_info(parent)")}
+        if "terminated_at" not in pcols:
+            self.db.execute("alter table parent add column terminated_at text")
         self.db.commit()
 
     def close(self):
@@ -193,6 +206,19 @@ class LiveLedger:
 
     def skipped(self):
         return {r[0] for r in self.db.execute("select cycle_key from skipped_cycle")}
+
+    def manual_locks(self, day):
+        return {r["cycle_key"]: dict(r)
+                for r in self.db.execute("select * from manual_lock where trade_date=?", (day,))}
+
+    def known_sids(self):
+        out = set()
+        for (pid,) in self.db.execute("select id from parent"):
+            try:
+                out.add(user_order_id(pid))
+            except ValueError:
+                continue
+        return out
 
     def day_buys(self, day):
         rows = self.db.execute("select amount from parent where side='BUY' and trade_date=?", (day,)).fetchall()
@@ -446,11 +472,32 @@ class LiveFollower:
         submitted = par["submitted_at"]
         if submitted is None and (msg["status"] in ("SUBMITTED", "PARTIAL_FILLED") or msg["is_final"]):
             submitted = msg["reported_at"]
-        db.execute("update parent set status=?, is_final=?, filled=?, last_rev=?, submitted_at=? where id=?",
+        terminated = msg["reported_at"] if msg["is_final"] else par["terminated_at"]
+        db.execute("update parent set status=?, is_final=?, filled=?, last_rev=?, submitted_at=?, terminated_at=?"
+                   " where id=?",
                    (msg["status"], int(bool(msg["is_final"])), max(filled, par["filled"]), msg["revision"],
-                    submitted, par["id"]))
+                    submitted, terminated, par["id"]))
         if msg["is_final"] and par["side"] == "BUY":
             db.execute("update live_cycle set buy_done=1 where cycle_key=?", (par["cycle_key"],))
+        if msg["is_final"] and msg["status"] in ("CANCELLED", "PARTIAL_CANCELLED"):
+            ack_win = int(self.cfg.get("cancel_ack_window_seconds", 45))
+            is_external = (
+                msg.get("reason_code") == "EXTERNAL_CANCEL"
+                or not par["cancel_sent_at"]
+                or (
+                    msg.get("reason_code") != "SERVER_CANCEL"
+                    and (clock(msg["reported_at"]) - clock(par["cancel_sent_at"])).total_seconds() > ack_win
+                )
+            )
+            if is_external:
+                db.execute(
+                    "insert or replace into manual_lock(cycle_key,symbol,trade_date,reason,parent_id,locked_at)"
+                    " values(?,?,?,?,?,?)",
+                    (par["cycle_key"], par["symbol"], par["trade_date"], "EXTERNAL_CANCEL", par["id"],
+                     now.isoformat()),
+                )
+                self.ledger.log(now, "MANUAL_INTERVENTION", cycle=par["cycle_key"], symbol=par["symbol"],
+                                parent=par["id"], side=par["side"], status=msg["status"], reason="EXTERNAL_CANCEL")
         if msg["is_final"]:
             self._archive_final(par["id"])
         self.ledger.log(now, "RECEIPT", parent=par["id"], status=msg["status"], filled=filled, rev=msg["revision"])
@@ -500,7 +547,7 @@ class LiveFollower:
         seed = f"{cycle_key}|{action}|{shares}|{day}|{attempt}".encode()
         return token("lf-" + hashlib.sha256(seed).hexdigest()[:20])
 
-    def _order(self, now, cycle, action, shares, ref_price, attempt, *, urgency="NORMAL"):
+    def _order(self, now, cycle, action, shares, ref_price, attempt, *, urgency="NORMAL", retry_step=0):
         cfg = self.cfg
         day = now.date().isoformat()
         side = "BUY" if action == "OPEN_BUY" else "SELL"
@@ -522,8 +569,14 @@ class LiveFollower:
             msg.update(action_type="OPEN_BUY", urgency="NORMAL", sell_ratio=None, min_sell_price=None,
                        limit_price=str(max_buy), max_buy_price=str(max_buy), target_amount_cny=str(amount))
         else:
-            ratio = cfg["force_exit_floor_ratio"] if urgency == "FORCE_EXIT" else cfg["normal_sell_floor_ratio"]
-            floor = (ref * dec(ratio)).quantize(D("0.001"), ROUND_CEILING)
+            if urgency == "FORCE_EXIT":
+                ratio = max(
+                    dec(cfg.get("force_exit_min_floor_ratio", "0.90")),
+                    dec(cfg["force_exit_floor_ratio"]) - dec(int(retry_step)) * dec(cfg.get("force_exit_retry_step", "0.005")),
+                )
+            else:
+                ratio = dec(cfg["normal_sell_floor_ratio"])
+            floor = (ref * ratio).quantize(D("0.001"), ROUND_CEILING)
             msg.update(action_type=action, urgency=urgency, sell_ratio="1.0" if action == "CLOSE_ALL" else "0.5",
                        limit_price=str(floor), min_sell_price=str(floor), max_buy_price=None, target_amount_cny=None)
         validate("pending", msg, self.scope)
@@ -610,25 +663,37 @@ class LiveFollower:
         held = self.positions(snap)
         cycles = self.ledger.cycles()
         busy = {p["symbol"] for p in self.ledger.open_parents()}
+        self._sync_external_sells(now, day, views, cycles, busy, snap)
+        cycles = self.ledger.cycles()
+        locks = self.ledger.manual_locks(day)
+        locked_symbols = {r["symbol"] for r in locks.values()}
+        report["manual_locks"] = sorted(locked_symbols)
 
         # 3. exits and reductions of followed cycles
         if in_session(now, "SELL") is not None and now.time() < SWEEP_AT:
             for key, cyc in cycles.items():
                 if cyc["owned"] <= 0 or cyc["symbol"] in busy:
                     continue
+                if key in locks or cyc["symbol"] in locked_symbols:
+                    report["blocked"].append(f"{cyc['symbol']}: MANUAL_INTERVENTION")
+                    busy.add(cyc["symbol"])
+                    continue
                 view = views.get(key)
                 sellable = int(held.get(cyc["symbol"], {}).get("sellable_shares") or 0)
                 if view is None:
                     report["blocked"].append(f"{cyc['symbol']}: CYCLE_MISSING")
                     continue
-                if view["status"] != "OPEN" or view["remaining"] <= 0:
-                    self._sell(now, cyc, view, "CLOSE_ALL", cyc["owned"], sellable, report, held)
+                if view["status"] == "CLOSED" or view["remaining"] <= 0:
+                    self._sell(now, cyc, view, "CLOSE_ALL", cyc["owned"], sellable, report, held, snap=snap)
+                    busy.add(cyc["symbol"])
+                elif view["status"] == "WAIT_EXIT":
+                    report["blocked"].append(f"{cyc['symbol']}: SIM_WAIT_EXIT")
                     busy.add(cyc["symbol"])
                 elif cyc["buy_done"]:
                     target = lots(view["remaining"] * dec(cyc["k"]), self.cfg["trade_unit"])
                     if target < cyc["owned"]:
                         self._sell(now, cyc, view, "REDUCE_TO", cyc["owned"] - target, sellable, report, held,
-                                   sell_key=f"{key}|{target}|{day}")
+                                   sell_key=f"{key}|{target}|{day}", snap=snap)
                         busy.add(cyc["symbol"])
 
         # 4. new buys (the intraday risk light gates buys only)
@@ -636,7 +701,7 @@ class LiveFollower:
         if risk_block and hb["state"] == "ACTIVE" and in_session(now, "BUY") is not None:
             report["blocked"].append("BUY:" + risk_block)
         elif hb["state"] == "ACTIVE" and basis["ok"] and in_session(now, "BUY") is not None:
-            self._buys(now, day, views, cycles, busy, basis, snap, report)
+            self._buys(now, day, views, cycles, busy, basis, snap, report, locked_symbols=locked_symbols)
         elif hb["state"] == "ACTIVE" and not basis["ok"]:
             report["blocked"].append("OPENING_CHECK:" + ",".join(basis["reasons"]))
         self._log_state(now, report, hb)
@@ -682,15 +747,80 @@ class LiveFollower:
                 out.append(self._cancel(now, par, reason)["control_id"])
         return out
 
-    def _sell(self, now, cyc, view, action, qty, sellable, report, held, sell_key=None):
+    def _sync_external_sells(self, now, day, views, cycles, busy, snap):
+        """Reconcile manual APP/broker SELL fills for locked or exiting cycles so ledger stays aligned."""
+        deals = snap.get("deals") if isinstance(snap, dict) else None
+        if not isinstance(deals, list) or not deals:
+            return
+        db = self.ledger.db
+        locks = self.ledger.manual_locks(day)
+        own_sids = self.ledger.known_sids()
+        seen_deals = {r[0] for r in db.execute("select deal_id from external_fill")}
+        day_compact = day.replace("-", "")
+        changed = False
+        for key, cyc in cycles.items():
+            if cyc["owned"] <= 0 or cyc["symbol"] in busy:
+                continue
+            view = views.get(key)
+            exiting = view is not None and (view["status"] == "CLOSED" or view["remaining"] <= 0)
+            if key not in locks and not exiting:
+                continue
+            sym = cyc["symbol"]
+            try:
+                opened = clock(cyc["opened_at"])
+            except (ValueError, TypeError):
+                opened = None
+            for d in deals:
+                if not isinstance(d, dict) or d.get("symbol") != sym:
+                    continue
+                if str(d.get("side") or "").upper() != "SELL":
+                    continue
+                if str(d.get("day") or "") != day_compact:
+                    continue
+                deal_id = str(d.get("id") or "").strip()
+                if not deal_id or deal_id in seen_deals:
+                    continue
+                remark = str(d.get("remark") or "").strip()
+                if remark and remark in own_sids:
+                    continue
+                qty = int(d.get("quantity") or 0)
+                if qty <= 0:
+                    continue
+                t_raw = "".join(ch for ch in str(d.get("time") or "") if ch.isdigit())
+                if len(t_raw) == 5:
+                    t_raw = "0" + t_raw
+                if len(t_raw) == 6:
+                    try:
+                        traded_dt = datetime.strptime(day_compact + t_raw, "%Y%m%d%H%M%S").replace(tzinfo=now.tzinfo)
+                    except ValueError:
+                        traded_dt = now
+                else:
+                    traded_dt = now
+                if opened is not None and traded_dt < opened:
+                    continue
+                used = min(int(cyc["owned"]), qty)
+                if used <= 0:
+                    continue
+                db.execute("update live_cycle set owned=max(0, owned-?) where cycle_key=?", (used, key))
+                cyc["owned"] -= used
+                seen_deals.add(deal_id)
+                db.execute(
+                    "insert into external_fill(deal_id,cycle_key,symbol,shares,price,trade_date,traded_at,recorded_at)"
+                    " values(?,?,?,?,?,?,?,?)",
+                    (deal_id, key, sym, used, str(d.get("price") or ""), day, traded_dt.isoformat(), now.isoformat()),
+                )
+                self.ledger.log(now, "EXTERNAL_SELL_SYNC", cycle=key, symbol=sym, deal_id=deal_id, shares=used,
+                                price=str(d.get("price") or ""), remaining_owned=cyc["owned"])
+                changed = True
+                if cyc["owned"] <= 0:
+                    db.execute("delete from manual_lock where cycle_key=?", (key,))
+                    break
+        if changed:
+            db.commit()
+
+    def _sell(self, now, cyc, view, action, qty, sellable, report, held, sell_key=None, snap=None):
         unit = self.cfg["trade_unit"]
         day = now.date().isoformat()
-        shares = min(qty, cyc["owned"], sellable)
-        if action == "REDUCE_TO" or shares < cyc["owned"]:
-            shares = lots(shares, unit)   # odd lots only when the whole owned holding is sellable
-        if shares <= 0:
-            report["blocked"].append(f"{cyc['symbol']}: WAIT_T1")
-            return
         prior = [p for p in self.ledger.parents_for(cyc["cycle_key"]) if p["side"] == "SELL" and p["trade_date"] == day]
         if action == "REDUCE_TO":
             if any(p["sell_key"] == sell_key for p in prior):
@@ -702,28 +832,59 @@ class LiveFollower:
                 report["blocked"].append(f"{cyc['symbol']}: FORCE_EXIT_ATTEMPTS")
                 return
             urgency = "FORCE_EXIT"
-        ref = self._sell_ref(cyc, view, prior, held)
+        desired = min(qty, cyc["owned"])
+        if prior and snap is not None and sellable < desired:
+            last_prior = prior[-1]
+            if last_prior["status"] in ("CANCELLED", "PARTIAL_CANCELLED", "EXPIRED"):
+                done_raw = last_prior.get("terminated_at") or last_prior.get("submitted_at") or last_prior.get("emitted_at")
+                snap_raw = snap.get("snapshot_at") or snap.get("reported_at")
+                frozen = int((held.get(cyc["symbol"]) or {}).get("frozen_shares") or 0)
+                if done_raw and snap_raw:
+                    done_at, snap_at = clock(done_raw), clock(snap_raw)
+                    wait_s = int(self.cfg.get("unfreeze_wait_seconds", 15))
+                    if snap_at < done_at or (frozen > 0 and (now - done_at).total_seconds() < wait_s):
+                        report["blocked"].append(f"{cyc['symbol']}: WAIT_UNFREEZE")
+                        return
+        shares = min(qty, cyc["owned"], sellable)
+        if action == "REDUCE_TO" or shares < cyc["owned"]:
+            shares = lots(shares, unit)   # odd lots only when the whole owned holding is sellable
+        if shares <= 0:
+            report["blocked"].append(f"{cyc['symbol']}: WAIT_T1")
+            return
+        ref = self._sell_ref(cyc, view, prior, held, action=action)
         if ref is None:
             report["blocked"].append(f"{cyc['symbol']}: NO_REF_PRICE")
             return
         attempt = len(prior)
-        msg = self._order(now, cyc, action, shares, ref, attempt, urgency=urgency)
+        close_attempt = sum(1 for p in prior if p["action"] == "CLOSE_ALL")
+        msg = self._order(now, cyc, action, shares, ref, attempt, urgency=urgency, retry_step=close_attempt)
         report["emitted"].append(self._emit(now, cyc, msg, attempt, sell_key)["client_order_id"])
 
-    def _sell_ref(self, cyc, view, prior, held):
-        first = next((p for p in prior if p["action"] == "CLOSE_ALL"), None)
-        if first is not None:   # re-issues keep the first attempt's floor basis (no ratchet down)
-            return load(bytes(first["raw"]))["ref_price"]
-        if view and view.get("sell_price"):
-            return view["sell_price"]
-        if view and view.get("last_price"):
-            return view["last_price"]
+    def _sell_ref(self, cyc, view, prior, held, *, action="CLOSE_ALL"):
         pos = held.get(cyc["symbol"])
+        live_px = None
         if pos and int(pos.get("total_shares") or 0) > 0 and pos.get("market_value"):
-            return str(dec(pos["market_value"]) / int(pos["total_shares"]))
-        return None
+            mv = dec(pos["market_value"])
+            if mv > 0:
+                live_px = mv / int(pos["total_shares"])
+        sim_px = None
+        if view and view.get("sell_price"):
+            sim_px = dec(view["sell_price"])
+        elif view and view.get("last_price"):
+            sim_px = dec(view["last_price"])
+        if action == "CLOSE_ALL":
+            close_prior = sum(1 for p in prior if p["action"] == "CLOSE_ALL")
+            if close_prior > 0:
+                chosen = live_px if live_px is not None else sim_px
+            elif live_px is not None and sim_px is not None:
+                chosen = min(live_px, sim_px)
+            else:
+                chosen = live_px if live_px is not None else sim_px
+        else:
+            chosen = sim_px if sim_px is not None else live_px
+        return str(chosen) if chosen is not None else None
 
-    def _buys(self, now, day, views, cycles, busy, basis, snap, report):
+    def _buys(self, now, day, views, cycles, busy, basis, snap, report, *, locked_symbols=()):
         cfg = self.cfg
         unit = cfg["trade_unit"]
         capital = dec(basis["capital"])
@@ -751,6 +912,9 @@ class LiveFollower:
             if opened < self.live_start or opened.date().isoformat() != day:
                 continue   # D6: only cycles opened after going live; a missed day is not chased
             sym = view["symbol"]
+            if sym in locked_symbols:
+                report["blocked"].append(f"{sym}: MANUAL_INTERVENTION")
+                continue
             if not SYMBOL.fullmatch(str(sym)) or sym in busy:
                 report["blocked"].append(f"{sym}: BUSY")
                 continue
@@ -822,6 +986,7 @@ def _server_status(report, cfg, open_parents):
                 can_trade=can_buy, blocked=blocked, link=(report.get("link") or {}).get("state"),
                 capital=(report.get("basis") or {}).get("capital"), emitted=len(report.get("emitted") or []),
                 cancels=len(report.get("cancels") or []), open_parents=open_parents,
+                manual_locks=list(report.get("manual_locks") or []),
                 sys_risk={k: (report.get("sys_risk") or {}).get(k) for k in ("state", "valid", "reason", "trigger",
                                                                                "lit_at")})
 

@@ -86,6 +86,10 @@ def check_snapshot(doc, cfg, now, max_age):
     return problems
 
 
+def _has_table(db, name):
+    return db.execute("select 1 from sqlite_master where type='table' and name=?", (name,)).fetchone() is not None
+
+
 def reconcile(db, ref_doc, actual_doc):
     ref_at = at(ref_doc.get("snapshot_at") or ref_doc.get("reported_at"))
     deltas, fills = {}, []
@@ -95,6 +99,14 @@ def reconcile(db, ref_doc, actual_doc):
         sign = 1 if r[2] == "BUY" else -1
         deltas[r[1]] = deltas.get(r[1], 0) + sign * int(r[3])
         fills.append(dict(id=r[0], symbol=r[1], side=r[2], filled=int(r[3]), at=r[4]))
+    if _has_table(db, "external_fill"):
+        for deal_id, sym, qty, traded_at in db.execute(
+            "select deal_id, symbol, shares, traded_at from external_fill order by traded_at"
+        ):
+            if at(traded_at) <= ref_at:
+                continue
+            deltas[sym] = deltas.get(sym, 0) - int(qty)
+            fills.append(dict(id="ext-" + str(deal_id), symbol=sym, side="SELL(外部)", filled=int(qty), at=traded_at))
     base, actual = shares(ref_doc), shares(actual_doc)
     owned = {r[0]: int(r[1] or 0) for r in db.execute("select symbol, sum(owned) from live_cycle group by symbol")}
     rows = []
@@ -176,10 +188,23 @@ def evaluate(cfg, *, day, now, apply=False, accept_diff=False, force=False, max_
         capital = strategy_capital(actual, owned, cfg.get("capital_ratio", "1.0"))
         res["capital"] = str(capital)
         lines.append("按最新快照计算的实盘策略本金：%s 元（总资产 %s）" % (capital, actual.get("total_asset")))
+        manual_locks = []
+        if _has_table(db, "manual_lock"):
+            manual_locks = [
+                dict(cycle_key=r[0], symbol=r[1], reason=r[2], locked_at=r[3])
+                for r in db.execute(
+                    "select cycle_key, symbol, reason, locked_at from manual_lock where trade_date=? order by symbol",
+                    (day,),
+                )
+            ]
+        res["manual_locks"] = manual_locks
+        if manual_locks:
+            lines.append("▲ 今日人工撤单暂停跟单：" + "，".join(
+                "%s（%s）" % (m["symbol"], str(m["locked_at"])[11:19]) for m in manual_locks))
         mismatched = [r for r in rows if not r["match"]]
         shortfalls = [dict(symbol=r["symbol"], owned=r["owned"], actual=r["actual"]) for r in rows if r["shortfall"]]
         res["shortfalls"] = shortfalls
-        if saved and saved.get("ok"):
+        if saved and saved.get("ok") and not manual_locks:
             lines.append("✔ 今日开盘核对本来就是通过状态，无需重建")
             return done("ALREADY_OK", 0)
         if shortfalls and not force:
@@ -212,6 +237,13 @@ def evaluate(cfg, *, day, now, apply=False, accept_diff=False, force=False, max_
         db.execute("insert or replace into meta values(?,?)", ("basis:" + day, json.dumps(basis, ensure_ascii=False)))
         db.execute("insert into event(at,kind,detail) values(?,?,?)",
                    (now.isoformat(), kind, json.dumps(basis, ensure_ascii=False, sort_keys=True)))
+        if manual_locks:
+            db.execute("delete from manual_lock where trade_date=?", (day,))
+            db.execute("insert into event(at,kind,detail) values(?,?,?)",
+                       (now.isoformat(), "MANUAL_LOCK_CLEARED",
+                        json.dumps(dict(day=day, via=source, note=note, cleared=manual_locks),
+                                   ensure_ascii=False, sort_keys=True)))
+            lines.append("✔ 已解除今日人工撤单暂停：%s" % "、".join(sorted({m["symbol"] for m in manual_locks})))
         db.commit()
         res.update(basis_after=basis, backup=bak)
         if forced:

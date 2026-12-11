@@ -11,15 +11,19 @@
 """
 import json
 import multiprocessing
+import os
 import time
 import ctypes
 from ctypes import wintypes
 
 from qmt_bridge.shm_protocol import (
-    SEG_NAME, SEG_SIZE, SLOT_COUNT, SLOT_SIZE, HEADER_SIZE,
+    SEG_SIZE, SLOT_COUNT, SLOT_SIZE, HEADER_SIZE,
     HDR_EPOCH, HDR_WRITE_SEQ, SLOT_SEQ, SLOT_PAYLOAD_LEN, SLOT_CRC32,
     SLOT_PAYLOAD, MAX_PAYLOAD, crc32, slot_offset,
 )
+
+# Never touch the live segment "hermes_signal_v2": tests use a PID-scoped section.
+SEG_NAME = "hermes_signal_v2_rt_test_%d" % os.getpid()
 
 
 def _read_u32(buf_view, off):
@@ -49,9 +53,9 @@ def _close_readonly(k, h, p):
     k.CloseHandle(h)
 
 
-def run_writer(write_count, gap=0.0):
+def run_writer(write_count, gap=0.0, seg_name=SEG_NAME):
     from qmt_bridge.shm_publisher import SignalPublisher
-    with SignalPublisher(SEG_NAME, SEG_SIZE, epoch=1000) as pub:
+    with SignalPublisher(seg_name, SEG_SIZE, epoch=1000) as pub:
         for i in range(write_count):
             order = {
                 "signal_id": "sig-%04d" % i,
@@ -88,7 +92,7 @@ def _wait_segment(timeout=10.0):
 
 def test_normal_roundtrip():
     print("=== test 1: normal roundtrip ===")
-    proc = multiprocessing.Process(target=run_writer, args=(10,))
+    proc = multiprocessing.Process(target=run_writer, args=(10, 0.0, SEG_NAME))
     proc.start()
     assert _wait_segment(), "segment never appeared"
     time.sleep(0.5)
@@ -116,7 +120,7 @@ def test_normal_roundtrip():
 
 def test_overflow_align():
     print("=== test 2: overflow align (write 70 > 64 slots) ===")
-    proc = multiprocessing.Process(target=run_writer, args=(70,))
+    proc = multiprocessing.Process(target=run_writer, args=(70, 0.0, SEG_NAME))
     proc.start()
     assert _wait_segment(), "segment never appeared"
     time.sleep(0.5)

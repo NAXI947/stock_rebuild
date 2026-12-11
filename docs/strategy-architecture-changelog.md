@@ -2,7 +2,7 @@
 
 ## 2026-12-11 · 消除薄盘口（卖一深度不足）QQ 通知与复核标签的金额歧义
 
-- **阶段**：收盘后推送 main，本机、调测服务器（`/opt/workspace/stock-v4-source`）与执行服务器（`/opt/stock-v4-source`）三端对齐同一提交；生产容器镜像待按发布手册审批后切换，切换前线上仍为旧文案。
+- **阶段**：已于 2026-12-11 16:12 发布到执行服务器。应用 `da9ca10`（[构建 48738663668](https://github.com/NAXI947/stock_rebuild/actions/runs/48738663668)，[审批 48742152639](https://github.com/NAXI947/stock_rebuild/actions/runs/48742152639)，发布记录 `ae32d4f4…`，backend `sha256:f04e39a9…`，web `sha256:a8dec864…`，迁移仍为 `0030`；同镜像一并上线 `80b66f3` 的 `qmt_position_sync` 后端 5 位成交时间兼容与单笔异常隔离）。本机、调测服务器（`/opt/workspace/stock-v4-source`）与执行服务器（`/opt/stock-v4-source`）三端对齐。
 - **起因（12-11 13:09:06 `517900.SH` 撤单回执）**：震荡档预占 `11,666.66` 元后，卖一 `1.640` 元仅 41 手（`6,724.00` 元），首次加 3 次复查均低于 `20,000` 元，按 `SKIP_THIN_BOOK / ASK_DEPTH_TOO_LOW` 撤单。旧文案“卖一挂单金额 6724.00 元低于 20,000 元｜释放预占 11,666.66 元”未说明前者是交易所盘口对手盘厚度、后者是流动性门槛，易误读为档位资金限制。
 - **变更后**：`v22_execution_notices.py` 撤单原因改为“盘口卖一总挂单 X 元低于流动性门槛 20,000 元”（千分位、两位小数），买入成交回执同步改为“盘口卖一总挂单 X 元”；`notifications.py` 的 `ASK_DEPTH_TOO_LOW` 等待标签改为“盘口卖一总挂单低于流动性门槛20,000元，等待盘口复核”。撮合公式、阈值、数据结构和历史回放不变。
 - **入口**：`modules/strategy_hermes/stage2/v22_execution_notices.py`、`modules/strategy_hermes/stage2/notifications.py`；测试 `tests/test_v22_execution_notices.py`（新增 `test_ask_depth_cancellation_wait_label_and_fill_wording`）。
@@ -45,7 +45,7 @@
 - **入口**：`qmt_bridge/sync_to_workspace.py`、`modules/strategy_hermes/qmt_position_sync.py`、`tools/qmt_pos_sftp_sync.py`、`qmt_bridge/qmt_position_readonly_model.py`；测试 `tests/test_qmt_position_sync.py`、`tests/test_sync_to_workspace.py`。
 - **验证**：线上回填日志 12-09 记 3 笔、12-10 记 11 笔，均 200；对账视图 `ledger_diff_count=0`、`incomplete_count=0`，`actual_trades` 共 22 笔，各标的 QMT 与账本股数差为 0。本机 56 项（含 live_follow、pending_relay、shm）OK；调测服务器隔离 PostgreSQL：迁移 OK，`test_qmt_position_sync`、`test_sync_to_workspace`、`test_workspace_web` OK。
 - **说明文档**：[QMT 实盘链路](qmt-live-shm.md)、[现行策略与系统架构](strategy-and-architecture.md)。
-- **待办**：发布镜像；QMT 只读模型重新粘贴；「目标偏差」未按实盘系数 k 换算，未在本次处理。
+- **待办**：容器镜像已随 `da9ca10` 发布；QMT 只读模型重新粘贴；「目标偏差」未按实盘系数 k 换算，未在本次处理。
 
 ## 2026-12-10 · 指数权重以 Tushare 为唯一来源；目录无指数行不再“待人工整理”；规模采集部分行不再按失败重试
 

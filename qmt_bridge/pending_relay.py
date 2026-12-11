@@ -575,10 +575,20 @@ class Relay:
 def _write_status(path, doc):
     if not path:
         return
-    tmp = str(path) + ".tmp"
+    tmp = "%s.tmp.%d" % (path, os.getpid())
     with open(tmp, "w", encoding="utf-8") as fp:
         json.dump(doc, fp, ensure_ascii=False, default=str)
-    os.replace(tmp, path)
+    for attempt in range(3):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt < 2:
+                time.sleep(0.02)
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
 
 
 def main():

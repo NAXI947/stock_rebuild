@@ -35,7 +35,7 @@ import zlib
 from ctypes import wintypes
 from decimal import Decimal, ROUND_HALF_UP
 
-VERSION = "HSHM-2.0.2"
+VERSION = "HSHM-2.0.3"
 DRY_RUN = False             # True only for drills: prints HSHM DRYRUN instead of calling passorder
 ACCOUNT = ""                # empty: use the account bound to the model run
 HARD_MAX_ORDER_CNY = 30000  # absolute per-order ceiling; raise only when live capital grows
@@ -58,11 +58,14 @@ FILE_MAP_READ = 0x0004
 PRTYPE_LIMIT = 11
 OP = {"BUY": 23, "SELL": 24}
 
-_k = ctypes.WinDLL("kernel32", use_last_error=True)
-_k.OpenFileMappingW.restype = wintypes.HANDLE
-_k.OpenFileMappingW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
-_k.MapViewOfFile.restype = ctypes.c_void_p
-_k.MapViewOfFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+if hasattr(ctypes, "WinDLL"):
+    _k = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k.OpenFileMappingW.restype = wintypes.HANDLE
+    _k.OpenFileMappingW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    _k.MapViewOfFile.restype = ctypes.c_void_p
+    _k.MapViewOfFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t]
+else:
+    _k = None
 
 _CTX = None
 _view = None
@@ -90,6 +93,8 @@ def _mount():
     global _view
     if _view:
         return True
+    if _k is None:
+        return False
     h = _k.OpenFileMappingW(FILE_MAP_READ, False, SEG_NAME)
     if not h:
         return False
@@ -141,7 +146,7 @@ def _common_gate(sig, now_ts):
     return None
 
 
-def _order(sig, now_ts):
+def _order(ContextInfo, sig, now_ts):
     sid = sig.get("sid")
     side, sym = sig.get("side"), sig.get("sym")
     try:
@@ -179,11 +184,12 @@ def _order(sig, now_ts):
     if side == "BUY":
         day = now.date().isoformat()
         _buys[day] = _buys.get(day, 0) + 1
-    rc = passorder(OP[side], 1101, ACCOUNT, sym, PRTYPE_LIMIT, px, qty, "HermesQmt", 2, sid, _CTX)  # noqa: F821
+    ctx = ContextInfo if ContextInfo is not None else _CTX
+    rc = passorder(OP[side], 1101, ACCOUNT, sym, PRTYPE_LIMIT, px, qty, "HermesQmt", 2, sid, ctx)  # noqa: F821
     _log("ORDER", sid=sid, side=side, sym=sym, qty=qty, px=px, rc=rc)
 
 
-def _find_order(sid):
+def _find_order(ContextInfo, sid):
     rows = get_trade_detail_data(ACCOUNT, "STOCK", "ORDER")  # noqa: F821
     for r in rows or []:
         if str(getattr(r, "m_strRemark", "")) == sid:
@@ -191,8 +197,14 @@ def _find_order(sid):
     return None
 
 
-def _try_cancel(sid, now_ts):
-    entry = _cancels.get(sid) or {"ts": now_ts, "sysid": "", "qerr": False}
+def _sanitize_err(exc):
+    raw = str(exc)[:48]
+    out = "".join(ch if (ch.isalnum() or ch in "_.:-") else "_" for ch in raw)
+    return out or "-"
+
+
+def _try_cancel(ContextInfo, sid, now_ts):
+    entry = _cancels.get(sid) or {"ts": now_ts, "sysid": "", "qerr": False, "cerr": False, "rerr": False}
     if not _cancel_open(datetime.datetime.now()):
         entry["ts"] = now_ts
         return False
@@ -200,7 +212,7 @@ def _try_cancel(sid, now_ts):
     sysid = str(entry.get("sysid") or "").strip()
     if not sysid:
         try:
-            row = _find_order(sid)
+            row = _find_order(ContextInfo, sid)
         except Exception as exc:
             if not entry.get("qerr"):
                 entry["qerr"] = True
@@ -229,20 +241,35 @@ def _try_cancel(sid, now_ts):
         _cancel_done.add(sid)
         _log("CANCEL", sid=sid, sysid=sysid, rc="DRYRUN")
         return True
-    rc = cancel(sysid, ACCOUNT, "STOCK", _CTX)  # noqa: F821
+    ctx = ContextInfo if ContextInfo is not None else _CTX
+    try:
+        rc = cancel(sysid, ACCOUNT, "STOCK", ctx)  # noqa: F821
+    except Exception as exc:
+        if not entry.get("cerr"):
+            entry["cerr"] = True
+            _log("CANCEL_SKIP", sid=sid, sysid=sysid, reason="ERROR_" + type(exc).__name__, detail=_sanitize_err(exc))
+        return (now_ts - started) > CANCEL_RETRY_SECONDS
+    if not rc:
+        if (now_ts - started) <= CANCEL_RETRY_SECONDS:
+            if not entry.get("rerr"):
+                entry["rerr"] = True
+                _log("CANCEL_SKIP", sid=sid, sysid=sysid, reason="CANCEL_FALSE")
+            return False
+        _log("CANCEL_SKIP", sid=sid, sysid=sysid, reason="CANCEL_FALSE_TIMEOUT")
+        return True
     _cancel_done.add(sid)
     _log("CANCEL", sid=sid, sysid=sysid, rc=rc)
     return True
 
 
-def _handle(sig, now_ts):
+def _handle(ContextInfo, sig, now_ts):
     kind, sid = sig.get("t"), sig.get("sid")
     if kind == "ORDER":
         key = "ORDER:%s" % sid
         if not sid or key in _seen:
             return
         _seen.add(key)
-        _order(sig, now_ts)
+        _order(ContextInfo, sig, now_ts)
     elif kind == "CANCEL":
         if not sid or sid in _cancel_done:
             return
@@ -256,10 +283,12 @@ def _handle(sig, now_ts):
             return _log("CANCEL_SKIP", sid=sid, reason=reason)
         cur = _cancels.get(sid)
         if cur is None:
-            _cancels[sid] = {"ts": now_ts, "sysid": sysid, "qerr": False}
+            _cancels[sid] = {"ts": now_ts, "sysid": sysid, "qerr": False, "cerr": False, "rerr": False}
         elif sysid and not cur.get("sysid"):
             cur["sysid"] = sysid
             cur["ts"] = now_ts
+            cur["cerr"] = False
+            cur["rerr"] = False
     else:
         key = "%s:%s" % (kind, sid)
         if not sid or key in _seen:
@@ -268,8 +297,12 @@ def _handle(sig, now_ts):
         _log("REJECT", sid=sid, reason="BAD_KIND")
 
 
-def _tick(*args, **kwargs):
-    global _epoch, _last_seq, _last_alive
+def _tick(ContextInfo=None, *args, **kwargs):
+    global _CTX, _epoch, _last_seq, _last_alive
+    if ContextInfo is not None:
+        _CTX = ContextInfo
+    else:
+        ContextInfo = _CTX
     if not _mount():
         return
     now_ts = time.time()
@@ -306,15 +339,18 @@ def _tick(*args, **kwargs):
             _log("REJECT", sid="-", reason="BAD_JSON")
             continue
         try:
-            _handle(sig, now_ts)
+            _handle(ContextInfo, sig, now_ts)
         except Exception as exc:
             _log("REJECT", sid=sig.get("sid"), reason="ERROR_" + type(exc).__name__)
     for sid in list(_cancels):
         try:
-            done = _try_cancel(sid, now_ts)
+            done = _try_cancel(ContextInfo, sid, now_ts)
         except Exception as exc:
-            _log("CANCEL_SKIP", sid=sid, reason="ERROR_" + type(exc).__name__)
-            done = True
+            entry = _cancels.get(sid) or {"ts": now_ts}
+            if not entry.get("cerr"):
+                entry["cerr"] = True
+                _log("CANCEL_SKIP", sid=sid, reason="ERROR_" + type(exc).__name__, detail=_sanitize_err(exc))
+            done = (now_ts - entry.get("ts", now_ts)) > CANCEL_RETRY_SECONDS
         if done:
             _cancels.pop(sid, None)
 
@@ -335,9 +371,19 @@ def init(ContextInfo):
         except Exception:
             pass
     _log("INIT", ver=VERSION, tail=ACCOUNT[-4:] if ACCOUNT else "none", dry=int(DRY_RUN))
-    _tick()
+    _tick(ContextInfo)
     ContextInfo.schedule_run(_tick, datetime.datetime.now(), -1, datetime.timedelta(seconds=1), "hermes_shm_v2")
 
 
 def handlebar(ContextInfo):
-    pass
+    global _CTX
+    if getattr(ContextInfo, "do_back_test", False):
+        return
+    try:
+        if not ContextInfo.is_last_bar():
+            return
+    except Exception:
+        pass
+    _CTX = ContextInfo
+    if _cancels:
+        _tick(ContextInfo)

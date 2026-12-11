@@ -1,6 +1,6 @@
 # QMT 实盘链路（共享内存）
 
-现行实盘链路自 2026-12-05 起生效：执行服务器算出完整策略并发出指令和撤单，Windows 只接收和转发，QMT 只执行买卖与撤单。适用组件：`live_follow`、`pending_relay`、共享内存协议 v2、QMT 模型 `HSHM-2.0.2` / `HPOS-2.0.0`。项目级硬约束见 [AGENTS.md](../AGENTS.md#qmt-实盘桥接开发硬约束)。
+现行实盘链路自 2026-12-05 起生效：执行服务器算出完整策略并发出指令和撤单，Windows 只接收和转发，QMT 只执行买卖与撤单。适用组件：`live_follow`、`pending_relay`、共享内存协议 v2、QMT 模型 `HSHM-2.0.3` / `HPOS-2.0.0`。项目级硬约束见 [AGENTS.md](../AGENTS.md#qmt-实盘桥接开发硬约束)。
 
 ## 1. 分工
 

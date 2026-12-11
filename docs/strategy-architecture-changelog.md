@@ -1,5 +1,16 @@
 # 策略与架构变更记录
 
+## 2026-12-11 · QMT 模型 `HSHM-2.0.3` 实时 `ContextInfo` 栈绑定撤单修复与 `status.json` 写锁重试
+
+- **阶段**：已于 2026-12-11 收盘后推送 main，本机、调测服务器（`/opt/workspace/stock-v4-source`）与执行服务器（`/opt/stock-v4-source`）三端对齐同一提交；本机中继空闲进程已刷新待下次连接加载新代码，QMT 下单模型待下次开盘前粘贴更新为 `HSHM-2.0.3`（实盘模式）。
+- **起因（12-11 13:00:00 实盘撤单日志复核）**：`HSHM-2.0.2` 于 `13:00:00` 携带 `sysid=114311` 触发 `cancel()` 时仍抛 `QMT_CANCEL_SKIP reason=ERROR_AttributeError` 并立即移出 `_cancels`。核对 QMT `se_base.dll` 与 `_PyContextInfo.py` 确认：`cancel`/`can_cancel_order`/`get_trade_detail_data` 在 C++ 侧沿调用栈 `f_back` 扫描 `f_locals` 中的实时 `__PyContext` 对象，而 `_tick(*args)` 将回调 `ContextInfo` 裹在 `args` 元组中，导致栈上无直接局部变量且沿用 `init()` 退出后已置空的旧 `_CTX`。另 `pending_relay._write_status` 在控制台并发读 `relay\status.json` 时偶发 `PermissionError: [WinError 5]`。
+- **变更后**：
+  - `qmt_bridge/shm_reader_model.py`（`HSHM-2.0.3`，纯 ASCII）：`_tick(ContextInfo=None, ...)` → `_handle(ContextInfo, ...)` → `_order(ContextInfo, ...)` / `_try_cancel(ContextInfo, ...)` / `_find_order(ContextInfo, ...)` 全链路显式传递 `ContextInfo` 作为顶层局部变量并刷新 `_CTX`；`cancel()` 抛异常或返回 `False` 时保留在 `_cancels` 内按 `CANCEL_RETRY_SECONDS` 重试，并由实时 `handlebar(ContextInfo)`（`is_last_bar()`）兜底执行；兼容无 `WinDLL` 的 Linux 环境导入以便 CI 跨平台运行栈绑定单测。
+  - `qmt_bridge/pending_relay.py`：`_write_status` 改用 PID 临时文件并重试 `PermissionError` 3 次，消除并发读取 `WinError 5` 噪声。
+- **入口**：`qmt_bridge/shm_reader_model.py`、`qmt_bridge/pending_relay.py`；测试 `tests/test_shm_reader_model.py`（新增 `ContextLifecycleTests`）、`tests/test_pending_relay.py`。
+- **验证**：本机隔离单测 61 项全部通过（`OK`）；调测服务器 `/opt/workspace/octop-v221-1208/cancel-ctx-1211` 定向 64 项（跳过 10）`OK`；全量镜像 CI：迁移 `OK`、后端 `Ran 1293 tests in 428.842s` 全部通过（`OK (skipped=11)`）、ETF v3.2 验收 `OK`、前端 39/39（`fail=0`）。
+- **说明文档**：[QMT 实盘链路](qmt-live-shm.md)、[现行策略与系统架构](strategy-and-architecture.md)。
+
 ## 2026-12-11 · 实盘链路：修复 QMT 撤单查询异常、清仓卖单实时阶梯追单与解冻等待、券商端手工撤单自动锁定及外部平仓同步
 
 - **阶段**：已于 2026-12-11 午盘休市窗口推送 main，本机、调测服务器（/opt/workspace/stock-v4-source）与执行服务器（/opt/stock-v4-source）三端对齐同一提交；执行服务器 `hermes-live-follow`、`hermes-live-follow-rebase` 与 `hermes-live-follow-shadow` 已同步更新并重启；本机待 13:00 开盘前在 QMT 粘贴更新 `SHM_READER_MODEL`（`HSHM-2.0.2`）并重连控制台。

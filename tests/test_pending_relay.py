@@ -347,6 +347,16 @@ class RelayUnit(Harness):
         self.tick()
         self.assertEqual(len([x for x in self.pub.signals if x["t"] == "ORDER"]), 1)
 
+    def test_write_status_tolerates_windows_permission_error(self):
+        from unittest.mock import patch
+        from qmt_bridge.pending_relay import _write_status
+
+        path = self.root / "status_lock.json"
+        with patch("qmt_bridge.pending_relay.os.replace", side_effect=PermissionError("locked")), \
+                patch("qmt_bridge.pending_relay.time.sleep"):
+            _write_status(path, {"ok": True})
+        self.assertEqual(list(self.root.glob("status_lock.json.tmp.*")), [])
+
     def test_parse_line(self):
         self.assertEqual(parse_line("x HSHM REJECT reason=EXPIRED sid=H1"), ("HSHM", "REJECT", dict(reason="EXPIRED", sid="H1")))
 

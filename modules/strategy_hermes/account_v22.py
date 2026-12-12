@@ -125,6 +125,10 @@ def v221_position(pos):
     return exits.is_v221(pos.get("strategy_revision"))
 
 
+def v222_position(pos):
+    return exits.is_v222(pos.get("strategy_revision"))
+
+
 def red(state, at):
     """RED only counts on the trading day it was evaluated for."""
     risk = state.get("sys_risk") or {}
@@ -326,6 +330,16 @@ def report(state, event, calendar=None):
                 continue
             if direction == "UP" and event["slot"] == "09:35":
                 direction = "HOLD"  # the 09:35 five-minute pulse neither counts nor clears weak days
+            if direction == "HOLD" and v222_position(pos):
+                policy = pos["strategy_revision"]["weak_policy"]
+                if (pos["weak_days"] and not signal.get("duplicate_evidence")
+                        and event["slot"] in policy["late_repair_slots"]
+                        and exits.late_repair_confirmed(
+                            state["quotes"].get(code), event["at"], polled_at=pos.get("quote_polled_at"),
+                            paused=bool(state["paused"]),
+                            require_vwap_and_prev_close=policy["repair_requires_vwap_and_prev_close"])):
+                    pos["weak_days"] = []  # v222: a confirmed late repair clears earlier weak days
+                    record(state, event, "WEAK_CLEARED_LATE_REPAIR", code)
         if direction == "UP" and not signal.get("duplicate_evidence"):
             pos["weak_days"] = []
         if direction == "WEAK" and day not in pos["weak_days"]:

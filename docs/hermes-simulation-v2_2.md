@@ -50,6 +50,15 @@ worker 只运行模拟账户（`HERMES_EXECUTION_BACKEND` 仅支持 `sim`）。�
 
 新事件 `sys_risk`、`strategy_revision` 经 `v22_replay.apply()` 分发，均持久化在账户事件流，回放得到同样结果。
 
+## OCTOP v2.2.2（`v222-*` 修订）
+
+`v222-*` 完整继承上述 `v221-*` 的全部规则，仅新增 `weak_policy`（`late_repair_slots`、`repair_requires_vwap_and_prev_close`），公式和参数见[现行策略 6.6](strategy-and-architecture.md)。`v22-freeze-20261127` 与 `v221-*` 历史回放保持不变。
+
+| 变更 | 处理 |
+| --- | --- |
+| 尾盘修复消解弱日 | 持仓级。`14:05` 或 `14:30` 板块为非重复 `MAINTAIN`、`weak_days` 非空，且有效报价同时 `price ≥ VWAP`、`price ≥ prev_close` 时，清空 `weak_days` 并记 `WEAK_CLEARED_LATE_REPAIR`。转弱计数时点（10:35 起）、2 个弱日清仓和价格兜底均不变。 |
+| 首弱减半只一次 | `reduced` 一旦成交即永久为真。已减半持仓修复清零后再次转弱，仅重新计 1 个弱日，第二个不同弱日才清仓，不重复减半。 |
+
 ## 行情与持久化
 
 启用官方采集时，worker 在交易时段按 5 秒节拍批量取 TickFlow `CN_ETF` 行情。正式轮次和待价补价复用已提交的当日报价。账户消费与行情接收分别运行，按待成交订单冻结盘口请求范围，单批最多 100 只。行情连续故障达阈值暂停新开仓并撤销待买，恢复后重置。14:30 轮失败时，对有一次减弱且当日报价低于成本的持仓记复核提醒。[行情监控](../modules/strategy_hermes/stage2/v22_monitor.py) · [风险事件](../modules/strategy_hermes/risk_v22.py)

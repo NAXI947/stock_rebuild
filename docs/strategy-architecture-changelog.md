@@ -1,5 +1,21 @@
 # 策略与架构变更记录
 
+## 2026-12-12 · OCTOP v2.2.2（`v222-*`）：尾盘护盘修复消解 `weak_days`
+
+- **阶段**：本地与调测服务器已验证，尚未提交、未推送 `main`、未改动执行服务器配置；生产仍为 `v221-20261210`。
+- **起因**：弱势期上午板块多次转弱、尾盘主力护盘拉升后，`weak_days` 仍保留，次日再弱即触发 `AI_WEAK_CROSS_DAY_2` 清仓，轮动快于大盘节奏。
+- **取舍**：四区间真实事件流消融中，早中盘屏蔽转弱并推迟到 `14:05/14:30` 确认、普跌相对抗跌豁免、弱市早中盘禁买三项在无护盘阴跌和全周期区间净负贡献或零触发，已全部放弃；仅保留消解 `weak_days` 一项。
+- **变更**：新增修订 `v222-YYYYMMDD`，结构 `{id, fallback_atr, sys_risk, weak_policy}`，`weak_policy={late_repair_slots:["14:05","14:30"], repair_requires_vwap_and_prev_close:true}`。`v222-*` 持仓在 `14:05/14:30` 板块为非重复 `MAINTAIN`、`weak_days` 非空、有效报价（与转弱确认同一时效校验）同时 `price ≥ VWAP` 且 `price ≥ prev_close` 时清空 `weak_days` 并记 `WEAK_CLEARED_LATE_REPAIR`。转弱计数时点、2 个弱日清仓、价格兜底、红灯覆盖层均与 `v221-*` 相同；`ratchet_v22.is_v221` 对 `v222-*` 为真，升级路径新增 `v221-* → v222-*` 与 `v222-* → 较晚 v222-*`。
+- **首弱减半边界**：`pos.reduced` 在任一减仓成交后永久为真。已首弱减半的持仓经修复清零后，次日再弱仅重新计 `weak_days=1`，不再次减半，第二个不同弱日才清仓（单测锁定）。
+- **影响范围**：仅 `v222-*` 账户内新开仓持仓；`v22-freeze-20261127` 与 `v221-*` 行为不变。
+- **入口**：`modules/strategy_hermes/ratchet_v22.py`、`modules/strategy_hermes/account_v22.py`；测试 `tests/test_v222_weak_policy.py`。
+- **验证**：
+  - 调测服务器隔离 CI（`/opt/workspace/octop-v221-1208/v222-weak-1211`）：迁移 `OK`、后端 `Ran 1298 tests in 385.164s OK (skipped=11)`（含 `test_v222_weak_policy.py` 4/4 与 `v22_replay_golden_40ea665.json` 逐字段比对）、ETF v3.2 验收 `OK`、前端 `39/39`（`fail=0`）。
+  - 四区间真实事件流回放（执行机 53 份已提交报告的精确事件流，50,000 元 NET，真实 `v222-20261214` 与 `v221-20261210` 对比）：Window A（12-08～12-11）`-994.17`（`-1.99%`，MaxDD `2.53%`，15 笔/费 75 元）对 `v221` `-1,073.96`（`-2.15%`，`2.63%`）；Window B（12-01～12-07）`-313.46`（`-0.63%`，`1.67%`，16 笔/费 80 元）与 `v221` 完全一致；Window C（11-25～12-11）`+846.66`（`+1.69%`，`2.84%`，41 笔/费 205 元）对 `v221` `+766.87`（`+1.53%`，`2.86%`）；Window D（构造的 5 日单边阴跌）`-571.55`（`-1.14%`，`1.14%`，9 笔/费 45 元）与 `v221` 完全一致。
+  - 同一事件流下 `v22-freeze-20261127` 与 `v221-20261210` 的最终账户状态 SHA-256 在改动前后逐位相同（四区间共 8 个哈希）。
+- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md)、[v2.2 模拟账户](hermes-simulation-v2_2.md)。
+- **待办**：待人工确认后提交并推送 `main`，经 GitHub 审批构建后在生产 `.env` 将 `MODEL_STRATEGY_REVISION_CONFIG` 改为 `v222-*`（含 `weak_policy`，下一交易日 09:00 盘前生效）。
+
 ## 2026-12-11 · 消除薄盘口（卖一深度不足）QQ 通知与复核标签的金额歧义
 
 - **阶段**：已于 2026-12-11 16:12 发布到执行服务器。应用 `da9ca10`（[构建 48738663668](https://github.com/NAXI947/stock_rebuild/actions/runs/48738663668)，[审批 48742152639](https://github.com/NAXI947/stock_rebuild/actions/runs/48742152639)，发布记录 `ae32d4f4…`，backend `sha256:f04e39a9…`，web `sha256:a8dec864…`，迁移仍为 `0030`；同镜像一并上线 `80b66f3` 的 `qmt_position_sync` 后端 5 位成交时间兼容与单笔异常隔离）。本机、调测服务器（`/opt/workspace/stock-v4-source`）与执行服务器（`/opt/stock-v4-source`）三端对齐。

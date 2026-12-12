@@ -7,7 +7,7 @@
 | 项目 | 现行值或行为 |
 | --- | --- |
 | 自动模拟账户 | `MODEL_EVALUATION_RULE=hermes_signal_cycle_v2_2`，参考本金 `C=50,000.00` 元，多个 ETF 共用一个现金账本。 |
-| 现行修订 | `MODEL_STRATEGY_REVISION_CONFIG.id = v22-freeze-20261127`（部署环境已于 2026-12-09 改为 `v221-20261210`，2026-12-10 09:00 盘前切换），开仓订单绑定修订、费用规则和来源证据。代码同时支持 OCTOP v2.2.1 修订 `v221-YYYYMMDD`（见 6.5），部署环境改为该修订后，在下一交易日 09:00 盘前切换。 |
+| 现行修订 | `MODEL_STRATEGY_REVISION_CONFIG.id = v22-freeze-20261127`（部署环境已于 2026-12-09 改为 `v221-20261210`，2026-12-10 09:00 盘前切换），开仓订单绑定修订、费用规则和来源证据。代码同时支持 OCTOP v2.2.1 修订 `v221-YYYYMMDD`（见 6.5）与 OCTOP v2.2.2 修订 `v222-YYYYMMDD`（见 6.6），部署环境改为新修订后，在下一交易日 09:00 盘前切换。 |
 | 市场与 ETF | `REGIME_MODE=DUAL`，`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`。五轮使用 OCTOP，研判事实协议 `scoped-facts-v2`。 |
 | 新单成本 | `fee_rate=0.0001`，`minimum_fee=5.00`，`slippage_bps=1`。本次切换前已建立的周期沿用其 `GROSS` 费用快照。 |
 | 时钟 | 交易日按沪深日历和 `Asia/Shanghai`。分别保留轮次计划时刻、事实观测时刻、实际可用时刻、报告发布时间、报价/盘口源时刻与处理时刻。回放的输入按当时已知事实冻结。 |
@@ -203,7 +203,7 @@ effective_drawdown = drawdown × 0.75 if peak ≥ cost × (1 + high) else drawdo
 | 开盘至 09:35 前 | 仅在 `last≤stop_price` 时触发 `STOP_LOSS_HIT`。 |
 | 09:35 起 | 先更新峰值及保护，按 `BREAKEVEN_PROTECT` → `STOP_LOSS_HIT` → `TRAILING_TAKE_PROFIT` → 时间退出 → `TARGET_PROFIT_REDUCE` 比较。价位线以 `≤` 命中，目标触发以 `gain≥target`。 |
 | 14:05 起 | `held_days` 为 `买入交易日 < d ≤ 当前交易日` 的交易日数。`held_days≥max_days` 时，若当日最近有效判断为非重复 `UP`，或浮盈达到持仓绑定的实测 ATR，则豁免该次持有上限；这一分支优先于滞涨。未到上限且达到滞涨天数、`gain < stagnant_return` 时退出。 |
-| 报告触发 | 退潮 `AI_RETREAT` 全清，首弱 `AI_FIRST_WEAK_REDUCE` 减半，第二个弱交易日 `AI_WEAK_CROSS_DAY_2` 全清。已有待清仓单优先，新增全清可替换待减仓。`v221-*` 持仓的 `WEAK` 只在 10:35 起的轮次、当日可卖且现价低于 VWAP（缺 VWAP 用昨收）时计数，见 6.5。 |
+| 报告触发 | 退潮 `AI_RETREAT` 全清，首弱 `AI_FIRST_WEAK_REDUCE` 减半，第二个弱交易日 `AI_WEAK_CROSS_DAY_2` 全清。已有待清仓单优先，新增全清可替换待减仓。`v221-*` 持仓的 `WEAK` 只在 10:35 起的轮次、当日可卖且现价低于 VWAP（缺 VWAP 用昨收）时计数，见 6.5；`v222-*` 持仓另有 `14:05`/`14:30` 尾盘 `MAINTAIN` 修复清零 `weak_days`，见 6.6。 |
 
 减仓量 `floor((全部剩余份额 / 2)/100)×100`，少于 100 份记录 `BELOW_TRADING_UNIT`。清仓使用全部余量，撮合取 `min(剩余目标,可卖批次数量)`。买入批次从下一交易日起可卖，T+1 等待保留 `WAIT_T1`，停牌或缺可用买一时保留等待。14:56:30 起不新建卖单，14:57 起不进行当日卖出撮合。[持仓 `on_price` 和重算](../modules/strategy_hermes/ratchet_v22.py) · [订单优先级与撮合](../modules/strategy_hermes/account_v22.py)
 
@@ -249,6 +249,21 @@ effective_drawdown = drawdown × 0.75 if peak ≥ cost × (1 + high) else drawdo
   4. 已知后果：价格全天站稳 VWAP 时转弱计数推迟，期间由 5 秒价格通道（硬止损、保本、目标减半、移动止盈、14:05 时间退出、红灯覆盖）兜底；行情轮询中断、停牌或账户暂停超过 120 个交易秒时该轮转弱不计。
 - **FAST_EXIT**：`fast_exit=True` 的持仓在每个盘前（日常重算与门限版本两分支）一律按 `BEAR_DEFENSE` 套档，止损随之收紧。
 - 已知后果：减半复核整仓退出与 FAST_EXIT 收紧会提高卖出频率。阈值为经验值，尚无历史分钟数据回测。解除后重锚使同一次冲击只点亮一轮，需相对解除后的新峰值再回落 25pp（或板块在解除后的窗口内回落 20pp）才会再次点亮。
+
+### 6.6 OCTOP v2.2.2（`v222-*` 修订）
+
+代码入口：[ratchet_v22](../modules/strategy_hermes/ratchet_v22.py)、[account_v22](../modules/strategy_hermes/account_v22.py)，测试 [test_v222_weak_policy](../tests/test_v222_weak_policy.py)。`v222-*` 完整继承 6.5 的全部规则（日线多头过滤、红灯与卖出覆盖层、`FAST_EXIT`、AI 转弱双重确认及其 10:35 起的计数时点、减半复核等，`ratchet_v22.is_v221` 对 `v222-*` 同样为真），唯一新增 **尾盘护盘修复消解 `weak_days`**。`v22-freeze-20261127` 与 `v221-*` 账户、持仓和订单的行为与历史回放不变（固定事件流 golden 比对）。
+
+**修订结构与升级。** `v222-YYYYMMDD` 修订为 `{id, fallback_atr, sys_risk, weak_policy}`，`weak_policy` 为完整参数表（变更需新建修订）。允许的升级为 `v22-freeze-20261127 → v221-* | v222-*`、`v221-* → 较晚日期的 v221-* | v222-*`、`v222-* → 较晚 v222-*`，不得回退或同号切换。该规则按持仓开仓时的修订生效：切换前开出的 `v221-*` 持仓继续按 `v221-*` 退出。
+
+| 参数（`weak_policy`） | 值 | 含义 |
+| --- | --- | --- |
+| `late_repair_slots` | `["14:05", "14:30"]` | 允许消解 `weak_days` 的尾盘轮次（不重复、取值限五轮标签） |
+| `repair_requires_vwap_and_prev_close` | `true` | 为真时须同时 `price ≥ VWAP` 且 `price ≥ 昨收`；VWAP 或昨收无效则不消解 |
+
+- **消解条件（持仓级，`pos.strategy_revision` 为 `v222-*`）**：在 `late_repair_slots` 轮次，持仓板块方向为非重复证据的 `HOLD`（板块研判 `MAINTAIN`），`pos.weak_days` 非空，且报价通过与 `weak_confirmation` 相同的有效性与时效检查（报告当日、可交易、价格为正、账户未暂停、`quote_polled_at` 在报告当日且不晚于报告、距报告不超过 `WEAK_QUOTE_MAX_AGE=120` 个交易秒），同时 `price ≥ VWAP` 且 `price ≥ prev_close`（缺 `prev_close` 用 `pre_close_cny`）。满足后 `pos.weak_days` 清空并记审计 `WEAK_CLEARED_LATE_REPAIR`。其他轮次的 `HOLD`、`UP`、`WEAK`、`EXIT` 处理与 6.5 相同；`weak_days` 已空时不再记审计。实现 `ratchet_v22.late_repair_confirmed`、`account_v22.report`。
+- **首弱减半只执行一次**：`pos.reduced` 在任一 `REDUCE` 成交后置真，此后不会被清除（含修复消解）。已首弱减半的持仓经修复清零 `weak_days` 后，次日再度确认 `WEAK` 只记 `weak_days=[当日]`（0→1），不再发 `AI_FIRST_WEAK_REDUCE`，再下一个不同转弱交易日才发 `AI_WEAK_CROSS_DAY_2` 清仓，避免实盘剩余仓位被反复切碎。
+- **影响**：修复消解只会缩短“转弱日粘性”，不改变转弱确认时点、清仓日数、价格硬止损/保本/移动止盈与红灯覆盖层。
 
 ## 7. 手动回测、三日触达和盘后评分
 

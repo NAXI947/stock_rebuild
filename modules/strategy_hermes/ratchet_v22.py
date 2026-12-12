@@ -132,6 +132,14 @@ def stored_decimal(value):
 
 V221_PREFIX = "v221-"
 _V221_ID = re.compile(r"v221-(20[0-9]{2})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])")
+V222_PREFIX = "v222-"
+_V222_ID = re.compile(r"v222-(20[0-9]{2})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])")
+# OCTOP v2.2.2: v2.2.1 plus late-slot MAINTAIN repair clearing of weak_days.
+WEAK_POLICY_DEFAULTS = {
+    "late_repair_slots": ["14:05", "14:30"],
+    "repair_requires_vwap_and_prev_close": True,
+}
+_VALID_SLOTS = ("09:35", "10:35", "13:05", "14:05", "14:30")
 # OCTOP v2.2.1 intraday systemic-risk rules (ratios are fractions, clocks Beijing time,
 # minutes are trading minutes). Each v221 revision carries its own complete copy.
 SYS_RISK_DEFAULTS = {
@@ -219,9 +227,61 @@ def weak_confirmation(quote, at, *, polled_at=None, paused=False):
     return None if price < previous else "SKIP_WEAK_ABOVE_PREV_CLOSE"
 
 
+def late_repair_confirmed(quote, at, *, polled_at=None, paused=False, require_vwap_and_prev_close=True):
+    """True when a late-slot MAINTAIN is confirmed by a fresh quote at or above VWAP and the previous close.
+
+    Freshness matches weak_confirmation: report-day tradeable priced quote observed no later than the
+    report, account not paused, ``polled_at`` on the report day, not after it and within
+    WEAK_QUOTE_MAX_AGE trading seconds. A missing VWAP or previous close never confirms when both
+    lines are required.
+    """
+    at = moment(at)
+    try:
+        observed = moment(quote["observed_at"]) if quote else None
+        price = decimal(quote["price_cny"]) if quote else None
+        polled = moment(polled_at) if polled_at else None
+    except (KeyError, TypeError, ValueError, InvalidOperation):
+        observed = price = polled = None
+    if (paused or observed is None or price is None or price <= 0 or quote.get("tradeable") is not True
+            or observed.date() != at.date() or observed > at
+            or polled is None or polled.date() != at.date() or polled > at
+            or trading_seconds(at) - trading_seconds(polled) > WEAK_QUOTE_MAX_AGE):
+        return False
+    avg = vwap(quote)
+    previous = quote.get("prev_close") or quote.get("pre_close_cny")
+    try:
+        previous = decimal(previous) if previous is not None else None
+    except (TypeError, ValueError, InvalidOperation):
+        previous = None
+    if previous is not None and previous <= 0:
+        previous = None
+    if require_vwap_and_prev_close:
+        return avg is not None and previous is not None and price >= avg and price >= previous
+    if avg is not None:
+        return price >= avg
+    return previous is not None and price >= previous
+
+
+def is_v222(revision):
+    """True for an OCTOP v2.2.2 revision snapshot (account- or position-level)."""
+    return isinstance(revision, dict) and isinstance(revision.get("id"), str) and revision["id"].startswith(V222_PREFIX)
+
+
 def is_v221(revision):
-    """True for an OCTOP v2.2.1 revision snapshot (account- or position-level)."""
-    return isinstance(revision, dict) and isinstance(revision.get("id"), str) and revision["id"].startswith(V221_PREFIX)
+    """True for an OCTOP v2.2.1 or later (v2.2.2 inherits every v2.2.1 rule) revision snapshot."""
+    return (isinstance(revision, dict) and isinstance(revision.get("id"), str)
+            and revision["id"].startswith((V221_PREFIX, V222_PREFIX)))
+
+
+def _validate_weak_policy(table):
+    if not isinstance(table, dict) or set(table) != set(WEAK_POLICY_DEFAULTS):
+        raise ValueError("v222 revision requires the complete weak_policy table")
+    slots = table["late_repair_slots"]
+    if (not isinstance(slots, list) or not slots or len(set(slots)) != len(slots)
+            or any(s not in _VALID_SLOTS for s in slots)):
+        raise ValueError("weak_policy late_repair_slots must be distinct valid round slots")
+    if type(table["repair_requires_vwap_and_prev_close"]) is not bool:
+        raise ValueError("weak_policy repair_requires_vwap_and_prev_close must be bool")
 
 
 def _validate_sys_risk(table):
@@ -256,6 +316,11 @@ def validate_revision(revision):
         if set(revision) != {"id", "fallback_atr", "sys_risk"}:
             raise ValueError("v221 revision requires id, fallback_atr and sys_risk")
         _validate_sys_risk(revision["sys_risk"])
+    elif _V222_ID.fullmatch(revision["id"]):
+        if set(revision) != {"id", "fallback_atr", "sys_risk", "weak_policy"}:
+            raise ValueError("v222 revision requires id, fallback_atr, sys_risk and weak_policy")
+        _validate_sys_risk(revision["sys_risk"])
+        _validate_weak_policy(revision["weak_policy"])
     else:
         raise ValueError("unsupported v2.2 strategy revision")
     table = revision["fallback_atr"]
@@ -269,7 +334,7 @@ def validate_revision(revision):
 
 
 def revision_upgrade_allowed(current, target):
-    """Only forward switches: the v2.2 freeze to any v221, or one v221 to a later-dated v221."""
+    """Only forward switches: the v2.2 freeze to any v221/v222, or a v221/v222 to a later-dated v221/v222."""
     validate_revision(target)
     validate_revision(current)
     if current["id"] == FREEZE_REVISION:

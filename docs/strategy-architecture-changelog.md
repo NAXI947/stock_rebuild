@@ -2,7 +2,7 @@
 
 ## 2026-12-12 · 工作台新增「ETF 映射与白名单」可视化统计、重点人工核验标记与 CSV 导出专页
 
-- **阶段**：已于 2026-12-12 推送 main，本机、调测服务器（/opt/workspace/stock-v4-source）与执行服务器（/opt/stock-v4-source）源码工作树三端对齐；待 GitHub Actions 验收构建与清单审批通过后按发布手册更新生产容器。
+- **阶段**：已于 2026-12-12 14:27 发布到执行服务器。应用 `fa240f8`（[构建 48940288376](https://github.com/NAXI947/stock_rebuild/actions/runs/48940288376)，[审批 48941022316](https://github.com/NAXI947/stock_rebuild/actions/runs/48941022316)，发布记录 `22aea28f…`，backend `sha256:d5e271ca…`，web `sha256:0f645c8e…`，迁移仍为 `0030`）。本机、调测服务器（`/opt/workspace/stock-v4-source`）与执行服务器（`/opt/stock-v4-source`）三端对齐。
 - **起因**：工作台此前仅在单份研判报告详情展示当轮涉及板块的穿透结果，缺少全局视图核查：哪些 ETF 在策略准入白名单及 QMT 实盘 `allowed_etfs`、哪些板块已完成穿透、哪些大板块（≥300 成员）或持久失败维护项需要人工介入处理。
 - **变更**：
   - 后端新增只读汇总与导出模块 `modules/strategy_hermes/etf_mapping_overview.py`（`read_overview`、`export_dataset`），在 `workspace_web.py` 注册 `GET /api/v2/workspace/etf-mapping` 与 `GET /api/v2/workspace/etf-mapping/export?dataset=manual_actions|sectors|whitelist|qmt_whitelist` 及静态资源 `/etf-mapping.js`、`/etf-mapping.css`；采用倒排索引加速板块—指数交集判定，并按映射版本/行情批次/快照版本缓存，零外部回源、无数据库迁移。

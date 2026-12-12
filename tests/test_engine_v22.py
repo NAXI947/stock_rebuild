@@ -80,6 +80,72 @@ class Engine(TestCase):
         self.run_event(quote())
         return self.s["positions"][self.code]
 
+    def test_one_per_sector_by_exposure_turnover_then_code(self):
+        r = published(2)
+        r["choices"] = [candidate(2), dict(candidate(5), sector="1", turnover="99000000"),
+                        dict(candidate(4), sector="1", exposure=".35", turnover="9000000"),
+                        dict(candidate(3), sector="1", exposure=".35", turnover="10000000"),
+                        dict(candidate(1), exposure=".35", turnover="10000000")]
+        self.run_event(r)
+        self.assertEqual([o["etf"] for o in self.s["orders"]], [self.code, candidate(2)["etf"]])
+        self.assertCountEqual([a["etf"] for a in self.s["audit"] if a["reason"] == "SECTOR_LOWER_RANK"],
+                              [candidate(i)["etf"] for i in (3, 4, 5)])
+        self.assertFalse(self.s["queue"])
+
+    def test_dec09_sector_801657_only_buys_159050(self):
+        sid = "kaipanla:801657"
+        r = published()
+        r.update(id="octop-907398dfa17450bcd71f2e3a0476", slot="14:30",
+                 at="2026-12-09T14:32:11.619747+08:00", data_at="2026-12-09T14:30:09+08:00",
+                 sectors={sid: dict(state="UP", buy_priority=1)},
+                 choices=[dict(candidate(1), sector=sid, etf="158037.SZ",
+                               exposure="0.2188521885218852188521885219", turnover="6827800.0",
+                               reference_price="1.026", atr=None),
+                          dict(candidate(2), sector=sid, etf="159050.SZ",
+                               exposure="0.336280", turnover="76343420.0", reference_price="0.824", atr="0.054579")])
+        apply(self.s, r, Calendar(["2026-12-09", "2026-12-10"]))
+        self.assertEqual([(o["action"], o["etf"]) for o in self.s["orders"]], [("BUY", "159050.SZ")])
+        self.assertFalse(self.s["queue"])
+
+    def test_rejected_leader_does_not_promote_runner_up(self):
+        r = published()
+        r["choices"] += [dict(candidate(2), sector="1", exposure=".5", verified=False)]
+        self.run_event(r)
+        self.assertFalse(self.s["orders"])
+        self.assertFalse(self.s["queue"])
+        self.assertEqual(self.s["audit"][-1]["reason"], "SKIP_UNVERIFIED")
+
+    def test_pending_buy_blocks_next_report_until_cancelled(self):
+        self.run_event(published())
+        r = published(hour="10:35:00")
+        r["choices"] = [dict(candidate(2), sector="1")]
+        self.run_event(r)
+        self.assertEqual(self.s["audit"][-1]["reason"], "SECTOR_OCCUPIED")
+        self.assertEqual(len(self.s["orders"]), 1)
+        self.run_event(quote(hour="10:35:05", ask1_cny=None))
+        self.assertEqual(self.s["orders"][0]["state"], "CANCELLED")
+        self.assertFalse(self.s["queue"])
+        self.run_event(dict(published(hour="13:05:00"), choices=r["choices"]))
+        self.assertEqual(self.s["orders"][-1]["etf"], candidate(2)["etf"])
+
+    def test_sector_held_through_reduction_and_pending_sale_until_flat(self):
+        pos = self.opened()
+        other = [dict(candidate(2), sector="1")]
+        self.run_event(dict(published(day=1), choices=[], sectors={"1": dict(state="WEAK")}))
+        self.run_event(quote(day=1, hour="09:35:05"))
+        self.assertTrue(pos["reduced"])
+        self.run_event(dict(published(day=1, hour="10:35:00"), choices=other))
+        self.assertEqual(self.s["audit"][-1]["reason"], "SECTOR_OCCUPIED")
+        self.run_event(dict(published(day=1, hour="13:05:00"), choices=[], sectors={"1": dict(state="EXIT")}))
+        self.assertEqual(engine.active(self.s, self.code)["action"], "EXIT")
+        self.run_event(dict(published(day=1, hour="14:05:00"), choices=other))
+        self.assertEqual(self.s["audit"][-1]["reason"], "SECTOR_OCCUPIED")
+        self.run_event(quote(day=1, hour="14:05:05"))
+        self.assertNotIn(self.code, self.s["positions"])
+        self.run_event(dict(published(day=1, hour="14:30:00"), choices=other))
+        self.assertEqual([o["etf"] for o in self.s["orders"] if o["action"] == "BUY"],
+                         [self.code, candidate(2)["etf"]])
+
     def test_cash_reserved_by_priority_then_released_on_fourth_observation(self):
         self.run_event(published(3))
         self.assertEqual([o["etf"] for o in self.s["orders"]], [candidate(i)["etf"] for i in (1, 2)])

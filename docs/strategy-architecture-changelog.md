@@ -1,5 +1,13 @@
 # 策略与架构变更记录
 
+## 2026-12-12 · v2.2 模拟账户同板块开仓限制（待发布）
+
+- 12 月 9 日同一份报告在 `kaipanla:801657` 同时生成两笔模拟买单。原逻辑按 ETF 代码去重，同板块可按提交顺序同时预占资金。本次在 `modules/strategy_hermes/account_v22.py` 的 `report` 中按暴露度、成交额和代码取每板块第一名，`allocate` 在建单前排除已有持仓或待买的板块。首选落选或撤单后不替补。
+- 仅影响本版本新处理的模拟报告、排队建单和冻结回放。存量持仓、已发订单及退出规则保留。沿用原审计，无数据库迁移、无配置开关。独立跟单服务沿用模拟成交目标。回退按发布流程恢复原代码版本。
+- 调测机用 12 月 9 日报告原顺序和订单候选，在空模拟账户分别复核三档市场状态。旧版均建两单，新版均只建 `159050.SZ`，`158037.SZ` 只记审计。新增用例见 `tests/test_engine_v22.py`。
+- 验收通过。调测机按 CI 环境运行 `python -B -m unittest discover -s tests -v` 共 1304 项，1293 通过，11 跳过。其中迁移用例单独在空库通过，Windows 专属 10 项在本机 `python -B -m unittest discover -s tests -p test_shm_reader_model.py -q` 中通过。另有 `PYTHONPATH=tests python -B -m unittest tools.etf_v32_acceptance -q` 38 项、前端 41 项及 `python -B -m modules.strategy_hermes.runtime smoke --offline` 通过。待提交、构建与发布。
+- 说明见[策略与架构](strategy-and-architecture.md)、[模拟账户](hermes-simulation-v2_2.md)、[研判到买卖链路](hermes-研判到买卖链路.md)。
+
 ## 2026-12-12 · 工作台新增「ETF 映射与白名单」可视化统计、重点人工核验标记与 CSV 导出专页
 
 - **阶段**：已于 2026-12-12 14:27 发布到执行服务器。应用 `fa240f8`（[构建 48940288376](https://github.com/NAXI947/stock_rebuild/actions/runs/48940288376)，[审批 48941022316](https://github.com/NAXI947/stock_rebuild/actions/runs/48941022316)，发布记录 `22aea28f…`，backend `sha256:d5e271ca…`，web `sha256:0f645c8e…`，迁移仍为 `0030`）。本机、调测服务器（`/opt/workspace/stock-v4-source`）与执行服务器（`/opt/stock-v4-source`）三端对齐。

@@ -6,6 +6,12 @@ worker 只运行模拟账户（`HERMES_EXECUTION_BACKEND` 仅支持 `sim`）。�
 
 当前正式配置、详细公式、参数表和调参入口见[现行策略与系统架构](strategy-and-architecture.md)。
 
+## 同板块开仓限制（2026-12-12 代码修订，随版本发布生效）
+
+每个报告事件只处理一份报告。`stage2/v22_inputs.py` 将 `known_exposure`（比例）和 `mean_amount_cny`（元）投影为 `exposure`、`turnover`。`account_v22.sector_leaders` 按 `sector` 分组，依次按暴露度降序、成交额降序、代码升序选一只。缺值排序按零处理，原准入门槛继续执行。其余只记 `SECTOR_LOWER_RANK`，首选被拒或撤单也不替补。
+
+`allocate` 每次建单前检查持仓的 `sector` 和未完结买单的 `candidate.sector`。冲突记 `SECTOR_OCCUPIED`，移出队列且不预占资金。待卖及部分卖出仍占用，卖净或撤买后无其他占用时释放。两类原因沿用账户 `audit`。不回改存量订单、持仓或原始报告。新代码回放采用新规则，复现旧基线须使用原代码版本。
+
 ## 配置与运行入口
 
 | 项目 | 当前仓库的配置 |

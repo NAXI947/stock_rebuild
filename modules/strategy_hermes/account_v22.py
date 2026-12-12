@@ -165,6 +165,8 @@ def allocate(state, event):
     cap = decimal(state["capital"])
     limit, ratio = CAPS[state["regime"]]
     pending = [o for o in state["orders"] if o["action"] == "BUY" and o["state"] == "PENDING"]
+    occupied = {p["sector"] for p in state["positions"].values()}
+    occupied.update(o["candidate"]["sector"] for o in pending)
     reserved = sum(decimal(o["budget"]) for o in pending)
     used = sum(decimal(lot["basis"]) for p in state["positions"].values() for lot in p["book"]["lots"])
     count = len(state["positions"]) + len(pending)
@@ -176,6 +178,10 @@ def allocate(state, event):
         ):
             state["queue"].pop(0)
             record(state, event, "SKIP_ENTRY_CUTOFF", code)
+            continue
+        if candidate["sector"] in occupied:
+            state["queue"].pop(0)
+            record(state, event, "SECTOR_OCCUPIED", code)
             continue
         room = cap * ratio - used - reserved
         budget = min(cap * ratio / limit, cap * D(".25"), room, decimal(state["cash"]) - reserved)
@@ -198,6 +204,7 @@ def allocate(state, event):
             execution_change(event, "PROMOTED", item, reason="CAPACITY_AVAILABLE",
                              buy_priority=candidate.get("entry_rank"))
         pending.append(item)
+        occupied.add(candidate["sector"])
         count += 1
         reserved += booked
 
@@ -309,6 +316,24 @@ def weak_v221(state, event, code, pos, day):
         request_sale(state, event, code, reason, q["price_cny"])
 
 
+def sector_leaders(state, event):
+    """One report per event. Keep sector submission order for tied priorities."""
+    groups = {}
+    for row in event["choices"]:
+        groups.setdefault(row["sector"], []).append(row)
+
+    def rank(row):
+        # Exposure may carry more digits than the default Decimal context.
+        return (D(row.get("exposure") or "0").copy_negate(),
+                decimal(row.get("turnover") or "0").copy_negate(), row["etf"])
+
+    for rows in groups.values():
+        first, *others = sorted(rows, key=rank)
+        for row in others:
+            record(state, event, "SECTOR_LOWER_RANK", row["etf"])
+        yield first
+
+
 def report(state, event, calendar=None):
     if event["regime"] not in CAPS:
         raise ValueError("unknown market regime")
@@ -364,7 +389,7 @@ def report(state, event, calendar=None):
     for old in state["queue"]:
         record(state, event, "SUPERSEDED_REPORT", old["etf"])
     state["queue"] = []
-    rows = event["choices"]
+    rows = list(sector_leaders(state, event))
     selected = {c["sector"] for c in rows}
     ranks = {sid: s.get("buy_priority") for sid, s in signals.items() if sid in selected}
     counts = Counter(v for v in ranks.values() if type(v) is int and v > 0)

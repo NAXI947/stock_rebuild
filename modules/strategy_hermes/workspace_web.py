@@ -37,6 +37,8 @@ ASSETS = {"":("index.html","text/html"), "/":("index.html","text/html"),
           "/app.js":("app.js","text/javascript"), "/style.css":("style.css","text/css"),
           "/data-updates.js":("data-updates.js","text/javascript"),
           "/data-updates.css":("data-updates.css","text/css"),
+          "/etf-mapping.js":("etf-mapping.js","text/javascript"),
+          "/etf-mapping.css":("etf-mapping.css","text/css"),
           "/exit-thresholds.js":("exit-thresholds.js","text/javascript"),
           "/template-layout.js":("template-layout.js","text/javascript"),
           "/template-layout.css":("template-layout.css","text/css")}
@@ -372,6 +374,21 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
             if str(exc) == "INVALID_COVERAGE_QUERY":
                 raise APIError(400, "INVALID_COVERAGE_QUERY") from None
             raise
+    if path == API+"/etf-mapping":
+        if method != "GET":
+            raise APIError(404, "NOT_FOUND")
+        if env.get("QUERY_STRING"):
+            raise APIError(400, "INVALID_ETF_MAPPING_QUERY")
+        from .etf_mapping_overview import read_overview
+        return 200, read_overview(ledger, calendar, mapping_file=mapping_file)
+    if path == API+"/etf-mapping/export":
+        if method != "GET":
+            raise APIError(404, "NOT_FOUND")
+        from .etf_mapping_overview import export_dataset
+        try:
+            return 200, export_dataset(ledger, calendar, env.get("QUERY_STRING", ""), mapping_file=mapping_file)
+        except ValueError:
+            raise APIError(400, "INVALID_ETF_MAPPING_QUERY") from None
     if path in (API+"/data-updates", API+"/data-update-jobs"):
         from . import data_updates
         from .left_right_backfill import QueueFull, RequestConflict

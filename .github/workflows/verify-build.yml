@@ -80,9 +80,11 @@ jobs:
         run: |
           node --check web/app.js
           node --check web/data-updates.js
+          node --check web/etf-mapping.js
           node --check web/exit-thresholds.js
           node --check web/template-layout.js
           node --test tests/test_data_coverage_ui.mjs
+          node --test tests/test_etf_mapping_ui.mjs
           node --test tests/test_left_right_ui.mjs
           node --test tests/test_exit_thresholds_ui.mjs
           node --test tests/test_backtest_trades_ui.mjs

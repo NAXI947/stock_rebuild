@@ -311,6 +311,10 @@ async function navigate(page, {reuseView = false} = {}) {
     const token=state.token;
     await (page==="data-updates"?window.renderDataUpdates:window.renderDataUpdateJobs)({screen:$("screen"),api,apiRoot,newRequestId,navigate,isCurrent:()=>state.token===token&&state.page===page});
   }
+  else if (page==="etf-mapping") {
+    const token=state.token;
+    await window.renderEtfMapping({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page===page});
+  }
   else if (page==="sector-etf") await renderSectorEtf();
   else if (page==="left-right") await renderLeftRight();
   else if (page==="hot-sectors") await renderHotSectors();

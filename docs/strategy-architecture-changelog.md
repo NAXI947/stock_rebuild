@@ -1,5 +1,23 @@
 # 策略与架构变更记录
 
+## 2026-12-12 · 工作台新增「ETF 映射与白名单」可视化统计、重点人工核验标记与 CSV 导出专页
+
+- **阶段**：已于 2026-12-12 推送 main，本机、调测服务器（/opt/workspace/stock-v4-source）与执行服务器（/opt/stock-v4-source）源码工作树三端对齐；待 GitHub Actions 验收构建与清单审批通过后按发布手册更新生产容器。
+- **起因**：工作台此前仅在单份研判报告详情展示当轮涉及板块的穿透结果，缺少全局视图核查：哪些 ETF 在策略准入白名单及 QMT 实盘 `allowed_etfs`、哪些板块已完成穿透、哪些大板块（≥300 成员）或持久失败维护项需要人工介入处理。
+- **变更**：
+  - 后端新增只读汇总与导出模块 `modules/strategy_hermes/etf_mapping_overview.py`（`read_overview`、`export_dataset`），在 `workspace_web.py` 注册 `GET /api/v2/workspace/etf-mapping` 与 `GET /api/v2/workspace/etf-mapping/export?dataset=manual_actions|sectors|whitelist|qmt_whitelist` 及静态资源 `/etf-mapping.js`、`/etf-mapping.css`；采用倒排索引加速板块—指数交集判定，并按映射版本/行情批次/快照版本缓存，零外部回源、无数据库迁移。
+  - 前端在「系统管理」导航新增「ETF 映射与白名单」专页（`web/etf-mapping.js`、`web/etf-mapping.css`、`web/index.html`、`web/app.js`），严格遵循无内联 `style` CSP 约束，使用纯 SVG 渲染 4 张环形仪表盘、6 级白名单转化漏斗图、未准入/受限原因分布图、板块穿透五态比例条与分布图、人工核验待办分类图；对产品规则待复核、QMT 活跃持仓/白名单冲突、大板块待登记产业归属、维护超 4 次重试上限等重点人工核验项进行置顶警示与行级高亮，并提供 4 类 UTF-8 BOM CSV 明细一键下载。
+  - 同步更新 `Dockerfile`、`web/Dockerfile`、`web/nginx.conf` 与 `.github/workflows/verify-build.yml`。
+- **影响范围**：仅新增只读管理视图与导出接口，无数据库迁移，不改变研判、准入、模拟或实盘交易逻辑。
+- **入口**：`modules/strategy_hermes/etf_mapping_overview.py`、`modules/strategy_hermes/workspace_web.py`、`web/etf-mapping.js`、`web/etf-mapping.css`、`web/index.html`、`web/app.js`；测试 `tests/test_etf_mapping_overview.py`、`tests/test_etf_mapping_ui.mjs`。
+- **验证**：
+  - 本地与 `node:22-alpine` 容器：`node --check` 与前端单测 `41/41` 全部通过（含 `test_etf_mapping_ui.mjs` 零内联 style CSP 断言与 CSV 下载校验）。
+  - 调测机隔离库容器（`octop221-backend:prod-efc0e3e`）：`test_etf_mapping_overview.py`（1/1 OK）、`test_etf_maintenance.py`（13/13 OK）、`runtime smoke --offline`（`OK`）；`test_workspace_web.py` 22/23 通过（仅 `test_secondary_views_are_authenticated_and_have_no_synthetic_data` 因共享测试库已有 `2026-11-12` 历史覆盖行未清而报 `['2026-11-12'] != []`）。
+  - 生产库 `36.134.112.19` 只读内存导入核验：`cold_ms=1704.5ms`、`cached_ms=125.4ms`、JSON `915.8 KB`，准确返回 1,495 只 ETF（1,209 准入 / 273 动态可开仓 / 10 QMT 白名单）、93 板块（36 可开仓 / 24 大板块存在高重合待登记归属）、52 项人工核验/待补（42 HIGH / 10 MEDIUM），4 类导出行数 52 / 93 / 1,495 / 11。
+  - `nginx -t` 校验通过（`syntax is ok` / `test is successful`）。
+- **说明文档**：[ETF 资料维护](etf-reference-maintenance.md)、[现行策略与系统架构](strategy-and-architecture.md)。
+- **待办**：用户确认后推送 `main` 触发镜像构建并按 [发布手册](../deploy/README.md) 发布生产容器。
+
 ## 2026-12-12 · OCTOP v2.2.2（`v222-*`）：尾盘护盘修复消解 `weak_days`
 
 - **阶段**：已于 2026-12-12 12:24 发布到执行服务器。应用 `7d31deb`（[构建 48927553645](https://github.com/NAXI947/stock_rebuild/actions/runs/48927553645)，[审批 48928350715](https://github.com/NAXI947/stock_rebuild/actions/runs/48928350715)，发布记录 `83320aed…`，backend `sha256:243222ce…`，web `sha256:2e5fbcc3…`，迁移仍为 `0030`）。部署环境 `.env` 的 `MODEL_STRATEGY_REVISION_CONFIG` 已更新为极简 `v222-20261214` 并完成容器重建与 `smoke` 验收，worker 以“待切换”态运行：账户 `config/body` 与在途持仓 `159207.SZ`（9,400 股，现金 `38,300.71` 元）保持 `v221-20261210` 隔离，预计 `2026-12-14 09:00` 盘前自动写入 `revision:2026-12-14:v222-20261214` 事件生效。本机、调测服务器（`/opt/workspace/stock-v4-source`）与执行服务器（`/opt/stock-v4-source`）三端对齐。

@@ -1,0 +1,273 @@
+/* Dedicated admin page styles for ETF mapping, whitelists, and manual review. */
+.etf-mapping-page {
+  --em-brand: #0F766E;
+  --em-brand-ink: #0B5F59;
+  --em-ok: #087443;
+  --em-info: #2563EB;
+  --em-warn: #B45309;
+  --em-danger: #B42318;
+  --em-muted: #64748B;
+  --em-ink: #172B36;
+  --em-border: #DCE5E9;
+  --em-border-soft: #E8EEF1;
+  --em-bg: #F4F7F8;
+  display: grid;
+  gap: 16px;
+  padding-bottom: 32px;
+  min-width: 0;
+}
+
+.etf-mapping-page .em-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.etf-mapping-page .em-callout {
+  display: grid;
+  gap: 12px;
+  padding: 16px 18px;
+  border: 1px solid #F3B8B2;
+  border-left: 5px solid var(--em-danger);
+  border-radius: 12px;
+  background: linear-gradient(135deg, #FFF5F4 0%, #FFFBEB 100%);
+}
+
+.etf-mapping-page .em-callout__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.etf-mapping-page .em-callout__title {
+  margin: 0;
+  color: #7A1A12;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.etf-mapping-page .em-callout__items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.etf-mapping-page .em-callout__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid #E9B9B3;
+  border-radius: 999px;
+  background: #FFFFFF;
+  color: #7A1A12;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.etf-mapping-page .em-callout__chip:hover {
+  border-color: var(--em-danger);
+  background: #FEE9E6;
+}
+
+.etf-mapping-page .em-gauge-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.etf-mapping-page .em-donut-svg {
+  width: 84px;
+  height: 84px;
+  flex-shrink: 0;
+}
+
+.etf-mapping-page .em-donut-track {
+  fill: none;
+  stroke: #E6EEF0;
+  stroke-width: 8;
+}
+
+.etf-mapping-page .em-donut-arc {
+  fill: none;
+  stroke-width: 8;
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-origin: 42px 42px;
+}
+
+.etf-mapping-page .em-tone-ok { stroke: var(--em-ok); fill: var(--em-ok); }
+.etf-mapping-page .em-tone-brand { stroke: var(--em-brand); fill: var(--em-brand); }
+.etf-mapping-page .em-tone-info { stroke: var(--em-info); fill: var(--em-info); }
+.etf-mapping-page .em-tone-warning { stroke: var(--em-warn); fill: var(--em-warn); }
+.etf-mapping-page .em-tone-danger { stroke: var(--em-danger); fill: var(--em-danger); }
+.etf-mapping-page .em-tone-unknown { stroke: #94A3B8; fill: #94A3B8; }
+
+.etf-mapping-page .em-donut-pct {
+  fill: var(--em-ink);
+  font: 700 15px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.etf-mapping-page .em-donut-sub {
+  fill: var(--em-muted);
+  font: 600 9px/1 system-ui, sans-serif;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.etf-mapping-page .em-chart-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.etf-mapping-page .em-svg-label {
+  fill: var(--em-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.etf-mapping-page .em-svg-note {
+  fill: var(--em-muted);
+  font-size: 11px;
+}
+
+.etf-mapping-page .em-svg-value {
+  fill: var(--em-ink);
+  font: 600 12px/1 ui-monospace, SFMono-Regular, Consolas, monospace;
+  text-anchor: end;
+}
+
+.etf-mapping-page .em-svg-track {
+  fill: #EEF3F5;
+}
+
+.etf-mapping-page .em-svg-clickable {
+  cursor: pointer;
+}
+
+.etf-mapping-page .em-svg-clickable:hover .em-svg-label {
+  fill: var(--em-brand-ink);
+}
+
+.etf-mapping-page .em-maint-box {
+  display: grid;
+  gap: 10px;
+}
+
+.etf-mapping-page .em-maint-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.etf-mapping-page .em-maint-kv {
+  padding: 10px 12px;
+  border: 1px solid var(--em-border-soft);
+  border-radius: 9px;
+  background: #F8FBFB;
+}
+
+.etf-mapping-page .em-maint-kv span {
+  display: block;
+  color: var(--em-muted);
+  font-size: 11px;
+}
+
+.etf-mapping-page .em-maint-kv strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+}
+
+.etf-mapping-page .em-downloads-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.etf-mapping-page .em-filter-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--em-border);
+  border-radius: 9px;
+  background: #FFFFFF;
+  color: var(--em-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.etf-mapping-page .em-row--manual-high {
+  background: #FFF7F5;
+}
+
+.etf-mapping-page .em-row--manual-high td:first-child {
+  border-left: 4px solid var(--em-danger);
+}
+
+.etf-mapping-page .em-row--manual-medium {
+  background: #FFFDF5;
+}
+
+.etf-mapping-page .em-row--manual-medium td:first-child {
+  border-left: 4px solid #D97706;
+}
+
+.etf-mapping-page .em-row--manual-high:hover {
+  background: #FEECE9;
+}
+
+.etf-mapping-page .em-mini-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.etf-mapping-page .em-mini-svg {
+  width: 64px;
+  height: 8px;
+  flex-shrink: 0;
+}
+
+.etf-mapping-page .em-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.etf-mapping-page .em-code-pill {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px solid var(--em-border);
+  border-radius: 6px;
+  background: #F8FAFB;
+  font: 600 11px/1.3 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.etf-mapping-page .em-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--em-border-soft);
+}
+
+.etf-mapping-page .em-pager__actions {
+  display: flex;
+  gap: 8px;
+}

@@ -20,7 +20,7 @@ OCTOP 的维护专家在交易日使用北京时间 10:00 主维护和 14:15 缺
 
 ## 代码与测试
 
-[维护窗口](../modules/strategy_hermes/maintenance_policy.py)、[维护队列和历史统计目标](../modules/strategy_hermes/etf_maintenance.py)、[映射维护](../modules/strategy_hermes/stage2/mapping_maintenance.py)、[执行日历](../modules/strategy_hermes/stage2/execution_calendar.py)。
+[维护窗口](../modules/strategy_hermes/maintenance_policy.py)、[维护队列和历史统计目标](../modules/strategy_hermes/etf_maintenance.py)、[映射维护](../modules/strategy_hermes/stage2/mapping_maintenance.py)、[执行日历](../modules/strategy_hermes/stage2/execution_calendar.py)、[工作台映射与白名单只读视图](../modules/strategy_hermes/etf_mapping_overview.py)（工作台「系统管理 → ETF 映射与白名单」，接口 `GET /api/v2/workspace/etf-mapping` 与 `/etf-mapping/export`，支持核查策略准入白名单、QMT 实盘 `allowed_etfs` 对照、板块穿透完成度及需人工处理项，并导出 4 类 CSV 明细）。
 
 在配置 `STAGE2_TEST_ENV_FILE` 的隔离 PostgreSQL / Redis 环境运行：
 

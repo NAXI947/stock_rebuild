@@ -1,0 +1,508 @@
+{
+  "version": "candidate-pool-d4-20261213",
+  "rows": [
+    {
+      "family_id": "semiconductor",
+      "sector_id": "kaipanla:801001",
+      "index_code": "000682.SH",
+      "available_at": "2026-11-25T11:30:28.047797+08:00",
+      "evidence_refs": [
+        "680a42d445b12450fae71a0c8df6db5071115034919ec46dc813d4530fd3866c",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/1978_000682_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "chip"
+    },
+    {
+      "family_id": "semiconductor",
+      "sector_id": "kaipanla:801001",
+      "index_code": "000685.SH",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "192af99a9ae1b22cfdb31fc8add9cfc45f070881ffaaca94a069a2d842904d69",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/000685_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "chip"
+    },
+    {
+      "family_id": "semiconductor",
+      "sector_id": "kaipanla:801001",
+      "index_code": "931865.CSI",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "71537061c9ed7bf10eadb25523dbed6a1956e0d2c55919d48f41f7bcb0ec90cc",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/931865_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "chip"
+    },
+    {
+      "family_id": "semiconductor",
+      "sector_id": "kaipanla:801001",
+      "index_code": "932066.CSI",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "72288a2ef68c44f470164e657def11e260fa5225a4061b7b13c3efb0e01154e9",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/932066_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "chip"
+    },
+    {
+      "sector_id": "kaipanla:801001",
+      "index_code": "980017.SZ",
+      "family_id": "semiconductor",
+      "canonical_branch_id": "chip",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "86cb3c80f9bc8674e262b8388d467c5c2fc70b9cbcb0e5e9b631177cab2658a8",
+        "https://www.cnindex.com.cn/docs/gz_980017.pdf"
+      ]
+    },
+    {
+      "family_id": "semiconductor",
+      "sector_id": "kaipanla:801001",
+      "index_code": "H30007.CSI",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "b8b9290a0dcf89aeac7f94392c0dc83a13728d91cffb9ebe641152ff9a2a267b",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/20231208180055-H30007_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "chip"
+    },
+    {
+      "family_id": "semiconductor",
+      "sector_id": "kaipanla:801001",
+      "index_code": "H30184.CSI",
+      "available_at": "2026-11-18T18:49:38.777142+08:00",
+      "evidence_refs": [
+        "a475a49527b34865cc6d35ff45566ac246f52d9248ae74590ee937f1f4135f28",
+        "6c6bf750b9c2b33b66672baf82b508527d8952f5eda653e6c51d01d5152e75c5",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/H30184_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "chip"
+    },
+    {
+      "sector_id": "kaipanla:801004",
+      "index_code": "930997.CSI",
+      "family_id": "battery",
+      "canonical_branch_id": "lithium_battery",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "b8ec7115fbec1f54edf17a92c9cc8a4f2b2e009df5437b0fc489caa16870c379",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/930997_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "family_id": "battery",
+      "sector_id": "kaipanla:801004",
+      "index_code": "931719.CSI",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "8447160d5f9157c936c34d0458cffcb105ccc9ff21217642b43e48eeb2ae96b4",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/20231208180659-931719_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "lithium_battery"
+    },
+    {
+      "sector_id": "kaipanla:801045",
+      "index_code": "000913.SH",
+      "family_id": "healthcare",
+      "canonical_branch_id": "pharma",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "aa43861ee8646de3b9df9bf9eb27569d4b0007eb632f9ece0e5561886330dd1c",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/%E6%B2%AA%E6%B7%B1300%E8%A1%8C%E4%B8%9A%E6%8C%87%E6%95%B0%E7%BC%96%E5%88%B6%E6%96%B9%E6%A1%88.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801045",
+      "index_code": "000933.SH",
+      "family_id": "healthcare",
+      "canonical_branch_id": "pharma",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "ba3ef954b2f75021419f1e0aee90d45495c739af2919a4532146902e2973209a",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/000933_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801045",
+      "index_code": "000991.SH",
+      "family_id": "healthcare",
+      "canonical_branch_id": "pharma",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "93c17d32c15c6c60be09043371d9594e41fc4bca9bfd339b3006f36bfd83192c",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/000991_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801045",
+      "index_code": "930641.CSI",
+      "family_id": "healthcare",
+      "canonical_branch_id": "pharma",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "1a001a91a05c803dcdb5abede9a54afb4e49ef8b324896edb8e6e0566af1351a",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/369_930641_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801045",
+      "index_code": "931140.CSI",
+      "family_id": "healthcare",
+      "canonical_branch_id": "pharma",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "6b18249929c03b6d905239bc5bd6e37dc755038a5853910155cbb3b75662a884",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/20231208180436-931140_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801045",
+      "index_code": "931152.CSI",
+      "family_id": "healthcare",
+      "canonical_branch_id": "pharma",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "6ae57206b41fd0e90096faebf3710886126a6bf1c148f4795a4abc6208b784fe",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/20231208180434-931152_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801046",
+      "index_code": "399989.SZ",
+      "family_id": "healthcare",
+      "canonical_branch_id": "medical_devices",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "9ab30be6cba18365585466f4be7d7aeffa9ed7351c46053d478e57a951e7ffdf",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/20231208175354-399989_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801085",
+      "index_code": "930713.CSI",
+      "family_id": "artificial_intelligence",
+      "canonical_branch_id": "ai_core",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "aec9a40ed7224da16616a3809d69a8dfb0f98beb761a9e757792243a66f0d733",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/930713_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801085",
+      "index_code": "931071.CSI",
+      "family_id": "artificial_intelligence",
+      "canonical_branch_id": "ai_core",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "df5df6e5488f677266d645abd8ba808b72b90b1e1b5be40f5c0baaa460d7f0e6",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/931071_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801085",
+      "index_code": "932456.CSI",
+      "family_id": "artificial_intelligence",
+      "canonical_branch_id": "ai_core",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "2b545a5f5185238427a5bb7d908c429c07e1853b9a44df57f1761a59e198ffa2",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/932456_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801085",
+      "index_code": "950180.CSI",
+      "family_id": "artificial_intelligence",
+      "canonical_branch_id": "ai_core",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "92acce049119fb497f1a1bf8819c00e562a8fa05003e106582bcc8201babfb53",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/950180_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801120",
+      "index_code": "931897.CSI",
+      "family_id": "electric_power",
+      "canonical_branch_id": "power_utilities",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "66503aed66c0d8e447e3546bf74b7118244791b2f673e3419c09fe2a6a967340",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/931897_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801120",
+      "index_code": "H30199.CSI",
+      "family_id": "electric_power",
+      "canonical_branch_id": "power_utilities",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "bc78abeaad85758f1faf3d7dec40e841ee285aa5e82b77dc5e958fc387361a2c",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/H30199_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "family_id": "robotics",
+      "sector_id": "kaipanla:801159",
+      "index_code": "980022.SZ",
+      "available_at": "2026-11-24T13:23:15.380428+08:00",
+      "evidence_refs": [
+        "user-approved-Hermes-plan-20261124-D3",
+        "maintained-0067dd40869c16fdbfe01d1657f0402c",
+        "e0e73f1754ff5b9c58eace4c439626576cb6506b7f569f9a9bee6e3d7cc28fff",
+        "fce7b784e364123c30e30ba867144f46efa1a5a52c84028a790dc462a99b3867",
+        "943ec59b82b5443300a90fec832c33d5381d7bd41bc87bc5680f27b316c511a3"
+      ],
+      "canonical_branch_id": "kaipanla:801159"
+    },
+    {
+      "sector_id": "kaipanla:801159",
+      "index_code": "H30590.CSI",
+      "family_id": "robotics",
+      "canonical_branch_id": "kaipanla:801159",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "3c504fb72aacf3ffab8c464847fb096cf80e1bdba0444360dd5ce4e97bb406d8",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/20231208180051-H30590_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801235",
+      "index_code": "000813.CSI",
+      "family_id": "chemicals",
+      "canonical_branch_id": "chemical_industry",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "c3989a99ae289f593631e081c80364a40a927a893c3847ea7f083a68905fd26d",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/20231208175357-000813_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801235",
+      "index_code": "H11057.CSI",
+      "family_id": "chemicals",
+      "canonical_branch_id": "chemical_industry",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "8d61f3ec30de600f9c3413f064bf22af422a8f694b50f200285fbbfde859968c",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/H11057_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801270",
+      "index_code": "399995.SZ",
+      "family_id": "infrastructure",
+      "canonical_branch_id": "infra_engineering",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "e31262305215d98a7f6ba38f7aa9db6bb2ac4b532d9dfbb3adb22cb7022e757a",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/20231208175441-399995_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "family_id": "power_grid",
+      "sector_id": "kaipanla:801346",
+      "index_code": "931994.CSI",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "0252daec069226a2d44862a1e255e71cf85b044d85e294ad2737065a2bb5f3f7",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/931994_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "smart_grid"
+    },
+    {
+      "sector_id": "kaipanla:801464",
+      "index_code": "000949.CSI",
+      "family_id": "agriculture",
+      "canonical_branch_id": "agri_livestock",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "7743c597634adb8dc33072c53b3d447ad3508a7598cb1c652355f62e7b007134",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/20231208175430-000949_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "sector_id": "kaipanla:801464",
+      "index_code": "930707.CSI",
+      "family_id": "agriculture",
+      "canonical_branch_id": "agri_livestock",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "0b7749ec32243a6c0deeb94275abf50fe09c389ff99295d5407ed285ea33573d",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/20231208175402-930707_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "family_id": "artificial_intelligence",
+      "sector_id": "kaipanla:801807",
+      "index_code": "930713.CSI",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "aec9a40ed7224da16616a3809d69a8dfb0f98beb761a9e757792243a66f0d733",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/930713_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "computing_power"
+    },
+    {
+      "family_id": "cloud_computing",
+      "sector_id": "kaipanla:801807",
+      "index_code": "930851.CSI",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "b5b608f5b6ccf7b1d3a2508620daf87c8804ee1611fe17fe2cfbc2d46ad5bbd0",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/20231208180232-930851_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "computing_power"
+    },
+    {
+      "family_id": "artificial_intelligence",
+      "sector_id": "kaipanla:801807",
+      "index_code": "931071.CSI",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "df5df6e5488f677266d645abd8ba808b72b90b1e1b5be40f5c0baaa460d7f0e6",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/931071_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "computing_power"
+    },
+    {
+      "family_id": "cloud_computing",
+      "sector_id": "kaipanla:801807",
+      "index_code": "931469.CSI",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "0f9a97af3d8eb42f5d1695a63cf35f6eaa612679539bf2a3990850a22fd92085",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/20231208180602-931469_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "computing_power"
+    },
+    {
+      "family_id": "artificial_intelligence",
+      "sector_id": "kaipanla:801807",
+      "index_code": "932456.CSI",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "2b545a5f5185238427a5bb7d908c429c07e1853b9a44df57f1761a59e198ffa2",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/932456_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "computing_power"
+    },
+    {
+      "family_id": "artificial_intelligence",
+      "sector_id": "kaipanla:801807",
+      "index_code": "950180.CSI",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "92acce049119fb497f1a1bf8819c00e562a8fa05003e106582bcc8201babfb53",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/950180_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "computing_power"
+    },
+    {
+      "family_id": "dividend",
+      "sector_id": "kaipanla:801862",
+      "index_code": "000015.SH",
+      "available_at": "2026-11-20T13:06:16.192597+08:00",
+      "evidence_refs": [
+        "41b2dd7508b4d79a38e051e1dd71414f31f4c47d2d486f345f678334fc110c60",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/000015_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "high_dividend"
+    },
+    {
+      "family_id": "dividend",
+      "sector_id": "kaipanla:801862",
+      "index_code": "000922.CSI",
+      "available_at": "2026-11-20T13:06:16.192597+08:00",
+      "evidence_refs": [
+        "6b8053f02ca87a0e32f79075fbe1ca107b5b952c4ca5bd4afb5b8ff4666f4991",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/000922_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "high_dividend"
+    },
+    {
+      "family_id": "dividend",
+      "sector_id": "kaipanla:801862",
+      "index_code": "932305.CSI",
+      "available_at": "2026-11-20T13:06:16.192597+08:00",
+      "evidence_refs": [
+        "2a4040c7b4307d2b45972129c0a2de9b687cbc0f86f20b81224979b8c5724163",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/932305_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "high_dividend"
+    },
+    {
+      "family_id": "dividend",
+      "sector_id": "kaipanla:801862",
+      "index_code": "H30366.CSI",
+      "available_at": "2026-11-20T13:06:16.192597+08:00",
+      "evidence_refs": [
+        "604c78ca33ae332589c69f0f091b6a59377c434c7c781ddbed54885586295fda",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/H30366_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "high_dividend"
+    },
+    {
+      "family_id": "ai-application",
+      "sector_id": "kaipanla:803023",
+      "index_code": "399971.SZ",
+      "available_at": "2026-11-24T13:23:15.380428+08:00",
+      "evidence_refs": [
+        "user-approved-Hermes-plan-20261124-D3",
+        "maintained-0067dd40869c16fdbfe01d1657f0402c",
+        "1462aab74418040bd0823fcca6d0d1c1919a879c5149d77f408014bf4e0a01b0",
+        "4d2c6734b86cd45697518cb4a4273ccabf6aba31614de0d3e0c1fec642a2df3f"
+      ],
+      "canonical_branch_id": "kaipanla:803023"
+    },
+    {
+      "family_id": "artificial_intelligence",
+      "sector_id": "kaipanla:803023",
+      "index_code": "930713.CSI",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "aec9a40ed7224da16616a3809d69a8dfb0f98beb761a9e757792243a66f0d733",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/930713_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "ai_application"
+    },
+    {
+      "family_id": "artificial_intelligence",
+      "sector_id": "kaipanla:803023",
+      "index_code": "931071.CSI",
+      "available_at": "2026-11-20T12:38:53.937511+08:00",
+      "evidence_refs": [
+        "df5df6e5488f677266d645abd8ba808b72b90b1e1b5be40f5c0baaa460d7f0e6",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/931071_Index_Methodology_cn.pdf"
+      ],
+      "canonical_branch_id": "ai_application"
+    },
+    {
+      "sector_id": "kaipanla:803023",
+      "index_code": "H30202.CSI",
+      "family_id": "ai-application",
+      "canonical_branch_id": "ai_application",
+      "available_at": "2026-12-13T12:20:00+08:00",
+      "evidence_refs": [
+        "e59e49aa1fcc8659cfe6204026317f46301347ae63576639c7da5d61c9b25595",
+        "https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/H30202_Index_Methodology_cn.pdf"
+      ]
+    },
+    {
+      "family_id": "optical-communication",
+      "sector_id": "kaipanla:803041",
+      "index_code": "931160.CSI",
+      "available_at": "2026-11-24T13:23:15.380428+08:00",
+      "evidence_refs": [
+        "user-approved-Hermes-plan-20261124-D3",
+        "maintained-0067dd40869c16fdbfe01d1657f0402c",
+        "aa608a5574841081d2aeeee59f39abfe16390260b47732397edc3515913cb7e7",
+        "20b619daaacda84ea3fe7d18ee9445b470f4d9bb9aeef0f38dad2fe595e0eca7"
+      ],
+      "canonical_branch_id": "kaipanla:803041"
+    }
+  ]
+}

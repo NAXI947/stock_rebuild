@@ -281,3 +281,105 @@ class EtfMappingOverviewTests(unittest.TestCase):
             self.assertEqual(data2["meta"]["mapping_version"], "maintained-map-v2")
             self.assertEqual(data2["kpis"]["sectors"]["broad_blocked_ge15"], 0)
             self.assertEqual(data2["kpis"]["sectors"]["entry_ready"], 2)
+
+    def test_hard_gate_noise_filtering_for_manual_actions(self):
+        now = datetime(2026, 11, 10, 14, 35, tzinfo=CHINA)
+        m = self._build_mapping(version="maintained-noise-v1", register_broad=True)
+        # 1. Extra unrelated index overlapping >=15% on an already ENTRY_READY broad sector must NOT raise HIGH
+        # 2. Broad sector overlapping ONLY with a <500w low-turnover ETF must NOT raise HIGH
+        # 3. Non-industry broad sector tag ("超跌") gets governance_note & needs_manual=False
+        # 4. Superseded aum pending & rejected bond weights:000012.SH pending are filtered out
+        # 5. QMT_WHITELIST_SCOPE_DIFF is omitted when active_missing_qmt==0 and non_strategy_overlap==0
+        broad_members = [f"{600000 + i:06d}.SH" for i in range(305)]
+        low_turn_members = [f"{605000 + i:06d}.SH" for i in range(305)]
+        m["sectors"]["kaipanla:801999"] = {
+            "sector_name": "超跌",
+            "members": broad_members,
+            "as_of_date": "2026-11-09",
+            "reported_count": 305,
+            "unresolved_count": 0,
+            "source_batches": ["b3"],
+            "available_at": "2026-11-10T10:00:00+08:00",
+        }
+        m["sectors"]["kaipanla:801998"] = {
+            "sector_name": "低成交大板块",
+            "members": low_turn_members,
+            "as_of_date": "2026-11-09",
+            "reported_count": 305,
+            "unresolved_count": 0,
+            "source_batches": ["b4"],
+            "available_at": "2026-11-10T10:00:00+08:00",
+        }
+        m["weights"]["930001.CSI"] = {
+            "as_of_date": "2026-11-09",
+            "complete": True,
+            "rows": [{"code": "605010.SH", "weight": "0.50"}, {"code": "605011.SH", "weight": "0.50"}],
+        }
+        m["products"]["515999.SH"] = {
+            "name": "低成交主题ETF",
+            "index_code": "930001.CSI",
+            "index_name": None,
+            "list_status": "L",
+            "source_classification": "纯境内",
+            "catalog_available_at": "2026-11-10T10:00:00+08:00",
+            "trade_unit": 100,
+            "rule": {
+                "verified": True, "verified_at": "2026-11-10T10:00:00+08:00",
+                "available_at": "2026-11-10T10:00:00+08:00",
+                "effective_at": "2026-07-06T00:00:00+08:00", "index_code": "930001.CSI",
+                "scope": "domestic_passive_sector", "settlement_cycle": "T+1",
+                "price_limit_ratio": "0.1", "review_required": False,
+            },
+        }
+        m["products"]["512480.SH"]["stats"] = {"aum_verified": True, "aum_as_of": "2026-11-10"}
+        m["products"].pop("159999.SZ", None)
+        m["reference_maintenance"]["pending"] = {
+            "aum:2026-11-05": {"attempts": 4, "error_kind": "FIELD_MISMATCH"},
+            "weights:000012.SH": {"attempts": 4, "error_kind": "SOURCE_FAILURE"},
+        }
+        publish_mapping(self.ledger, m, {"status": "READY"}, at=now - timedelta(hours=2))
+
+        with self.ledger._connect() as conn:
+            conn.execute(
+                """INSERT INTO supplier_market_batches(batch_id,provider,endpoint,scope,body,row_count,collected_at)
+                   VALUES(%s,'tickflow','etf_quotes','{}','{}',6,%s)""",
+                ("batch-etf-map-test", now - timedelta(minutes=10)),
+            )
+            for day in ("2026-11-05", "2026-11-06", "2026-11-09"):
+                obs = datetime.fromisoformat(f"{day}T14:55:00+08:00")
+                for code, amt in (("512480.SH", "12000000"), ("515880.SH", "12000000"), ("515999.SH", "1000000")):
+                    conn.execute(
+                        """INSERT INTO supplier_etf_quote_observations(provider,batch_id,code,observed_at,price_cny,amount_cny)
+                           VALUES('tickflow','batch-etf-map-test',%s,%s,'1.000',%s)""",
+                        (code, obs, amt),
+                    )
+            if _table_ready(conn, "qmt_live_snapshots"):
+                snap = {
+                    "account_alias": "hermes-auto",
+                    "snapshot_at": now.isoformat(),
+                    "reported_at": now.isoformat(),
+                    "allowed_etfs": ["512480.SH"],
+                    "strategy_positions": [],
+                    "non_strategy_positions": [],
+                }
+                conn.execute(
+                    """INSERT INTO qmt_live_snapshots(ns,account_alias,snapshot_at,reported_at,body,updated_at)
+                       VALUES(%s,'hermes-auto',%s,%s,%s,%s)""",
+                    (self.ns, now, now, json.dumps(snap), now),
+                )
+
+        app = application(self.ledger, self.token, calendar=DAYS)
+        headers = {"HTTP_AUTHORIZATION": "Bearer " + self.token}
+        with patch("modules.strategy_hermes.etf_mapping_overview.datetime") as mock_dt:
+            mock_dt.now.return_value = now
+            mock_dt.fromisoformat = datetime.fromisoformat
+            status, _, raw = _call(app, "GET", API + "/etf-mapping", headers=headers)
+            self.assertEqual(status, 200, raw)
+            data = json.loads(raw)
+            self.assertEqual(data["kpis"]["manual"]["high_count"], 0)
+            self.assertEqual(data["kpis"]["manual"]["total_count"], 0)
+            sec_map = {r["sector_id"]: r for r in data["tables"]["sectors"]}
+            self.assertEqual(sec_map["kaipanla:801999"]["governance_note"], "状态/综合标签或宽基板块，按归属规则不登记单一行业指数")
+            self.assertFalse(sec_map["kaipanla:801999"]["needs_manual"])
+            self.assertFalse(sec_map["kaipanla:801998"]["needs_manual"])
+            self.assertFalse(sec_map["kaipanla:801300"]["needs_manual"])

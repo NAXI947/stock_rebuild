@@ -1,5 +1,24 @@
 # 策略与架构变更记录
 
+## 2026-12-13 · 大板块产业归属扩容、过期/非准入待补清理与「ETF 映射与白名单」硬门槛降噪（调测机真实快照验收通过，待批准推送发布）
+
+- **阶段**：已于 2026-12-13 推送至统一 main，本机、调测服务器（`/opt/workspace/stock-v4-source`）与执行服务器（`/opt/stock-v4-source`）三端源码工作树对齐；已在调测机隔离库加载生产只读快照完成全链路验收，待 GitHub Actions 验收构建与清单审批通过后在执行服务器发布容器及归属/清理脚本。
+- **起因**：工作台「ETF 映射与白名单」上线后，生产环境显示 42 项 `HIGH` 人工核验待办，其中包含三类系统硬门槛下无需人工干预的噪声，以及 7 个真实行业大板块尚缺官方编制方案登记：
+  1. 已通过 `etf_taxonomy` 开放的大板块（如 `算力`、`芯片`、`锂电池`）仍因其他跨行业指数重合 ≥15% 被重复标红；`<500 万` 低成交额标的、状态/宽基板块标签（`超跌`、`并购重组`、`股权转让`、`外贸`、`华为概念`、`科创板`）及已审阅无同口径行业 ETF 的跨行业板块（`核电`、`商业航天`、`数字经济`）亦计入 `HIGH` 待办。
+  2. `reference_maintenance.pending` 中积压了 8 条早于最新已核验 `aum_as_of=2026-12-10` 的历史规模失败项、2 条非准入债券/港股指数（`H00140.CSI`、`930840.CSI`）以及 12 月 10 日 Tushare 权重规则上线前留存的 6 只已达 100% 权重和但仍标 `complete=False` 的国证指数。
+  3. 实盘桥接 `sync_to_workspace.py` 按 `live_follow.sqlite` 活跃周期动态并入 `allowed_etfs`，仅配置 `10` 只且无活跃持仓/非策略持仓冲突时无需报 `HIGH`。
+- **变更**：
+  - **大板块产业归属清单 `tools/etf-taxonomy-d4-20261213.json`（`candidate-pool-d4-20261213`）**：完整保留原 `candidate-pool-d3-20261124` 的 23 条归属及原 `available_at`/`evidence_refs`，逐条核验中证官网（`oss-ch.csindex.com.cn`）与国证官网（`cnindex.com.cn`）官方中文编制方案 PDF 及 SHA-256，新增 22 条归属（合计 45 条 / 15 个大板块），涵盖 7 个未归属行业大板块（`医药`、`医疗器械`、`人工智能`、`电力`、`化工`、`基础建设`、`农业`）及 4 个已开放大板块旗舰指数扩容（`芯片` `980017.SZ`、`锂电池` `930997.CSI`、`机器人概念` `H30590.CSI`、`AI应用` `H30202.CSI`）。
+  - **离线清理与权重调度守卫**：`modules/strategy_hermes/stage2/mapping_maintenance.py` 的 `_weight_targets` 跳过已由产品规则明确拒绝且未持仓的非债券指数；新增 `tools/clean_reference_pending.py` 与 `tools/reference_pending_container_script.py`，在不发外部请求的前提下清理已被更新 `aum_as_of` 覆盖的历史 `aum` 待补、清理非准入指数待补，并将存量权重和在 `100%±0.5%` 内的指数离线重判为 `complete=True`、`completeness_basis='TUSHARE_INDEX_WEIGHT'`。
+  - **工作台概览与前端降噪**：`modules/strategy_hermes/etf_mapping_overview.py` 对大板块阻塞候选先做近 5 日均额 `≥500 万` 过滤与中文指数名称兜底（避免 `（—）`），对已 `ENTRY_READY` 板块、非行业/宽基标签及已审阅跨行业板块写入 `governance_note` 并从 `HIGH` 移出，过滤过期 `aum` 与非准入 `weights` 待补，且仅在 `active_missing_qmt > 0`、`non_strategy_overlap > 0` 或存在 `QMT_NOT_ADMITTED` 时生成 `QMT_WHITELIST_SCOPE_DIFF` `HIGH` 告警；`web/etf-mapping.js` 干净展示 `governance_note`（无内联 `style`）。
+- **入口**：`tools/etf-taxonomy-d4-20261213.json`、`tools/clean_reference_pending.py`、`tools/reference_pending_container_script.py`、`modules/strategy_hermes/stage2/mapping_maintenance.py`、`modules/strategy_hermes/etf_mapping_overview.py`、`web/etf-mapping.js`；测试 `tests/test_clean_reference_pending.py`、`tests/test_etf_mapping_overview.py`、`tests/test_etf_mapping_ui.mjs`。
+- **调测机真实快照验证（`stock-v4:test:etf-verify-20261213`）**：
+  - `tools.publish_etf_taxonomy`（`--dry-run` → `DRY_OK`，发布 → `PUBLISHED`，`taxonomy-6ab284464a2a6ae5ff14ed115704bb09`，`45` 配对 / `15` 板块）。
+  - `tools.clean_reference_pending`（`--dry-run` → `DRY_OK`，发布 → `PUBLISHED`，`maintained-65e30f0897e127b357babe02bc43ec9f`）：清理 8 条历史 `aum`、2 条非准入权重（`930840.CSI`、`H00140.CSI`），离线补齐 7 个满额指数权重（`399266.SZ`、`399275.SZ`、`399389.SZ`、`930840.CSI`、`980017.SZ`、`980022.SZ`、`980092.SZ`），`weights.complete` 由 `121/128` 升至 `128/128`（`partial: 7 → 0`）。
+  - 全量概览对比：可开仓 ETF 由 `273` 增至 `290`；可开仓板块由 `36` 增至 `43`（7 个行业大板块全部转为 `ENTRY_READY`：`人工智能` 22、`医药` 12、`电力` 10、`化工` 9、`农业` 6、`医疗器械` 4、`基础建设` 1；另 `芯片` 20→24、`机器人概念` 7→17、`AI应用` 9→13、`锂电池` 10→11）；`HIGH` 人工待办由原生产 `42`（降噪后 `14`）降至 `2`（仅余真实成员异常 `members:kaipanla:801909` 与 `members:kaipanla:803041`）。
+- **说明文档**：[ETF 资料维护](etf-reference-maintenance.md)、[大板块产业归属登记](etf-taxonomy-registration.md)。
+- **待办**：用户确认后推送 `main` 触发构建，在执行服务器容器内依次执行 `etf_taxonomy_container_script` 与 `reference_pending_container_script` 发布并部署新版页面。
+
 ## 2026-12-12 · 实盘桥接 HSHM-2.0.4（开发验证，待批准发布）
 
 - 针对 515880.SH 的旧仓可卖额度与撤单异常，执行端 `qmt_bridge/live_follow.py` 校验批次及父单，冻结本链可卖日，未终结撤单落盘失败按原文补发。坏回执逐件隔离，Redis 读取失败仍处理超时撤单。新增收盘缺失、前收过旧和未完成退出次数耗尽的日志告警。模拟账户交易规则、T9 放行规则和行情采集保持原样。`modules/strategy_hermes/stage2/outbox.py` 让持仓与收益投影携带同一交易日历。

@@ -215,3 +215,33 @@ test("supports tab switching, filtering, and BOM CSV downloads", async () => {
   assert.ok(blobs.at(-1).startsWith("\ufeff"));
   assert.match(blobs.at(-1), /"板块","状态"|板块,状态/);
 });
+
+test("renders governance_note cleanly for rule-excluded broad sectors without inline styles", async () => {
+  const sample = sampleOverview();
+  sample.tables.sectors.push({
+    sector_id: "kaipanla:801999",
+    name: "超跌",
+    member_count: 420,
+    as_of_date: "2026-12-11",
+    usable_members: true,
+    is_broad: true,
+    taxonomy_registered: false,
+    status: "NO_QUALIFIED_ETF",
+    needs_manual: false,
+    ready_etf_count: 0,
+    static_etf_count: 0,
+    max_exposure_pct: null,
+    top_etfs: [],
+    blocked_candidates: [],
+    blocked_count: 0,
+    governance_note: "状态/综合标签或宽基板块，按归属规则不登记单一行业指数",
+  });
+  const { screen, done } = open(path => {
+    if (path === "/api/v2/workspace/etf-mapping") return sample;
+    throw new Error("unexpected path " + path);
+  });
+  await done;
+  await byText(screen, "板块穿透明细 (3)").fire("click");
+  assert.match(screen.textContent, /按规则不登记产业归属/);
+  assert.match(screen.textContent, /状态\/综合标签或宽基板块，按归属规则不登记单一行业指数/);
+});

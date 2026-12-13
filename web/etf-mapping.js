@@ -329,7 +329,7 @@
           const memberCell = el("div");
           memberCell.append(
             el("span", integer(r.member_count) + " 只" + (r.is_broad ? "（大板块 ≥300）" : ""), "admin-table__primary"),
-            el("span", r.taxonomy_registered ? "已登记产业归属" : r.is_broad ? "⚠️ 未登记产业归属" : "普通板块免登记", "admin-table__secondary")
+            el("span", r.taxonomy_registered ? "已登记产业归属" : r.governance_note ? "按规则不登记产业归属" : r.is_broad ? "⚠️ 未登记产业归属" : "普通板块免登记", "admin-table__secondary")
           );
           const etfCell = el("div");
           etfCell.append(el("span", `${r.ready_etf_count} 可开仓 / ${r.static_etf_count} 静态`, "admin-table__primary"));
@@ -340,7 +340,7 @@
           }
           const manualNote = r.blocked_candidates?.length
             ? "⚠️ 拦截：" + r.blocked_candidates.map(b => `${b.index_code}(${(Number(b.known_exposure) * 100).toFixed(1)}%)`).join("、")
-            : r.needs_manual ? "⚠️ 板块成员待补采或重验" : "无需人工干预";
+            : r.governance_note ? r.governance_note : r.needs_manual ? "⚠️ 板块成员待补采或重验" : "无需人工干预";
           return [
             secCell,
             badge(tone, (r.needs_manual ? "⚠️ " : "") + (SECTOR_LABELS[r.status] || r.status)),

@@ -5,6 +5,7 @@ from decimal import Decimal
 import json
 import os
 from pathlib import Path
+import re
 import threading
 from urllib.parse import parse_qs
 from weakref import WeakKeyDictionary
@@ -14,6 +15,7 @@ from .simulator import CHINA, CODE
 from .stage2.etf_representativeness import apply_turnover, evaluate_pair_representativeness, freeze_policy
 from .stage2.etf_statistics import OBSERVED_SESSIONS, history_window, observed_turnover
 from .stage2.maintenance_store import live_mapping
+from .stage2.mapping_maintenance import BOND_REFERENCES
 from .stage2.member_history import usable_members
 from .stage2.penetration import missing_strategy_weights, product_entry_reason, weights as parse_weights
 from .stage2.product_admission import rejection_reason as admission_rejection_reason
@@ -42,6 +44,58 @@ _SECTOR_STATUS_META = (
     ("NO_QUALIFIED_ETF", "已覆盖成员 · 尚无达标 ETF", "warning", False),
     ("MEMBERS_UNAVAILABLE", "板块成员待补或不可用", "unknown", True),
 )
+
+_NON_INDUSTRY_BROAD_NAMES = frozenset({"超跌", "并购重组", "股权转让", "外贸", "华为概念", "科创板"})
+_REVIEWED_CROSS_INDUSTRY_BROAD = {
+    "kaipanla:801074": frozenset({
+        "000860.SH", "000861.CSI", "000901.SH", "000977.CSI", "399967.SZ",
+        "399973.SZ", "399995.SZ", "930598.CSI", "930606.CSI", "931009.CSI",
+        "931151.CSI", "931897.CSI", "931994.CSI", "H11054.CSI", "H30199.CSI",
+    }),
+    "kaipanla:801843": frozenset({
+        "000860.SH", "000861.CSI", "000936.CSI", "399019.SZ", "399266.SZ",
+        "399285.SZ", "399291.SZ", "399362.SZ", "399389.SZ", "399967.SZ",
+        "399973.SZ", "399995.SZ", "930598.CSI", "930721.CSI", "930821.CSI",
+        "930851.CSI", "930902.CSI", "930997.CSI", "931079.CSI", "931151.CSI",
+        "931160.CSI", "931271.CSI", "931406.CSI", "931469.CSI", "931696.CSI",
+        "931994.CSI", "980022.SZ", "980030.SZ", "980092.SZ", "H11054.CSI",
+        "H30590.CSI",
+    }),
+    "kaipanla:801584": frozenset({
+        "000042.SH", "000171.CSI", "000300.SH", "000510.SH", "000680.SH",
+        "000681.SH", "000682.SH", "000685.SH", "000860.SH", "000861.CSI",
+        "000901.SH", "000903.SH", "000905.SH", "000906.SH", "000918.CSI",
+        "000936.CSI", "000941.CSI", "000982.SH", "000989.SH", "399012.SZ",
+        "399019.SZ", "399102.SZ", "399264.SZ", "399266.SZ", "399276.SZ",
+        "399285.SZ", "399291.SZ", "399293.SZ", "399295.SZ", "399296.SZ",
+        "399303.SZ", "399324.SZ", "399326.SZ", "399330.SZ", "399348.SZ",
+        "399361.SZ", "399362.SZ", "399389.SZ", "399967.SZ", "399971.SZ",
+        "399973.SZ", "399975.SZ", "930606.CSI", "930641.CSI", "930651.CSI",
+        "930697.CSI", "930713.CSI", "930721.CSI", "930821.CSI", "930851.CSI",
+        "930901.CSI", "930902.CSI", "931009.CSI", "931071.CSI", "931079.CSI",
+        "931139.CSI", "931151.CSI", "931159.CSI", "931160.CSI", "931165.CSI",
+        "931271.CSI", "931406.CSI", "931469.CSI", "931590.CSI", "931591.CSI",
+        "931695.CSI", "931696.CSI", "931775.CSI", "931865.CSI", "931994.CSI",
+        "932066.CSI", "932456.CSI", "950180.CSI", "980017.SZ", "980022.SZ",
+        "980030.SZ", "980092.SZ", "H11054.CSI", "H30007.CSI", "H30184.CSI",
+        "H30202.CSI", "H30366.CSI", "H30590.CSI",
+    }),
+}
+_AUM_PENDING_RE = re.compile(r"^aum:(\d{4}-\d{2}-\d{2})$")
+
+
+def _resolve_index_name(idx, idx_etfs, products, catalog_names):
+    for code in idx_etfs:
+        name = (products.get(code) or {}).get("index_name")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    if idx_etfs:
+        first = idx_etfs[0]
+        etf_name = (products.get(first) or {}).get("name") or catalog_names.get(first)
+        if isinstance(etf_name, str) and etf_name.strip():
+            cleaned = etf_name.strip()
+            return cleaned if not cleaned.endswith("ETF") else f"{cleaned}跟踪指数"
+    return idx
 
 
 def _decode(raw):
@@ -254,6 +308,7 @@ def _build(ledger, calendar, mapping_file, now):
     # 1. Classify products (strategy admission whitelist vs rejected)
     admitted_codes = set()
     admitted_by_index = defaultdict(list)
+    all_products_by_index = defaultdict(list)
     product_reasons = {}
     rejection_counts = defaultdict(lambda: {"label": "", "stage": "ADMISSION", "count": 0, "tone": "unknown"})
     rule_review_etfs = []
@@ -261,10 +316,12 @@ def _build(ledger, calendar, mapping_file, now):
     for code, product in sorted(products.items()):
         if not isinstance(product, dict):
             continue
+        idx = product.get("index_code")
+        if isinstance(idx, str) and idx.strip():
+            all_products_by_index[idx].append(code)
         reason = product_entry_reason(product, now)
         if reason is None:
             admitted_codes.add(code)
-            idx = product.get("index_code")
             if isinstance(idx, str) and idx.strip():
                 admitted_by_index[idx].append(code)
         else:
@@ -313,7 +370,8 @@ def _build(ledger, calendar, mapping_file, now):
 
     # 4. Evaluate static penetration pairs using inverted index
     sector_static_pairs = defaultdict(list)  # sid -> list[(idx, pair_dict)]
-    sector_blocked_broad = defaultdict(list)  # sid -> list[blocked_dict]
+    raw_broad_overlaps = defaultdict(list)   # sid -> list[(idx, pair_dict, idx_etfs)]
+    broad_candidate_etfs = set()
     etf_static_sectors = defaultdict(list)   # code -> list[(sid, idx, exposure_decimal, pair_dict)]
     static_pool_etfs = set()
 
@@ -347,23 +405,36 @@ def _build(ledger, calendar, mapping_file, now):
             elif pair["representativeness_status"] == "BROAD_SECTOR_UNATTRIBUTED":
                 exp = Decimal(pair["known_exposure"] or "0")
                 if exp >= Decimal("0.15"):
-                    sector_blocked_broad[sid].append(dict(
-                        index_code=idx,
-                        index_name=products[idx_etfs[0]].get("index_name"),
-                        known_exposure=pair["known_exposure"],
-                        matched_count=pair["matched_count"],
-                        etf_count=len(idx_etfs),
-                        sample_etfs=idx_etfs[:4],
-                    ))
+                    raw_broad_overlaps[sid].append((idx, pair, idx_etfs))
+                    broad_candidate_etfs.update(idx_etfs)
 
-    # 5. Bounded 5-day turnover check for static pool + QMT + active sim ETFs
-    turnover_targets = sorted(static_pool_etfs | qmt_allowed_set | active_sim)
+    # 5. Bounded 5-day turnover check for static pool + broad candidates + QMT + active sim ETFs
+    turnover_targets = sorted(static_pool_etfs | broad_candidate_etfs | qmt_allowed_set | active_sim)
     turnover_map = observed_turnover(ledger, turnover_targets, open_days, now) if turnover_targets and open_days else {}
     turnover_days_window = [d.isoformat() if hasattr(d, "isoformat") else str(d) for d in history_window(open_days, now, size=OBSERVED_SESSIONS)] if open_days else []
 
     etf_turnover_info = {}
     for code in turnover_targets:
         etf_turnover_info[code] = _turnover_summary(turnover_map.get(code), min_turn_sessions, min_turn_amount)
+
+    sector_blocked_broad = defaultdict(list)
+    for sid, overlaps in raw_broad_overlaps.items():
+        for idx, pair, idx_etfs in overlaps:
+            liquid_etfs = [c for c in idx_etfs if etf_turnover_info.get(c, (0, None, ""))[2] == "READY"]
+            if not liquid_etfs:
+                continue
+            sector_blocked_broad[sid].append(dict(
+                index_code=idx,
+                index_name=_resolve_index_name(idx, liquid_etfs, products, catalog_names),
+                known_exposure=pair["known_exposure"],
+                matched_count=pair["matched_count"],
+                etf_count=len(liquid_etfs),
+                sample_etfs=liquid_etfs[:4],
+                sample_etf_labels=[
+                    f"{c}({(products.get(c) or {}).get('name') or catalog_names.get(c) or c})"
+                    for c in liquid_etfs[:4]
+                ],
+            ))
 
     entry_ready_etfs = set()
     static_only_etfs = set()
@@ -412,7 +483,15 @@ def _build(ledger, calendar, mapping_file, now):
 
         static_etfs = sorted(dict.fromkeys(static_etfs), key=lambda x: (-x[1], x[0]))
         ready_etfs = sorted(dict.fromkeys(ready_etfs), key=lambda x: (-x[1], x[0]))
-        blocked_max_exp = max((Decimal(b["known_exposure"] or "0") for b in blocked_broad), default=Decimal(0))
+        rule_excluded_reason = None
+        if is_broad and not tax_reg and name in _NON_INDUSTRY_BROAD_NAMES:
+            rule_excluded_reason = "状态/综合标签或宽基板块，按归属规则不登记单一行业指数"
+        elif (is_broad and not tax_reg and sid in _REVIEWED_CROSS_INDUSTRY_BROAD
+              and blocked_broad and all(b["index_code"] in _REVIEWED_CROSS_INDUSTRY_BROAD[sid] for b in blocked_broad)):
+            rule_excluded_reason = "已审阅无同口径行业ETF（仅跨行业或单一环节指数重合），按规则不归属"
+
+        actionable_blocked = [] if (ready_etfs or rule_excluded_reason) else blocked_broad
+        blocked_max_exp = max((Decimal(b["known_exposure"] or "0") for b in actionable_blocked), default=Decimal(0))
 
         if not usable:
             status = "MEMBERS_UNAVAILABLE"
@@ -420,13 +499,13 @@ def _build(ledger, calendar, mapping_file, now):
             status = "ENTRY_READY"
         elif static_etfs:
             status = "STATIC_LOW_TURNOVER"
-        elif is_broad and blocked_broad:
+        elif is_broad and actionable_blocked:
             status = "BROAD_UNATTRIBUTED"
         else:
             status = "NO_QUALIFIED_ETF"
 
         sector_status_counts[status] += 1
-        needs_manual = status in ("BROAD_UNATTRIBUTED", "MEMBERS_UNAVAILABLE") or bool(blocked_broad)
+        needs_manual = status in ("BROAD_UNATTRIBUTED", "MEMBERS_UNAVAILABLE")
         sector_rows.append(dict(
             sector_id=sid,
             name=name,
@@ -439,10 +518,11 @@ def _build(ledger, calendar, mapping_file, now):
             needs_manual=needs_manual,
             ready_etf_count=len(ready_etfs),
             static_etf_count=len(static_etfs),
-            max_exposure_pct=_format_pct(max_exp if max_exp > 0 else blocked_max_exp if blocked_broad else None),
+            max_exposure_pct=_format_pct(max_exp if max_exp > 0 else blocked_max_exp if actionable_blocked else None),
             top_etfs=[c for c, _ in (ready_etfs or static_etfs)[:5]],
-            blocked_candidates=blocked_broad[:5],
-            blocked_count=len(blocked_broad),
+            blocked_candidates=actionable_blocked[:5],
+            blocked_count=len(actionable_blocked),
+            governance_note=rule_excluded_reason,
         ))
 
     sector_rows.sort(key=lambda r: (not r["needs_manual"], r["status"] != "BROAD_UNATTRIBUTED", -r["ready_etf_count"], -(r["max_exposure_pct"] or 0), r["sector_id"]))
@@ -601,7 +681,8 @@ def _build(ledger, calendar, mapping_file, now):
                 action_hint="核对本机 pos-sync.config.json 的 allowed_etfs 配置并同步至最新实盘快照",
             ))
 
-    if qmt_snap and len(qmt_allowed_set) < len(entry_ready_etfs):
+    has_qmt_not_admitted = any(r["status"] == "QMT_NOT_ADMITTED" for r in qmt_comparison)
+    if qmt_snap and len(qmt_allowed_set) < len(entry_ready_etfs) and (active_missing_qmt > 0 or non_strategy_overlap > 0 or has_qmt_not_admitted):
         manual_actions.append(dict(
             id="qmt:scope-diff",
             category="QMT_WHITELIST_SCOPE_DIFF",
@@ -610,14 +691,15 @@ def _build(ledger, calendar, mapping_file, now):
             target_code=f"{len(qmt_allowed_set)} / {len(entry_ready_etfs)}",
             target_name="QMT allowed_etfs 与策略可开仓池对照",
             metric_text=f"实盘仅配置 {len(qmt_allowed_set)} 只 · 策略可开仓 {len(entry_ready_etfs)} 只",
-            detail_text="本机持仓同步配置中的 allowed_etfs 数量显著少于当前策略动态可开仓 ETF 池，新开仓标的有被划为非策略持仓的风险。",
+            detail_text="本机持仓同步配置中的 allowed_etfs 数量少于策略动态可开仓池，且存在活跃/非策略持仓冲突。",
             action_hint="对比「QMT 实盘白名单对照」或下载策略可开仓白名单 CSV 更新 pos-sync.config.json",
         ))
 
-    # 9c. Broad sectors >= 300 unattributed with >=15% exposure
+    # 9c. Broad sectors >= 300 unattributed with >=15% exposure & liquid >=500w ETFs
     for row in sector_rows:
-        if row["is_broad"] and row["blocked_candidates"]:
+        if row["status"] == "BROAD_UNATTRIBUTED" and row["blocked_candidates"]:
             top = row["blocked_candidates"][0]
+            etf_list_text = ", ".join(top.get("sample_etf_labels") or top["sample_etfs"])
             manual_actions.append(dict(
                 id=f"taxonomy:{row['sector_id']}",
                 category="BROAD_SECTOR_TAXONOMY",
@@ -626,15 +708,32 @@ def _build(ledger, calendar, mapping_file, now):
                 target_code=row["sector_id"],
                 target_name=row["name"],
                 metric_text=f"成员 {row['member_count']} · 最高暴露 {_format_pct(top['known_exposure'])}%（{top['index_code']}）",
-                detail_text=f"共 {row['blocked_count']} 个高重合指数被 BROAD_SECTOR_UNATTRIBUTED 拦截，代表指数 {top['index_code']}（{top.get('index_name') or '—'}），关联 ETF：{', '.join(top['sample_etfs'])}。",
+                detail_text=f"共 {row['blocked_count']} 个达标流动性指数被 BROAD_SECTOR_UNATTRIBUTED 拦截，代表指数 {top['index_code']}（{top.get('index_name') or top['index_code']}），关联 ETF：{etf_list_text}。",
                 action_hint="人工审阅指数官方编制方案后，通过 tools.publish_etf_taxonomy 登记产业归属",
             ))
 
-    # 9d. Reference maintenance retries >= 4 (HIGH) and < 4 (MEDIUM)
+    # 9d. Reference maintenance retries >= 4 (HIGH) and < 4 (MEDIUM), filtering superseded/non-admitted noise
+    aum_dates = [
+        stats.get("aum_as_of")
+        for product in products.values()
+        if isinstance(product, dict)
+        for stats in [product.get("stats") or {}]
+        if isinstance(stats, dict) and stats.get("aum_verified") and isinstance(stats.get("aum_as_of"), str)
+    ]
+    latest_aum_as_of = max(aum_dates) if aum_dates else None
     ref_pending = (mapping.get("reference_maintenance") or {}).get("pending") or {}
     for key, info in sorted(ref_pending.items()):
         if not isinstance(info, dict):
             continue
+        m_aum = _AUM_PENDING_RE.fullmatch(key)
+        if m_aum and latest_aum_as_of and m_aum.group(1) < latest_aum_as_of:
+            continue
+        if key.startswith("weights:"):
+            w_idx = key.split(":", 1)[1]
+            if weight_states.get(w_idx, (None,))[0] == "COMPLETE" and w_idx not in pending_weights_map:
+                continue
+            if w_idx in all_products_by_index and w_idx not in admitted_by_index and w_idx not in BOND_REFERENCES:
+                continue
         attempts = int(info.get("attempts") or 0)
         high = attempts >= 4
         err = info.get("error_kind") or info.get("error_code") or info.get("reason") or "PENDING"
@@ -736,7 +835,7 @@ def _build(ledger, calendar, mapping_file, now):
         dict(key="with_weights", label="已有可用指数权重", count=len(admitted_with_weights), pct_of_total=pct_of(len(admitted_with_weights), total_products), tone="info", note=f"缺权重 {missing_sw} 只"),
         dict(key="static_ready", label="板块静态穿透达标", count=len(static_pool_etfs), pct_of_total=pct_of(len(static_pool_etfs), total_products), tone="brand", note="暴露 ≥15% 且满足大板块归属"),
         dict(key="entry_ready", label="动态成交额达标（可开仓）", count=len(entry_ready_etfs), pct_of_total=pct_of(len(entry_ready_etfs), total_products), tone="ok", note="近5日有效 ≥3日且均额 ≥500万"),
-        dict(key="qmt_allowed", label="QMT 实盘同步白名单", count=len(qmt_allowed_set), pct_of_total=pct_of(len(qmt_allowed_set), total_products), tone="warning" if len(qmt_allowed_set) < len(entry_ready_etfs) else "ok", note=f"其中在可开仓池内 {qmt_in_entry_ready} 只"),
+        dict(key="qmt_allowed", label="QMT 实盘同步白名单", count=len(qmt_allowed_set), pct_of_total=pct_of(len(qmt_allowed_set), total_products), tone="warning" if (active_missing_qmt > 0 or non_strategy_overlap > 0 or has_qmt_not_admitted) else "ok", note=f"动态按实盘周期同步 · 在可开仓池内 {qmt_in_entry_ready} 只"),
     ]
 
     rejection_breakdown = sorted(

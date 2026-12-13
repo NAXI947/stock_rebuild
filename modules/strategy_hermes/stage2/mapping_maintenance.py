@@ -505,8 +505,17 @@ def _source_missing_since(prior, diagnostic, now):
 
 def _weight_targets(mapping, held, sectors, now, day, policy):
     from .penetration import _dated_weights, _explicit_relations, _formal_members
-    products = {code: product['index_code'] for code, product in mapping['products'].items()
-                if product.get('list_status','L') == 'L' and _supported_catalog_index(product.get('index_code'))}
+    products = {
+        code: product['index_code']
+        for code, product in mapping['products'].items()
+        if product.get('list_status', 'L') == 'L'
+        and _supported_catalog_index(product.get('index_code'))
+        and (
+            code in held
+            or product.get('index_code') in BOND_REFERENCES
+            or not (isinstance(product.get('rule'), dict) and product['rule'].get('verified') is False)
+        )
+    }
     active = sorted(set(products.values()))
     if policy:
         active = [index for index in active if policy.due('weights:'+index, days=WEIGHT_RECHECK_DAYS)]

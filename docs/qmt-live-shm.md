@@ -1,6 +1,6 @@
 # QMT 实盘链路（共享内存）
 
-现行实盘链路自 2026-12-05 起生效：执行服务器算出完整策略并发出指令和撤单，Windows 只接收和转发，QMT 只执行买卖与撤单。适用组件：`live_follow`、`pending_relay`、共享内存协议 v2、QMT 模型 `HSHM-2.0.3` / `HPOS-2.0.0`。项目级硬约束见 [AGENTS.md](../AGENTS.md#qmt-实盘桥接开发硬约束)。
+现行实盘链路自 2026-12-05 起生效：执行服务器算出完整策略并发出指令和撤单，Windows 只接收和转发，QMT 只执行买卖与撤单。适用组件：`live_follow`、`pending_relay`、共享内存协议 v2、QMT 模型 `HSHM-2.0.4` / `HPOS-2.0.0`。项目级硬约束见 [AGENTS.md](../AGENTS.md#qmt-实盘桥接开发硬约束)。
 
 ## 1. 分工
 
@@ -23,7 +23,7 @@
 - **只跟新开仓**：`live_start_at` 之前开仓的周期和非当日开仓的周期不补买。
 - **止盈止损**：实盘不单独计算，按模拟账户的减仓、清仓跟随；门限在工作台「止盈止损门限」修改，作用于模拟账户。
 - **只卖自有份额**：卖出量不超过本链路买入成交的剩余份额，也不超过可卖量。账户里的其他持仓不参与计算。
-- **撤单由服务器发出**：买单报出 10 秒未全部成交、普通卖单 8 秒未成交、模拟账户撤销待买、控制台断开、14:57:00 清扫时撤单。买单终结后本周期不补买。`pending_relay` 从 `HERMES_POS` 帧提取柜台 `sysid` 附带到共享内存 `CANCEL` 指令，`HSHM-2.0.2` 优先用 `sysid` 直接调用 `cancel()`，绕开下单模型内 `get_trade_detail_data` 异步异常。模拟盘处于 `WAIT_EXIT`（如隔夜复核未通过/未撮合）时实盘等待（`SIM_WAIT_EXIT`），确认 `CLOSED` 后再出清仓卖单。清仓卖单（`CLOSE_ALL`）撤单重报前先等待撤单冻结份额在最新快照中解冻（`WAIT_UNFREEZE`），并按实时快照市值均价与模拟参考价取小、每次重报递减 `0.5%` 地板（最低 `0.90`）阶梯追单，最多 6 次；减仓卖单当日只报一次。
+- **撤单由服务器发出**：买单报出 10 秒未全部成交、普通卖单 8 秒未成交、模拟账户撤销待买、控制台断开、14:57:00 清扫时撤单。买单终结后本周期不补买。`pending_relay` 从 `HERMES_POS` 帧提取柜台 `sysid` 附带到共享内存 `CANCEL` 指令，`HSHM-2.0.4` 优先用 `sysid` 直接调用 `cancel()`，绕开下单模型内 `get_trade_detail_data` 异步异常。模拟盘处于 `WAIT_EXIT`（如隔夜复核未通过/未撮合）时实盘等待（`SIM_WAIT_EXIT`），确认 `CLOSED` 后再出清仓卖单。清仓卖单（`CLOSE_ALL`）撤单重报前先等待撤单冻结份额在最新快照中解冻（`WAIT_UNFREEZE`），并按实时快照市值均价与模拟参考价取小、每次重报递减 `0.5%` 地板（最低 `0.90`）阶梯追单，最多 6 次；减仓卖单当日只报一次。
 - **人工撤单锁定与外部平仓同步**：若委托在无服务器近期撤单（超过 45 秒或未发过 `CANCEL`）的情况下终结为 `CANCELLED`/`PARTIAL_CANCELLED`，`live_follow` 写入 `manual_lock`（`MANUAL_INTERVENTION`），当日暂停该标的自动跟单与重报；如随后在快照成交中检测到该标的外部手工卖出（`EXTERNAL_SELL_SYNC`），自动核销本链路持股 `owned` 并记录 `external_fill`，清零后自动解除锁定，也可通过控制台「一键对账」解除当日人工锁定。
 - **新开仓的前提**：`trigger_boundary=full_auto`；最新心跳不超过 15 秒、链路为 `ACTIVE`、QMT 在线且未急停；60 秒内只有一台电脑在发心跳；快照不超过 30 秒、资产大于 0、账户尾号一致；开盘核对通过（与上一收盘快照相比总资产偏差不超过 5%、持仓份额一致）；服务器未放置 `control_local/KILL`。`EXIT_ONLY` 只出卖单。
 - **保险丝**（不改变策略结果）：服务器单笔不超过本金 × 25.5%，当日买入合计不超过本金 × 90%、最多 10 笔；本机单笔不超过 min(总资产 × 26%, 30,000)；QMT 单笔不超过 min(本机值, `HARD_MAX_ORDER_CNY`)。实盘资金增长后要同步调高 QMT 模型里的 `HARD_MAX_ORDER_CNY`。
@@ -33,6 +33,20 @@
 - **上线顺序**：该熔断随 `qmt_bridge/live_follow.py` 单独更新。先确认 worker 已在发布 `snap:hermes:intraday_risk`（否则按状态未知暂停全部新买），以 `dry_run` 运行至少 1 个交易日并留存 RED、状态未知、`DATA_STALE_SILENT`、永久跳过的记录，再经人工批准恢复 `full_auto`。
 
 参数默认值在 `live_follow.py` 的 `DEFAULTS` 和 `pending_relay.py` 的 `DEFAULTS`，部署值见 [live_follow.example.json](../qmt_bridge/live_follow.example.json) 和 [pending_relay.example.json](../qmt_bridge/pending_relay.example.json)。
+
+### 2026-12-12 修订 · HSHM-2.0.4（待发布）
+
+**持仓与交收。** 模拟账户的两份 Redis 投影在同一 metadata 中携带交易日历 trading_days。跟单端缓存到 SQLite。每周期只报一次买单，部分成交共用同一交易日。开仓时冻结 live_cycle.sellable_from，采用模拟批次已明确的最晚可卖日，只有明确指向本交易日的批次允许当日卖出。日期缺失或早于实盘买入日按下一交易日处理。升级前的持仓首次需要卖出时从已成交买父单的交易日保守回填，找不到成交则等待。日历缺失或超出覆盖时按下一工作日回退，并受柜台可卖量限制。产品准入范围不变。
+
+OPEN、WAIT_EXIT 要有非空批次、非负整数余额、总量大于零且不超过模拟初始买量。只有 CLOSED 且余额为零才进入清仓。异常周期记 DIRTY_SIM_VIEW，暂停该代码新委托。交收前记 WAIT_T1，交收后取需求、本链持有、账户可卖最小值。自动账户应避免同标的混持，外部卖出核销逻辑不变。
+
+**撤单与回执。** 服务端把撤单原文先写入 cancel_outbox，写盘成功才登记 cancel_sent_at。启动及每轮按同一 ID 和原文补发，同名异文告警。目标 Redis 故障时不发新单，超时和收盘撤单继续。回执逐文件处理，核对父单日期、标的、方向、请求量与累计成交。非法消息和不支持的费用调整回滚并隔离。终态后更高版本只记 FINAL_STATE_CONFLICT 并归档。PC 仅在同日、同尾号、时效内且 ORDER、DEAL 均成功时用帧核对，判无单过期还要求帧晚于有效期。
+
+**受控补撤。** 只有已收到服务端撤单的父单可补撤。初发和补齐柜台号为第 0 次。每隔至少 20 交易秒，PC 检查最近一次转发之后的健康委托帧。唯一匹配同一委托号且状态为 50 或 55 才向共享内存补发，最多两次。51、52 待撤和柜台终态不补。PC 持久化 cancel_attempt 和最近转发时间，45 秒人工撤单识别窗口从最近一次有效转发或模型撤单日志算起。模型按 sid、sysid、尝试号去重，成功发出信号只关闭本次及更早尝试，暂不可撤不永久封锁。模型单次内部重试窗口为 18 秒。柜台终态仍以委托和成交核对为准。
+
+**告警与处置。** 正式服务日志和订单链搜索 CRITICAL。MISSING_CLOSE_1505 表示交易日 15:05 起首次检查缺当日归档，先核对只读模型、最后持仓帧与 SFTP。NO_CLOSE_SNAPSHOT 和 STALE_CLOSE_SNAPSHOT 在建立当日基准时提示无前收或引用旧日，不新增审批。REDUCE_ATTEMPTS_EXHAUSTED、EXIT_ATTEMPTS_EXHAUSTED 在仍有卖出差额且达到次数上限时按日、标的与目标仅报一次。PC 订单链 CANCEL_ATTEMPTS_EXHAUSTED 表示补撤耗尽仍缺终态。人工接管先按委托号核对柜台在途、冻结和逐笔成交，避免重复操作。
+
+**本轮保留的边界。** DATA_STALE_SILENT 继续放行，即使底层 RED。暂缓平仓历史扩容、PC 全量风控重算、实盘板块敞口、共享内存重放、只读帧分页与截断检查、can_trade 展示和 target_shares 注释调整。单帧仍仅保留末 50 条委托及成交，查询成功时仍可能丢失较早数据。跨进程重启时须核实柜台状态。
 
 ## 3. 文件协议 `qmt_bridge_v2`
 
@@ -101,6 +115,13 @@ systemctl enable --now hermes-live-follow-rebase
 SFTP 账号 `sftp_qmt_auto` 只能访问本作用域目录（`internal-sftp`、仅公钥、禁 Shell 与转发）。Windows 固定并校验服务器主机公钥。
 
 本机：仓库里运行 `启动全自动交易控制台.cmd`，或安装打包后的控制台。`%LOCALAPPDATA%\HermesQmtBridge\relay\config.json` 按 `pending_relay.example.json` 填写；QMT 两个模型从仓库文件粘贴。
+
+### 2.0.4 升级核对（获批后执行）
+
+1. 停止新增委托，确认原委托已终结、待退出持仓有归宿，分别备份服务端和 PC 的 SQLite。先发布带交易日历的 worker，再更新跟单服务、控制台及 QMT 下单模型。启动自动增补 live_cycle.sellable_from、cancel_outbox 和 PC control.cancel_attempt。现有订单和持仓保留。
+2. 将包内 qmt_models/SHM_READER_MODEL.py 导入已有 SHM_READER_MODEL_ACTION，避免重复启动另一份下单模型。核对 HSHM INIT 的 ver=HSHM-2.0.4、账户尾号与 relay 和持仓模型一致、空跑标志符合当前验收阶段。只更新 EXE 不会更新 QMT 内置脚本。
+3. 用隔离通道核对 ContextInfo、首撤、补撤、终态和未结数。2026-12-11 13:00 的 2.0.2 日志只记录 ERROR_AttributeError，失效的初始化上下文可复现同类异常。2.0.4 保留实时回调上下文并在异常日志记录行号及脱敏摘要。正式放行前需要新版本实装证据。
+4. 回退前清点未发 cancel_outbox、在途及未完成退出，留存最新账本。旧版无法消费待发撤单，须先处理完再按第 6 节配套回退。不得以旧备份覆盖升级后产生的成交。
 
 ### 打包与换电脑
 

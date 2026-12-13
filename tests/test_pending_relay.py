@@ -197,6 +197,47 @@ class RelayUnit(Harness):
         names = sorted((self.root / "receipts").glob("*.json"), key=lambda p: p.stat().st_mtime_ns)
         return load(names[-1].read_bytes())
 
+    def test_expiry_requires_current_successful_queries(self):
+        pid = self.put_parent()
+        self.tick()
+        for statuses in ({"ORDER": "ERROR", "DEAL": "ERROR"}, {"ORDER": "OK"}, {"DEAL": "OK"}):
+            self.frame["statuses"] = statuses
+            self.tick(32)
+            self.assertFalse(self.relay._parent(pid)["final"])
+        self.frame["statuses"] = dict(ORDER="OK", DEAL="OK")
+        self.tick()
+        self.assertEqual(self.relay._parent(pid)["reason"], "QMT_NO_ORDER")
+
+    def test_control_attempt_budget_restart_and_late_cancel_ack(self):
+        pid = self.put_parent()
+        self.tick()
+        self.frame["orders"] = [dict(sysid="S9", remark=user_order_id(pid), status=50, volume=1000, traded=0)]
+        ctl = dict(SCOPE, schema_version="qmt_bridge_v2", control_id="cx-1", control_type="CANCEL",
+                   client_order_id=pid, created_at=self.now.isoformat(), trade_date="2026-12-07")
+        (self.root / "control" / "cx-1.json").write_bytes(dump(ctl))
+        self.tick()
+        self.frame["orders"][0]["status"] = 51
+        self.tick(21)
+        self.frame["orders"][0]["status"] = 50
+        self.frame["statuses"]["ORDER"] = "ERROR"
+        self.tick()
+        self.assertEqual(len(self.pub.signals), 2)
+        self.frame["statuses"]["ORDER"] = "OK"
+        self.tick()
+        self.relay.db.close()
+        self.relay = Relay(self.relay.cfg, DirFiles(self.root), self.pub, self.root / "relay.sqlite",
+                           now_fn=lambda: self.now, log_tail=self.tail)
+        self.addCleanup(self.relay.db.close)
+        self.frame["orders"][0]["status"] = 55
+        self.tick(20)
+        self.tick(20)
+        self.tick(20)
+        self.assertEqual([m["cancel_attempt"] for m in self.pub.signals if m["t"] == "CANCEL"], [0, 1, 2])
+        self.assertIn("CANCEL_ATTEMPTS_EXHAUSTED", self.relay.chain.path(self.now).read_text(encoding="utf8"))
+        self.frame["orders"][0].update(status=54, msg="cancelled")
+        self.tick()
+        self.assertEqual(self.relay._parent(pid)["reason"], "SERVER_CANCEL")
+
     def test_model_offline_rejects(self):
         self.put_parent()
         self.relay.step()

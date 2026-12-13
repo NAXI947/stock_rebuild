@@ -109,6 +109,184 @@ class Base(unittest.TestCase):
         return self.f.run_pass()
 
 
+class SafetyTests(Base):
+    def start(self, t0=False):
+        pos = sim("512480.SH", at(9, 40), 1000, 1000)
+        if t0:
+            pos["book"]["lots"][0]["sellable_from"] = "2026-12-07"
+        self.positions.append(pos)
+        self.heartbeat()
+        self.snap()
+        pid = self.go()["emitted"][0]
+        self.receipt(pid, "SUBMITTED")
+        self.go()
+        self.now += timedelta(seconds=11)
+        return pid
+
+    def test_cancel_outbox_recovers_identical_bytes(self):
+        from unittest.mock import patch
+        pid = self.start()
+        with patch.object(self.f, "_atomic_write", side_effect=OSError("disk")):
+            self.go()
+        raw = self.ledger.db.execute("select raw from cancel_outbox").fetchone()[0]
+        self.assertFalse(self.ledger.open_parents()[0]["cancel_sent_at"])
+        self.assertEqual(load(raw)["client_order_id"], pid)
+        self.f.republish_unsent()
+        self.go()
+        self.assertEqual(self.controls(), [load(raw)])
+        self.assertEqual(self.ledger.db.execute("select count(*) from cancel_outbox").fetchone()[0], 0)
+
+    def test_cancel_retries_next_pass_and_does_not_starve_other_parent(self):
+        from unittest.mock import patch
+        self.positions.append(sim("512880.SH", at(9, 41), 1000, 1000))
+        pid = self.start()
+        other = next(p["id"] for p in self.ledger.open_parents() if p["id"] != pid)
+        self.receipt(other, "SUBMITTED", when=at(10, 0))
+        original = self.f._atomic_write
+        def fault(queue, name, raw):
+            if queue == "control" and load(raw)["client_order_id"] == pid:
+                raise OSError("busy")
+            original(queue, name, raw)
+        with patch.object(self.f, "_atomic_write", side_effect=fault):
+            self.go()
+        self.assertEqual([m["client_order_id"] for m in self.controls()], [other])
+        self.go()
+        self.assertEqual(len(self.controls()), 2)
+
+    def test_redis_outage_does_not_prevent_timeout(self):
+        from unittest.mock import Mock
+        self.start()
+        self.store.target_positions = Mock(side_effect=ConnectionError())
+        self.store.intraday_risk = Mock(side_effect=ConnectionError())
+        self.assertIn("NO_STRATEGY_TARGETS", self.go()["blocked"])
+        self.assertEqual(self.controls()[0]["reason_code"], "TIMEOUT")
+
+    def test_terminal_cannot_reopen(self):
+        pid = self.start()
+        self.receipt(pid, "FILLED", 2000)
+        self.go()
+        self.receipt(pid, "SUBMITTED")
+        self.go()
+        self.assertFalse(self.ledger.open_parents())
+        self.assertEqual(self.ledger.owned_by_symbol()["512480.SH"], 2000)
+        self.assertTrue(self.ledger.db.execute("select 1 from event where kind='FINAL_STATE_CONFLICT'").fetchone())
+
+    def test_parent_quantity_and_identity(self):
+        pid = self.start()
+        for key, value in (("requested_shares", 3000), ("side", "SELL"), ("symbol", "512880.SH"),
+                           ("trade_date", "2026-12-08")):
+            self.receipt(pid, "FILLED", 2000)
+            path = next((self.root / "receipts").glob("*.json"))
+            msg = load(path.read_bytes())
+            msg[key] = value
+            if key == "requested_shares":
+                msg.update(filled_shares=3000, filled_amount_cny="3000.00")
+                msg["children"][0]["submitted_shares"] = 3000
+                msg["fills"][0].update(shares=3000, amount_cny="3000.00")
+            validate("receipts", msg, self.f.scope)
+            path.write_bytes(dump(msg))
+            self.go()
+            self.assertEqual(self.ledger.open_parents()[0]["filled"], 0)
+            self.assertTrue((self.root / "quarantine" / path.name).exists())
+
+    def test_fee_and_invalid_receipt_isolated(self):
+        pid = self.start()
+        msg = dict(SCOPE, schema_version="qmt_bridge_v2", event_type="FEE_ADJUSTMENT", revision=2,
+                   settled_revision=1, fee_source="BROKER", fee_cny="1.00", voucher_id="v", client_order_id=pid,
+                   reported_at=self.now.isoformat(), trade_date="2026-12-07")
+        folder = self.root / "receipts"
+        (folder / validate("receipts", msg, self.f.scope)).write_bytes(dump(msg))
+        (folder / "bad.json").write_bytes(b"{}")
+        self.receipt(pid, "PARTIAL_FILLED", 500, rev=3)
+        self.go()
+        self.assertEqual(self.ledger.open_parents()[0]["filled"], 500)
+        self.assertEqual(len(self.controls()), 1)
+        self.assertEqual(len(list((self.root / "quarantine").glob("*.json"))), 2)
+
+    def test_dirty_active_never_liquidates(self):
+        SellTests.own(self)
+        for status in ("OPEN", "WAIT_EXIT"):
+            for lots in (None, [], [{}], [{"remaining": -1}], [{"remaining": "bad"}], [{"remaining": 0}]):
+                self.positions[0]["status"] = status
+                self.positions[0]["book"]["lots"] = lots
+                self.assertIn("512480.SH: DIRTY_SIM_VIEW", self.go()["blocked"])
+                self.assertFalse(self.pending())
+        del self.positions[0]["book"]
+        self.assertIn("512480.SH: DIRTY_SIM_VIEW", self.go()["blocked"])
+
+    def close_today(self, t0):
+        pid = self.start(t0)
+        self.receipt(pid, "FILLED", 2000)
+        self.positions[0]["status"] = "CLOSED"
+        self.positions[0]["book"]["lots"][0]["remaining"] = 0
+        self.snap(positions=[dict(symbol="512480.SH", total_shares=2100, sellable_shares=100, market_value="2100")])
+        return self.go()
+
+    def test_t1_cannot_borrow_external_shares(self):
+        self.assertIn("512480.SH: WAIT_T1", self.close_today(False)["blocked"])
+        self.assertFalse(self.pending())
+
+    def test_explicit_t0(self):
+        self.close_today(True)
+        self.assertEqual(self.pending()[0]["target_shares"], 100)
+
+    def test_pre_upgrade_holding_and_exit_alert_once(self):
+        SellTests.own(self)
+        self.ledger.db.execute("update live_cycle set sellable_from=null")
+        self.f.cfg["force_exit_attempts"] = 1
+        self.positions[0]["status"] = "CLOSED"
+        self.positions[0]["book"]["lots"][0]["remaining"] = 0
+        pid = self.go()["emitted"][0]
+        self.receipt(pid, "REJECTED")
+        self.go()
+        self.go()
+        self.assertEqual(self.ledger.db.execute("select count(*) from event where detail like "
+                                                "'%EXIT_ATTEMPTS_EXHAUSTED%'").fetchone()[0], 1)
+
+    def test_calendar_skips_holiday_and_does_not_alert(self):
+        self.heartbeat()
+        self.snap()
+        self.positions.append(sim("512480.SH", at(9, 40), 1000, 1000))
+        self.store.target_positions = lambda: dict(positions=self.positions, metadata={
+            "trading_days": ["2026-12-04", "2026-12-07", "2026-12-09"]})
+        self.go()
+        self.assertEqual(next(iter(self.ledger.cycles().values()))["sellable_from"], "2026-12-09")
+        self.now = at(15, 6, day=8)
+        self.go()
+        self.assertFalse(self.ledger.db.execute("select 1 from event where detail like "
+                                                "'%MISSING_CLOSE_1505%'").fetchone())
+
+    def test_reduction_alert_only_if_target_not_reached(self):
+        SellTests.own(self)
+        self.positions[0]["book"]["lots"][0]["remaining"] = 5000
+        pid = self.go()["emitted"][0]
+        self.receipt(pid, "FILLED", 10000)
+        self.go()
+        self.assertFalse(self.ledger.db.execute("select 1 from event where detail like "
+                                                "'%REDUCE_ATTEMPTS_EXHAUSTED%'").fetchone())
+        self.positions[0]["book"]["lots"][0]["remaining"] = 2500
+        pid = self.go()["emitted"][0]
+        self.receipt(pid, "REJECTED")
+        self.go()
+        self.go()
+        self.assertEqual(self.ledger.db.execute("select count(*) from event where detail like "
+                                                "'%REDUCE_ATTEMPTS_EXHAUSTED%'").fetchone()[0], 1)
+
+    def test_close_watch_without_heartbeat_and_old_close(self):
+        self.now = at(15, 5)
+        self.go()
+        self.go()
+        self.assertEqual(self.ledger.db.execute("select count(*) from event where detail like "
+                                                "'%MISSING_CLOSE_1505%'").fetchone()[0], 1)
+        self.now = at(10, 0, day=8)
+        self.snap(close_day="2026-12-04")
+        self.heartbeat()
+        self.snap()
+        self.go()
+        self.assertTrue(self.ledger.db.execute("select 1 from event where detail like "
+                                               "'%STALE_CLOSE_SNAPSHOT%'").fetchone())
+
+
 class BuyTests(Base):
     def test_pre_live_cycle_ignored_and_new_cycle_scaled(self):
         self.positions += [sim("159253.SZ", at(9, 0, day=4), 10700, 10700),       # opened before live start
@@ -251,6 +429,7 @@ class BuyTests(Base):
         self.heartbeat(); self.snap()
         self.go()
         self.positions[0]["status"] = "CLOSED"
+        self.positions[0]["book"]["lots"][0]["remaining"] = 0
         r = self.go()
         self.assertEqual(self.controls()[0]["reason_code"], "STRATEGY_WITHDRAWN")
 
@@ -405,6 +584,7 @@ class SellTests(Base):
         self.receipt(pid, "FILLED", filled=20000)
         self.go()
         self.positions[0]["status"] = "CLOSED"
+        self.positions[0]["book"]["lots"][0]["remaining"] = 0
         held = [dict(symbol="512480.SH", total_shares=20000, sellable_shares=0, market_value="20000")]
         self.now += timedelta(seconds=5)
         self.heartbeat(); self.snap(positions=held)

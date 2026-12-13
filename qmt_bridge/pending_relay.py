@@ -138,6 +138,8 @@ class Relay:
         self.db.row_factory = sqlite3.Row
         self.db.executescript(DDL)
         cols = {r[1] for r in self.db.execute("pragma table_info(control)")}
+        if "cancel_attempt" not in cols:
+            self.db.execute("alter table control add column cancel_attempt integer not null default 0")
         if "cancel_sysid" not in cols:
             self.db.execute("alter table control add column cancel_sysid text")
         self.db.commit()
@@ -304,6 +306,73 @@ class Relay:
                 return "LOCAL_FUSE_DAILY_BUYS"
         return None
 
+    def _healthy_frame(self, now, par, *queries):
+        frame = self.frame or {}
+        tail = self.cfg.get("account_tail")
+        statuses = frame.get("statuses")
+        try:
+            stamp = clock(frame["at"])
+        except (KeyError, ValueError, TypeError):
+            return False
+        return (self.frame_fresh(now) and 0 <= (now - stamp).total_seconds() <= self.cfg["frame_ttl"]
+                and stamp.date().isoformat() == par["trade_date"] == now.date().isoformat()
+                and bool(tail) and frame.get("account_tail") == tail
+                and isinstance(statuses, dict) and all(statuses.get(q) == "OK" for q in queries))
+
+    def _retry_cancels(self, now):
+        # Lunch does not consume the broker observation interval.
+        if now.weekday() >= 5:
+            return
+        windows = [(now.replace(hour=h, minute=m, second=0, microsecond=0),
+                    now.replace(hour=x, minute=y, second=0, microsecond=0))
+                   for h, m, x, y in ((9, 30, 11, 30), (13, 0, 15, 0))]
+        if not any(start <= now <= end for start, end in windows):
+            return
+        rows = self.db.execute("""select c.* from control c join parent p on p.id=c.parent
+                                  where p.final=0 and c.relayed_at is not null and p.trade_date=?""",
+                               (now.date().isoformat(),)).fetchall()
+        for ctl in rows:
+            last = clock(ctl["relayed_at"])
+            elapsed = sum(max(0, (min(now, end) - max(last, start)).total_seconds())
+                          for start, end in windows)
+            if elapsed < 20:
+                continue
+            par = self._parent(ctl["parent"])
+            healthy = self._healthy_frame(now, par, "ORDER") and clock(self.frame["at"]) > last
+            if not healthy:
+                if ctl["cancel_attempt"] >= 2:
+                    self.chain.change("exhaust:" + par["id"], "CRITICAL", "CANCEL_ATTEMPTS_EXHAUSTED",
+                                      now, cid=par["id"], sym=par["symbol"])
+                else:
+                    self.chain.change("retry:" + par["id"], "CANCEL_WAIT", "UNHEALTHY_FRAME", now, cid=par["id"])
+                continue
+            matches = [o for o in self.frame.get("orders") or []
+                       if isinstance(o, dict) and o.get("remark") == par["sid"]]
+            order = matches[0] if len(matches) == 1 else {}
+            status = order.get("status")
+            if status in QMT_FINAL:
+                continue
+            attempt = ctl["cancel_attempt"]
+            if attempt >= 2:
+                self.chain.change("exhaust:" + par["id"], "CRITICAL", "CANCEL_ATTEMPTS_EXHAUSTED",
+                                  now, cid=par["id"], sym=par["symbol"])
+                continue
+            sysid = str(order.get("sysid") or "").strip()
+            if (status not in (50, 55) or not sysid or sysid != ctl["cancel_sysid"]
+                    or order.get("volume") != par["qty"]
+                    or order.get("symbol", par["symbol"]) != par["symbol"]
+                    or order.get("side", par["side"]) != par["side"]):
+                continue
+            attempt += 1
+            seq = self.pub.publish(dict(t="CANCEL", sid=par["sid"], cid=par["id"], sysid=sysid,
+                                        day=par["trade_date"], acct=self.cfg["account_tail"],
+                                        exp=int(now.timestamp()) + 60, cancel_attempt=attempt))
+            with self.db:
+                self.db.execute("update control set relayed_at=?, cancel_attempt=? where id=?",
+                                (now.isoformat(), attempt, ctl["id"]))
+            self.chain.write("PUBLISH_CANCEL", now, cid=par["id"], sid=par["sid"],
+                             sysid=sysid, shm_seq=seq, attempt=attempt)
+
     def dispatch(self, now, link):
         # cancels first
         for c in self.db.execute("select * from control where relayed_at is null").fetchall():
@@ -317,7 +386,7 @@ class Relay:
                 self.emit(par, "CANCELLED", now, reason="CANCELLED_BEFORE_SEND")
             else:
                 sysid = self._known_sysid(par)
-                sig = dict(t="CANCEL", sid=par["sid"], cid=par["id"], day=par["trade_date"],
+                sig = dict(t="CANCEL", sid=par["sid"], cid=par["id"], cancel_attempt=0, day=par["trade_date"],
                            acct=self.cfg.get("account_tail", ""), exp=int(now.timestamp()) + 60)
                 if sysid:
                     sig["sysid"] = sysid
@@ -337,12 +406,14 @@ class Relay:
             sysid = self._known_sysid(par)
             if not sysid:
                 continue
-            sig = dict(t="CANCEL", sid=par["sid"], cid=par["id"], sysid=sysid, day=par["trade_date"],
+            sig = dict(t="CANCEL", sid=par["sid"], cid=par["id"], sysid=sysid, cancel_attempt=0, day=par["trade_date"],
                        acct=self.cfg.get("account_tail", ""), exp=int(now.timestamp()) + 60)
             seq = self.pub.publish(sig)
             self.chain.write("PUBLISH_CANCEL", now, cid=par["id"], sid=par["sid"], sysid=sysid, shm_seq=seq)
-            self.db.execute("update control set cancel_sysid=? where id=?", (sysid, c["id"]))
+            self.db.execute("update control set cancel_sysid=?, relayed_at=? where id=?",
+                            (sysid, now.isoformat(), c["id"]))
             self.db.commit()
+        self._retry_cancels(now)
         # new parents
         for par in self.db.execute("select * from parent where published_at is null and final=0").fetchall():
             msg = load(bytes(par["raw"]))
@@ -421,12 +492,20 @@ class Relay:
 
     def reconcile(self, now):
         frame = self.frame or {}
-        orders = {o.get("remark"): o for o in frame.get("orders", []) if o.get("remark")}
+        if not isinstance(frame.get("orders"), list) or not isinstance(frame.get("deals"), list):
+            if frame:
+                self.chain.change("invalid_frame", "QMT_QUERY_WAIT", "BAD_ORDER_OR_DEAL_LIST", now)
+            return
+        orders = {o.get("remark"): o for o in frame["orders"] if isinstance(o, dict) and o.get("remark")}
         deals = {}
         for d in frame.get("deals", []):
-            if d.get("remark"):
+            if isinstance(d, dict) and d.get("remark"):
                 deals.setdefault(d["remark"], []).append(d)
         for par in self.db.execute("select * from parent where published_at is not null and final=0").fetchall():
+            if not self._healthy_frame(now, par, "ORDER", "DEAL"):
+                self.chain.change("query:" + par["id"], "QMT_QUERY_WAIT", "UNHEALTHY_FRAME",
+                                  now, cid=par["id"])
+                continue
             order = orders.get(par["sid"])
             fills, fee = [], D(0)
             seen = set()
@@ -455,6 +534,8 @@ class Relay:
                 if filled == 0 and par["state"] in ("ACKED", "PUBLISHED") and self.frame_fresh(now) \
                         and (now - published).total_seconds() > self.cfg["publish_ack_seconds"] \
                         and now > clock(load(bytes(par["raw"]))["expire_at"]):
+                    if clock(frame["at"]) <= clock(load(bytes(par["raw"]))["expire_at"]):
+                        continue
                     self.emit(par, "EXPIRED", now, reason="QMT_NO_ORDER")
                 continue
             status = int(order.get("status", -1))
@@ -478,7 +559,7 @@ class Relay:
                         or not ctl["relayed_at"]
                         or (now - clock(ctl["relayed_at"])).total_seconds() > ack_win
                     )
-                    reason = "EXTERNAL_CANCEL" if is_ext else (order.get("msg") or "SERVER_CANCEL")
+                    reason = "EXTERNAL_CANCEL" if is_ext else "SERVER_CANCEL"
                 else:
                     reason = order.get("msg") or None
                 self.emit(par, final, now, reason=reason,

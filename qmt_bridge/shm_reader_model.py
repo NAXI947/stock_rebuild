@@ -3,7 +3,7 @@
 Hermes SHM order model v2 (QMT embedded, READ-ONLY shared memory).
 
 Paste into the QMT model editor, bind the live stock account, run in live trading mode.
-Version: HSHM-2.0.1
+Version: HSHM-2.0.4
 
 Data flow: executor server -> SFTP -> Windows relay -> shared memory "hermes_signal_v2" -> this model
 -> passorder / cancel. The model never writes the segment, never opens a socket or a file.
@@ -35,13 +35,13 @@ import zlib
 from ctypes import wintypes
 from decimal import Decimal, ROUND_HALF_UP
 
-VERSION = "HSHM-2.0.3"
+VERSION = "HSHM-2.0.4"
 DRY_RUN = False             # True only for drills: prints HSHM DRYRUN instead of calling passorder
 ACCOUNT = ""                # empty: use the account bound to the model run
 HARD_MAX_ORDER_CNY = 30000  # absolute per-order ceiling; raise only when live capital grows
 HARD_MAX_DAILY_BUYS = 10
 RELAY_HB_TTL = 10
-CANCEL_RETRY_SECONDS = 30
+CANCEL_RETRY_SECONDS = 18  # relay owns the next attempt after 20 trading seconds
 ALIVE_SECONDS = 5
 
 SEG_NAME = "hermes_signal_v2"
@@ -73,7 +73,7 @@ _epoch = None
 _last_seq = 0
 _seen = set()
 _cancels = {}          # sid -> {"ts": first_seen_ts, "sysid": sysid_str, "qerr": False}
-_cancel_done = set()
+_cancel_done = {}  # sid -> highest accepted attempt, not a broker terminal
 _buys = {}             # day -> count of BUY passorder calls
 _last_alive = 0.0
 
@@ -198,7 +198,11 @@ def _find_order(ContextInfo, sid):
 
 
 def _sanitize_err(exc):
-    raw = str(exc)[:48]
+    tb = getattr(exc, "__traceback__", None)
+    line = getattr(tb, "tb_lineno", 0)
+    raw = "L%s_%s" % (line, str(exc)[:48])
+    if ACCOUNT:
+        raw = raw.replace(ACCOUNT, "account")
     out = "".join(ch if (ch.isalnum() or ch in "_.:-") else "_" for ch in raw)
     return out or "-"
 
@@ -216,7 +220,7 @@ def _try_cancel(ContextInfo, sid, now_ts):
         except Exception as exc:
             if not entry.get("qerr"):
                 entry["qerr"] = True
-                _log("CANCEL_SKIP", sid=sid, reason="QUERY_" + type(exc).__name__)
+                _log("CANCEL_SKIP", sid=sid, reason="QUERY_" + type(exc).__name__, detail=_sanitize_err(exc))
             return (now_ts - started) > CANCEL_RETRY_SECONDS
         if row is None:
             if (now_ts - started) > CANCEL_RETRY_SECONDS:
@@ -234,11 +238,10 @@ def _try_cancel(ContextInfo, sid, now_ts):
     except Exception:
         ok = True
     if not ok:
-        _cancel_done.add(sid)
         _log("CANCEL_SKIP", sid=sid, sysid=sysid, reason="NOT_CANCELLABLE")
         return True
     if DRY_RUN:
-        _cancel_done.add(sid)
+        _cancel_done[sid] = entry.get("attempt", 0)
         _log("CANCEL", sid=sid, sysid=sysid, rc="DRYRUN")
         return True
     ctx = ContextInfo if ContextInfo is not None else _CTX
@@ -257,8 +260,8 @@ def _try_cancel(ContextInfo, sid, now_ts):
             return False
         _log("CANCEL_SKIP", sid=sid, sysid=sysid, reason="CANCEL_FALSE_TIMEOUT")
         return True
-    _cancel_done.add(sid)
-    _log("CANCEL", sid=sid, sysid=sysid, rc=rc)
+    _cancel_done[sid] = entry.get("attempt", 0)
+    _log("CANCEL", sid=sid, sysid=sysid, rc=rc, attempt=entry.get("attempt", 0))
     return True
 
 
@@ -271,10 +274,13 @@ def _handle(ContextInfo, sig, now_ts):
         _seen.add(key)
         _order(ContextInfo, sig, now_ts)
     elif kind == "CANCEL":
-        if not sid or sid in _cancel_done:
+        attempt = sig.get("cancel_attempt", 0)
+        if not sid or type(attempt) is not int or not 0 <= attempt <= 2:
+            return
+        if attempt <= _cancel_done.get(sid, -1):
             return
         sysid = str(sig.get("sysid") or "").strip()
-        key = "CANCEL:%s:%s" % (sid, sysid)
+        key = "CANCEL:%s:%s:%d" % (sid, sysid, attempt)
         if key in _seen:
             return
         _seen.add(key)
@@ -282,8 +288,9 @@ def _handle(ContextInfo, sig, now_ts):
         if reason:
             return _log("CANCEL_SKIP", sid=sid, reason=reason)
         cur = _cancels.get(sid)
-        if cur is None:
-            _cancels[sid] = {"ts": now_ts, "sysid": sysid, "qerr": False, "cerr": False, "rerr": False}
+        if cur is None or attempt > cur.get("attempt", 0):
+            _cancels[sid] = {"ts": now_ts, "sysid": sysid, "attempt": attempt,
+                             "qerr": False, "cerr": False, "rerr": False}
         elif sysid and not cur.get("sysid"):
             cur["sysid"] = sysid
             cur["ts"] = now_ts

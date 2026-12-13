@@ -21,7 +21,7 @@ import os
 import sqlite3
 import tempfile
 import time
-from datetime import datetime, timedelta, time as wall_time
+from datetime import date, datetime, timedelta, time as wall_time
 from decimal import Decimal as D, ROUND_CEILING, ROUND_FLOOR
 from pathlib import Path
 
@@ -70,7 +70,10 @@ class RedisSnapshotStore:
         self._r = None
         if url:
             import redis  # deferred so tests need no redis
-            self._r = redis.from_url(url, decode_responses=True)
+            from redis.backoff import NoBackoff
+            from redis.retry import Retry
+            self._r = redis.from_url(url, decode_responses=True, socket_connect_timeout=0.5,
+                                     socket_timeout=0.5, retry=Retry(NoBackoff(), 0))
 
     def get_json(self, name):
         if self._r is None:
@@ -103,6 +106,7 @@ create table if not exists parent(id text primary key, cycle_key text not null, 
     emitted_at text not null, submitted_at text, terminated_at text, status text not null default 'EMITTED',
     is_final integer not null default 0, filled integer not null default 0, last_rev integer not null default 0,
     cancel_sent_at text, cancel_reason text, raw blob not null);
+create table if not exists cancel_outbox(parent text primary key, id text unique, raw blob not null);
 create table if not exists receipt(name text primary key, parent text not null, rev integer not null,
     status text not null, processed_at text not null);
 create table if not exists event(id integer primary key autoincrement, at text not null, kind text not null,
@@ -146,15 +150,38 @@ def cycle_token(cycle_key):
 
 
 def sim_view(position):
+    """Invalid rows remain identifiable so a corrupt view cannot imply an exit."""
+    try:
+        return _parse_view(position)
+    except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+        return dict(key=position.get("id"), symbol=position.get("etf"), valid=False,
+                    status="DIRTY_SIM_VIEW", opened_at=None, sys_risk_at_open=False)
+
+
+def _parse_view(position):
     """Normalised simulated cycle: initial shares (BUY fills), remaining (lots), prices."""
     book = position.get("book") or {}
     fills = [f for f in book.get("fills", []) if isinstance(f, dict)]
     initial = sum(int(f.get("quantity") or 0) for f in fills if f.get("action") == "BUY")
-    remaining = sum(int(l.get("remaining") or 0) for l in book.get("lots", []) if isinstance(l, dict))
+    lots_in = book.get("lots")
+    require(isinstance(lots_in, list), "missing lots")
+    require(all(type(row["remaining"]) is int and row["remaining"] >= 0 for row in lots_in), "bad lot")
+    remaining = sum(row["remaining"] for row in lots_in)
+    status = position["status"]
+    require(status in ("OPEN", "WAIT_EXIT", "CLOSED", "WAIT_BUY", "CANCELLED"), "bad status")
+    if status == "CLOSED":
+        require(remaining == 0, "closed position has remaining lots")
+    if status in ("OPEN", "WAIT_EXIT"):
+        require(0 < remaining <= initial, "invalid active quantity")
+    # A cycle has exactly one buy parent. Take the latest release date across
+    # lots, never project simulated quantities into the actual ledger.
+    dates = [date.fromisoformat(row["sellable_from"]) for row in lots_in if row.get("sellable_from")]
+    release = max(dates).isoformat() if dates and len(dates) == len(lots_in) else None
     buy_px = next((f.get("raw_price") or f.get("price") for f in fills if f.get("action") == "BUY"), None)
     sell_px = next((f.get("raw_price") or f.get("price") for f in reversed(fills) if f.get("action") != "BUY"), None)
     val = position.get("valuation") or {}
-    return dict(key=position.get("id"), symbol=position.get("etf"), status=position.get("status"),
+    return dict(valid=True, sellable_from=release, key=position.get("id"), symbol=position.get("etf"),
+                status=status,
                 opened_at=position.get("opened_at"), initial=initial, remaining=remaining,
                 buy_price=buy_px, sell_price=sell_px, last_price=val.get("price_cny"),
                 sys_risk_at_open=position.get("sys_risk_at_open") is True)
@@ -168,6 +195,9 @@ class LiveLedger:
         pcols = {r[1] for r in self.db.execute("pragma table_info(parent)")}
         if "terminated_at" not in pcols:
             self.db.execute("alter table parent add column terminated_at text")
+        cols = {r[1] for r in self.db.execute("pragma table_info(live_cycle)")}
+        if "sellable_from" not in cols:
+            self.db.execute("alter table live_cycle add column sellable_from text")
         self.db.commit()
 
     def close(self):
@@ -235,6 +265,7 @@ class LiveFollower:
         self.scope = proto_scope(self.cfg)
         self.root = Path(self.cfg["queue_root"])
         self.live_start = clock(self.cfg["live_start_at"])
+        self.days = self.ledger.meta("trading_days", [])
         if self.cfg.get("chain_log_dir"):
             self.ledger.chain = ChainLog(self.cfg["chain_log_dir"], "SRV", keep_days=self.cfg.get("log_keep_days", 90),
                                          now_fn=self.now_fn)
@@ -356,7 +387,7 @@ class LiveFollower:
         if not (risk["valid"] and risk["state"] == "RED"):
             return out
         for par in self.ledger.open_parents():
-            if par["side"] == "BUY" and not par["cancel_sent_at"]:
+            if par["side"] == "BUY" and not par["cancel_sent_at"] and not par["cancel_reason"]:
                 out.append(self._cancel(now, par, "INTRADAY_SYS_RISK")["control_id"])
         return out
 
@@ -421,6 +452,10 @@ class LiveFollower:
             if {s: q for s, q in p0.items() if q} != {s: q for s, q in p1.items() if q}:
                 result["ok"] = False
                 result["reasons"].append("POSITION_MISMATCH")
+        if close is None:
+            self._alert(now, "NO_CLOSE_SNAPSHOT", day)
+        elif close["_close_day"] != self._trading_day(day, -1):
+            self._alert(now, "STALE_CLOSE_SNAPSHOT", close["_close_day"])
         self.ledger.set_meta("basis:" + day, result)
         self.ledger.log(now, "DAY_BASIS", **result)
         self.ledger.db.commit()
@@ -431,21 +466,46 @@ class LiveFollower:
         rdir, adir = self.root / "receipts", self.root / "receipts_archive"
         if not rdir.is_dir():
             return 0
-        adir.mkdir(exist_ok=True)
+        try:
+            adir.mkdir(exist_ok=True)
+            names = sorted(os.listdir(rdir))
+        except OSError as exc:
+            self._alert(now, "RECEIPT_DIRECTORY_ERROR", type(exc).__name__)
+            return 0
         count = 0
-        for name in sorted(os.listdir(rdir)):
+        for name in names:
             if name.startswith(".") or not name.endswith(".json"):
                 continue
-            raw = (rdir / name).read_bytes()
+            path = rdir / name
+            try:
+                raw = path.read_bytes()
+            except OSError as exc:
+                print("RECEIPT_IO", name, type(exc).__name__, flush=True)
+                continue
             try:
                 msg = load(raw)
                 require(validate("receipts", msg, self.scope) == name, "receipt filename mismatch")
-            except (ValueError, KeyError, TypeError) as exc:
-                self._quarantine(rdir / name, raw, now, "BAD_RECEIPT", str(exc))
+                require(msg["event_type"] == "ORDER_STATE", "UNSUPPORTED_RECEIPT")
+                if self.ledger.db.execute("select 1 from receipt where name=?", (name,)).fetchone() is None:
+                    self._apply_receipt(msg, name, now)
+                elif msg["is_final"]:
+                    final = self.ledger.db.execute("select is_final from parent where id=?",
+                                                   (msg["client_order_id"],)).fetchone()
+                    if final and final[0]:
+                        self._archive_final(msg["client_order_id"])
+                self._archive(path, adir / name, raw)
+            except (ValueError, KeyError, TypeError, ArithmeticError, AttributeError, RecursionError) as exc:
+                self.ledger.db.rollback()
+                reason = "UNSUPPORTED_RECEIPT" if str(exc) == "UNSUPPORTED_RECEIPT" else "BAD_RECEIPT"
+                try:
+                    self._quarantine(path, raw, now, reason, str(exc))
+                except OSError as io:
+                    print("QUARANTINE_IO", name, type(io).__name__, flush=True)
                 continue
-            if self.ledger.db.execute("select 1 from receipt where name=?", (name,)).fetchone() is None:
-                self._apply_receipt(msg, name, now)
-            self._archive(rdir / name, adir / name, raw)
+            except (OSError, sqlite3.Error) as exc:
+                self.ledger.db.rollback()
+                print("RECEIPT_RETRY", name, type(exc).__name__, flush=True)
+                continue
             count += 1
         return count
 
@@ -458,14 +518,21 @@ class LiveFollower:
             self.ledger.log(now, "UNKNOWN_PARENT_RECEIPT", parent=msg["client_order_id"])
             db.commit()
             return
+        require(all(msg[k] == par[k] for k in ("symbol", "side", "trade_date"))
+                and msg["requested_shares"] == par["shares"]
+                and msg["filled_shares"] <= par["shares"], "PARENT_MISMATCH")
+        if par["is_final"]:
+            if msg["revision"] > par["last_rev"]:
+                self.ledger.log(now, "FINAL_STATE_CONFLICT", parent=par["id"], rev=msg["revision"],
+                                status=msg["status"], filled=msg["filled_shares"])
+            db.commit()
+            return
         if msg["revision"] <= par["last_rev"]:
             db.commit()
             return
         filled = int(msg["filled_shares"])
         delta = filled - int(par["filled"])
-        if delta < 0:
-            self.ledger.log(now, "FILL_REGRESSION", parent=par["id"], before=par["filled"], after=filled)
-            delta = 0
+        require(delta >= 0, "FILL_REGRESSION")
         if delta:
             sign = 1 if par["side"] == "BUY" else -1
             db.execute("update live_cycle set owned=max(0, owned+?) where cycle_key=?", (sign * delta, par["cycle_key"]))
@@ -499,9 +566,12 @@ class LiveFollower:
                 self.ledger.log(now, "MANUAL_INTERVENTION", cycle=par["cycle_key"], symbol=par["symbol"],
                                 parent=par["id"], side=par["side"], status=msg["status"], reason="EXTERNAL_CANCEL")
         if msg["is_final"]:
-            self._archive_final(par["id"])
+            db.execute("delete from cancel_outbox where parent=?", (par["id"],))
         self.ledger.log(now, "RECEIPT", parent=par["id"], status=msg["status"], filled=filled, rev=msg["revision"])
         db.commit()
+
+        if msg["is_final"]:
+            self._archive_final(par["id"])
 
     # ---------- publishing ----------
     def _atomic_write(self, queue, name, raw):
@@ -598,6 +668,7 @@ class LiveFollower:
 
     def republish_unsent(self):
         """After a crash between commit and file write, re-publish identical bytes for open parents."""
+        self._flush_cancels(self.now_fn())
         pdir, adir = self.root / "pending", self.root / "pending_archive"
         for par in self.ledger.open_parents():
             name = par["id"] + ".json"
@@ -611,28 +682,132 @@ class LiveFollower:
                    control_id=cid, control_type="CANCEL", client_order_id=par["id"],
                    created_at=now.isoformat(), trade_date=par["trade_date"], reason_code=reason)
         validate("control", msg, self.scope)
-        self.ledger.db.execute("update parent set cancel_sent_at=?, cancel_reason=? where id=?",
-                               (now.isoformat(), reason, par["id"]))
-        self.ledger.log(now, "CANCEL", parent=par["id"], reason=reason)
-        self.ledger.db.commit()
-        self._atomic_write("control", cid + ".json", dump(msg))
+        db = self.ledger.db
+        db.execute("insert or ignore into cancel_outbox values(?,?,?)", (par["id"], cid, dump(msg)))
+        db.execute("update parent set cancel_reason=? where id=?", (reason, par["id"]))
+        db.commit()
+        self._flush_cancels(now, par["id"])
         return msg
+
+    def _flush_cancels(self, now, parent=None):
+        db = self.ledger.db
+        rows = db.execute("""select o.* from cancel_outbox o join parent p on p.id=o.parent
+                             where p.is_final=0 and (? is null or o.parent=?)""", (parent, parent)).fetchall()
+        for row in rows:
+            name = row["id"] + ".json"
+            path = self.root / "control" / name
+            try:
+                if path.exists():
+                    if path.read_bytes() != row["raw"]:
+                        self._alert(now, "CANCEL_CONTENT_CONFLICT", row["id"])
+                        continue
+                else:
+                    self._atomic_write("control", name, row["raw"])
+            except OSError:
+                self._alert(now, "CANCEL_WRITE_FAILED", row["id"])
+                continue
+            with db:
+                db.execute("update parent set cancel_sent_at=? where id=?", (now.isoformat(), row["parent"]))
+                db.execute("delete from cancel_outbox where parent=?", (row["parent"],))
+                self.ledger.log(now, "CANCEL", parent=row["parent"], reason=load(row["raw"])["reason_code"])
+
+    def _alert(self, now, reason, target):
+        key = f"alert:{now.date()}:{reason}:{target}"
+        if not self.ledger.meta(key):
+            self.ledger.set_meta(key, True)
+            self.ledger.log(now, "CRITICAL", reason=reason, target=target)
+            self.ledger.db.commit()
+            print("CRITICAL", reason, target, flush=True)
+
+    def _trading_day(self, day, step):
+        eligible = [d for d in self.days if (d > day if step > 0 else d < day)]
+        if eligible and self.days[0] <= day <= self.days[-1]:
+            return min(eligible) if step > 0 else max(eligible)
+        # Legacy snapshots have no calendar. Same-day sale still requires
+        # explicit release from the original lot, and broker availability.
+        d = date.fromisoformat(day) + timedelta(days=step)
+        while d.weekday() >= 5:
+            d += timedelta(days=step)
+        return d.isoformat()
+
+    def _holiday(self, day):
+        return bool(self.days and self.days[0] <= day <= self.days[-1] and day not in self.days)
+
+    def _close_watch(self, now, day):
+        if now.time() < wall_time(15, 5) or now.weekday() >= 5 or self._holiday(day):
+            return
+        if getattr(self, "_checked_close", None) == day:
+            return
+        doc = self._read_json(self.root / "snapshot" / "close" / (day + ".json"))
+        if not isinstance(doc, dict) or not str(doc.get("snapshot_at", "")).startswith(day):
+            self._alert(now, "MISSING_CLOSE_1505", day)
+        self._checked_close = day
+
+    def _release(self, cyc):
+        if cyc["sellable_from"]:
+            return cyc["sellable_from"]
+        # Pre-upgrade cycles: one live buy parent per cycle, never infer
+        # settlement from the simulator's (possibly earlier) opening date.
+        row = self.ledger.db.execute(
+            "select max(trade_date) from parent where cycle_key=? and side='BUY' and filled>0",
+            (cyc["cycle_key"],)).fetchone()
+        if not row[0]:
+            return None
+        release = self._trading_day(row[0], 1)
+        with self.ledger.db:
+            self.ledger.db.execute("update live_cycle set sellable_from=? where cycle_key=?",
+                                   (release, cyc["cycle_key"]))
+        return release
 
     # ---------- one pass ----------
     def run_pass(self):
         now = self.now_fn()
         day = now.date().isoformat()
         self.ingest_receipts(now)
+        self._flush_cancels(now)
         hb = self.heartbeat(now)
-        snap, snap_issue = self.snapshot(now)
-        cycle_doc = self.store.target_positions()
+        try:
+            snap, snap_issue = self.snapshot(now)
+        except (ValueError, TypeError, AttributeError, ArithmeticError):
+            snap, snap_issue = None, "BAD_SNAPSHOT"
+        try:
+            cycle_doc = self.store.target_positions()
+        except Exception as exc:
+            cycle_doc = None
+            self._alert(now, "TARGETS_UNREADABLE", type(exc).__name__)
         targets_ok = isinstance(cycle_doc, dict) and bool(cycle_doc.get("metadata")) and \
             isinstance(cycle_doc.get("positions"), list)
-        views = {v["key"]: v for v in (sim_view(p) for p in (cycle_doc or {}).get("positions", [])) if v["key"]} \
-            if targets_ok else {}
+        views = {}
+        dirty = set()
+        if targets_ok:
+            meta = cycle_doc["metadata"]
+            days = meta.get("trading_days") if isinstance(meta, dict) else None
+            if isinstance(days, list) and days and days != self.days:
+                try:
+                    parsed = sorted({date.fromisoformat(d).isoformat() for d in days})
+                except (ValueError, TypeError):
+                    self._alert(now, "INVALID_CALENDAR", day)
+                else:
+                    self.days = parsed
+                    self.ledger.set_meta("trading_days", parsed)
+                    self.ledger.db.commit()
+            for pos in cycle_doc["positions"]:
+                if not isinstance(pos, dict) or not isinstance(pos.get("id"), str) or not isinstance(pos.get("etf"), str):
+                    targets_ok = False
+                    self._alert(now, "DIRTY_SIM_VIEW", "unidentified")
+                    break
+                view = sim_view(pos)
+                if not view["valid"] or view["key"] in views:
+                    dirty.add(view["symbol"])
+                    if view["key"] in views:
+                        dirty.add(views[view["key"]]["symbol"])
+                views[view["key"]] = view
         risk = self.sys_risk(now)
         report = dict(at=now.isoformat(), link=hb, snapshot_issue=snap_issue, emitted=[], cancels=[], blocked=[],
                       sys_risk=risk)
+        for symbol in sorted(dirty):
+            self._alert(now, "DIRTY_SIM_VIEW", symbol)
+            report["blocked"].append(f"{symbol}: DIRTY_SIM_VIEW")
         self._note_risk(now, risk)
         if targets_ok:
             self._mark_skipped(now, day, views)
@@ -640,6 +815,7 @@ class LiveFollower:
         # 1. cancels: never gated by link state or snapshot; RED also withdraws in-flight buys
         report["cancels"] = self._cancels(now, hb, views, targets_ok)
         report["cancels"] += self._risk_cancels(now, risk)
+        self._close_watch(now, day)
 
         # 2. gates for new risk
         gate = []
@@ -654,7 +830,7 @@ class LiveFollower:
         if (self.root / "control_local" / "KILL").exists():
             gate.append("SERVER_KILL")
         if gate:
-            report["blocked"] = gate
+            report["blocked"].extend(gate)
             self._log_state(now, report, hb)
             self._write_status(report)
             return report
@@ -662,7 +838,7 @@ class LiveFollower:
         report["basis"] = basis
         held = self.positions(snap)
         cycles = self.ledger.cycles()
-        busy = {p["symbol"] for p in self.ledger.open_parents()}
+        busy = dirty | {p["symbol"] for p in self.ledger.open_parents()}
         self._sync_external_sells(now, day, views, cycles, busy, snap)
         cycles = self.ledger.cycles()
         locks = self.ledger.manual_locks(day)
@@ -683,7 +859,11 @@ class LiveFollower:
                 if view is None:
                     report["blocked"].append(f"{cyc['symbol']}: CYCLE_MISSING")
                     continue
-                if view["status"] == "CLOSED" or view["remaining"] <= 0:
+                if view["symbol"] != cyc["symbol"] or view["status"] not in ("OPEN", "WAIT_EXIT", "CLOSED"):
+                    self._alert(now, "DIRTY_SIM_VIEW", cyc["symbol"])
+                    busy.add(cyc["symbol"])
+                    continue
+                if view["status"] == "CLOSED":
                     self._sell(now, cyc, view, "CLOSE_ALL", cyc["owned"], sellable, report, held, snap=snap)
                     busy.add(cyc["symbol"])
                 elif view["status"] == "WAIT_EXIT":
@@ -725,7 +905,7 @@ class LiveFollower:
         out = []
         sweep = now.time() >= SWEEP_AT
         for par in self.ledger.open_parents():
-            if par["cancel_sent_at"]:
+            if par["cancel_sent_at"] or par["cancel_reason"]:
                 continue
             reason = None
             if sweep:
@@ -762,7 +942,7 @@ class LiveFollower:
             if cyc["owned"] <= 0 or cyc["symbol"] in busy:
                 continue
             view = views.get(key)
-            exiting = view is not None and (view["status"] == "CLOSED" or view["remaining"] <= 0)
+            exiting = view is not None and view["status"] == "CLOSED" and view["symbol"] == cyc["symbol"]
             if key not in locks and not exiting:
                 continue
             sym = cyc["symbol"]
@@ -824,14 +1004,22 @@ class LiveFollower:
         prior = [p for p in self.ledger.parents_for(cyc["cycle_key"]) if p["side"] == "SELL" and p["trade_date"] == day]
         if action == "REDUCE_TO":
             if any(p["sell_key"] == sell_key for p in prior):
+                if qty > 0 and cyc["owned"] > 0:
+                    self._alert(now, "REDUCE_ATTEMPTS_EXHAUSTED", f"{cyc['symbol']}:{cyc['owned'] - qty}")
                 report["blocked"].append(f"{cyc['symbol']}: NORMAL_SELL_DONE_TODAY")
                 return
             urgency = "NORMAL"
         else:
             if len([p for p in prior if p["action"] == "CLOSE_ALL"]) >= int(self.cfg["force_exit_attempts"]):
+                if qty > 0 and cyc["owned"] > 0:
+                    self._alert(now, "EXIT_ATTEMPTS_EXHAUSTED", cyc["symbol"])
                 report["blocked"].append(f"{cyc['symbol']}: FORCE_EXIT_ATTEMPTS")
                 return
             urgency = "FORCE_EXIT"
+        release = self._release(cyc)
+        if not release or release > day or self._holiday(day):
+            report["blocked"].append(f"{cyc['symbol']}: WAIT_T1")
+            return
         desired = min(qty, cyc["owned"])
         if prior and snap is not None and sellable < desired:
             last_prior = prior[-1]
@@ -944,9 +1132,13 @@ class LiveFollower:
                 self.ledger.log(now, "SKIP_BUY", cycle=key, reason=reason, shares=shares)
                 self.ledger.db.commit()
                 continue
+            release = view.get("sellable_from")
+            if not release or release < day or self._holiday(release):
+                release = self._trading_day(day, 1)
             self.ledger.db.execute(
-                "insert into live_cycle(cycle_key,symbol,opened_at,sim_initial,k,owned,buy_done,created_at)"
-                " values(?,?,?,?,?,0,0,?)", (key, sym, view["opened_at"], view["initial"], str(k), now.isoformat()))
+                "insert into live_cycle(cycle_key,symbol,opened_at,sim_initial,k,owned,buy_done,created_at,sellable_from)"
+                " values(?,?,?,?,?,0,0,?,?)",
+                (key, sym, view["opened_at"], view["initial"], str(k), now.isoformat(), release))
             cyc = dict(cycle_key=key, symbol=sym)
             msg = self._order(now, cyc, "OPEN_BUY", shares, ref, 0)
             self._emit(now, cyc, msg, 0)
@@ -1020,6 +1212,7 @@ def main():
                     print(json.dumps(dict(at=report["at"], emitted=report["emitted"], cancels=report["cancels"]),
                                      ensure_ascii=False), flush=True)
             except Exception as exc:   # keep looping; the next pass re-reads durable state
+                ledger.db.rollback()
                 print("LIVE_FOLLOW_ERROR", type(exc).__name__, str(exc)[:200], flush=True)
             if args.once:
                 break

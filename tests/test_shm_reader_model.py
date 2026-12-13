@@ -238,11 +238,35 @@ class ContextLifecycleTests(unittest.TestCase):
             self.m.HDR_MAX_DAILY_BUYS: 10,
         }.get(off, 0)
 
-    def test_source_is_pure_ascii_and_version_203(self):
-        self.assertEqual(self.m.VERSION, "HSHM-2.0.3")
+    def test_source_is_pure_ascii_and_version_204(self):
+        self.assertEqual(self.m.VERSION, "HSHM-2.0.4")
         with open(self.m.__file__, "rb") as fp:
             raw = fp.read()
         self.assertTrue(all(b < 128 for b in raw))
+
+    def test_cancel_attempt_survives_both_dedup_layers(self):
+        ctx = self.FakePyContext(alive=True)
+        now = time.time()
+        sig = dict(t="CANCEL", sid="H99", sysid="S9", day=self.day, acct="9072")
+        for attempt in (0, 0, 1, 1, 2, 2):
+            self.m._handle(ctx, dict(sig, cancel_attempt=attempt), now)
+            if "H99" in self.m._cancels:
+                self.assertTrue(self.m._try_cancel(ctx, "H99", now))
+                self.m._cancels.pop("H99")
+        self.assertEqual(len(self.cancels), 3)
+
+    def test_temporarily_not_cancellable(self):
+        ctx = self.FakePyContext(alive=True)
+        now = time.time()
+        sig = dict(t="CANCEL", sid="H98", sysid="S9", day=self.day, acct="9072")
+        self.m.can_cancel_order = lambda *args: False
+        self.m._handle(ctx, sig, now)
+        self.assertTrue(self.m._try_cancel(ctx, "H98", now))
+        self.assertNotIn("H98", self.m._cancel_done)
+        self.m.can_cancel_order = lambda *args: True
+        self.m._handle(ctx, dict(sig, cancel_attempt=1), now)
+        self.assertTrue(self.m._try_cancel(ctx, "H98", now))
+        self.assertEqual(len(self.cancels), 1)
 
     def test_qmt_frame_walker_and_post_init_invalidated_ctx(self):
         init_ctx = self.FakePyContext(alive=True)

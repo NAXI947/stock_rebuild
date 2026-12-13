@@ -196,7 +196,7 @@ def _publish_live_account(ledger, cache, prefix, account_only):
     as_of = state.get("last_event_at") or report_meta["publication_at"]
     revision = state.get("view_revision", 0)
     meta = dict(report_meta, input_kind=ledger.origin, version=as_of, source="v22_accounts",
-                account_version=state["version"], account_as_of=as_of, account_revision=revision)
+                account_version=state["version"], account_as_of=as_of, account_revision=revision, trading_days=days)
     # Match the workbench: all active rows, the last 50 closures and 20 cancelled
     # buys. Accuracy below always includes the entire account history.
     cycles = project_cycles(state, moment(as_of), days)

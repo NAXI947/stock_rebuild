@@ -641,7 +641,7 @@ function qmtOverviewCard(qs) {
   if (qs.unconfirmed_fee_count) alerts.push("有 "+qs.unconfirmed_fee_count+" 笔成交费用为规则估算或未填，可核销确认");
   if (alerts.length) box.append(elt("p",alerts.join("；"),"muted"));
   if (qs.top_positions?.length) {
-    const reconLabels={MATCHED:"一致",TARGET_UNKNOWN:"目标待核对",TARGET_DIFF:"目标偏差",LEDGER_DIFF:"账本偏差",T1_LOCKED:"T+1 锁定",NO_SNAPSHOT:"无快照"};
+    const reconLabels={MATCHED:"一致",TARGET_UNKNOWN:"目标待核对",TARGET_DIFF:"目标偏差",LEDGER_DIFF:"账本偏差",T1_LOCKED:"暂无可卖",NO_SNAPSHOT:"无快照"};
     box.append(table(["ETF","名称","QMT 实盘份额","市值（元）","仓位占比","浮盈（元）","状态"],qs.top_positions.map(p=>[
       p.etf,p.name ?? "—",p.qmt_shares,decimalText(p.qmt_market_value),pct(p.weight_pct),
       decimalText(p.qmt_float_profit),reconLabels[p.status] ?? p.status,
@@ -2894,7 +2894,7 @@ const RECON_META = {
   TARGET_UNKNOWN:["目标待核对","muted"],
   TARGET_DIFF:["目标偏差","warn"],
   LEDGER_DIFF:["账本偏差","danger"],
-  T1_LOCKED:["T+1 锁定","info"],
+  T1_LOCKED:["暂无可卖","info"],
   NO_SNAPSHOT:["无快照","muted"],
 };
 function formatFeeSummary(rules) {
@@ -2903,6 +2903,96 @@ function formatFeeSummary(rules) {
   const min = Number(rules.etf_min_fee_cny);
   const minText = Number.isFinite(min) && min > 0 ? "最低 " + decimalText(min) + " 元" : "无最低";
   return "万 " + wan + " · " + minText;
+}
+
+// Read-only base lines. Use the strategy sample for every distance, including after hours.
+const exitPrice = value => Number(value)>0 ? decimalText(value,6) : "—";
+function exitBadges(r, sync) {
+  const v=r.exit_indicators, badges=elt("div",undefined,"pill-row");
+  const price=Number(v.price);
+  if (v.status==="WAIT_EXIT") badges.append(pill("等待退出","warn"));
+  if (v.reduce_pending) badges.append(pill("减仓在途","info"));
+  if (v.locked_until) badges.append(pill("策略 T+1","info"));
+  if (!(price>0)) badges.append(pill("缺策略报价"));
+  else if (v.quote_tradeable===false) badges.append(pill("策略行情不可交易"));
+  else if (!v.quote_live || sync.sync_state!=="LIVE_ONLINE") badges.append(pill("历史快照"));
+  else if (v.status==="OPEN") {
+    const floor=Math.max(Number(v.stop_loss_price)||0, v.after_open ? Number(v.breakeven_price)||0 : 0,
+                         v.after_open ? Number(v.trailing_price)||0 : 0);
+    const buffer=(price-floor)/price;
+    if (floor>price*0.99) {
+      badges.append(pill(buffer<=0 ? "已到保护线" : "距保护线 "+fractionPct(buffer), floor>price*0.995 ? "danger" : "near"));
+    }
+    const upside=(Number(v.target_price)-price)/price;
+    if (v.after_open && !v.reduce_pending && !v.reduced && !v.target_filled && v.target_price>0 && Number(v.target_price)<price*1.005) {
+      badges.append(pill(upside<=0 ? "已到止盈价" : "距止盈 "+fractionPct(upside),"warn"));
+    }
+  }
+  return badges;
+}
+function exitSummary(r, sync) {
+  const v=r.exit_indicators;
+  if (!v) return elt("span",r.qmt_shares>0 ? "周期指标待核对" : "—","muted");
+  const box=elt("div",undefined,"exit-summary");
+  const badges=exitBadges(r,sync);
+  const be=v.breakeven_price>0, trail=v.trailing_price>0;
+  const target=v.reduced || v.target_filled ? "止盈参考" : "首次止盈";
+  box.append(elt("span","止损 "+exitPrice(v.stop_loss_price)+" · "+target+" "+exitPrice(v.target_price)),
+    elt("span",be ? "保本已激活 "+exitPrice(v.breakeven_price) : v.arm_price>0 ? "保本待激活 "+exitPrice(v.arm_price) : "保本待核对",be?"exit-armed":"muted"),
+    elt("span",trail ? "移动止盈 "+exitPrice(v.trailing_price) : "移动止盈未激活",trail?"exit-armed":"muted"));
+  if (v.reduced || v.target_filled) box.append(elt("span",v.target_filled ? "目标减仓有成交" : "已减仓","muted"));
+  if (badges.children.length) box.append(badges);
+  return box;
+}
+function showExitDetail(modal, r, sync) {
+  const v=r.exit_indicators, price=Number(v.price);
+  modal.titleEl.textContent=r.etf+" · 策略退出指标";
+  modal.subEl.textContent=[v.strategy_revision_id || "版本待核对",regimeLabel(v.regime),"策略采样 "+time(v.sampled_at)].filter(Boolean).join(" · ");
+  modal.subEl.hidden=false;
+  const facts=items=>{
+    const grid=elt("dl",undefined,"exit-facts");
+    for (const [label,value] of items) {
+      const entry=elt("div");
+      entry.append(elt("dt",label),elt("dd",display(value)));
+      grid.append(entry);
+    }
+    return grid;
+  };
+  const line=(label,level,rule,status)=>{
+    const gap=price>0 && level>0 ? Number(level)-price : null;
+    return [cellStack(label,status),cellStack(exitPrice(level),rule),
+      gap==null ? "—" : cellStack(fmtSignedDecimal(gap,6),fmtSignedPct(gap/price,100))];
+  };
+  const reduced=v.target_filled ? "目标减仓有成交" : v.reduced ? "已减仓" : "未减仓";
+  const days=n=>n==null ? "—" : "T+"+n;
+  const costGap=r.qmt_unit_cost>0 ? Number(r.qmt_unit_cost)-Number(v.strategy_cost) : null;
+  const tightened=v.peak_return_ratio!=null && v.high_ratio!=null && Number(v.peak_return_ratio)>=Number(v.high_ratio);
+  const width=v.drawdown_ratio==null ? null : Number(v.drawdown_ratio)*(tightened ? 0.75 : 1);
+  const widthText=width==null ? "—" : Number((width*100).toFixed(4))+"%";
+  const lines=table(["基础线 / 状态","价格（元） / 规则","价差（元） / 幅度"],[
+    line("止损",v.stop_loss_price,"成本下方 "+fractionPct(v.stop_ratio),v.stop_loss_price>0 ? "基础保护" : "待核对"),
+    line("保本激活",v.arm_price,"涨幅 "+fractionPct(v.arm_ratio),v.breakeven_price>0 ? "已激活" : v.arm_price>0 ? "待激活" : "待核对"),
+    line("保本保护",v.breakeven_price,"策略保存值",v.breakeven_price>0 ? "已启用" : "未启用"),
+    line("首次止盈",v.target_price,"涨幅 "+fractionPct(v.target_ratio),reduced),
+    line("移动止盈",v.trailing_price,"回撤 "+widthText,v.trailing_price>0 ? "已激活" : "未激活"),
+  ]);
+  lines.className+=" exit-lines";
+  modal.body.replaceChildren(
+    facts([["策略采样价",exitPrice(v.price)],["策略成本",exitPrice(v.strategy_cost)],["券商成本",exitPrice(r.qmt_unit_cost)],
+      ["成本差（券商 − 策略）",fmtSignedDecimal(costGap,6)],["峰值 / 峰值涨幅",exitPrice(v.peak_price)+" / "+fractionPct(v.peak_return_ratio)],
+      ["ATR20",v.atr_missing ? "原始值缺失" : fractionPct(v.atr20)]]),
+    exitBadges(r,sync),lines,
+    elt("p","价差为线价减策略采样价，幅度以采样价为分母。正值在采样价上方，负值在下方。","muted"),
+    facts([["持有交易日 / 上限",days(v.elapsed_trade_days)+" / "+days(v.max_days)],
+      ["滞涨检查",days(v.stagnant_days)+" 起低于 "+fractionPct(v.stagnant_return)],
+      ["转弱交易日",v.weak_days==null ? "—" : v.weak_days+" 天"],
+      ["基础回撤 / 收紧涨幅",fractionPct(v.drawdown_ratio)+" / "+fractionPct(v.high_ratio)],
+      ["策略交收",v.locked_until ? "T+1 · "+v.locked_until+" 起可卖" : "未标记 T+1 锁定"],
+      ["QMT 可卖 / 实持",display(r.qmt_sellable)+" / "+display(r.qmt_shares)+" 份"]]),
+    elt("p","09:35 起检查保本和止盈。峰值达到收紧涨幅后，回撤宽度乘以 0.75。14:05 起检查滞涨与期限，到期可因强势豁免。红灯临时规则、转弱信号及可卖限制另行判断。","muted"),
+  );
+  openDialog(modal.dialog);
+  modal.dialog.scrollTop=0;
 }
 
 async function renderTrades() {
@@ -2920,7 +3010,7 @@ async function renderTrades() {
   const closedList=qmtSync?.closed_summary ?? data.closed_summary ?? [];
   const nonStratList=qmtSync?.non_strategy_positions ?? [];
 
-  // Pre-build 3 modals mounted inside screen (hidden until openDialog)
+  const exitModal=makeModal("策略退出指标");
   const entryModal=makeModal("录入真实成交","支持人工记账与补录历史买入以闭合 FIFO 成本");
   const form=elt("form",undefined,"modal-form-grid");
   const code=input("text","etf",true); code.placeholder="512480.SH";
@@ -3158,10 +3248,16 @@ async function renderTrades() {
   const reconBar=elt("div",undefined,"filter-bar");
   const reconTabs=elt("div",undefined,"toolbar tabs compact-tabs");
   const buildReconTable=(items, emptyMsg)=>table(
-    ["ETF / 名称","状态","实盘 vs 跟单目标","现价 / 成本价","市值 / 占比","浮盈 / 收益率","账本核对","操作"],
+    ["ETF / 名称","状态","实盘 vs 跟单目标","QMT 现价 / 成本","策略基础线（元）","市值 / 占比","浮盈 / 收益率","账本核对","操作"],
     items.map(r=>{
       const [statusText,statusTone]=RECON_META[r.status] || [r.status,"muted"];
       const nameNode=cellStack(r.etf,r.name ?? "—");
+      nameNode.className+=" recon-symbol";
+      if (r.exit_indicators) {
+        const detail=button("指标详情",()=>showExitDetail(exitModal,r,qmtSync),"exit-detail");
+        detail.setAttribute("aria-label",r.etf+" 指标详情");
+        nameNode.append(detail);
+      }
       const stNode=pill(statusText,statusTone);
 
       const diffTarget=r.target_minus_qmt;
@@ -3178,7 +3274,8 @@ async function renderTrades() {
         shareNode.append(elt("small","模拟持仓 "+r.sim_shares+" · 跟单系数 "+ratio));
       }
 
-      const priceNode=cellStack(decimalText(r.qmt_current_price),"成本 "+decimalText(r.qmt_unit_cost));
+      const priceNode=cellStack(decimalText(r.qmt_current_price,4),"成本 "+decimalText(r.qmt_unit_cost,4));
+      const exitNode=exitSummary(r,qmtSync);
       const mvNode=cellStack(decimalText(r.qmt_market_value ?? "0"),pct(r.weight_pct));
       const pnlNode=cellStack(
         fmtSignedDecimal(r.qmt_float_profit),
@@ -3208,7 +3305,7 @@ async function renderTrades() {
         button("看成交",()=>filterFillsByEtf(r.etf)),
         button("回测周期",()=>jumpToBacktestEtf(r.etf)),
       );
-      return [nameNode,stNode,shareNode,priceNode,mvNode,pnlNode,ledgerCell,ops];
+      return [nameNode,stNode,shareNode,priceNode,exitNode,mvNode,pnlNode,ledgerCell,ops];
     }),emptyMsg);
 
   const allReconWrap=elt("div");
@@ -3241,7 +3338,9 @@ async function renderTrades() {
 
   if (tradesUI.tab==="diff" && !diffRows.length) tradesUI.tab="positions";
   if (tradesUI.tab==="closed" && !closedList.length) tradesUI.tab="positions";
+  const exitNote=elt("p","基础线按策略成本计算，距离以刷新时的策略采样价为准。保护线取已启用的最高保护价。点击「指标详情」查看采样时间和价差。","muted exit-note");
   const applyReconTab=()=>{
+    exitNote.hidden=tradesUI.tab==="closed";
     allReconWrap.hidden=tradesUI.tab!=="positions";
     diffReconWrap.hidden=tradesUI.tab!=="diff";
     closedWrap.hidden=tradesUI.tab!=="closed";
@@ -3258,7 +3357,7 @@ async function renderTrades() {
     reconTabs.append(b);
   }
   reconBar.append(reconTabs);
-  reconCard.append(reconBar,allReconWrap,diffReconWrap,closedWrap);
+  reconCard.append(reconBar,exitNote,allReconWrap,diffReconWrap,closedWrap);
   applyReconTab();
   blocks.push(reconCard);
 
@@ -3379,7 +3478,7 @@ async function renderTrades() {
   fillBar.append(fillFilters);
   fillsCard.append(fillBar,fillTableWrap,fillPager);
   renderFillsTable();
-  blocks.push(fillsCard,entryModal.dialog,feeModal.dialog,adjustModal.dialog);
+  blocks.push(fillsCard,entryModal.dialog,feeModal.dialog,adjustModal.dialog,exitModal.dialog);
 
   screen.replaceChildren(...blocks);
 }

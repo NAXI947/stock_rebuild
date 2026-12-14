@@ -15,8 +15,10 @@ import json
 from pathlib import Path
 import re
 import time
+from typing import NamedTuple
 
 from . import actual_trades
+from .account_v22 import sale_locked_today
 from .ledger import encode
 from .simulator import CHINA, CODE, Calendar, decimal, integer, moment, money
 from .v22_views import read_etf_names
@@ -291,6 +293,64 @@ def ingest_snapshot(ledger, doc, *, allowed_etfs, account_alias=None, sync_actua
     )
 
 
+class _FollowTarget(NamedTuple):
+    remaining: int | None = None
+    ratio: str | None = None
+    target: int | None = None
+    cycle: dict | None = None
+
+
+def _exit_indicators(cycle, now, calendar, ttl_seconds):
+    """Project the matched cycle's base lines using only its own cost and quote."""
+    seen = cycle.get("exit_view") or {}
+    try:
+        cost = decimal(seen.get("strategy_cost"))
+    except ValueError:
+        return None
+    if cost <= 0 or not any(seen.get(key) for key in ("stop_loss_price", "arm_ratio", "target_ratio",
+                                                        "breakeven_price", "trailing_price")):
+        return None
+
+    def threshold(key):
+        try:
+            ratio = decimal(seen.get(key))
+        except ValueError:
+            return None
+        return str(cost * (1 + ratio)) if ratio > 0 else None
+
+    quote = (cycle.get("valuation") or {}).get("price_cny")
+    sampled_at = seen.get("sampled_at")
+    sampled = None
+    try:
+        sampled = moment(sampled_at)
+        valid = decimal(quote) > 0
+    except (TypeError, ValueError):
+        valid = False
+    fresh = (valid and seen.get("quote_tradeable") is True and sampled.date() == now.date()
+             and 0 <= (now - sampled).total_seconds() <= ttl_seconds)
+    # Restrict the live proximity badges to trading hours. Historical lines remain readable.
+    try:
+        live = fresh and bool(calendar) and Calendar(calendar).legal(now)
+    except ValueError:
+        live = False
+    lots = [lot for lot in cycle["book"]["lots"] if lot["remaining"]]
+    locked = sale_locked_today(cycle["book"], now.date())
+    fields = ("strategy_cost", "strategy_revision_id", "regime", "atr20", "atr_missing",
+              "stop_loss_price", "stop_ratio", "breakeven_price", "arm_ratio", "target_ratio",
+              "trailing_price", "drawdown_ratio", "high_ratio", "peak_price", "peak_return_ratio",
+              "stagnant_days", "stagnant_return", "max_days", "reduced", "target_filled", "sampled_at",
+              "quote_tradeable", "reduce_pending")
+    return dict(
+        {k: seen.get(k) for k in fields},
+        cycle_id=cycle["id"], status=cycle["status"], elapsed_trade_days=cycle.get("elapsed_trade_days"),
+        weak_days=len(seen.get("weak_days") or []),
+        locked_until=min(lot["sellable_from"] for lot in lots) if locked else None,
+        arm_price=threshold("arm_ratio"), target_price=threshold("target_ratio"),
+        price=quote if valid else None, quote_live=live,
+        after_open=valid and (sampled.hour, sampled.minute) >= (9, 35),
+    )
+
+
 def _strategy_open_targets(ledger, calendar, follow, *, snapshot_view=None):
     if snapshot_view is not None:
         view = snapshot_view
@@ -321,9 +381,10 @@ def _strategy_open_targets(ledger, calendar, follow, *, snapshot_view=None):
         elif ratio and state == "CLOSED" and remaining == 0:
             target = 0
         if sym in targets:
-            targets[sym] = (None, None, None)
+            targets[sym] = _FollowTarget()
         else:
-            targets[sym] = (remaining, ratio, target)
+            matched = cycle if ratio and remaining and state in ("OPEN", "WAIT_EXIT") else None
+            targets[sym] = _FollowTarget(remaining, ratio, target, matched)
     return targets
 
 
@@ -400,7 +461,7 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60,
     reconciliation = []
     qmt_float_total = Decimal("0.00")
     for sym in symbols:
-        sim_shares, follow_ratio, target_shares = targets.get(sym, (None, None, None))
+        sim_shares, follow_ratio, target_shares, cycle = targets.get(sym, _FollowTarget())
         qpos = qmt_map.get(sym)
         lpos = ledger_map.get(sym)
         qmt_shares = qpos["total_shares"] if qpos else 0
@@ -441,6 +502,7 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60,
         reconciliation.append(dict(
             etf=sym,
             name=(qpos or {}).get("name") or names.get(sym),
+            exit_indicators=_exit_indicators(cycle, now, calendar, ttl_seconds) if cycle and qmt_shares else None,
             sim_shares=sim_shares,
             follow_ratio=follow_ratio,
             target_shares=target_shares,

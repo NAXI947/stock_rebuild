@@ -381,6 +381,13 @@ def _position_view(code, pos, state, at, days, names, orders):
             return_pct=str((profit / initial * 100).quantize(Decimal(".0001"))) if profit is not None and initial else None,
         ),
         exit_view=dict(
+            strategy_cost=str(cost),
+            quote_tradeable=quote.get("tradeable") if quote else None,
+            reduce_pending=bool(pending and pending["action"] == "REDUCE"),
+            strategy_revision_id=lines.get("strategy_revision_id") or (pos.get("strategy_revision") or {}).get("id"),
+            stop_ratio=lines.get("stop"),
+            high_ratio=lines.get("high"),
+            target_filled=pos.get("target_filled"),
             regime=pos.get("regime"),
             atr20=pos.get("atr"),
             atr_missing=lines.get("atr_missing"),

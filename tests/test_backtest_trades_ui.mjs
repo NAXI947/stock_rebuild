@@ -289,7 +289,7 @@ test("trades page renders anomaly banner, 4 KPIs, target diff, modal workflows, 
   // Backfill button opens entry modal with prefilled fields
   await button(screen,"补录历史买入").dispatch("click");
   const dialogs=walk(screen,n=>n.tagName==="dialog");
-  assert.equal(dialogs.length,3); // entry, fee rules, fee adjust
+  assert.equal(dialogs.length,4); // entry, fee rules, fee adjust, exit indicators
   assert.equal(dialogs[0].open,true);
   assert.equal(named(dialogs[0],"etf").value,"159805.SZ");
   assert.equal(named(dialogs[0],"quantity").value,"1000");
@@ -316,4 +316,52 @@ test("trades page renders anomaly banner, 4 KPIs, target diff, modal workflows, 
   const btDialogs=walk(screen,n=>n.tagName==="dialog");
   assert.equal(btDialogs[0].open,true);
   assert.ok(btDialogs[0].textContent.includes("515880.SH"));
+});
+
+
+test("strategy holdings keep broker and strategy prices separate and open read-only exit details",async()=>{
+  const v={status:"OPEN",strategy_revision_id:"v221-20261210",regime:"RANGE_ROTATION",strategy_cost:"1.236",
+    sampled_at:"2026-12-14T10:33:33+08:00",price:"1.259",after_open:true,quote_live:true,
+    arm_price:"1.254540",breakeven_price:"1.242180",stop_loss_price:"1.205100",target_price:"1.261956",
+    arm_ratio:"0.015",target_ratio:"0.021",stop_ratio:"0.025",drawdown_ratio:"0.011",high_ratio:"0.045",
+    weak_days:0,elapsed_trade_days:1,stagnant_days:3,stagnant_return:"0.01",max_days:5,peak_price:"1.260"};
+  const row={etf:"159207.SZ",qmt_shares:14300,qmt_sellable:14300,qmt_unit_cost:"1.240",qmt_current_price:"1.261",
+    target_shares:14300,status:"MATCHED",exit_indicators:v};
+  const sync={sync_state:"LIVE_ONLINE",reconciliation:[row,{etf:"515880.SH",qmt_shares:100,status:"TARGET_UNKNOWN"}]};
+  const {screen,context,calls}=createHarness(url=>url.endsWith("/qmt-sync")?sync:{summary:{},fills:[]});
+  await context.navigate("trades");
+  assert.ok(screen.textContent.includes("周期指标待核对"));
+  assert.equal(buttons(screen,"指标详情").length,1);
+  const summary=css(screen,"exit-summary")[0];
+  for (const text of ["止损 1.205100","保本已激活 1.242180","首次止盈 1.261956","移动止盈未激活","距止盈 0.23%"])
+    assert.ok(summary.textContent.includes(text),text);
+  const requestCount=calls.length;
+  await button(screen,"指标详情").dispatch("click");
+  const dialog=walk(screen,n=>n.tagName==="dialog"&&n.open)[0];
+  for (const text of ["v221-20261210","策略采样 2026-12-14 10:33:33","策略成本1.236000","券商成本1.240000",
+    "+0.004000","1.254540","+0.002956+0.23%","-0.016820-1.34%","T+1 / T+5","T+3 起低于 1.00%"])
+    assert.ok(dialog.textContent.includes(text),text);
+  assert.equal(calls.length,requestCount);
+  await button(dialog,"关闭").dispatch("click");
+  assert.equal(dialog.open,false);
+});
+
+test("exit proximity uses enabled lines and suppresses stale, pending and completed signals",()=>{
+  const {context}=createHarness(()=>({}));
+  const base={status:"OPEN",quote_live:true,after_open:true,price:"1",stop_loss_price:"0.98",arm_price:"1.001",
+    target_price:"1.003",breakeven_price:"0.993",trailing_price:"0.996"};
+  const badges=(overrides={},sync_state="LIVE_ONLINE")=>context.exitBadges({exit_indicators:{...base,...overrides}},{sync_state});
+  assert.equal(css(badges(),"pill-danger")[0].textContent,"距保护线 0.40%");
+  assert.equal(css(badges({trailing_price:null}),"pill-near")[0].textContent,"距保护线 0.70%");
+  assert.equal(badges({after_open:false}).textContent,"");
+  assert.equal(badges({status:"WAIT_EXIT"}).textContent,"等待退出");
+  assert.equal(badges({quote_tradeable:false}).textContent,"策略行情不可交易");
+  assert.equal(badges({reduce_pending:true}).textContent,"减仓在途距保护线 0.40%");
+  assert.equal(badges({trailing_price:"0.990",breakeven_price:null,target_price:"1.005"}).textContent,"");
+  assert.equal(badges({quote_live:false}).textContent,"历史快照");
+  assert.equal(badges({},"LIVE_STALE").textContent,"历史快照");
+  assert.equal(badges({price:null}).textContent,"缺策略报价");
+  assert.equal(badges({target_filled:true}).textContent,"距保护线 0.40%");
+  assert.equal(badges({reduced:true,locked_until:"2026-12-15"}).textContent,"策略 T+1距保护线 0.40%");
+  assert.equal(badges({trailing_price:"1.1",target_price:"1"}).textContent,"已到保护线已到止盈价");
 });

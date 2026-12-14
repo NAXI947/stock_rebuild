@@ -81,6 +81,49 @@ class ClassifySnapshotTests(unittest.TestCase):
             cycle["book"]["lots"] = lots
             self.assertIsNone(resolve("2"))
 
+    def test_exit_indicators_require_one_matching_held_cycle(self):
+        cycle = dict(id="one", etf="515880.SH", status="OPEN", book=dict(lots=[dict(remaining=100)]))
+        follow = {"one": dict(etf=cycle["etf"], k="1")}
+
+        def matched(*cycles):
+            return qmt_position_sync._strategy_open_targets(
+                None, None, follow, snapshot_view=dict(cycles=cycles))[cycle["etf"]].cycle
+
+        self.assertIs(matched(cycle), cycle)
+        self.assertIsNone(matched(cycle, dict(cycle, id="other")))
+        self.assertIsNone(matched(dict(cycle, id="other")))
+        self.assertIsNone(matched(dict(cycle, status="CLOSED")))
+        self.assertIsNone(matched(dict(cycle, book=dict(lots=[]))))
+        self.assertEqual(matched(dict(cycle, status="WAIT_EXIT"))["status"], "WAIT_EXIT")
+
+    def test_exit_quote_and_settlement_boundaries(self):
+        now = moment("2026-12-14T10:33:33+08:00")
+        lot = dict(remaining=100, sellable_from="2026-12-15")
+        cycle = dict(id="one", status="OPEN", book=dict(lots=[lot]), valuation=dict(price_cny="0.407"))
+
+        def indicators():
+            return qmt_position_sync._exit_indicators(cycle, now, ["2026-12-14"], 60)
+
+        self.assertIsNone(indicators())
+        cycle["exit_view"] = dict(strategy_cost="0.404", quote_tradeable=True, arm_ratio="0.026", target_ratio="0.034")
+        self.assertIsNone(indicators()["price"])
+        for at in ("10:32:32", "10:33:34", "09:34:59"):
+            cycle["exit_view"]["sampled_at"] = "2026-12-14T" + at + "+08:00"
+            self.assertFalse(indicators()["quote_live"])
+        self.assertFalse(indicators()["after_open"])
+        cycle["exit_view"]["sampled_at"] = now.isoformat()
+        self.assertTrue(indicators()["quote_live"])
+        cycle["exit_view"]["quote_tradeable"] = False
+        self.assertFalse(indicators()["quote_live"])
+        cycle["exit_view"]["quote_tradeable"] = True
+        self.assertEqual(indicators()["locked_until"], "2026-12-15")
+        self.assertEqual(indicators()["arm_price"], "0.414504")
+        self.assertEqual(indicators()["target_price"], "0.417736")
+        lot.pop("sellable_from")
+        self.assertIsNone(indicators()["locked_until"])
+        cycle["valuation"]["price_cny"] = "0"
+        self.assertFalse(indicators()["quote_live"])
+
     def test_incomplete_status_rejected(self):
         bad = _sample_snapshot()
         bad["statuses"]["POSITION"] = "ERR:AttributeError"
@@ -139,6 +182,53 @@ class QmtPositionSyncIntegrationTests(unittest.TestCase):
         chunks = b"".join(self.app(env, start))
         return captured["status"], chunks
 
+    def test_frozen_exit_lines_via_api(self):
+        # 2026-12-14 10:33:33 frozen strategy prices and QMT holdings, synthetic lots and ratios for new buys.
+        at = "2026-12-14T10:33:33+08:00"
+        days = ("2026-12-11", "2026-12-14", "2026-12-15")
+        self.app = application(self.ledger, self.token, calendar=days)
+        state = account_v22.account("50000")
+        state["last_event_at"] = at
+        snap = _sample_snapshot(at)
+        snap.update(deals=[], positions=[], allowed_etfs=[], follow_cycles={})
+        for sym, cost, broker, price, peak, atr, stop, arm, target, size, value in (
+            ("159207.SZ", "1.236", "1.236", "1.259", "1.260", "0.012978", "1.205100", "0.015", "0.021", 14300, "18003.7"),
+            ("512690.SH", "0.488", "0.488", "0.487", "0.491", "0.024590", "0.475800", "0.015", "0.021", 35900, "17483.3"),
+            ("515880.SH", "0.404", "0.414", "0.407", "0.412", "0.061771", "0.385820", "0.026", "0.034", 43500, "17704.5"),
+        ):
+            old = sym == "159207.SZ"
+            day, qty = (days[0], 9400) if old else (days[1], size)
+            snap["allowed_etfs"].append(sym)
+            snap["follow_cycles"][f"v22:{sym}:{day}"] = dict(etf=sym, k="1.5284058" if old else "1")
+            snap["positions"].append(dict(symbol=sym, total_shares=size, sellable_shares=size if old else 0,
+                                          market_value=value, unit_cost=broker))
+            state["quotes"][sym] = dict(observed_at=at, price_cny=price, tradeable=True)
+            state["positions"][sym] = dict(
+                day=day, sector="test", regime="RANGE_ROTATION", cost=cost, peak=peak, atr=atr,
+                stop_loss_price=stop, breakeven_price="1.242180" if old else None,
+                lines=dict(arm=arm, target=target, high="0.045", max_days=5, stagnant_days=3, stagnant_return="0.01",
+                           stop="0.045" if sym == "515880.SH" else "0.025",
+                           drawdown="0.019" if sym == "515880.SH" else "0.011",
+                           strategy_revision_id="v221-20261210" if old else "v222-20261214"),
+                book=dict(lots=[dict(remaining=qty, basis="10000", sellable_from=days[1] if old else days[2])],
+                          fills=[dict(action="BUY", quantity=qty, amount="10000", fee="0", at=day+"T09:45:00+08:00")]))
+        code, body = self.request("POST", API + "/qmt-sync", snap)
+        self.assertEqual(code, 200, body)
+        with self.ledger._connect() as conn, conn.transaction():
+            conn.execute("INSERT INTO v22_accounts(ns,config,body) VALUES(%s,'{}',%s)", (self.ns, json.dumps(state)))
+        code, body = self.request("GET", API + "/qmt-sync")
+        self.assertEqual(code, 200, body)
+        rows = {row["etf"]: row for row in json.loads(body)["reconciliation"]}
+        risk = rows["159207.SZ"]["exit_indicators"]
+        self.assertEqual((risk["strategy_revision_id"], risk["elapsed_trade_days"]), ("v221-20261210", 1))
+        self.assertEqual((risk["stop_loss_price"], risk["arm_price"], risk["breakeven_price"], risk["target_price"]),
+                         ("1.205100", "1.254540", "1.242180", "1.261956"))
+        self.assertEqual(rows["512690.SH"]["exit_indicators"]["target_price"], "0.498248")
+        risk = rows["515880.SH"]["exit_indicators"]
+        self.assertEqual((risk["strategy_cost"], risk["target_price"], risk["price"]), ("0.404", "0.417736", "0.407"))
+        self.assertIsNone(risk["breakeven_price"])
+        self.assertNotIn("book", risk)
+
     def test_frozen_follow_target_via_api(self):
         # 2026-12-14 09:38:14 QMT quantities and 12-11 ratio, synthetic deal ID and test account.
         sym = "159207.SZ"
@@ -175,6 +265,7 @@ class QmtPositionSyncIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 200, raw)
         view = json.loads(raw)
         row, count = view["reconciliation"][0], view["portfolio_summary"]["target_diff_count"]
+        self.assertIsNone(row["exit_indicators"])
         self.assertEqual(row["ledger_shares"], 14300)
         self.assertEqual((row["sim_shares"], row["follow_ratio"], row["target_shares"],
                           row["target_minus_qmt"], row["status"], count),

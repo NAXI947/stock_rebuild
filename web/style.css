@@ -690,6 +690,26 @@ button.turnover-amount:hover { background: transparent; color: var(--brand-dark)
 .shell-main .cell-stack > small.up { color: var(--up); font-weight: 600 }
 .shell-main .cell-stack > small.down { color: var(--down); font-weight: 600 }
 .shell-main .cell-stack > small.warn { color: var(--warm); font-weight: 600 }
+.exit-summary { display: grid; justify-items: start; gap: 3px; font-size: 12px; line-height: 1.45; white-space: nowrap; font-variant-numeric: tabular-nums }
+.exit-summary .exit-armed { color: #087443; font-weight: 600 }
+.pill-near { background: #fff1e6; color: #a43e06; border-color: #f4bb94 }
+.recon-symbol > strong { white-space: nowrap }
+.recon-symbol .exit-detail { justify-self: start; white-space: nowrap; padding: 3px 8px; font-size: 12px; margin-top: 2px }
+.recon-symbol .exit-detail:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px }
+.exit-note { font-size: 12px; margin: 8px 0; line-height: 1.6 }
+.exit-facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 174px),1fr)); gap: 12px 16px; margin: 0 }
+.exit-facts dt { font-size: 12px; color: var(--muted) }
+.exit-facts dd { margin: 4px 0 0; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums }
+.exit-lines { min-width: 0; white-space: nowrap; font-variant-numeric: tabular-nums }
+.exit-lines td:last-child, .exit-lines th:last-child { text-align: right }
+.bt-dialog-body > .pill-row:empty { display: none }
+@media (max-width: 620px) {
+  .exit-facts { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px }
+  .exit-facts dd { font-size: 13px }
+  .shell-main .exit-lines table :is(th,td):not(:where(.data-updates-page *)) { padding-inline: 3px; white-space: normal }
+  .exit-lines .cell-stack > strong { white-space: nowrap }
+  .shell-main .lr-dialog-body:has(.exit-lines) { padding: 14px }
+}
 .pill-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center }
 .bt-row-clickable { cursor: pointer }
 .bt-row-clickable:hover > td { background: #f5f9f8 }

@@ -55,3 +55,28 @@ curl --fail http://127.0.0.1:34234/health
 生产安装使用经审核的镜像摘要及当前活动发布记录里的 `automation.env`。发布前后核对 worker、backend、web 的版本和健康状态，以及模拟现金、委托、成交和持仓。worker 只支持 `HERMES_EXECUTION_BACKEND=sim`（未设置即为 `sim`）。
 
 实盘链路（`hermes-live-follow`、`hermes-qmt-position-sync`）以 systemd 服务独立运行，不随容器发布更新，部署与回退见 [QMT 实盘链路](../docs/qmt-live-shm.md)。
+
+## 调测服务器回归
+
+调测服务器上有一套与 [GitHub 验收](../.github/workflows/verify-build.yml)等价的回归环境：隔离的 PostgreSQL、Redis 容器和后端镜像，脚本在 [deploy/test-rig](test-rig)。
+
+| 项目 | 位置 |
+| --- | --- |
+| 源码 | `/opt/workspace/stock-v4-source`，跟随 `main`，以只读方式挂载进测试容器 |
+| 回归脚本 | `/opt/workspace/ci-rig/ci.sh`、`t.sh`，由仓库 `deploy/test-rig/` 安装 |
+| 测试环境文件 | `/opt/workspace/ci-rig/test.env`（不入库），含 `APP_ENV`、`REGIME_MODE`、`MODEL_EVALUATION_RULE`、`DATABASE_URL`、`REDIS_URL`、`REDIS_KEY_PREFIX`、`AUTO_RUN_NAMESPACE` |
+| 数据库与缓存 | 容器 `octop221-pg`（容器内端口 54320）和 `octop221-redis`（63794），只供回归使用 |
+| 后端镜像 | `octop221-backend:prod-efc0e3e`，按 `efc0e3e` 的 `requirements-stage2.lock` 构建；锁文件变化后需要重建 |
+| 结果 | `/opt/workspace/ci-rig/logs/<提交>-suite.log` |
+| 本机 Python 环境 | `/opt/workspace/stock-v4-runtime/stage2-venv`，用于不连数据库的单项用例 |
+| 历史目录 | `/opt/stock-v4-test-archive-20261214/`，其中 `MANIFEST.txt` 列出已停用的旧测试容器和恢复方法 |
+
+```bash
+cd /opt/workspace/stock-v4-source && git pull --ff-only
+install -m 0755 deploy/test-rig/ci.sh deploy/test-rig/t.sh /opt/workspace/ci-rig/
+/opt/workspace/ci-rig/ci.sh                                # 迁移升级、全量用例、ETF 验收、前端检查
+SRC=/path/to/checkout /opt/workspace/ci-rig/ci.sh 标签      # 测试另一份检出，日志名用给定标签
+cd /opt/workspace/ci-rig && ./t.sh -m unittest tests.test_live_follow -q    # 单项用例
+```
+
+每次运行 `ci.sh` 都会重建测试库并清空测试 Redis，脚本用文件锁保证同一时间只有一轮。运行期间不要更新被测试的检出。

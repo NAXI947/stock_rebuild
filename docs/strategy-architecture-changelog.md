@@ -1,5 +1,11 @@
 # 策略与架构变更记录
 
+## 2026-12-14 · 调测服务器回归环境整理（运维与文档）
+
+- **回归脚本纳入仓库**。`deploy/test-rig/ci.sh`、`t.sh` 由原先放在任务目录里的同名脚本整理而来：默认测试 `/opt/workspace/stock-v4-source`，可用 `SRC` 指向其他检出；前端检查补上 `web/etf-mapping.js` 和 `tests/test_etf_mapping_ui.mjs`，与 GitHub 验收一致；加了运行锁。位置和用法见[调测服务器回归](../deploy/README.md#调测服务器回归)。
+- **调测服务器整理**。`/opt/workspace` 只保留源码 `stock-v4-source`、回归环境 `ci-rig` 和 `stock-v4-runtime`。22 个 11 月 26 日至 12 月 5 日的旧测试容器和 1 个 11 月 21 日启动的规则预览进程已停用，容器和数据卷保留，重启策略改为 `no`。相关目录和原任务目录 `octop-v221-1208` 移入 `/opt/stock-v4-test-archive-20261214/`，停用清单和恢复方法在其中的 `MANIFEST.txt`。继续运行的是回归用的 `octop221-pg`、`octop221-redis` 和 1Panel 管理的 PostgreSQL、Redis。
+- **验证**。在 `93e6869` 上用新脚本跑完整回归：迁移升级通过；全量 1,342 项通过、11 项跳过，用时 379 秒；ETF 验收通过；前端 44 项通过、0 项失败。
+
 ## 2026-12-14 · 影子跟单纳入仓库并与正式同版，镜像同步收盘快照；清理旧通道残留
 
 - **影子跟单纳入仓库**。镜像和重置基线两个脚本、四个 systemd 单元原先只存在于执行服务器，现保存为 `tools/live_follow_shadow_mirror.py`、`tools/live_follow_shadow_rebaseline.py`、`deploy/hermes-live-follow-shadow*.service|timer`，示例配置为 `qmt_bridge/live_follow_shadow.example.json`。除下一条的镜像改动和单元描述去掉提交号外，内容与服务器原文件相同。说明见 [QMT 实盘链路 · 影子跟单](qmt-live-shm.md#影子跟单)。

@@ -34,7 +34,7 @@ python -B -m modules.strategy_hermes.runtime smoke --offline
 | 录入实际成交 | 工作台 → **实盘记账**，登记已经发生的 ETF 成交，并与 QMT 同步的持仓、成交三方对账。人工账本与自动模拟、手动回测各自保存。 |
 | 修改止盈止损门限 | 工作台 → **系统管理 → 止盈止损门限**，编辑三档参数、预览对持仓的影响后提交，下一个盘前 09:00 生效。规则见[实盘策略 6.1](docs/strategy-and-architecture.md)。 |
 | 生成复核报告 | 工作台 → **轮动与机会 → 复核报告 → 生成报告**，worker 把最新一份已发布报告写入 `runtime/tmp/worker/reports/latest-report.json`。 |
-| 运行完整回归 | 按[验收构建](.github/workflows/verify-build.yml)准备隔离的 PostgreSQL、Redis 和冻结证据，运行迁移、Python 与前端测试。临时目录和下载核验见[临时工作区验收](docs/临时工作区验收.md)。 |
+| 运行完整回归 | 按[验收构建](.github/workflows/verify-build.yml)准备隔离的 PostgreSQL、Redis 和冻结证据，运行迁移、Python 与前端测试。调测服务器上的等价环境见[调测服务器回归](deploy/README.md#调测服务器回归)。临时目录和下载核验见[临时工作区验收](docs/临时工作区验收.md)。 |
 
 从命令行保存一份手动回测修订时，先将 `APP_TMP_ROOT` 与 `CASE_DIR` 分别指向仓库外已创建的两个独立私有目录（0700，归运行用户所有）。运行后可用输出中的 `revision` 配合 `show` 复读。
 

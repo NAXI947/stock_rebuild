@@ -2,6 +2,7 @@
 in the local uploader and the QMT read-only model."""
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +55,30 @@ class BackfillCloseTests(unittest.TestCase):
         self.assertTrue(relay.backfill_close_snapshots(self.dir, "u", "t", ["x"], max_days=0))
         self.assertTrue(relay.backfill_close_snapshots(self.dir / "missing", "u", "t", ["x"]))
 
+    def test_legacy_ledger_preserves_admission(self):
+        path = self.dir / "legacy.sqlite"
+        db = sqlite3.connect(path)
+        db.executescript("CREATE TABLE live_cycle(symbol); INSERT INTO live_cycle VALUES('159207.SZ');")
+        db.close()
+        self.assertEqual(relay.live_context(path), (["159207.SZ"], {}))
+
+    def test_read_only_follow_context(self):
+        path = self.dir / "live.sqlite"
+        db = sqlite3.connect(path)
+        db.executescript("""
+            CREATE TABLE live_cycle(symbol,cycle_key,k,owned);
+            CREATE TABLE parent(cycle_key,is_final);
+            INSERT INTO live_cycle VALUES ('159207.SZ','old','2',0),
+                ('159207.SZ','held','1.5284058',14300),('515880.SH','pending','0.75',0),
+                ('512480.SH','closed','1.3',0);
+            INSERT INTO parent VALUES ('old',1),('pending',0);
+        """)
+        db.close()
+        symbols, cycles = relay.live_context(path)
+        self.assertEqual(symbols, ["159207.SZ","512480.SH","515880.SH"])
+        self.assertEqual(cycles, {"held": dict(etf="159207.SZ", k="1.5284058"),
+                                  "pending": dict(etf="515880.SH", k="0.75")})
+
     def test_push_once_pads_time(self):
         sent = {}
 
@@ -73,7 +98,10 @@ class BackfillCloseTests(unittest.TestCase):
             sent["body"] = json.loads(req.data.decode("utf-8"))
             return Resp()
         with mock.patch.object(relay.request, "urlopen", fake_urlopen):
-            code, _ = relay.push_once(self.dir / "2026-12-09.json", "http://x", "t", ["515880.SH"])
+            cycles = {"current": dict(etf="515880.SH", k="0.75")}
+            code, _ = relay.push_once(self.dir / "2026-12-09.json", "http://x", "t", ["515880.SH"],
+                                      follow_cycles=cycles)
+        self.assertEqual(sent["body"]["follow_cycles"], cycles)
         self.assertEqual(code, 200)
         self.assertEqual(sent["body"]["deals"][0]["time"], "093009")
         self.assertTrue(sent["body"]["sync_actual_trades"])

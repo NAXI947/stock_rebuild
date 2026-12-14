@@ -641,7 +641,7 @@ function qmtOverviewCard(qs) {
   if (qs.unconfirmed_fee_count) alerts.push("有 "+qs.unconfirmed_fee_count+" 笔成交费用为规则估算或未填，可核销确认");
   if (alerts.length) box.append(elt("p",alerts.join("；"),"muted"));
   if (qs.top_positions?.length) {
-    const reconLabels={MATCHED:"一致",TARGET_DIFF:"目标偏差",LEDGER_DIFF:"账本偏差",T1_LOCKED:"T+1 锁定",NO_SNAPSHOT:"无快照"};
+    const reconLabels={MATCHED:"一致",TARGET_UNKNOWN:"目标待核对",TARGET_DIFF:"目标偏差",LEDGER_DIFF:"账本偏差",T1_LOCKED:"T+1 锁定",NO_SNAPSHOT:"无快照"};
     box.append(table(["ETF","名称","QMT 实盘份额","市值（元）","仓位占比","浮盈（元）","状态"],qs.top_positions.map(p=>[
       p.etf,p.name ?? "—",p.qmt_shares,decimalText(p.qmt_market_value),pct(p.weight_pct),
       decimalText(p.qmt_float_profit),reconLabels[p.status] ?? p.status,
@@ -2891,6 +2891,7 @@ function estimateFeePreview(side, priceText, qtyValue, rules) {
 
 const RECON_META = {
   MATCHED:["一致","ok"],
+  TARGET_UNKNOWN:["目标待核对","muted"],
   TARGET_DIFF:["目标偏差","warn"],
   LEDGER_DIFF:["账本偏差","danger"],
   T1_LOCKED:["T+1 锁定","info"],
@@ -3087,7 +3088,7 @@ async function renderTrades() {
   statusStrip.append(elt("span","|","status-strip-sep"),s3,elt("span","|","status-strip-sep"),s4);
 
   // 2. Actionable anomaly alert banner (only when deviations/missing buys/unconfirmed fees exist)
-  const diffRows=reconList.filter(r=>r.status!=="MATCHED");
+  const diffRows=reconList.filter(r=>r.status==="TARGET_DIFF" || r.status==="LEDGER_DIFF" || r.ledger_issue);
   const targetDiffCount=ps.target_diff_count ?? reconList.filter(r=>r.status==="TARGET_DIFF").length;
   const ledgerIssueCount=data.summary?.incomplete_count ?? reconList.filter(r=>r.ledger_issue).length;
   const ledgerDiffCount=ps.ledger_diff_count ?? reconList.filter(r=>r.status==="LEDGER_DIFF").length;
@@ -3096,7 +3097,7 @@ async function renderTrades() {
 
   const blocks=[pageHeader,statusStrip];
   const alertMsgs=[];
-  if (targetDiffCount) alertMsgs.push(targetDiffCount+" 只与策略目标存在偏差");
+  if (targetDiffCount) alertMsgs.push(targetDiffCount+" 只与跟单目标存在偏差");
   if (ledgerDiffCount) alertMsgs.push(ledgerDiffCount+" 只存在账本偏差");
   if (ledgerIssueCount) alertMsgs.push(ledgerIssueCount+" 只缺历史买入成本");
   if (unconfirmedCount) alertMsgs.push(unconfirmedCount+" 笔成交待核销费用");
@@ -3157,7 +3158,7 @@ async function renderTrades() {
   const reconBar=elt("div",undefined,"filter-bar");
   const reconTabs=elt("div",undefined,"toolbar tabs compact-tabs");
   const buildReconTable=(items, emptyMsg)=>table(
-    ["ETF / 名称","状态","实盘 vs 策略目标","现价 / 成本价","市值 / 占比","浮盈 / 收益率","账本核对","操作"],
+    ["ETF / 名称","状态","实盘 vs 跟单目标","现价 / 成本价","市值 / 占比","浮盈 / 收益率","账本核对","操作"],
     items.map(r=>{
       const [statusText,statusTone]=RECON_META[r.status] || [r.status,"muted"];
       const nameNode=cellStack(r.etf,r.name ?? "—");
@@ -3168,10 +3169,14 @@ async function renderTrades() {
       if (diffTarget!=null && diffTarget!==0) diffParts.push("差 "+(diffTarget>0?"+":"")+diffTarget+" 份");
       diffParts.push("可卖 "+String(r.qmt_sellable ?? 0));
       const shareNode=cellStack(
-        "实盘 "+String(r.qmt_shares)+" / 目标 "+String(r.target_shares),
+        "实盘 "+r.qmt_shares+" / 跟单目标 "+(r.target_shares ?? "待核对"),
         diffParts.join(" · "),
         {subTone:(diffTarget!=null && diffTarget!==0)?"warn":""},
       );
+      if (r.sim_shares!=null) {
+        const ratio=r.follow_ratio==null ? "—" : Number(r.follow_ratio).toFixed(4);
+        shareNode.append(elt("small","模拟持仓 "+r.sim_shares+" · 跟单系数 "+ratio));
+      }
 
       const priceNode=cellStack(decimalText(r.qmt_current_price),"成本 "+decimalText(r.qmt_unit_cost));
       const mvNode=cellStack(decimalText(r.qmt_market_value ?? "0"),pct(r.weight_pct));
@@ -3209,7 +3214,7 @@ async function renderTrades() {
   const allReconWrap=elt("div");
   allReconWrap.append(buildReconTable(reconList,"暂无策略持仓对账记录"));
   const diffReconWrap=elt("div");
-  diffReconWrap.append(buildReconTable(diffRows,"当前无偏差标的，实盘与策略完全一致"));
+  diffReconWrap.append(buildReconTable(diffRows,"暂无已确认的持仓或账本偏差"));
   const closedWrap=elt("div");
   if (closedList.length) {
     const sumRealized=closedList.reduce((s,c)=>s+(Number(c.realized_pnl_cny)||0),0);

@@ -89,6 +89,21 @@ def _deal_request_id(deal, executed_at_iso):
     return req
 
 
+def _follow_cycles(raw, allowed):
+    """Optional display metadata must never block position or fill ingestion."""
+    result = {}
+    if isinstance(raw, dict):
+        for key, row in raw.items():
+            if not isinstance(key, str) or not key or len(key) > 256 or not isinstance(row, dict):
+                continue
+            sym, k = row.get("etf"), row.get("k")
+            if not isinstance(sym, str) or sym not in allowed or not isinstance(k, str):
+                continue
+            if re.fullmatch(r"[0-9]{1,10}(?:[.][0-9]{1,28})?", k) and Decimal(k) > 0:
+                result[key] = dict(etf=sym, k=k)
+    return result
+
+
 def classify_snapshot(doc, allowed_etfs, *, account_alias=None):
     """Validate and normalize a QMT live snapshot, isolating non-strategy holdings."""
     if not isinstance(doc, dict):
@@ -185,6 +200,7 @@ def classify_snapshot(doc, allowed_etfs, *, account_alias=None):
         strategy_market_value=_fmt_dec(strategy_mv),
         non_strategy_market_value=_fmt_dec(non_strategy_mv),
         allowed_etfs=allowed,
+        follow_cycles=_follow_cycles(doc.get("follow_cycles"), allowed_set),
         strategy_positions=strategy_positions,
         non_strategy_positions=non_strategy_positions,
         orders_count=_nonneg_int(doc.get("orders_count", 0)) if doc.get("orders_count") is not None else 0,
@@ -275,7 +291,7 @@ def ingest_snapshot(ledger, doc, *, allowed_etfs, account_alias=None, sync_actua
     )
 
 
-def _strategy_open_targets(ledger, calendar, *, snapshot_view=None):
+def _strategy_open_targets(ledger, calendar, follow, *, snapshot_view=None):
     if snapshot_view is not None:
         view = snapshot_view
     else:
@@ -286,17 +302,28 @@ def _strategy_open_targets(ledger, calendar, *, snapshot_view=None):
             if str(exc) != "unknown replay namespace":
                 raise
             return {}
+    # Keep only current simulations or still-held cycles awaiting liquidation.
+    # Never borrow another cycle's ratio, including a prior cycle of the same ETF.
     targets = {}
     for cycle in view.get("cycles", []):
-        if cycle.get("status") != "OPEN":
+        sym, state = cycle.get("etf"), cycle.get("status")
+        ref = follow.get(cycle.get("id"))
+        ratio = ref["k"] if ref and ref["etf"] == sym else None
+        if not sym or not (state in ("OPEN", "WAIT_EXIT") or (state == "CLOSED" and ratio)):
             continue
-        etf = cycle.get("etf")
-        if not etf:
-            continue
-        lots = cycle.get("book", {}).get("lots", [])
-        rem = sum(int(lot.get("remaining", 0)) for lot in lots if isinstance(lot, dict))
-        if rem > 0:
-            targets[etf] = targets.get(etf, 0) + rem
+        lots = (cycle.get("book") or {}).get("lots")
+        valid = isinstance(lots, list) and all(
+            isinstance(x, dict) and type(x.get("remaining")) is int and x["remaining"] >= 0 for x in lots)
+        remaining = sum(x["remaining"] for x in lots) if valid else None
+        target = None
+        if ratio and state == "OPEN" and remaining:
+            target = int(Decimal(ratio) * remaining // 100) * 100
+        elif ratio and state == "CLOSED" and remaining == 0:
+            target = 0
+        if sym in targets:
+            targets[sym] = (None, None, None)
+        else:
+            targets[sym] = (remaining, ratio, target)
     return targets
 
 
@@ -357,7 +384,8 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60,
     snap, names = _load_snapshot_and_names(ledger, now, account_alias=account_alias)
     sync_state, fresh, age_seconds = _classify_sync_state(snap, calendar, now, ttl_seconds)
 
-    targets = _strategy_open_targets(ledger, calendar, snapshot_view=snapshot_view)
+    follow = (snap or {}).get("follow_cycles", {})
+    targets = _strategy_open_targets(ledger, calendar, follow, snapshot_view=snapshot_view)
     actual_view = actual_trades.read(ledger, calendar, now)
     ledger_map = {p["etf"]: p for p in actual_view.get("positions", [])}
     closed_map = {c["etf"]: c for c in actual_view.get("closed_summary", [])}
@@ -372,7 +400,7 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60,
     reconciliation = []
     qmt_float_total = Decimal("0.00")
     for sym in symbols:
-        target_shares = targets.get(sym, 0)
+        sim_shares, follow_ratio, target_shares = targets.get(sym, (None, None, None))
         qpos = qmt_map.get(sym)
         lpos = ledger_map.get(sym)
         qmt_shares = qpos["total_shares"] if qpos else 0
@@ -380,12 +408,14 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60,
         ledger_shares = lpos["quantity"] if lpos else 0
         ledger_sellable = lpos["sellable"] if lpos else 0
         qmt_minus_ledger = (qmt_shares - ledger_shares) if ledger_shares is not None else None
-        target_minus_qmt = target_shares - qmt_shares
+        target_minus_qmt = target_shares - qmt_shares if target_shares is not None else None
 
         if snap is None:
             status = "NO_SNAPSHOT"
         elif qmt_minus_ledger not in (0, None):
             status = "LEDGER_DIFF"
+        elif target_shares is None:
+            status = "TARGET_UNKNOWN"
         elif qmt_shares > 0 and qmt_sellable == 0:
             status = "T1_LOCKED" if target_minus_qmt == 0 else "TARGET_DIFF"
         elif target_minus_qmt != 0:
@@ -411,6 +441,8 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60,
         reconciliation.append(dict(
             etf=sym,
             name=(qpos or {}).get("name") or names.get(sym),
+            sim_shares=sim_shares,
+            follow_ratio=follow_ratio,
             target_shares=target_shares,
             qmt_shares=qmt_shares,
             qmt_sellable=qmt_sellable,

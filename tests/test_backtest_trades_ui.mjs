@@ -247,6 +247,10 @@ test("trades page renders anomaly banner, 4 KPIs, target diff, modal workflows, 
       {etf:"515880.SH",name:"通信ETF",target_shares:10000,qmt_shares:5000,qmt_sellable:5000,target_minus_qmt:5000,
         qmt_current_price:"1.042",qmt_unit_cost:"1.000",qmt_market_value:"5210.00",weight_pct:"10.42",
         qmt_float_profit:"210.00",qmt_return_pct:"4.20",ledger_shares:5000,ledger_basis_cny:"5001.25",ledger_realized_pnl_cny:"0",qmt_minus_ledger:0,status:"TARGET_DIFF"},
+      {etf:"159207.SZ",sim_shares:9400,follow_ratio:"1.5284058",target_shares:14300,qmt_shares:14300,
+        qmt_sellable:14300,target_minus_qmt:0,ledger_shares:14300,status:"MATCHED"},
+      {etf:"512480.SH",sim_shares:500,follow_ratio:null,target_shares:null,qmt_shares:100,
+        target_minus_qmt:null,status:"TARGET_UNKNOWN"},
       {etf:"159805.SZ",name:"传媒ETF",target_shares:0,qmt_shares:0,qmt_sellable:0,target_minus_qmt:0,
         qmt_current_price:null,qmt_unit_cost:null,qmt_market_value:"0",weight_pct:"0",
         qmt_float_profit:null,qmt_return_pct:null,ledger_issue:"MISSING_PRIOR_BUY",ledger_issue_detail:"卖出 1000 份缺历史买入",
@@ -271,11 +275,15 @@ test("trades page renders anomaly banner, 4 KPIs, target diff, modal workflows, 
   // Status strip, anomaly banner, 4 KPIs, target diff, non-strategy profit
   assert.equal(css(screen,"status-strip").length,1);
   assert.equal(css(screen,"alert-banner").length,1);
-  assert.ok(css(screen,"alert-banner")[0].textContent.includes("1 只与策略目标存在偏差"));
+  assert.ok(css(screen,"alert-banner")[0].textContent.includes("1 只与跟单目标存在偏差"));
   assert.ok(css(screen,"alert-banner")[0].textContent.includes("1 笔成交待核销费用"));
   assert.equal(css(screen,"kpi-card").length,4);
   assert.ok(screen.textContent.includes("+540.50"));
   assert.ok(screen.textContent.includes("差 +5000 份"));
+  assert.ok(screen.textContent.includes("实盘 14300 / 跟单目标 14300"));
+  assert.ok(screen.textContent.includes("模拟持仓 9400 · 跟单系数 1.5284"));
+  assert.ok(screen.textContent.includes("实盘 100 / 跟单目标 待核对"));
+  assert.ok(!screen.textContent.includes("差 -4900 份"));
   assert.ok(screen.textContent.includes("-35.00"));
 
   // Backfill button opens entry modal with prefilled fields

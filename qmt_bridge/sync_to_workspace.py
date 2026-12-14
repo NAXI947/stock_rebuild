@@ -36,13 +36,15 @@ def normalize_deal_times(deals):
     return out
 
 
-def push_once(snap_path: Path, api_url: str, token: str, allowed_etfs: list[str]) -> tuple[int, str]:
+def push_once(snap_path: Path, api_url: str, token: str, allowed_etfs: list[str], *, follow_cycles=None) -> tuple[int, str]:
     raw_doc = json.loads(snap_path.read_bytes().decode("utf-8"))
     doc = {k: v for k, v in raw_doc.items() if k in ALLOWED_BODY_FIELDS}
     if isinstance(doc.get("deals"), list):
         doc["deals"] = normalize_deal_times(doc["deals"])
     doc["allowed_etfs"] = allowed_etfs
     doc["sync_actual_trades"] = True
+    if follow_cycles is not None:
+        doc["follow_cycles"] = follow_cycles
     raw = json.dumps(doc, ensure_ascii=False).encode("utf-8")
     req = request.Request(
         api_url,
@@ -80,19 +82,32 @@ def backfill_close_snapshots(close_dir, api_url, token, allowed_etfs, *, max_day
     return all_ok
 
 
-def live_symbols(ledger_path):
-    """Symbols owned by the live follower (read-only; missing ledger -> empty)."""
+def live_context(ledger_path):
+    """Read historical admission and active frozen ratios together. Never trust PC-supplied ratios."""
     path = Path(ledger_path)
     if not path.is_file():
-        return []
+        return [], {}
     try:
         conn = sqlite3.connect("file:%s?mode=ro" % path.as_posix(), uri=True, timeout=2)
         try:
-            return sorted({r[0] for r in conn.execute("select distinct symbol from live_cycle")})
+            conn.execute("BEGIN")
+            symbols = sorted(row[0] for row in conn.execute("SELECT DISTINCT symbol FROM live_cycle"))
+            try:
+                rows = conn.execute("""
+                    SELECT symbol, cycle_key, k FROM live_cycle WHERE owned > 0 OR cycle_key IN (
+                        SELECT cycle_key FROM parent WHERE is_final=0
+                    )
+                """)
+                return symbols, {key: dict(etf=symbol, k=k) for symbol, key, k in rows}
+            except sqlite3.Error as exc:
+                # Older ledger schemas must still admit every historically traded ETF.
+                print(f"SYNC_RATIO_ERROR {type(exc).__name__}", flush=True)
+                return symbols, {}
         finally:
             conn.close()
-    except sqlite3.Error:
-        return []
+    except sqlite3.Error as exc:
+        print(f"SYNC_LEDGER_ERROR {type(exc).__name__}", flush=True)
+        return [], {}
 
 
 def main():
@@ -119,15 +134,16 @@ def main():
         try:
             if not close_backfilled:
                 token = token_path.read_text(encoding="utf-8").strip()
-                symbols = sorted(set(allowed) | set(live_symbols(args.live_ledger)))
+                symbols = sorted(set(allowed) | set(live_context(args.live_ledger)[0]))
                 close_backfilled = backfill_close_snapshots(
                     close_dir, args.api_url, token, symbols, max_days=args.backfill_close_days)
             if snap_path.is_file():
                 mtime = snap_path.stat().st_mtime_ns
                 if args.once or mtime != last_mtime:
                     token = token_path.read_text(encoding="utf-8").strip()
-                    symbols = sorted(set(allowed) | set(live_symbols(args.live_ledger)))
-                    code, body = push_once(snap_path, args.api_url, token, symbols)
+                    admitted, cycles = live_context(args.live_ledger)
+                    symbols = sorted(set(allowed) | set(admitted))
+                    code, body = push_once(snap_path, args.api_url, token, symbols, follow_cycles=cycles)
                     print(f"SYNC_HTTP status={code} body={body}", flush=True)
                     if code == 200:
                         last_mtime = mtime

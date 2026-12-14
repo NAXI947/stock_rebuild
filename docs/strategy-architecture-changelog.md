@@ -1,5 +1,11 @@
 # 策略与架构变更记录
 
+## 2026-12-14 · 工作台按开仓冻结系数核对跟单目标（调测通过，待发布）
+
+- 原工作台直接拿模拟份额与实持比较。以 09:38:14 的 159207.SZ 为例，模拟 9,400 份，开仓系数 1.5284058，向下取整到 100 份后目标为 14,300 份，与实持一致。原页面误报差额 −4,900 份。
+- `qmt_bridge/sync_to_workspace.py` 只读提取仍持仓或有在途父单的周期系数。`modules/strategy_hermes/workspace_web.py` 和 `qmt_position_sync.py` 接收并按周期、标的换算。`web/app.js` 同时显示模拟份额、冻结系数和跟单目标。缺少可信目标时显示待核对，保留独立账本差异。跟单服务和订单协议保持原样。详见[架构总览](strategy-and-architecture.md)及[同步顺序与回退](qmt-live-shm.md#工作台跟单目标核对)。
+- 在 6c45b16 上调测。隔离 PostgreSQL 迁移 1 项通过，后端 1,328 项中跳过 11 项、其余通过，ETF 验收 38 项、网页 42 项通过。完善测试建表和交易日历后复测同步与接口 16 项通过。用上述冻结份额、系数和合成成交记录回放 SQLite → HTTP → PostgreSQL，重复提交仅记账一次，三方均为 14,300 份。待收盘授权后发布并复核生产新快照。
+
 ## 2026-12-13 · 大板块产业归属扩容、过期/非准入待补清理与「ETF 映射与白名单」硬门槛降噪
 
 - **阶段**：已于 2026-12-13 13:57 正式发布到执行服务器（`36.134.112.19`）。应用 `7c534cd`（[构建 49070921090](https://github.com/NAXI947/stock_rebuild/actions/runs/49070921090)，[审批 49073670416](https://github.com/NAXI947/stock_rebuild/actions/runs/49073670416)，发布记录 `4f7302f6…`，backend `sha256:99268be5…`，web `sha256:9c000e10…`，迁移仍为 `0030`）。已在生产容器内发布 `candidate-pool-d4-20261213`（`taxonomy-6ab284464a2a6ae5ff14ed115704bb09`，45 配对 / 15 板块）并执行 `reference_pending_container_script` 清理（最终生效映射 `maintained-4229adf9d0d0b7b745ba7468a6df11b8`），线上 HTTP 全链路验收通过且模拟账户基线（现金 `38,300.71` 元、持仓 `159207.SZ`、委托 `61`、成交 `49`）保持一致。本机、调测服务器（`/opt/workspace/stock-v4-source`）与执行服务器（`/opt/stock-v4-source`）三端对齐。

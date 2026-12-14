@@ -48,6 +48,13 @@ OPEN、WAIT_EXIT 要有非空批次、非负整数余额、总量大于零且不
 
 **本轮保留的边界。** DATA_STALE_SILENT 继续放行，即使底层 RED。暂缓平仓历史扩容、PC 全量风控重算、实盘板块敞口、共享内存重放、只读帧分页与截断检查、can_trade 展示和 target_shares 注释调整。单帧仍仅保留末 50 条委托及成交，查询成功时仍可能丢失较早数据。跨进程重启时须核实柜台状态。
 
+### 工作台跟单目标核对
+
+1. 执行机的 `hermes-qmt-position-sync` 读取最新 QMT 快照，在同一个 SQLite 只读事务中查询历史准入代码和仍持仓或有在途父单的周期。将 `follow_cycles[cycle_key] = {etf, k}` 随最新快照提交到 `POST /api/v2/workspace/qmt-sync`。系数来自跟单账本，不采信 PC 快照里的同名字段。历史收盘成交补传不附加当前周期系数。
+2. 工作台把有效系数随快照存入 `qmt_live_snapshots.body`。读取时按周期 ID 和 ETF 同时匹配模拟账户。开仓周期按 `floor(模拟剩余份额 × 冻结系数 / 100) × 100` 计算目标。页面仅将系数显示为四位小数，计算使用原始十进制值。差额为跟单目标减 QMT 实持，正值表示实持偏少，负值表示实持偏多。
+3. 同周期模拟已平仓且剩余为零时目标为零。等待退出、缺少匹配系数、同标的有多个候选周期或剩余份额无效时，目标及差额为空，显示「目标待核对」。不计入目标偏差。QMT 与实盘成交账本的差异仍优先显示。「仅看偏差」保留目标偏差、账本偏差及缺失成本记录。
+4. 发布先更新 API 和网页，再更新主机 `qmt_bridge/sync_to_workspace.py` 并重启 `hermes-qmt-position-sync`，等下一帧核验。回退顺序相反，旧 API 会拒绝新增字段。无需数据库迁移，不调整跟单服务、Windows 控制台或 QMT 模型。
+
 ## 3. 文件协议 `qmt_bridge_v2`
 
 所有消息是 UTF-8 JSON 对象，根部带 `schema_version`、`environment`（`test`/`prod`）、`bridge_mode`（`dry_run`/`sim`/`live`，`test` 不能绑定 `live`）和 `account_alias`。时间一律带 `+08:00`；份额和序号为整数；价格、金额为十进制字符串。重复 JSON 键、未知作用域、文件名与正文不一致的消息进入 `quarantine/`。校验代码在 [protocol.py](../qmt_bridge/protocol.py)。

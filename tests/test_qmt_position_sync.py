@@ -6,8 +6,9 @@ import json
 import os
 import unittest
 from uuid import uuid4
+from unittest.mock import patch
 
-from modules.strategy_hermes import actual_trades, qmt_position_sync
+from modules.strategy_hermes import account_v22, actual_trades, qmt_position_sync
 from modules.strategy_hermes.simulator import CHINA, moment
 from modules.strategy_hermes.stage2.postgres import PostgresLedger
 from modules.strategy_hermes.stage2.settings import Settings
@@ -61,6 +62,25 @@ class ClassifySnapshotTests(unittest.TestCase):
         self.assertTrue(norm["non_strategy_positions"][0]["read_only"])
         self.assertTrue(norm["non_strategy_positions"][0]["excluded_from_strategy"])
 
+    def test_missing_invalid_or_unmatched_ratio_and_lots(self):
+        sym = "515880.SH"
+        cycle = dict(id="key", etf=sym, status="OPEN", book=dict(lots=[dict(remaining=300)]))
+
+        def resolve(k, code=sym):
+            snap = _sample_snapshot()
+            snap["follow_cycles"] = {"key": dict(etf=code, k=k)}
+            follow = qmt_position_sync.classify_snapshot(snap, ALLOWED)["follow_cycles"]
+            return qmt_position_sync._strategy_open_targets(
+                None, None, follow, snapshot_view=dict(cycles=[cycle]))[sym][2]
+
+        self.assertEqual(resolve("0.999999999"), 200)
+        self.assertIsNone(resolve("2", "159805.SZ"))
+        for invalid in ("NaN", "0", "-1", None, "Infinity", "bad"):
+            self.assertIsNone(resolve(invalid))
+        for lots in ([], [dict(remaining=-1)], [dict(remaining=True)], [dict(remaining="100")]):
+            cycle["book"]["lots"] = lots
+            self.assertIsNone(resolve("2"))
+
     def test_incomplete_status_rejected(self):
         bad = _sample_snapshot()
         bad["statuses"]["POSITION"] = "ERR:AttributeError"
@@ -86,12 +106,17 @@ class QmtPositionSyncIntegrationTests(unittest.TestCase):
         self.ns = f"stock-v4:test:qmt-sync-{uuid4().hex[:10]}"
         self.ledger = PostgresLedger(replace(settings, namespace=self.ns), "FROZEN")
         self.ledger.migrate()
+        # LiveAccount creates this table lazily outside the core migrations.
+        with self.ledger._connect() as conn, conn.transaction():
+            conn.execute("""CREATE TABLE IF NOT EXISTS v22_accounts
+                (ns text PRIMARY KEY, config jsonb NOT NULL, body jsonb NOT NULL)""")
         self.token = "t" * 32
         self.paused = False
         self.app = application(self.ledger, self.token, calendar=DAYS, paused=lambda: self.paused)
 
     def tearDown(self):
         with self.ledger._connect() as conn, conn.transaction():
+            conn.execute("DELETE FROM v22_accounts WHERE ns=%s", (self.ns,))
             conn.execute("DELETE FROM qmt_live_snapshots WHERE ns=%s", (self.ns,))
             conn.execute("DELETE FROM actual_trades WHERE ns=%s", (self.ns,))
             conn.execute("DELETE FROM actual_fee_rules WHERE ns=%s", (self.ns,))
@@ -113,6 +138,57 @@ class QmtPositionSyncIntegrationTests(unittest.TestCase):
             captured["status"] = int(status.split()[0])
         chunks = b"".join(self.app(env, start))
         return captured["status"], chunks
+
+    def test_frozen_follow_target_via_api(self):
+        # 2026-12-14 09:38:14 QMT quantities and 12-11 ratio, synthetic deal ID and test account.
+        sym = "159207.SZ"
+        key = "v22:159207.SZ:2026-12-11"
+        self.app = application(self.ledger, self.token, calendar=("2026-12-11", "2026-12-14", "2026-12-15"))
+        snap = _sample_snapshot("2026-12-14T09:38:14+08:00")
+        snap.update(allowed_etfs=[sym], follow_cycles={key: dict(etf=sym, k="1.5284058")},
+                    positions=[dict(symbol=sym, total_shares=14300, sellable_shares=14300,
+                                    market_value="17846.4", unit_cost="1.236")],
+                    deals=[dict(id="test159207", symbol=sym, side="BUY", quantity=14300,
+                                price="1.236", day="20261211", time="130843")])
+        cycle = dict(id=key, etf=sym, status="OPEN", book=dict(lots=[dict(remaining=9400)]))
+
+        def read():
+            with patch("modules.strategy_hermes.workspace_archive.snapshot", return_value=dict(cycles=[cycle])):
+                code, raw = self.request("GET", API + "/qmt-sync")
+            self.assertEqual(code, 200, raw)
+            view = json.loads(raw)
+            return view["reconciliation"][0], view["portfolio_summary"]["target_diff_count"]
+
+        code, raw = self.request("POST", API + "/qmt-sync", snap)
+        self.assertEqual(code, 200, raw)
+        state = account_v22.account("50000")
+        state["last_event_at"] = "2026-12-14T09:38:14+08:00"
+        state["positions"][sym] = dict(
+            day="2026-12-11", sector="test", cost="1.236", peak="1.248",
+            book=dict(lots=[dict(remaining=9400, basis="11618.40")],
+                      fills=[dict(action="BUY", quantity=9400, amount="11618.40", fee="0",
+                                  at="2026-12-11T13:08:40+08:00")]))
+        with self.ledger._connect() as conn, conn.transaction():
+            conn.execute("INSERT INTO v22_accounts(ns,config,body) VALUES(%s,'{}',%s)",
+                         (self.ns, json.dumps(state)))
+        code, raw = self.request("GET", API + "/qmt-sync")
+        self.assertEqual(code, 200, raw)
+        view = json.loads(raw)
+        row, count = view["reconciliation"][0], view["portfolio_summary"]["target_diff_count"]
+        self.assertEqual(row["ledger_shares"], 14300)
+        self.assertEqual((row["sim_shares"], row["follow_ratio"], row["target_shares"],
+                          row["target_minus_qmt"], row["status"], count),
+                         (9400, "1.5284058", 14300, 0, "MATCHED", 0))
+        cycle["book"]["lots"] = [dict(remaining=4700)]
+        row, count = read()
+        self.assertEqual((row["target_shares"], row["target_minus_qmt"], count), (7100, -7200, 1))
+        cycle["status"] = "WAIT_EXIT"
+        self.assertIsNone(read()[0]["target_shares"])
+        cycle.update(status="CLOSED", book=dict(lots=[]))
+        self.assertEqual(read()[0]["target_shares"], 0)
+        cycle.update(id=key+"-new", status="OPEN", book=dict(lots=[dict(remaining=9400)]))
+        row, count = read()
+        self.assertEqual((row["status"], row["target_shares"], count), ("TARGET_UNKNOWN", None, 0))
 
     def test_ingest_monotonic_idempotent_and_web_api(self):
         # 1. Auth & pause checks
@@ -279,7 +355,9 @@ class QmtPositionSyncIntegrationTests(unittest.TestCase):
         self.assertEqual(sync_view["portfolio_summary"]["ledger_realized_pnl_cny"], "-0.26")
         self.assertEqual(sync_view["portfolio_summary"]["total_pnl_cny"], "0.14")
         self.assertEqual(sync_view["portfolio_summary"]["non_strategy_float_profit_cny"], "-9.00")
-        self.assertEqual(sync_view["portfolio_summary"]["target_diff_count"], 1)
+        self.assertEqual(sync_view["portfolio_summary"]["target_diff_count"], 0)
+        self.assertEqual(recon["515880.SH"]["status"], "TARGET_UNKNOWN")
+        self.assertIsNone(recon["515880.SH"]["target_minus_qmt"])
         self.assertEqual(sync_view["portfolio_summary"]["ledger_diff_count"], 0)
         self.assertEqual(sync_view["portfolio_summary"]["total_fees_cny"], "0.07")
         self.assertEqual(sync_view["non_strategy_positions"][0]["total_asset_weight_pct"], "1.90")

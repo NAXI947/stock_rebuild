@@ -525,7 +525,7 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
             body=_body(env,allowed={
                 "account_alias","account_tail","snapshot_at","at","reported_at",
                 "cash_available","cash_frozen","total_asset","positions","deals",
-                "orders_count","deals_count","statuses","allowed_etfs","sync_actual_trades",
+                "orders_count","deals_count","statuses","allowed_etfs","sync_actual_trades","follow_cycles",
             })
             allowed_etfs=body.get("allowed_etfs")
             if not isinstance(allowed_etfs,list) or not allowed_etfs:

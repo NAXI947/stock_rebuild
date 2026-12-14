@@ -1,19 +1,27 @@
-# Stock V4 现行策略与系统架构
+# 板块穿透 ETF 实盘策略 v1.0（现行策略与系统架构）
 
-基准日期 **2026-12-08（北京时间）**。执行服务器的 Stock API、worker 与 Web 镜像来自 GitHub `main` 的已审批构建，数据库迁移到 `0030`。当前账户启用 `hermes_signal_cycle_v2_2`、修订 `v22-freeze-20261127`。现行参数取自执行容器及 PostgreSQL 账户快照。历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。
+**实盘 v1.0** 以 2026-12-14（北京时间）收盘后的执行服务器为准：Stock API、worker 与 Web 镜像来自 GitHub `main@4d65173` 的已审批构建，数据库迁移到 `0030`，策略修订 `v222-20261214`，止盈止损门限版本 1。本文只描述现行实现，历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。策略规则变化时更新本文版本号并在变更记录登记；只在工作台调整门限数值时由系统按版本记录。
 
-## 1. 策略版本与时间口径
+## 1. 版本与口径
 
 | 项目 | 现行值或行为 |
 | --- | --- |
-| 自动模拟账户 | `MODEL_EVALUATION_RULE=hermes_signal_cycle_v2_2`，参考本金 `C=50,000.00` 元，多个 ETF 共用一个现金账本。 |
-| 现行修订 | `MODEL_STRATEGY_REVISION_CONFIG.id = v222-20261214`（2026-12-10 09:00 盘前由 `v22-freeze-20261127` 切换至 `v221-20261210`；部署环境已于 2026-12-12 改为 `v222-20261214`，预计 2026-12-14 09:00 盘前切换），开仓订单绑定修订、费用规则和来源证据。代码同时支持 OCTOP v2.2.1 修订 `v221-YYYYMMDD`（见 6.5）与 OCTOP v2.2.2 修订 `v222-YYYYMMDD`（见 6.6），部署环境改为新修订后，在下一交易日 09:00 盘前切换。 |
+| 实盘策略版本 | **v1.0**：策略修订 `v222-20261214`（2026-12-14 09:00 盘前生效），止盈止损门限版本 1（2026-12-09 生效）。开仓订单绑定当时的修订、费用规则和来源证据，持仓按绑定的修订退出。 |
+| 模拟账户 | `stock-v4:prod:baseline`，`MODEL_EVALUATION_RULE=hermes_signal_cycle_v2_2`，参考本金 `C=50,000.00` 元，多个 ETF 共用一个现金账本。准入、档位、预算和止盈止损都在这里计算。 |
+| 实盘 | `hermes-live-follow` 以 `full_auto` 跟随 2026-12-07 09:00 之后开仓的模拟周期，按资金比例换算份额下单，不另算止盈止损，见第 7 节。QMT 下单模型 `HSHM-2.0.4`。 |
 | 市场与 ETF | `REGIME_MODE=DUAL`，`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`。五轮使用 OCTOP，研判事实协议 `scoped-facts-v2`。 |
-| 新单成本 | `fee_rate=0.0001`，`minimum_fee=5.00`，`slippage_bps=1`。本次切换前已建立的周期沿用其 `GROSS` 费用快照。 |
+| 成本 | `fee_rate=0.0001`，`minimum_fee=5.00`，`slippage_bps=1`。 |
 | 时钟 | 交易日按沪深日历和 `Asia/Shanghai`。分别保留轮次计划时刻、事实观测时刻、实际可用时刻、报告发布时间、报价/盘口源时刻与处理时刻。回放的输入按当时已知事实冻结。 |
 | 单位 | 金额为人民币元，数量为份，买入交易单位 100 份。公式中的涨跌幅、ATR、费率均为小数比例，例如 `0.025 = 2.5%`；1 bp 为 `0.0001`。 |
 
-切换记录可通过 11 月 27 日的[构建](https://github.com/NAXI947/stock_rebuild/actions/runs/45997641174)和[审批](https://github.com/NAXI947/stock_rebuild/actions/runs/45999464731)追溯。旧 v2/v2.1 周期已全部迁移到 v2.2。
+一笔交易依次经过以下环节：
+
+1. **研判**：交易日五轮，模型给出每个板块的状态并选出关联 ETF（第 2 节）。
+2. **选基**：程序按指数权重、成交额和产品资料判定 ETF 能否代表板块、能否开仓（第 3 节）。
+3. **入场**：大盘档位决定持仓数量和资金上限；候选通过入场条件后预占资金，在价格带内以卖一买入（第 4、5 节）。
+4. **持仓**：硬止损全程有效；浮盈到保本激活点后启用保本；到首次止盈点减半并启用移动止盈；另有时间退出、AI 转弱与退潮、红灯期间的收紧保护（第 6 节）。
+5. **卖出**：买入的下一交易日起可卖，以买一成交；隔夜未成交的卖单次日复核（6.11）。
+6. **实盘**：按模拟周期的买入、减仓和清仓等比例跟随（第 7 节）。
 
 ## 2. 五轮研判与板块状态
 
@@ -43,7 +51,7 @@
 | --- | --- | --- |
 | `NEW` / `STRENGTHEN` | `UP` | 显式 ETF 选择才可进入准入检查。非重复 `UP` 清空该主板块持仓的减弱日。 |
 | `MAINTAIN` 或重复证据沿用 | `HOLD` 或沿用的有效方向 | 无新买入授权时继续等待。重复证据不产生新的加强次数，也不清空减弱日。 |
-| `WEAKEN` | `WEAK` | 撤销该板块待买。首个不同减弱交易日且未减仓，申请减半。第二个不同减弱交易日申请清仓。`v221-*` 持仓的转弱计数另需程序量价确认，见 6.5。 |
+| `WEAKEN` | `WEAK` | 撤销该板块待买。首个不同减弱交易日且未减仓，申请减半。第二个不同减弱交易日申请清仓。转弱计数另需程序量价确认，见 6.8。 |
 | `RETREAT` | `EXIT` | 从活动轮动链移除，撤销该板块待买，对关联持仓申请清仓。 |
 | 缺席、未覆盖、事件先行或待核实 | 无新有效方向 | 保留可追溯的最后有效方向、持仓与弱日计数，价格风控仍独立判断。 |
 
@@ -113,11 +121,44 @@ ATR20 = mean(TR_ratio[d] for d in 20 consecutive trading sessions)
 
 入场偏价和四条退出率使用 `A=实测 ATR20`，缺失时使用当前档位与基金涨跌幅对应的上表。`atr` 保留实测值或空值，`effective_atr` 与 `atr_source=MEASURED/REGIME_DEFAULT` 保存实际使用口径。现行修订遇到缺实测且风险幅度超出 10%/20% 配置范围时，以 `SKIP_UNCONFIGURED_ATR_FALLBACK` 跳过。时间持有上限的 ATR 豁免用持仓绑定的实测 ATR 或 `time_exit_atr` 快照。已切换的旧持仓保持原入场快照口径。[atr_evidence](../modules/strategy_hermes/stage2/etf_statistics.py) · [effective_atr](../modules/strategy_hermes/ratchet_v22.py) · [切换维护入口](../tools/v22_cutover.py)
 
-## 5. 买入资金、报价与成本
+## 5. ETF 入场：条件、资金、报价与成本
 
-### 5.1 排队和预占
+### 5.1 入场条件
 
-每份报告按触发板块分组，显式候选按已知暴露度降序、日均成交额降序、ETF 代码升序取第一名。首选未通过后续检查时，本轮不替补。跨板块按报告有效 `buy_priority` 分配。无效、缺失或被降级的顺位排在有效顺位之后，仍可在账户容量内买入。同一 ETF 按代码去重，取首次通过检查的配对。一个 ETF 同一时刻只允许一份活跃仓位或待买。建买单时，已有持仓或待买的开仓板块不再新增买单，待卖和减仓未清仍占用。新报告取代未出单的旧排队候选，已预占的买单仍接受方向、资料和超时复核。
+报告里每个板块先选出一只首选 ETF（见 5.2），再按下表顺序检查。任何一项不通过就记录原因并跳过，全部通过才进入排队。
+
+| 顺序 | 条件 | 不通过时的原因码 |
+| ---: | --- | --- |
+| 1 | 所属板块本轮为「新增」或「加强」（账户方向 `UP`），且报告显式选了这只 ETF | `SKIP_DIRECTION` |
+| 2 | 产品资料已核验，涨跌幅规则有效 | `SKIP_UNVERIFIED` |
+| 3 | 有实测 ATR20，或涨跌幅为 10%、20% 可用回退值（4.2） | `SKIP_UNCONFIGURED_ATR_FALLBACK` |
+| 4 | 已知暴露度在 15%–100%，日均成交额不低于 500 万元，参考价为正（第 3 节） | `SKIP_ENTRY_FACTS` |
+| 5 | 账户档位为震荡时通过日线多头过滤（见下） | `SKIP_NON_BULLISH_DAILY_IN_RANGE` |
+| 6 | 这只 ETF 没有持仓和在途订单 | `SKIP_ACTIVE` |
+| 7 | 报告数据截点不早于这只 ETF 上次平仓的时刻 | `SKIP_STALE_REPORT` |
+| 8 | 当日未触发硬止损，或满足 6.13 的豁免 | `SKIP_STOPPED_TODAY` |
+| 9 | 行情未因连续失败而暂停（6.13） | `SKIP_FEED_PAUSED` |
+| 10 | 红灯期间只有尾盘轮次可以入队，并标记 `fast_exit`（6.9） | `SKIP_INTRADAY_SYS_RISK` |
+
+**震荡档日线多头过滤。** 只在账户档位为 `RANGE_ROTATION` 时拦截，弱势、强势档不拦截。`C1…C20` 为报告日前 20 个已收盘交易日的不复权收盘价（`etf_statistics_daily`，只用报告时刻已入库、且晚于该日 15:00 采集的行），`P` 为候选冻结参考价：
+
+```text
+MA20_prev = (C1 + … + C20) / 20
+MA20_now  = (C2 + … + C20 + P) / 20
+多头 = P > MA20_now 且 MA20_now − MA20_prev ≥ 0
+```
+
+- 状态为 `READY` 且非多头的候选跳过，同轮后序候选递补。
+- 仅缺前一交易日（T−1）而 T−20…T−2 共 19 日已入库时，`C20` 取同日研判截点前 TickFlow 冻结报价（`supplier_etf_quote_observations`）的 `pre_close_cny`。同日多笔报价昨收不一致、当日 `etf_statistics_adj` 已知复权因子变化、昨收非正或偏离 `C19` 超过一个涨跌幅限制时不回补。
+- 其余缺日线、日历缺口或 `P` 无效时状态为 `UNKNOWN`，放行并记 `DAILY_TREND_UNKNOWN`。
+- 日线覆盖由 [ETF 资料维护](etf-reference-maintenance.md)保证：交易日 05:00 `eod_history` 补前一交易日 48 只、10:00 主维护 24 只，持仓、待买与当前可开仓白名单最优先。
+- 报告事件 `choices[].daily_trend` 保存 `status/above/slope_nonnegative/ma20_now/ma20_prev/price/as_of/coverage/c20_basis(STORED|PRE_CLOSE)/unknown_reason`。月报 `tools/monthly_daily.metrics()` 调用同一纯函数。
+
+[入场检查 report](../modules/strategy_hermes/account_v22.py) · [daily_trend](../modules/strategy_hermes/stage2/daily_trend.py)
+
+### 5.2 排队、同板块限制和预占
+
+每份报告按触发板块分组，显式候选按已知暴露度降序、日均成交额降序、ETF 代码升序取第一名，其余记 `SECTOR_LOWER_RANK`。首选未通过后续检查时，本轮不替补。跨板块按报告有效 `buy_priority` 分配。无效、缺失或被降级的顺位排在有效顺位之后，仍可在账户容量内买入。同一 ETF 按代码去重，取首次通过检查的配对。一个 ETF 同一时刻只允许一份活跃仓位或待买。建买单时，已有持仓或待买的开仓板块不再新增买单（`SECTOR_OCCUPIED`），待卖和减仓未清仍占用。新报告取代未出单的旧排队候选，已预占的买单仍接受方向、资料和超时复核。
 
 ```text
 U = Σ当前持仓 FIFO 批次剩余成本（含该周期适用的买入费）
@@ -129,7 +170,7 @@ budget = floor_to_cent(budget_raw)
 
 当持仓数加待买数达到 `L`，或 `room<C×0.10`，或预算非正时停止分配。若已有待买可能释放额度，候补继续等；否则记 `SKIP_ACCOUNT_LIMIT`。空账户 50,000 元时三档单笔理论预算分别为弱势 10,000 元、震荡 11,666.66 元、强势 9,000 元，强势档把资金分到更多标的。取消或成交后重新分配。[account_v22.allocate/report](../modules/strategy_hermes/account_v22.py)
 
-### 5.2 买入偏价和盘口
+### 5.3 买入偏价和盘口
 
 使用同轮冻结参考价 `P_ref`、本次判断有效 ATR `A` 与报价最新价 `P_last`：
 
@@ -142,9 +183,9 @@ spread = (ask1 − bid1) / ((ask1 + bid1) / 2)
 
 价格带端点包含在内。偏价立即撤单 `SKIP_PRICE_DEVIATION`。例：`P_ref=10` 元，弱势 10% 产品缺 ATR 时 `A=0.0290`，区间为 `[9.9275,10.1015]`。实时波动率和盘口最好分开检验，防止把现价门槛当作成交价门槛。
 
-必须是当日有效报价，报价观测时刻不早于下单时刻，成交需由覆盖该待单的盘口计划支持。`bid1>0`、`ask1>0`、`bid1≤ask1`、`spread≤0.0025`、`ask1_depth_cny≥20,000` 元（交易所盘口卖一总挂单的流动性门槛，与 5.1 节档位预占预算无关）且可交易。可交易但卖一为空且买一有效时取消 `SKIP_LIMIT_UP`。停牌、缺盘口、交叉盘、价差过大、卖一深度不足按 5 秒节拍，首次检查加 3 次，仍失败时 `SKIP_THIN_BOOK`。资料复核期间暂停撮合，14:55 起停止买入并释放预占。[账户 buy_quote](../modules/strategy_hermes/account_v22.py) · [行情监控](../modules/strategy_hermes/stage2/v22_monitor.py) · [执行通知](../modules/strategy_hermes/stage2/v22_execution_notices.py)
+必须是当日有效报价，报价观测时刻不早于下单时刻，成交需由覆盖该待单的盘口计划支持。`bid1>0`、`ask1>0`、`bid1≤ask1`、`spread≤0.0025`、`ask1_depth_cny≥20,000` 元（交易所盘口卖一总挂单的流动性门槛，与 5.2 节档位预占预算无关）且可交易。可交易但卖一为空且买一有效时取消 `SKIP_LIMIT_UP`。停牌、缺盘口、交叉盘、价差过大、卖一深度不足按 5 秒节拍，首次检查加 3 次，仍失败时 `SKIP_THIN_BOOK`。资料复核期间暂停撮合，14:55 起停止买入并释放预占。[账户 buy_quote](../modules/strategy_hermes/account_v22.py) · [行情监控](../modules/strategy_hermes/stage2/v22_monitor.py) · [执行通知](../modules/strategy_hermes/stage2/v22_execution_notices.py)
 
-### 5.3 成交、手续费与损益
+### 5.4 成交、手续费与损益
 
 新 `NET` 单以卖一买、以买一卖。设 `s=0.0001`、`u=100`，`round_cent` 为人民币分四舍五入：
 
@@ -163,109 +204,304 @@ realized_pnl_fill = amount − fee − allocated_FIFO_cost
 
 ## 6. 持仓风控、减仓和退出
 
-### 6.1 可调退出参数
+持仓有七种出场方式（6.2）。价格类规则由 5 秒行情驱动，AI 类规则由五轮报告驱动，各自独立判断，先触发的先执行。本节的例子统一用 159207.SZ 的一个周期：震荡档，10% 涨跌幅，策略成本 1.236 元，实测 ATR20 为 1.2978%。
 
-每组三元组依次为 `(ATR 倍数 m，下限 f，上限 c)`，公式 `line = min(c_eff, max(f, m×A))`。普通幅度 `c_eff=c`，仅实际涨跌幅规则为 20% 时 `c_eff=1.4×c`，下限和倍数沿用三元组。比率存储最多 12 位小数。
+### 6.1 门限参数
 
-| 档位 | 硬止损 `stop` | 保本启动 `arm` | 目标减半 `target` | 移动回撤 `drawdown` | 高浮盈门槛 | 滞涨天数与收益线 | 持有上限 |
-| --- | --- | --- | --- | --- | ---: | --- | ---: |
-| 弱势 | (0.80, 2.0%, 3.8%) | (0.50, 1.8%, 2.8%) | (0.70, 2.2%, 3.5%) | (0.38, 1.2%, 2.0%) | 6% | 2 日且低于 1.0% | 3 日 |
-| 震荡 | (0.90, 2.5%, 4.5%) | (0.55, 2.0%, 3.2%) | (0.80, 2.8%, 4.2%) | (0.45, 1.5%, 2.4%) | 8% | 3 日且低于 1.0% | 5 日 |
-| 强势 | (1.00, 2.5%, 5.0%) | (0.65, 2.5%, 3.8%) | (1.00, 3.5%, 5.2%) | (0.55, 1.8%, 2.8%) | 10% | 4 日且低于 1.5% | 7 日 |
-
-弱势 10% ETF 缺实测时用 `A=.0290`，四线为 `2.320% / 1.800% / 2.200% / 1.200%`。若 `cost=10`，初始硬止损为 `9.7680`。震荡 20% ETF 使用 `A=.0490` 时四线为 `4.410% / 2.695% / 3.920% / 2.205%`。六格和买价上下沿均有隔离测试。[ratchet_v22 参数与计算](../modules/strategy_hermes/ratchet_v22.py) · [六格边界测试](../tests/test_v22_fallback_table.py)
-
-上表是代码默认值（门限版本 0）。账户实际使用账户里保存的 `parameters`，可在工作台「系统管理 → 止盈止损门限」修改：
-
-- **版本与生效**：每次提交一份完整的三档表，存为 `exit_parameter_sets` 中按账户命名空间编号的版本（迁移 `0029`），状态依次为待生效、生效中、已被替换或已撤销。交易日 08:55 前提交的当天生效，之后提交的在下一交易日生效；生效前可以撤销，再次提交会替换待生效版本。worker 在生效日 09:00 的盘前事件里，与当天档位一起在同一个账户事务中应用，版本号记入 `parameters_version`。
-- **已有持仓直接重算**：硬止损价 = `成本 × (1 − 新 stop)`，放宽和收紧都直接采用，隔夜复核已抬到 `成本 × 0.995` 的不低于该值；已启用的移动止盈按 `峰值 × (1 − 新回撤)` 重算；已启用的保本价不变（固定系数）；新的保本、目标门槛从开盘后的行情起判断；已经完成的减半不重复。生效当天用新表按当天档位重算，不再与旧线取较小值；之后每天的盘前重算照旧只收紧。待卖订单不受影响。
-- **校验范围**：ATR 倍数 0.20–2.00；下限 0.5%–5.0%；上限不低于下限且不超过 10%；高浮盈门槛 3%–20%；滞涨收益线 0%–3%；持有上限 1–20 个交易日；滞涨天数至少 1 且小于持有上限。
-- **预览与统计**：提交前按当前档位和最新报价，在账户副本上试算每个持仓的新旧价位，并标出按最新价会立即触发的卖出。已平仓周期按平仓时生效的门限版本分组统计胜率。
-- **对实盘的影响**：实盘按模拟账户的减仓、清仓跟随，门限改动经模拟账户的卖出传到实盘。每个账户各有自己的门限版本，以后新增策略账户可以单独配置。
-
-[门限模块](../modules/strategy_hermes/exit_thresholds.py) · [重算规则 apply_parameters](../modules/strategy_hermes/ratchet_v22.py) · [盘前应用](../modules/strategy_hermes/risk_v22.py) · [页面](../web/exit-thresholds.js)
-
-### 6.2 保护价的更新及触发优先级
+四条价格线都随 ATR 变化。每组三元组为 `(ATR 倍数 m，下限 f，上限 c)`：
 
 ```text
-gain = last_price / cost − 1
-stop_price = cost × (1 − stop)
-peak = max(previous_peak, last_price)                              # 09:35 起
-BE = max(previous_BE, cost × buffer)                              # gain ≥ arm
-trail = max(previous_trail, peak × (1 − effective_drawdown))       # gain ≥ target 首次启用
-effective_drawdown = drawdown × 0.75 if peak ≥ cost × (1 + high) else drawdown
+line  = min(c_eff, max(f, m × A))
+c_eff = c            # 10% 涨跌幅 ETF
+      = 1.4 × c      # 20% 涨跌幅 ETF，下限和倍数不变
+A     = 实测 ATR20，缺失时用 4.2 的回退值
 ```
 
-普通 ETF 保本系数为 `1.005`，目标减半实际成交后至少 `1.006`；20% ETF 两处均用 `1.010`。移动保护启用后持续跟踪峰值。盘前新档位以持仓绑定的参数重算，`stop/arm/target/drawdown/high` 分别取新旧较小值，滞涨天数取较短、滞涨收益线取较大，持有上限取新档位值；硬止损价与已启用移动价取新旧较高值，同一交易日不重复重算。盘前保本价沿用，前后快照存入 `daily`。
+现行门限（版本 1，2026-12-09 生效）：
 
-| 时点 | 顺序与边界 |
+| 档位 | 硬止损 `stop` | 保本激活 `arm` | 首次止盈 `target` | 移动回撤 `drawdown` | 高浮盈门槛 `high` | 滞涨天数与收益线 | 持有上限 |
+| --- | --- | --- | --- | --- | ---: | --- | ---: |
+| 弱势 | (0.80, 2.0%, 3.8%) | (0.45, 1.3%, 2.2%) | (0.60, 1.8%, 2.8%) | (0.35, 0.9%, 1.6%) | 3.5% | 2 日且低于 1.0% | 3 日 |
+| 震荡 | (0.90, 2.5%, 4.5%) | (0.50, 1.5%, 2.6%) | (0.70, 2.1%, 3.4%) | (0.40, 1.1%, 1.9%) | 4.5% | 3 日且低于 1.0% | 5 日 |
+| 强势 | (1.00, 2.5%, 5.0%) | (0.65, 2.5%, 3.8%) | (1.00, 3.5%, 5.2%) | (0.55, 1.8%, 2.8%) | 6.5% | 4 日且低于 1.5% | 7 日 |
+
+震荡档 10% 涨跌幅 ETF 在三种波动率下的四条线：
+
+| ATR20 | `stop` | `arm` | `target` | `drawdown` | 说明 |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 1.2978% | 2.50% | 1.50% | 2.10% | 1.10% | 四条线都落在下限 |
+| 3.50% | 3.15% | 1.75% | 2.45% | 1.40% | 按倍数计算；缺实测时的回退值也是 3.50% |
+| 6.1771% | 4.50% | 2.60% | 3.40% | 1.90% | 四条线都落在上限 |
+
+开仓时按当日档位和该 ETF 的 `A` 算出四条线，与高浮盈门槛、滞涨和持有上限一起保存在持仓上（`pos.lines`），比率最多保存 12 位小数。代码内置的默认表（门限版本 0）只用于未配置门限的账户和[六格边界测试](../tests/test_v22_fallback_table.py)，见 `ratchet_v22.PARAMETERS`。
+
+账户实际使用的门限保存在账户的 `parameters`，在工作台「系统管理 → 止盈止损门限」修改：
+
+- **版本与生效**：每次提交一份完整的三档表，存为 `exit_parameter_sets` 中按账户命名空间编号的版本（迁移 `0029`），状态依次为待生效、生效中、已被替换或已撤销。交易日 08:55 前提交的当天生效，之后提交的在下一交易日生效；生效前可以撤销，再次提交会替换待生效版本。worker 在生效日 09:00 的盘前事件里，与当天档位一起在同一个账户事务中应用，版本号记入 `parameters_version`。
+- **已有持仓直接重算**：硬止损价 = `成本 × (1 − 新 stop)`，放宽和收紧都直接采用，隔夜复核已抬到 `成本 × 0.995` 的不低于该值；已启用的移动止盈按 `峰值 × (1 − 新回撤)` 重算；已启用的保本价不变；新的保本、首次止盈门槛从开盘后的行情起判断；已经完成的减半不重复。生效当天用新表按当天档位重算，不与旧线取较小值；之后每天的盘前重算照旧只收紧（6.12）。待卖订单不受影响。
+- **校验范围**：ATR 倍数 0.20–2.00；下限 0.5%–5.0%；上限不低于下限且不超过 10%；高浮盈门槛 3%–20%；滞涨收益线 0%–3%；持有上限 1–20 个交易日；滞涨天数至少 1 且小于持有上限。
+- **预览与统计**：提交前按当前档位和最新报价，在账户副本上试算每个持仓的新旧价位，并标出按最新价会立即触发的卖出。已平仓周期按平仓时生效的门限版本分组统计胜率。
+- **对实盘的影响**：实盘按模拟账户的减仓、清仓跟随，门限改动经模拟账户的卖出传到实盘。每个账户各有自己的门限版本。
+
+[ratchet_v22 参数与计算](../modules/strategy_hermes/ratchet_v22.py) · [门限模块](../modules/strategy_hermes/exit_thresholds.py) · [盘前应用](../modules/strategy_hermes/risk_v22.py) · [页面](../web/exit-thresholds.js)
+
+### 6.2 出场方式一览
+
+| 出场方式 | 原因码 | 动作 | 触发条件 | 生效时段 |
+| --- | --- | --- | --- | --- |
+| 硬止损（6.3） | `STOP_LOSS_HIT` | 清仓 | 现价 ≤ 成本 × (1 − `stop`) | 开盘起 |
+| 保本保护（6.4） | `BREAKEVEN_PROTECT` | 清仓 | 浮盈曾达到 `arm`，现价 ≤ 保本价 | 09:35 起 |
+| 首次止盈减半（6.5） | `TARGET_PROFIT_REDUCE` | 卖出一半 | 未减过仓，浮盈 ≥ `target` | 09:35 起 |
+| 移动止盈（6.6） | `TRAILING_TAKE_PROFIT` | 清仓 | 浮盈曾达到 `target`，现价 ≤ 移动线 | 09:35 起 |
+| 时间退出（6.7） | `TIME_EXIT_STAGNANT`、`TIME_EXIT_MAX_DAYS` | 清仓 | 滞涨或持有到期 | 14:05 起 |
+| AI 转弱（6.8） | `AI_FIRST_WEAK_REDUCE`、`AI_WEAK_CROSS_DAY_2` | 减半、清仓 | 板块研判减弱并通过量价确认 | 10:35 起的轮次 |
+| AI 退潮（6.8） | `AI_RETREAT` | 清仓 | 板块研判退潮 | 任一轮次 |
+
+红灯期间另有一层更紧的盈利保护（6.9），原因码与上表相同。各节公式共用以下量：
+
+```text
+cost = 买入时的卖一价（策略成本，不含滑点和手续费）
+gain = 现价 / cost − 1
+peak = 09:35 起见过的最高现价，买入时等于 cost
+```
+
+### 6.3 硬止损
+
+```text
+stop_price = cost × (1 − stop)
+触发：现价 ≤ stop_price → 清仓
+```
+
+- 从开盘起有效，09:35 前只判这一条。
+- 例：`1.236 × (1 − 0.025) = 1.205100`。
+- 止损价在以下情况变化：盘前重算取新旧较高值（6.12）；隔夜复核撤销过一次止损单后抬到 `max(原止损价, cost × 0.995)`（6.11）；工作台门限生效当天按新 `stop` 直接重算，可能放宽（6.1）；除息、拆分按 6.13 调整价格基准。
+- 保本价已启用时，09:35 起先判保本；现价同时低于两条线时原因记为 `BREAKEVEN_PROTECT`。
+- 触发当日该 ETF 禁止再买（6.13）。
+
+### 6.4 保本保护
+
+```text
+激活：09:35 起某一帧 gain ≥ arm
+BE = max(原 BE, cost × 1.005)      # 20% 涨跌幅 ETF 用 1.010
+触发：现价 ≤ BE → 清仓
+```
+
+- 激活看的是当帧现价的浮盈。激活后保本价跨日保留，只升不降。
+- 首次止盈减半成交后，保本价抬到不低于 `cost × 1.006`（20% 涨跌幅 ETF 仍为 1.010）。
+- 例：激活价 `1.236 × 1.015 = 1.254540`，保本价 `1.236 × 1.005 = 1.242180`，减半成交后为 `1.236 × 1.006 = 1.243416`。
+- 保本价按策略成本计算，不含费用。触线后以买一成交，买入当日触线要到下一交易日才能卖出，所以保本出场的实际净收益可能为负。
+
+### 6.5 首次止盈减半
+
+```text
+触发：09:35 起，未减过仓且 gain ≥ target
+卖出量 = floor(全部剩余份额 / 2 / 100) × 100
+```
+
+- 例：首次止盈价 `1.236 × 1.021 = 1.261956`。
+- 卖出量不足 100 份时记 `BELOW_TRADING_UNIT`，不下单。
+- 减半成交后：持仓标记为已减仓；保本价抬到不低于 `cost × 1.006`；移动线取 `max(现值, peak × (1 − 有效回撤))`。
+- 每个周期只减一次。已因 AI 首弱减过仓的持仓不再做首次止盈减半，移动止盈照常启用。
+- 减半单当日没有成交（买入当日锁定、停牌或无买一）时保留到次日，09:40 起复核：`gain ≥ 0.6 × 触发时的 target` 才继续卖，否则撤单，已启用的移动线保留。
+- 减半单在途时又触发清仓条件，清仓单取代减半单（6.10）。
+
+### 6.6 移动止盈
+
+```text
+启用：09:35 起某一帧 gain ≥ target（与首次止盈减半同一触发点）
+有效回撤 = drawdown × 0.75      # peak ≥ cost × (1 + high)
+         = drawdown             # 其他
+trail = max(原 trail, peak × (1 − 有效回撤))
+触发：现价 ≤ trail → 清仓全部剩余份额
+```
+
+- 启用后每帧随峰值上移，只升不降，跨日有效。启用不取决于减半是否成交。
+- 例：峰值 1.262 时移动线为 `1.262 × (1 − 0.011) = 1.248118`。高浮盈门槛价为 `1.236 × 1.045 = 1.291620`；峰值到 1.300 时回撤收紧为 0.825%，移动线为 `1.300 × (1 − 0.00825) = 1.289275`。
+- 减半之后，剩余一半由移动线和保本价中较高的一条保护，时间退出和 AI 规则照常适用。
+
+### 6.7 时间退出
+
+14:05 起判断：
+
+```text
+held_days = 买入日之后到当日（含）的交易日数
+到期：held_days ≥ max_days 且不满足豁免              → TIME_EXIT_MAX_DAYS
+滞涨：held_days < max_days 且 held_days ≥ stagnant_days
+      且 gain < stagnant_return                        → TIME_EXIT_STAGNANT
+```
+
+- 到期豁免只对当次判断有效，满足任一条即可：当日最近一次有效研判为非重复证据的 `UP`；或 `gain` 不低于该持仓的实测 ATR20（`time_exit_atr` 快照优先）。缺实测 ATR 时只看前一条。
+- 已到持有上限的持仓不再判滞涨。
+- 震荡档：买入日之后第 3 个交易日 14:05 起，浮盈低于 1.0% 即滞涨退出；第 5 个交易日起进入到期判断。
+
+### 6.8 AI 研判退出
+
+五轮报告给出持仓主板块的方向（2.3），程序据此减仓或清仓。价位规则不受研判影响，照常独立执行。
+
+**退潮。** 板块研判为退潮（方向 `EXIT`）时，任一轮次都申请清仓（`AI_RETREAT`），同时撤销该板块的待买单。
+
+**转弱。** 板块研判为减弱（方向 `WEAK`）时按不同交易日计数，记在持仓的 `weak_days`：
+
+| 情形 | 动作 |
 | --- | --- |
-| 开盘至 09:35 前 | 仅在 `last≤stop_price` 时触发 `STOP_LOSS_HIT`。 |
-| 09:35 起 | 先更新峰值及保护，按 `BREAKEVEN_PROTECT` → `STOP_LOSS_HIT` → `TRAILING_TAKE_PROFIT` → 时间退出 → `TARGET_PROFIT_REDUCE` 比较。价位线以 `≤` 命中，目标触发以 `gain≥target`。 |
-| 14:05 起 | `held_days` 为 `买入交易日 < d ≤ 当前交易日` 的交易日数。`held_days≥max_days` 时，若当日最近有效判断为非重复 `UP`，或浮盈达到持仓绑定的实测 ATR，则豁免该次持有上限；这一分支优先于滞涨。未到上限且达到滞涨天数、`gain < stagnant_return` 时退出。 |
-| 报告触发 | 退潮 `AI_RETREAT` 全清，首弱 `AI_FIRST_WEAK_REDUCE` 减半，第二个弱交易日 `AI_WEAK_CROSS_DAY_2` 全清。已有待清仓单优先，新增全清可替换待减仓。`v221-*` 持仓的 `WEAK` 只在 10:35 起的轮次、当日可卖且现价低于 VWAP（缺 VWAP 用昨收）时计数，见 6.5；`v222-*` 持仓另有 `14:05`/`14:30` 尾盘 `MAINTAIN` 修复清零 `weak_days`，见 6.6。 |
+| 第 1 个转弱交易日，且未减过仓 | 减半（`AI_FIRST_WEAK_REDUCE`） |
+| 第 1 个转弱交易日，已减过仓 | 只记转弱日 |
+| 第 2 个不同的转弱交易日 | 清仓（`AI_WEAK_CROSS_DAY_2`） |
 
-减仓量 `floor((全部剩余份额 / 2)/100)×100`，少于 100 份记录 `BELOW_TRADING_UNIT`。清仓使用全部余量，撮合取 `min(剩余目标,可卖批次数量)`。买入批次从下一交易日起可卖，T+1 等待保留 `WAIT_T1`，停牌或缺可用买一时保留等待。14:56:30 起不新建卖单，14:57 起不进行当日卖出撮合。[持仓 `on_price` 和重算](../modules/strategy_hermes/ratchet_v22.py) · [订单优先级与撮合](../modules/strategy_hermes/account_v22.py)
+同日多次减弱只计一天。任一减仓成交后「已减仓」永久为真，一个周期不会减半两次。
 
-### 6.3 隔夜复核与禁买豁免
+**转弱要通过量价确认才计数。**
 
-1. 隔夜全清先检查紧急跌幅：`last < prev_close×0.985` 或 `last < trigger_price×0.990` 直接放行卖出，继续检查 T+1、盘口及时间。隔夜目标减半从 09:40 看 `gain≥target×0.60`，达到才继续，否则撤单并取消移动保护线。
-2. 现行修订的硬止损撤单条件须全部成立：报价观测不早于 09:35，处理时刻不晚于 09:40，09:35 轮已发布且有效方向为 `UP` 或 `HOLD`，`last≥cost`、`last≥trigger_price×1.02`，且 `last>VWAP`。`VWAP=累计成交额/累计成交份额`，需要五个正值字段并通过前收 `0.5–1.5` 倍及当日高低区间校验。未满足条件且处理时刻早于 09:40 继续等，09:40 整仍可撤单，逾时或已经撤过一次就放行。撤单后保护抬至 `max(原止损价,cost×0.995)`。
-3. 发布前已建的旧周期使用原分支：09:35 起复核，缺早盘方向等到 09:50；止损撤单要求 `last≥cost×1.005`，同时满足触发价、VWAP 和方向条件。持仓周期通过自己的 `strategy_revision` 及费用快照决定运算。
-4. 现行修订在触发硬止损即记录当日禁买。全清后禁买日更新为成交日。仅当前一交易日触发、当日全清、完整周期按绑定 `NET` 费用口径实现净损益 `≥0`、同一主板块之后出现新的非重复 `NEW` 或 `STRENGTHEN`、该报告显式选中同一 ETF、证据键与历史不同且 `清仓处理时刻 < 新证据时刻 ≤ 报告数据截点 ≤ 发布时间`，才允许豁免一次证据触发。常规队列、准入和盘口继续适用。阶段 3 前的 GROSS 持仓不具备这项 NET 豁免资格。[overnight/VWAP](../modules/strategy_hermes/ratchet_v22.py) · [禁买和豁免](../modules/strategy_hermes/account_v22.py) · [冻结规则测试](../tests/test_v22_freeze_rules.py)
+1. 买入当日（全部份额下一交易日才可卖）的 `WEAK` 不计，记 `SKIP_WEAK_T0_LOCKED`。
+2. 09:35 轮的 `WEAK` 不计，记 `SKIP_WEAK_MORNING_SLOT`；09:35 轮的 `UP` 也不清零。计数和清零从 10:35 轮起生效，转弱卖单只由 10:35、13:05、14:05、14:30 四轮驱动。
+3. 其余轮次的 `WEAK` 只有在会新增当日转弱日或会生成卖单时才检查报价：
+   - 报价有效：成交时刻为报告当日且不晚于报告，可交易，价格为正，账户未暂停；最近一次成功行情轮询（`quote_polled_at`）在报告当日、不晚于报告、距报告不超过 120 个交易秒（午休剔除）。不满足记 `SKIP_WEAK_QUOTE_UNAVAILABLE`。
+   - 现价低于 VWAP 才通过，否则记 `SKIP_WEAK_ABOVE_VWAP`。VWAP 无效时改用昨收（`prev_close`，再缺用 `pre_close_cny`）：现价低于昨收通过，否则记 `SKIP_WEAK_ABOVE_PREV_CLOSE`；昨收也缺记 `SKIP_WEAK_QUOTE_UNAVAILABLE`。
+   - 被拦截的轮次不清除已有转弱日。同日后续轮次仍为 `WEAK` 且跌破 VWAP 时补记当日，并按上表减仓或清仓。
 
-### 6.4 风险异常与权益事件
+```text
+VWAP = 当日累计成交额 / 当日累计成交份额
+有效条件：成交额、成交份额、昨收、最低、最高均为正，
+          昨收 × 0.5 ≤ VWAP ≤ 昨收 × 1.5，且 最低 ≤ VWAP ≤ 最高
+```
 
-- 行情连续失败达到环境配置 `HERMES_V22_FAILURE_THRESHOLD` 时暂停新开仓，当前使用默认 6，取消待买并清空候补，恢复后清零计数。14:45 后检查 14:30 轮是否失败，若单一弱日且当日报价低于成本，生成去重的复核提醒。
-- 权益登记按股数冻结现金权益，实际到账计入现金。除息对价格基准减每份分红，拆分以份额乘比例、价格除比例调整持仓和待单；有小数份额需要有来源的结算数据。旧账从已保存回执重放或按批准的迁移流程处理。[risk_v22](../modules/strategy_hermes/risk_v22.py) · [切换工具](../tools/v22_cutover.py)
+`quote_polled_at` 由事件流写入：每个通过有效性校验的行情事件，若该 ETF 可交易则记为事件时刻（即使没有新成交），不可交易则清空。回放同一事件流得到同一结果。
 
-### 6.5 OCTOP v2.2.1（`v221-*` 修订）
+**转弱日清零。**
 
-代码入口：[ratchet_v22](../modules/strategy_hermes/ratchet_v22.py)、[account_v22](../modules/strategy_hermes/account_v22.py)、[risk_v22](../modules/strategy_hermes/risk_v22.py)、[intraday_breadth](../modules/strategy_hermes/stage2/intraday_breadth.py)、[daily_trend](../modules/strategy_hermes/stage2/daily_trend.py)。只对 `v221-*` 修订生效；`v22-freeze-20261127` 账户、持仓和订单的行为与历史回放不变（固定事件流 golden 比对，[测试](../tests/test_v22_freeze_rules.py)）。
+- 10:35 起的轮次出现非重复证据的 `UP`，清空 `weak_days`。`HOLD`（维持或重复证据）保留。
+- 尾盘修复：14:05 或 14:30 轮，板块为非重复证据的 `HOLD`（研判 `MAINTAIN`），`weak_days` 非空，报价通过与上面相同的有效性检查，且现价同时不低于 VWAP 和昨收（任一无效则不清零），清空 `weak_days` 并记 `WEAK_CLEARED_LATE_REPAIR`。参数在修订的 `weak_policy`：`late_repair_slots=["14:05","14:30"]`，`repair_requires_vwap_and_prev_close=true`。
+- 已首弱减半的持仓清零后再次转弱，只重新记 1 个转弱日，不再减半，再下一个不同转弱日才清仓。
 
-**修订与切换。** `v221-YYYYMMDD` 修订为 `{id, fallback_atr, sys_risk}`，`sys_risk` 是 P1 参数全表（取值见下表，变更需新建修订）。允许的升级只有 `v22-freeze-20261127 → v221-*` 和较早 `v221-*` → 较晚 `v221-*`。部署环境的 `MODEL_STRATEGY_REVISION_CONFIG` 改为新修订后，worker 以“待切换”启动（库中 config/body 仍为旧修订）；下一交易日 09:00 盘前事件之前、无待买单时写入 `strategy_revision` 账户事件，同一事务更新 `v22_accounts.body/config` 的修订并追加 `revision_history`（修订、生效时刻、sha256）。当天盘前已执行则顺延到下一交易日。回退到旧修订或未登记修订仍报 `account configuration changed`。两处 `published()` 使用账户已生效修订。账户级规则（入场过滤、红灯买入端、FAST_EXIT 打标）看 `state.strategy_revision`；持仓级规则（卖出覆盖、减半初始化移动止盈、减半复核、FAST_EXIT 套档）看 `pos.strategy_revision`，切换前的持仓继续按旧修订退出。
+**隔夜的首弱减半单。** 因停牌或无买一顺延到次日的 `AI_FIRST_WEAK_REDUCE`，在次日首个复核报价直接撤单，不清空移动线，「已减仓」和 `weak_days` 不变，由当日 10:35 起的轮次重新判定。跨日清仓 `AI_WEAK_CROSS_DAY_2` 与 `AI_RETREAT` 按 6.11 的隔夜复核处理。
 
-**P0-B 震荡档日线多头过滤。** `MA20_prev=(C1+…+C20)/20`，`MA20_now=(C2+…+C20+P)/20`，`C` 为报告日前 20 个已收盘交易日的不复权收盘价（`etf_statistics_daily`，只用报告时刻已入库、且晚于该日 15:00 采集的行），`P` 为候选冻结参考价。多头 `= P>MA20_now 且 MA20_now−MA20_prev≥0`。仅缺前一交易日（T-1）而 T-20..T-2 共 19 日已入库时，`C20` 取同日研判截点前 TickFlow 冻结报价（`supplier_etf_quote_observations`）的 `pre_close_cny`（与月报 `NEXT_SESSION_PRE_CLOSE` 口径一致）；同日多笔报价昨收不一致、当日 `etf_statistics_adj` 已知复权因子变化、昨收非正或偏离 C19 超过一个涨跌幅限制时不回补。其余缺日线、日历缺口或 `P` 无效为 `UNKNOWN`。账户档位 `RANGE_ROTATION` 且 `READY` 非多头 → `SKIP_NON_BULLISH_DAILY_IN_RANGE`（紧接 `SKIP_ENTRY_FACTS`，同轮后序候选自然递补）；震荡档 `UNKNOWN` 放行并记 `DAILY_TREND_UNKNOWN`；弱势、强势档不拦截。月报 `tools/monthly_daily.metrics()` 调用同一纯函数。日线覆盖由 ETF 资料维护保证：交易日 05:00 `eod_history` 补前一交易日 48 只、10:00 主维护 24 只，持仓、待买与当前可开仓白名单并列最优先（[ETF 资料维护](etf-reference-maintenance.md)）。报告事件 `choices[].daily_trend` 保存 `status/above/slope_nonnegative/ma20_now/ma20_prev/price/as_of/coverage/c20_basis(STORED|PRE_CLOSE)/unknown_reason`。
+**已知后果。** 价格全天站稳 VWAP 时转弱计数推迟，期间由价格规则和红灯覆盖层兜底。行情轮询中断、停牌或账户暂停超过 120 个交易秒时，该轮转弱不计。
 
-**P1 盘中系统性风险红灯。** 采集、状态机和发布见 8 节；状态 `NORMAL / RED / DATA_STALE_SILENT`。时间按交易分钟（午休剔除，跨日重置）；只用 `collected_at ≥ 09:30:05` 的样本，午休 11:30–13:00 和 15:00 后不判定、锁定计时暂停。
+实现：`account_v22.report`、`account_v22.weak_v221`、`ratchet_v22.weak_confirmation`、`ratchet_v22.late_repair_confirmed`，测试 [test_v222_weak_policy](../tests/test_v222_weak_policy.py)。
 
-| 参数（`sys_risk`） | 值 |
+### 6.9 盘中系统性风险红灯
+
+worker 每分钟用全市场涨跌家数（开盘啦 018）和板块涨跌（041）计算状态 `NORMAL / RED / DATA_STALE_SILENT`，采集、状态机和发布见第 9 节。时间按交易分钟计（午休剔除，跨日重置）；只用 `collected_at ≥ 09:30:05` 的样本，午休 11:30–13:00 和 15:00 后不判定、锁定计时暂停。前一交易日的红灯不影响当日。
+
+```text
+up_ratio       = 涨家数 / (涨家数 + 跌家数)                      # 018
+board_up_ratio = 涨跌幅 > 0 的板块数 / 涨跌幅已知的板块数          # 041
+```
+
+同一分钟的 041 分页按采集顺序合并、按板块编号去重（保留最后一次出现）；要求各页报告总数一致、交易日一致，且去重后涨跌幅有效的板块数 `≥ 200`，否则该分钟没有 `board_up_ratio`。
+
+| 参数（修订的 `sys_risk`） | 值 |
 | --- | --- |
 | 条件 A | 连续 3 个样本 `up_ratio<20%` 且 `board_up_ratio<20%`；或单样本跌停 ≥25 且 `up_ratio<35%`；09:31 起 |
-| 条件 B | 09:40 起维护 `up_ratio` 当日峰值，`峰值−当前 ≥25pp`；或最近 30 个交易分钟内 `board_up_ratio` 回落 ≥20pp 且当前 <50%；09:40 起 |
+| 条件 B | 09:40 起维护 `up_ratio` 当日峰值，`峰值−当前 ≥25pp`；或最近 30 个交易分钟内 `board_up_ratio` 回落 ≥20pp 且当前 <50% |
 | 锁定与解除 | 点亮后至少 15 个交易分钟；A 解除 `up_ratio>35%`，B 解除 `up_ratio ≥ 点亮以来最低值+10pp`，AB 两者都满足；单条件点亮后另一条件成立升级为 AB，保留首次 `lit_at` |
 | 解除后重锚 B | 每次 `RED→NORMAL`：`peak_up_ratio` 重置为解除样本的 `up_ratio` 再滚动取新高；板块回落窗口起点取 `max(当前−30 交易分钟, 最近一次解除时刻)`，不回溯进上一轮红灯 |
 | 数据健康 | 最新 018 或 041 样本超过 150 个交易秒，或 `涨+跌家数<4000` → `DATA_STALE_SILENT`（视同未亮灯）；连续 15 个交易分钟发一次低频告警 |
 | 轮次 | 早午盘 `09:35/10:35/13:05` 禁买，尾盘 `14:05/14:30` 放行；实盘快照过期阈值 180 秒 |
 
-- `up_ratio = 涨家数/(涨+跌)`（018），`board_up_ratio = 041 中涨跌幅>0 的板块数 / 涨跌幅已知的板块数`。同一分钟的 041 分页按采集顺序合并、按板块编号去重（排行在翻页间变动会让同一板块出现在两页，保留最后一次出现）；要求各页报告总数一致、交易日一致，且去重后涨跌幅有效的板块数 `≥ MIN_BOARDS=200`，否则该分钟无 `board_up_ratio`（`intraday_breadth.board_ratio`）。
-- **卖出覆盖层（新修订持仓，`RED` 且当日可卖）**：`on_price()` 先按 `pos.lines` 运行；无卖出理由时，用低一档（强→震荡→弱→弱）的 `arm/target/drawdown/high` 与 `pos.lines` 逐项取更紧值做只读判定，不改 `pos`：覆盖保本（峰值收益 ≥ arm，现价 ≤ `cost×1.005`，20% 品种 1.010）、覆盖移动止盈（峰值收益 ≥ target，现价 ≤ `peak×(1−drawdown×k)`，`peak≥cost×(1+high)` 时 `k=0.75`）、覆盖减半（未减半且现价收益 ≥ target）。硬止损与时间退出只用基准线。卖单记 `trigger_lines=OVERLAY/BASE`，覆盖单另记 `sys_risk_event`。
-- **减半**：`TARGET_PROFIT_REDUCE` 订单快照 `trigger_target`（覆盖或基准 target）；次日 09:40 起按 `现价/成本−1 ≥ 0.6×trigger_target` 复核（旧单回退 `pos.lines.target`）。新修订持仓减半成交后 `trailing_price=max(现值,trailing(pos))`；复核撤单不再清空已启动的移动止盈。
-- **买入端（新修订账户）**：点亮时刻 <14:05 撤全部待买单并清空队列（`SKIP_INTRADAY_SYS_RISK`）；≥14:05 只撤早午盘或缺 `slot` 的待买单，尾盘单置 `fast_exit`。红灯期间早午盘轮次候选记 `SKIP_INTRADAY_SYS_RISK`，尾盘轮次入队并置 `fast_exit`。成交时 `fast_exit = 候选标记 或 当前为 RED`，`sys_risk_at_open` 同值并随 `snap:hermes:cycle_positions` 发布。解除不恢复已撤订单。
-- **AI 转弱双重确认（持仓级，`pos.strategy_revision` 为 `v221-*`）**：`latest_direction`、`morning`、`evidence_keys` 照常记录；`EXIT` 在任何轮次照常触发 `AI_RETREAT`。
-  1. 持仓 T+0 锁仓（`sale_locked_today`，全部剩余批次次日起才可卖）时的 `WEAK` 记 `SKIP_WEAK_T0_LOCKED`；`event.slot == "09:35"` 的 `WEAK` 记 `SKIP_WEAK_MORNING_SLOT`（按轮次标签判定，与实际发布时刻无关）。两者都不追加 `weak_days`、不发卖单。09:35 轮的非重复 `UP` 也不清空 `weak_days`；`weak_days` 的累计与清空从 10:35 轮起生效，转弱卖单只由 10:35、13:05、14:05、14:30 四轮驱动。
-  2. 其余 `WEAK` 只有在会新增当日 `weak_days` 或会生成卖单（满 2 日 `AI_WEAK_CROSS_DAY_2`；首次且未减仓 `AI_FIRST_WEAK_REDUCE`；已有待清仓单或待减仓单时不再新建同级单）时才做量价确认，否则不记审计。确认读 `state.quotes[code]`：`observed_at` 须为报告当日且不晚于报告时刻，`tradeable=true`、`price>0`，账户 `paused` 为假；时效按持仓的 `quote_polled_at` 判定——该时刻须为报告当日、不晚于报告、距报告不超过 `WEAK_QUOTE_MAX_AGE=120` 个交易秒（午休剔除，`ratchet_v22.trading_seconds`）。不满足记 `SKIP_WEAK_QUOTE_UNAVAILABLE`。`quote_polled_at` 只存在于 `v221-*` 持仓，由事件流写入：每个通过有效性校验（交易日、当日、不晚于事件、价格为正）的 `snapshot`/`quote` 事件，若该 ETF 可交易则记为事件的 `at`（即使无新成交、`observed_at` 未推进），不可交易则清空；回放同一事件流得到同一结果，不读取行情监控的内存态。`price < VWAP`（`ratchet_v22.vwap`）通过；`price ≥ VWAP` 记 `SKIP_WEAK_ABOVE_VWAP`。VWAP 无效时回退 `prev_close`（再缺用 `pre_close_cny`）：`price <` 昨收通过，否则记 `SKIP_WEAK_ABOVE_PREV_CLOSE`；昨收也缺记 `SKIP_WEAK_QUOTE_UNAVAILABLE`。拦截不清除已有 `weak_days`，同日后续轮次跌破 VWAP 且仍为 `WEAK` 时补记当日并按原规则减仓或清仓。实现 `account_v22.weak_v221`、`ratchet_v22.weak_confirmation`。
-  3. 因停牌或无买一顺延到次日的 `AI_FIRST_WEAK_REDUCE` 在次日首个复核报价直接撤单（`overnight()` 返回 `CANCEL`，`close_reason=OVERNIGHT_REVIEW_CANCELLED`），不清空已启动的 `trailing_price`，`reduced` 与 `weak_days` 不变，由当日 10:35 起的轮次重新判定。跨日清仓 `AI_WEAK_CROSS_DAY_2` 与其他 `EXIT` 维持原隔夜复核。
-  4. 已知后果：价格全天站稳 VWAP 时转弱计数推迟，期间由 5 秒价格通道（硬止损、保本、目标减半、移动止盈、14:05 时间退出、红灯覆盖）兜底；行情轮询中断、停牌或账户暂停超过 120 个交易秒时该轮转弱不计。
-- **FAST_EXIT**：`fast_exit=True` 的持仓在每个盘前（日常重算与门限版本两分支）一律按 `BEAR_DEFENSE` 套档，止损随之收紧。
-- 已知后果：减半复核整仓退出与 FAST_EXIT 收紧会提高卖出频率。阈值为经验值，尚无历史分钟数据回测。解除后重锚使同一次冲击只点亮一轮，需相对解除后的新峰值再回落 25pp（或板块在解除后的窗口内回落 20pp）才会再次点亮。
+**对买入的影响。** 点亮时刻早于 14:05：撤销全部待买单并清空队列（`SKIP_INTRADAY_SYS_RISK`）。点亮时刻在 14:05 及以后：只撤早午盘轮次或缺轮次标签的待买单，尾盘单保留并标记 `fast_exit`。红灯期间早午盘轮次的候选不入队，尾盘轮次照常入队并标记 `fast_exit`。成交时 `fast_exit = 候选标记 或 当前为 RED`，`sys_risk_at_open` 同值并随 `snap:hermes:cycle_positions` 发布。解除不恢复已撤订单。
 
-### 6.6 OCTOP v2.2.2（`v222-*` 修订）
+**对卖出的影响（覆盖层）。** 红灯期间，持仓当日可卖且 6.10 的正常判断没有卖出理由时，再做一次只读判定，不改写持仓。判定用的 `arm/target/drawdown/high` 取持仓自身的线与低一档（强势→震荡→弱势→弱势）的线中更紧的一条：
 
-代码入口：[ratchet_v22](../modules/strategy_hermes/ratchet_v22.py)、[account_v22](../modules/strategy_hermes/account_v22.py)，测试 [test_v222_weak_policy](../tests/test_v222_weak_policy.py)。`v222-*` 完整继承 6.5 的全部规则（日线多头过滤、红灯与卖出覆盖层、`FAST_EXIT`、AI 转弱双重确认及其 10:35 起的计数时点、减半复核等，`ratchet_v22.is_v221` 对 `v222-*` 同样为真），唯一新增 **尾盘护盘修复消解 `weak_days`**。`v22-freeze-20261127` 与 `v221-*` 账户、持仓和订单的行为与历史回放不变（固定事件流 golden 比对）。
+```text
+p = max(peak, 现价)
+覆盖保本：p / cost − 1 ≥ arm    且 现价 ≤ cost × 1.005（20% ETF 为 1.010）
+覆盖移动：p / cost − 1 ≥ target 且 现价 ≤ p × (1 − drawdown × k)
+          k = 0.75（p ≥ cost × (1 + high)），否则 1
+覆盖减半：未减过仓 且 现价 / cost − 1 ≥ target
+```
 
-**修订结构与升级。** `v222-YYYYMMDD` 修订为 `{id, fallback_atr, sys_risk, weak_policy}`，`weak_policy` 为完整参数表（变更需新建修订）。允许的升级为 `v22-freeze-20261127 → v221-* | v222-*`、`v221-* → 较晚日期的 v221-* | v222-*`、`v222-* → 较晚 v222-*`，不得回退或同号切换。该规则按持仓开仓时的修订生效：切换前开出的 `v221-*` 持仓继续按 `v221-*` 退出。
+硬止损和时间退出只用持仓自身的线。卖单记 `trigger_lines=OVERLAY`（正常判断为 `BASE`），覆盖单另记 `sys_risk_event`；减半单保存触发时的 `target` 供次日复核。红灯解除后，未触发的覆盖自动失效，已发出未成交的卖单不撤。
 
-| 参数（`weak_policy`） | 值 | 含义 |
-| --- | --- | --- |
-| `late_repair_slots` | `["14:05", "14:30"]` | 允许消解 `weak_days` 的尾盘轮次（不重复、取值限五轮标签） |
-| `repair_requires_vwap_and_prev_close` | `true` | 为真时须同时 `price ≥ VWAP` 且 `price ≥ 昨收`；VWAP 或昨收无效则不消解 |
+**FAST_EXIT。** `fast_exit=True` 的持仓在此后每个盘前（日常重算和门限生效两种情况）一律按弱势档套线，止损随之收紧。
 
-- **消解条件（持仓级，`pos.strategy_revision` 为 `v222-*`）**：在 `late_repair_slots` 轮次，持仓板块方向为非重复证据的 `HOLD`（板块研判 `MAINTAIN`），`pos.weak_days` 非空，且报价通过与 `weak_confirmation` 相同的有效性与时效检查（报告当日、可交易、价格为正、账户未暂停、`quote_polled_at` 在报告当日且不晚于报告、距报告不超过 `WEAK_QUOTE_MAX_AGE=120` 个交易秒），同时 `price ≥ VWAP` 且 `price ≥ prev_close`（缺 `prev_close` 用 `pre_close_cny`）。满足后 `pos.weak_days` 清空并记审计 `WEAK_CLEARED_LATE_REPAIR`。其他轮次的 `HOLD`、`UP`、`WEAK`、`EXIT` 处理与 6.5 相同；`weak_days` 已空时不再记审计。实现 `ratchet_v22.late_repair_confirmed`、`account_v22.report`。
-- **首弱减半只执行一次**：`pos.reduced` 在任一 `REDUCE` 成交后置真，此后不会被清除（含修复消解）。已首弱减半的持仓经修复清零 `weak_days` 后，次日再度确认 `WEAK` 只记 `weak_days=[当日]`（0→1），不再发 `AI_FIRST_WEAK_REDUCE`，再下一个不同转弱交易日才发 `AI_WEAK_CROSS_DAY_2` 清仓，避免实盘剩余仓位被反复切碎。
-- **影响**：修复消解只会缩短“转弱日粘性”，不改变转弱确认时点、清仓日数、价格硬止损/保本/移动止盈与红灯覆盖层。
+**已知后果。** 覆盖层和 FAST_EXIT 会提高卖出频率。阈值为经验值，尚无历史分钟数据回测。解除后重锚使同一次冲击只点亮一轮。
 
-## 7. 手动回测、三日触达和盘后评分
+实现：[intraday_breadth](../modules/strategy_hermes/stage2/intraday_breadth.py)、`account_v22.sys_risk`、`ratchet_v22.overlay_lines/overlay_reason`。
+
+### 6.10 判断顺序与订单优先级
+
+| 时点 | 判断 |
+| --- | --- |
+| 开盘至 09:35 前 | 只判硬止损。 |
+| 09:35 起每帧行情 | 先更新峰值，按当帧浮盈启用保本价和移动线，再依次判断：保本 → 硬止损 → 移动止盈 → 时间退出（14:05 起）→ 首次止盈减半。价位线以 `现价 ≤ 线价` 命中，减半以 `gain ≥ target` 命中。 |
+| 上一步没有卖出理由 | 红灯且当日可卖时做覆盖层判定（6.9）。 |
+| 五轮报告发布时 | AI 退潮和转弱（6.8）。 |
+
+- 只处理当日、交易时段内、价格为正的报价；停牌或不可交易的报价不做判断。
+- 一只 ETF 同一时刻只有一张在途卖单。已有清仓单时忽略新的卖出意图；已有减半单时忽略新的减半意图，新的清仓意图撤销减半单（`SUPERSEDED`）后新建清仓单。
+- 清仓单在途期间只做撮合，不再更新峰值和保护线。
+- 14:56:30 起不新建卖单（`SKIP_SELL_CUTOFF`），14:57 起不做当日卖出撮合。
+
+[持仓 on_price](../modules/strategy_hermes/ratchet_v22.py) · [订单优先级与撮合](../modules/strategy_hermes/account_v22.py)
+
+### 6.11 卖出撮合、T+1 与隔夜复核
+
+**T+1。** 买入批次从下一交易日起可卖。买入当日价位规则和 AI 退潮照常判断并生成卖单，卖单以 `WAIT_T1` 等到下一交易日；AI 转弱和红灯覆盖层在买入当日不触发。
+
+**撮合。** 卖单以买一成交，`P_sell = bid1 × (1 − 0.0001)`，数量取 `min(剩余目标, 可卖批次数量)`。停牌或没有可用买一时保留等待（`HALTED`、`WAIT_BID`）。减仓量为 `floor(全部剩余份额 / 2 / 100) × 100`，清仓使用全部余量。
+
+**隔夜复核。** 卖单没有在生成当日成交时，次日首次撮合前复核一次：
+
+| 隔夜卖单 | 次日处理 |
+| --- | --- |
+| 任何清仓单 | `现价 < 昨收 × 0.985` 或 `现价 < 触发价 × 0.990` 时立即放行，不等 09:35。 |
+| 硬止损清仓 | 处理时刻早于 09:40 时等待，期间满足下列撤销条件则撤单；09:40 之后或已经撤过一次的直接放行。 |
+| 其他清仓（保本、移动止盈、时间退出、AI） | 09:35 起放行。 |
+| 首次止盈减半 | 09:40 起，`gain ≥ 0.6 × 触发时的 target` 继续卖，否则撤单并保留移动线。 |
+| AI 首弱减半 | 首个复核报价直接撤单（6.8）。 |
+
+硬止损撤销条件须全部成立：报价观测不早于 09:35，处理时刻不晚于 09:40，09:35 轮已发布且该持仓方向为 `UP` 或 `HOLD`，`现价 ≥ cost`，`现价 ≥ 触发价 × 1.02`，`现价 > VWAP`。撤单后止损价抬到 `max(原止损价, cost × 0.995)`，同一持仓只撤一次。撤单的 `close_reason` 为 `OVERNIGHT_REVIEW_CANCELLED`。
+
+放行后仍按上面的撮合规则成交。[overnight 与 VWAP](../modules/strategy_hermes/ratchet_v22.py) · [sell_quote](../modules/strategy_hermes/account_v22.py) · [冻结规则测试](../tests/test_v22_freeze_rules.py)
+
+### 6.12 盘前重算
+
+每个交易日 09:00 的盘前事件按当日大盘档位重算每个持仓（`fast_exit` 持仓固定用弱势档），同一交易日只算一次：
+
+- `stop/arm/target/drawdown/high` 分别取新旧较小值；滞涨天数取较短，滞涨收益线取较大，持有上限取新档位的值。
+- 硬止损价和已启用的移动线取新旧较高值，保本价沿用。
+- 重算前后的线和价位存入持仓的 `daily`。
+- 门限新版本生效的当天改用 6.1 的直接重算。
+
+### 6.13 止损后禁买、风险异常与权益事件
+
+- **止损当日禁买**：触发硬止损即记录当日禁买，清仓后禁买日更新为成交日。仅当以下条件全部成立时豁免一次：前一交易日触发、当日清仓；完整周期按绑定的 `NET` 费用口径实现净损益 `≥0`；同一主板块之后出现新的非重复「新增」或「加强」；该报告显式选中同一 ETF；证据键与历史不同，且 `清仓处理时刻 < 新证据时刻 ≤ 报告数据截点 ≤ 发布时间`。豁免后常规队列、准入和盘口检查继续适用。
+- **行情异常**：行情连续失败达到 `HERMES_V22_FAILURE_THRESHOLD`（当前为默认值 6）时暂停新开仓，取消待买并清空候补，恢复后清零计数。14:45 后检查 14:30 轮是否失败，若持仓有一个转弱日且当日报价低于成本，生成去重的复核提醒。
+- **权益事件**：权益登记按股数冻结现金权益，实际到账计入现金。除息对价格基准减每份分红，拆分以份额乘比例、价格除比例调整持仓和待单；有小数份额需要有来源的结算数据。
+
+[禁买和豁免](../modules/strategy_hermes/account_v22.py) · [risk_v22](../modules/strategy_hermes/risk_v22.py) · [切换工具](../tools/v22_cutover.py)
+
+### 6.14 策略修订的切换与历史差异
+
+修订结构为 `{id, fallback_atr, sys_risk, weak_policy}`，参数变更需新建修订。部署环境的 `MODEL_STRATEGY_REVISION_CONFIG` 改为新修订后，worker 以待切换启动，在下一交易日 09:00 盘前事件之前、没有待买单时写入 `strategy_revision` 账户事件，同一事务更新 `v22_accounts` 的修订并追加 `revision_history`。只允许切到日期更晚的修订，不能回退或同号切换。
+
+账户级规则（入场过滤、红灯买入端、`fast_exit` 标记）看账户当前修订，持仓级规则（退出）看持仓开仓时绑定的修订：
+
+| 持仓绑定的修订 | 与本文的差异 |
+| --- | --- |
+| `v222-*` | 无，适用本文全部规则。 |
+| `v221-*` | 没有尾盘修复清零（6.8）。 |
+| `v22-freeze-20261127` | 没有日线多头过滤、红灯、转弱量价确认和 `fast_exit`；减半成交后不重建移动线，隔夜撤销减半单时清空移动线。已无持仓，只用于历史回放（固定事件流逐字段比对）。 |
+
+## 7. 实盘跟随
+
+实盘不单独计算策略。`hermes-live-follow` 读取模拟账户发布的周期，按资金比例换算份额后向 QMT 发单；模拟账户减仓或清仓成交后，实盘跟着卖。完整规则、文件协议、部署和回退见 [QMT 实盘链路](qmt-live-shm.md)。
+
+| 项目 | 规则 |
+| --- | --- |
+| 份额换算 | `k = 实盘策略本金 / 50,000`，实盘策略本金 = 上一交易日收盘快照的总资产 − 非本链路持仓市值。`实盘目标 = floor(模拟剩余份额 × k / 100) × 100`。`k` 在周期首次实盘买入时冻结，之后的减仓和清仓都用同一个 `k`。 |
+| 买入 | 只跟 `live_start_at` 之后开仓、且当日开仓的模拟周期。每个周期只报一次买单，限价不高于参考价 × 1.005；10 秒未全部成交即撤单，不追价、不补买。 |
+| 减仓 | 模拟减仓成交后实盘目标变小，卖出差额，限价不低于参考价 × 0.995；同一目标当日只报一次。 |
+| 清仓 | 模拟周期确认平仓后才发清仓单；模拟卖单还在等待（如 T+1 或隔夜复核）时实盘也等待（`SIM_WAIT_EXIT`）。清仓单 8 秒未成交撤单重报，重报前等撤单冻结的份额解冻；限价地板从参考价 × 0.98 起，每次重报下调 0.5%，最低 0.90，当日最多 6 次。 |
+| 可卖份额 | 只卖本链路买入并持有的份额，不超过账户可卖量。可卖日在开仓时冻结，取模拟批次的可卖日（买入的下一交易日）。 |
+| 红灯 | `RED` 且快照有效：暂停新买并撤销未终结的买单。快照读不到或超过 180 秒：暂停新买，不主动撤单。红灯期间开出的模拟周期（`sys_risk_at_open`）永久不跟。卖出、撤单和回执不受影响。 |
+| 新开仓前提 | `trigger_boundary=full_auto`；心跳不超过 15 秒、链路 `ACTIVE`、QMT 在线且未急停；只有一台电脑在发心跳；快照不超过 30 秒且账户尾号一致；开盘核对通过（总资产偏差不超过 5%、持仓份额一致）。`EXIT_ONLY` 只出卖单。 |
+| 保险丝 | 服务器单笔不超过本金 × 25.5%，当日买入合计不超过本金 × 90%、最多 10 笔；本机和 QMT 另有单笔上限。保险丝不改变策略结果。 |
+
+实盘的止盈止损效果取决于模拟账户：门限在工作台修改后作用于模拟账户，再经模拟的卖出传到实盘。实盘卖出发生在模拟成交之后，成交价与模拟触发价之间有执行偏差，实盘净收益以 QMT 成交回执和[实盘记账](qmt-live-shm.md#实盘记账中的策略退出指标)为准。
+
+## 8. 手动回测、三日触达和盘后评分
 
 | 模块 | 算法与公式入口 |
 | --- | --- |
@@ -276,7 +512,7 @@ effective_drawdown = drawdown × 0.75 if peak ≥ cost × (1 + high) else drawdo
 
 `structure_watch_v2` 两类观察共用以下门禁：六日双分均可用且质量 `≥0.60`，最新 RIGHT 趋势分 `≥80`、双侧安全分 `≥60`，RIGHT 两日净增默认 `≥3` 分且当日上升，趋势与斜率的两日加权贡献净改善。价格用完整的 20 日日线，20 日成交额中位 `≥2,000` 万元、当日 `≥3,000` 万元，最近 10 日复权因子相同，当日复权收盘上涨且在 MA20 上方、默认偏离最多 10%。整理后刚转强另需前 5 日高低比减一 `≤12%`、当日收盘处于前 5 日高价的 `98%–105%`。回踩后再转强另需前段 6 日高点至随后 4 日低点回撤 `2%–12%`，最近 5 日低点 `≥MA20×95%`。LEFT 参考分默认 70，用于软确认，其他软项包括成交量和波幅收敛。[结构筛选实现](../modules/strategy_hermes/structure_screen.py) · [评分特征公式](../modules/strategy_hermes/stage2/left_right_features/model_inputs.py)
 
-## 8. 系统架构与数据流
+## 9. 系统架构与数据流
 
 ```mermaid
 flowchart LR
@@ -299,13 +535,13 @@ flowchart LR
 | PostgreSQL | 正式使用 `stock_v4_stage2` schema。`round_tasks` 管理轮次、任务状态与租约；`v22_accounts` 保存账户配置和账本，`v22_receipts` 保存事件 ID 和摘要，`v22_quotes` 保存有价证据。报告与关联账户变更、回执及待投递事件事务提交；市场快照和对应 Outbox 也事务保存。报告全文在 `events`，工作台和研判前序读取由触发器维护的 `report_summaries` 轻量投影。 |
 | 实盘链路 | 独立于容器运行。`hermes-live-follow` 读 Redis 中的模拟周期，按实盘资金换算份额，经 SFTP 向 Windows 发指令与撤单；Windows `pending_relay` 转发指令并附带 `HERMES_POS` 的柜台 `sysid` 经共享内存交给 `HSHM-2.0.4` 执行（2026-12-12 待发布）。模拟投影附交易日历，跟单冻结交收日、校验回执并持久补发撤单。PC 仅按已有撤单及健康委托帧间隔 20 交易秒最多补撤两次。模拟 `WAIT_EXIT` 等待、`CLOSE_ALL` 实时快照价阶梯追单与解冻等待（`WAIT_UNFREEZE`）、券商端手工撤单自动锁定（`MANUAL_INTERVENTION`）及外部平仓同步（`EXTERNAL_SELL_SYNC`）均在 `live_follow` 本地账本闭环。`hermes-qmt-position-sync` 把 QMT 持仓快照写入 `qmt_live_snapshots`，并把当日及最近 7 日收盘快照中的策略成交幂等写入 `actual_trades`，「实盘记账」页按 ETF 和周期匹配同步服务从 SQLite 只读提取的冻结系数，用模拟剩余份额换算跟单目标，再与 QMT 持仓、实盘账本核对。系数缺失时显示待核对。「策略持仓」复用相同周期匹配。`v22_views` 提供策略成本、门限和行情时间，`qmt_position_sync` 将退出基础线随对账行只读返回，Web 展示止损、保本、首次止盈、移动止盈和采样价差。详见[展示口径](qmt-live-shm.md#实盘记账中的策略退出指标)。开盘核对未通过或需解除人工锁定时，控制台「一键对账」经 SFTP 请求独立服务 `hermes-live-follow-rebase` 核对并重建当日基准。见 [QMT 实盘链路](qmt-live-shm.md)。 |
 | Outbox / Redis / QQ | Redis 投影由专门子进程消费已提交 Outbox，多次投递按幂等键及版本处理，保留投递/积压状态。QQ 通过受控 OCTOP 桥接投递，重试使用原通知。模拟账户的成交、撤单与候补转待买通知由 `v22_execution_notices.py` 在账户事务内生成并写入 Outbox。全市场行情读取和长维护任务与前台查询容量分离。 |
-| 盘中风险红灯 | worker 内独立线程 `intraday-breadth`（[intraday_breadth](../modules/strategy_hermes/stage2/intraday_breadth.py)，经 `runtime.py` 注册，官方采集开启时运行）。交易日 09:25–11:31、12:59–15:01 每分钟采开盘啦 018 一次、041 全部分页，存 `supplier_market_batches`（`scope.purpose=intraday-breadth / intraday-boards`，含 `trade_date/minute`），请求经 `RequestLog`（`intraday-breadth:<日>:<HHMM>`、`intraday-boards:<日>:<HHMM>`，来源 `kaipanla:018:intraday`、`kaipanla:041:intraday`）。不写研判轮次快照；全景、新闻板块榜、LEFT/RIGHT 与热门板块读取均排除这两类批次，`MacroRefresh` 的 900 秒 018 不变。09:25–15:01 每分钟（含午休）由已存样本重算状态，写 `snapshot_state(dataset=intraday-risk)` 与 Outbox，Redis 子进程写 `<redis_prefix>snap:hermes:intraday_risk`；`v221-*` 账户状态变化时写 `sys_risk` 账户事件。重启后由已存样本得到同样状态。「大盘全景」显示该快照。 |
+| 盘中风险红灯 | worker 内独立线程 `intraday-breadth`（[intraday_breadth](../modules/strategy_hermes/stage2/intraday_breadth.py)，经 `runtime.py` 注册，官方采集开启时运行）。交易日 09:25–11:31、12:59–15:01 每分钟采开盘啦 018 一次、041 全部分页，存 `supplier_market_batches`（`scope.purpose=intraday-breadth / intraday-boards`，含 `trade_date/minute`），请求经 `RequestLog`（`intraday-breadth:<日>:<HHMM>`、`intraday-boards:<日>:<HHMM>`，来源 `kaipanla:018:intraday`、`kaipanla:041:intraday`）。不写研判轮次快照；全景、新闻板块榜、LEFT/RIGHT 与热门板块读取均排除这两类批次，`MacroRefresh` 的 900 秒 018 不变。09:25–15:01 每分钟（含午休）由已存样本重算状态，写 `snapshot_state(dataset=intraday-risk)` 与 Outbox，Redis 子进程写 `<redis_prefix>snap:hermes:intraday_risk`；状态变化时写 `sys_risk` 账户事件。重启后由已存样本得到同样状态。「大盘全景」显示该快照。 |
 | 供应商 | TickFlow 提供 ETF 行情与盘口，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供盘后和 ETF 日线、成分权重等资料，Findesk 补 IOPV。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。共享传输默认请求 gzip 并在解压后按同一 4 MiB 上限校验；TickFlow 5 秒 ETF 行情与盘口由唯一 worker 复用一条空闲不超过 20 秒的连接，每次调用仍是一次物理请求，失败即丢弃连接、不隐式重试。 |
 | 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0030`（`0030` 为 `supplier_market_batches(provider,endpoint,collected_at)` 索引）。 |
 
 一次轮次按 `round_tasks` 的日期、slot 和 `report_id` 定位，查报告中的映射版本、快照 ID、事实截点和候选，沿同 ID 的账户事件和接续订单核对盘口时钟、成交、FIFO 与等待原因。Redis 与 QQ 回执通过 `outbox.event_key` 及投影修订复核。事件同 ID 同摘要可重试，冲突要回滚。实体状态以 PostgreSQL 为准，Redis 补投读取已经提交的回执。[调度](octop-native-automation.md) · [写入事务](../modules/strategy_hermes/stage2/postgres.py) · [账本与重放](../modules/strategy_hermes/stage2/v22_replay.py) · [Outbox](../modules/strategy_hermes/stage2/outbox.py) · [Compose](../deploy/docker-compose.prod.yml)
 
-## 9. 修改公式时的入口与验收
+## 10. 修改公式时的入口与验收
 
 | 改动位置 | 同步核对的公式、行为与测试 |
 | --- | --- |
@@ -325,4 +561,3 @@ python -B -m unittest discover -s tests -p 'test_market_regime.py' -q
 python -B -m modules.strategy_hermes.runtime smoke --offline
 python -B -m modules.strategy_hermes.stage2.v22_replay --env-file "$PRIVATE_TEST_ENV" --namespace "stock-v4:test:v22:formula-review" "$FROZEN_BUNDLE"
 ```
-

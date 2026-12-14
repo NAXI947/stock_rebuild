@@ -34,7 +34,7 @@
 
 参数默认值在 `live_follow.py` 的 `DEFAULTS` 和 `pending_relay.py` 的 `DEFAULTS`，部署值见 [live_follow.example.json](../qmt_bridge/live_follow.example.json) 和 [pending_relay.example.json](../qmt_bridge/pending_relay.example.json)。
 
-### 2026-12-12 修订 · HSHM-2.0.4（待发布）
+### 交收、撤单与补撤（HSHM-2.0.4）
 
 **持仓与交收。** 模拟账户的两份 Redis 投影在同一 metadata 中携带交易日历 trading_days。跟单端缓存到 SQLite。每周期只报一次买单，部分成交共用同一交易日。开仓时冻结 live_cycle.sellable_from，采用模拟批次已明确的最晚可卖日，只有明确指向本交易日的批次允许当日卖出。日期缺失或早于实盘买入日按下一交易日处理。升级前的持仓首次需要卖出时从已成交买父单的交易日保守回填，找不到成交则等待。日历缺失或超出覆盖时按下一工作日回退，并受柜台可卖量限制。产品准入范围不变。
 
@@ -142,7 +142,7 @@ SFTP 账号 `sftp_qmt_auto` 只能访问本作用域目录（`internal-sftp`、�
 
 本机：仓库里运行 `启动全自动交易控制台.cmd`，或安装打包后的控制台。`%LOCALAPPDATA%\HermesQmtBridge\relay\config.json` 按 `pending_relay.example.json` 填写；QMT 两个模型从仓库文件粘贴。
 
-### 2.0.4 升级核对（获批后执行）
+### 2.0.4 升级核对
 
 1. 停止新增委托，确认原委托已终结、待退出持仓有归宿，分别备份服务端和 PC 的 SQLite。先发布带交易日历的 worker，再更新跟单服务、控制台及 QMT 下单模型。启动自动增补 live_cycle.sellable_from、cancel_outbox 和 PC control.cancel_attempt。现有订单和持仓保留。
 2. 将包内 qmt_models/SHM_READER_MODEL.py 导入已有 SHM_READER_MODEL_ACTION，避免重复启动另一份下单模型。核对 HSHM INIT 的 ver=HSHM-2.0.4、账户尾号与 relay 和持仓模型一致、空跑标志符合当前验收阶段。只更新 EXE 不会更新 QMT 内置脚本。

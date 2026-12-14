@@ -6,7 +6,7 @@ OCTOP 驱动 Hermes 五轮研判。系统保存板块判断和 ETF 证据，由 
 
 | 要做的事 | 入口 |
 | --- | --- |
-| 查现行策略公式、调参入口和系统架构 | [现行策略与系统架构](docs/strategy-and-architecture.md) |
+| 查实盘策略（入场、止损、止盈、退出的规则和公式）、调参入口和系统架构 | [实盘策略 v1.0 与系统架构](docs/strategy-and-architecture.md) |
 | 看懂一轮研判如何形成买卖意图 | [Hermes 研判到买卖](docs/hermes-研判到买卖链路.md) |
 | 核对模拟账户、风控、盘口与成交 | [v2.2 模拟账户](docs/hermes-simulation-v2_2.md) |
 | 解释某只 ETF 为什么入选、观察或暂停买入 | [配对代表性与入场条件](docs/etf-v3.2.md) · [板块与 ETF 信息页](docs/sector-etf-info.md) |
@@ -32,7 +32,7 @@ python -B -m modules.strategy_hermes.runtime smoke --offline
 | 查自动账户 | 工作台 → **回测工作台 → 自动周期**。五轮报告确定方向与 ETF，订单、成交和可卖份额按账本核对。 |
 | 重放手动场景 | 工作台 → **回测工作台 → 手动组合**，导入 `stock-v4-manual-v1` 证据包或选择已保存报价，另存修订。CLI 见[手动回测入口](modules/strategy_hermes/manual_backtest.py)，输入格式见[冻结样例](tests/fixtures/stage3_manual_v14.json)。 |
 | 录入实际成交 | 工作台 → **实盘记账**，登记已经发生的 ETF 成交，并与 QMT 同步的持仓、成交三方对账。人工账本与自动模拟、手动回测各自保存。 |
-| 修改止盈止损门限 | 工作台 → **系统管理 → 止盈止损门限**，编辑三档参数、预览对持仓的影响后提交，下一个盘前 09:00 生效。规则见[现行策略 6.1](docs/strategy-and-architecture.md)。 |
+| 修改止盈止损门限 | 工作台 → **系统管理 → 止盈止损门限**，编辑三档参数、预览对持仓的影响后提交，下一个盘前 09:00 生效。规则见[实盘策略 6.1](docs/strategy-and-architecture.md)。 |
 | 生成复核报告 | 工作台 → **轮动与机会 → 复核报告 → 生成报告**，worker 把最新一份已发布报告写入 `runtime/tmp/worker/reports/latest-report.json`。 |
 | 运行完整回归 | 按[验收构建](.github/workflows/verify-build.yml)准备隔离的 PostgreSQL、Redis 和冻结证据，运行迁移、Python 与前端测试。临时目录和下载核验见[临时工作区验收](docs/临时工作区验收.md)。 |
 

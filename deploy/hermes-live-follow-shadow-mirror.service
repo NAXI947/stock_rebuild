@@ -1,0 +1,21 @@
+[Unit]
+Description=Shadow live_follow: one-way mirror of live heartbeat/snapshot and on-demand receipts (read-only source)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 -B /opt/hermes-live-follow-shadow/mirror.py --gid 985
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadOnlyPaths=/srv/hermes-qmt-bridge/prod/live/auto
+ReadWritePaths=/srv/hermes-qmt-bridge/prod/live/shadow-mirror/heartbeat /srv/hermes-qmt-bridge/prod/live/shadow-mirror/snapshot /srv/hermes-qmt-bridge/prod/live/shadow-mirror/receipts
+InaccessiblePaths=/var/lib/hermes-signal-bridge /opt/hermes-signal-bridge /var/log/hermes-live-follow
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER
+
+[Install]
+WantedBy=multi-user.target

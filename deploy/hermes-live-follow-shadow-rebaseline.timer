@@ -1,0 +1,10 @@
+[Unit]
+Description=Shadow live_follow re-baseline at 08:50 on weekdays
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:50:00 Asia/Shanghai
+Persistent=false
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

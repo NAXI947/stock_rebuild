@@ -1,5 +1,14 @@
 # 策略与架构变更记录
 
+## 2026-12-14 · 影子跟单纳入仓库并与正式同版，镜像同步收盘快照；清理旧通道残留
+
+- **影子跟单纳入仓库**。镜像和重置基线两个脚本、四个 systemd 单元原先只存在于执行服务器，现保存为 `tools/live_follow_shadow_mirror.py`、`tools/live_follow_shadow_rebaseline.py`、`deploy/hermes-live-follow-shadow*.service|timer`，示例配置为 `qmt_bridge/live_follow_shadow.example.json`。除下一条的镜像改动和单元描述去掉提交号外，内容与服务器原文件相同。说明见 [QMT 实盘链路 · 影子跟单](qmt-live-shm.md#影子跟单)。
+- **镜像同步收盘快照**。镜像原先只复制心跳、实时快照和回执。影子换成带收盘检查的跟单版本后，每天会记 `MISSING_CLOSE_1505`、`NO_CLOSE_SNAPSHOT`，本金基准也只能取开盘快照。现在镜像每秒把 `snapshot/close/*.json` 复制到影子队列（按大小和修改时间跳过未变化的文件），影子与正式使用同一份开盘核对和本金基准。正式队列仍为只读，正式跟单、策略和订单协议不变。
+- **影子升级**。影子的 `qmt_bridge/live_follow.py` 由 `75c51cf` 的版本换成与正式相同的版本（含 `c43183c` 的交收、撤单和回执加固），其余四个文件原本一致。旧文件和旧单元备份在执行服务器 `/opt/archive/hermes-live-follow-shadow-pre-a0007ad-20261214/`。
+- **旧通道残留**。执行服务器 `/opt/hermes-signal-bridge/qmt_bridge/` 下的 `signal_bridge.py`、`transport.py`（2026-12-05 已从仓库删除的旧通道，无进程使用）已删除；停用的 `hermes-signal-bridge.service` 及其专用 `config.json` 移到 `/opt/archive/hermes-signal-bridge-retired-20261214/`。
+- **三端对齐**。本机、调测服务器 `/opt/workspace/stock-v4-source` 和执行服务器 `/opt/stock-v4-source` 对齐到同一提交。调测服务器 `/opt/workspace` 下内容已全部在 `main` 中的 27 个旧检出删除，其余 33 项历史目录移到 `/opt/stock-v4-test-archive-20261214/retired-workspace/`，在用的 4 个目录保留。
+- **验证**。`python -B -m unittest tests.test_live_follow_shadow` 4 项通过（收盘快照复制与变更重拷、无收盘目录、回执按已发父单投递）。提交前在执行服务器用临时影子目录空跑新镜像一轮：5 份收盘快照与正式逐字节一致，目录 `root:hermes_shadow 750`、文件 `640`，正式快照目录指纹不变。影子换版后服务正常运行、无异常重启，账本含 `cancel_outbox` 表和 `sellable_from` 列。
+
 ## 2026-12-14 · 实盘策略 v1.0 定版（仅文档）
 
 - 把执行服务器 2026-12-14 收盘后的状态定为**实盘 v1.0**：`main@4d65173`，策略修订 `v222-20261214`，止盈止损门限版本 1，`hermes-live-follow` 为 `full_auto`，QMT 下单模型 `HSHM-2.0.4`。策略规则、参数和代码不变。

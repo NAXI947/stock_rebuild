@@ -1,0 +1,14 @@
+[Unit]
+Description=Shadow live_follow: re-baseline the shadow ledger from the live ledger (SQLite online backup)
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -B /opt/hermes-live-follow-shadow/rebaseline.py
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadOnlyPaths=/var/lib/hermes-signal-bridge
+ReadWritePaths=/var/lib/hermes-live-follow-shadow /srv/hermes-qmt-bridge/prod/live/shadow-mirror
+InaccessiblePaths=/srv/hermes-qmt-bridge/prod/live/auto /opt/hermes-signal-bridge /var/log/hermes-live-follow

@@ -9,6 +9,7 @@
 | 执行服务器 | v2.2 模拟账户（`stock-v4-worker`，只支持 `HERMES_EXECUTION_BACKEND=sim`） | 完整策略：准入、大盘档位、预算、止盈止损、减仓、清仓。只用于策略计算与胜率，不受实盘影响。 |
 | 执行服务器 | `hermes-live-follow`（[live_follow.py](../qmt_bridge/live_follow.py)） | 从 Redis 读取模拟周期，按实盘资金换算份额，向 `pending/` 发指令、向 `control/` 发撤单，消费回执并在本地 SQLite 记录实盘份额。 |
 | 执行服务器 | `hermes-live-follow-rebase`（[live_follow_rebase.py](../tools/live_follow_rebase.py) `serve`） | 「一键对账」应答：校验控制台请求，按收盘快照加本链路成交核对最新快照，确认后重建当日开盘基准。不改 `live_follow` 代码。 |
+| 执行服务器 | `hermes-live-follow-shadow` 及镜像、重置基线（[镜像](../tools/live_follow_shadow_mirror.py)、[重置基线](../tools/live_follow_shadow_rebaseline.py)） | 旁路观测：运行与正式相同的 `qmt_bridge`，指令写入无人读取的影子队列，不产生实盘委托。见第 5 节「影子跟单」。 |
 | 执行服务器 | `hermes-qmt-position-sync`（[sync_to_workspace.py](../qmt_bridge/sync_to_workspace.py)） | 把 Windows 上传的持仓快照写入工作台（`POST /api/v2/workspace/qmt-sync`），供「实盘记账」三方对账。转发前把 QMT 早盘（10:00 前）5 位成交时间补成 6 位 `HHMMSS`；启动后按最近 7 日 `snapshot/close/*.json` 幂等补同步遗漏成交（旧 `snapshot_at` 不覆盖最新持仓快照）。单笔格式非法的成交只计入 `deals_invalid`，不影响同一快照的其他成交。 |
 | 本机 Windows | 控制台通道② + [pending_relay.py](../qmt_bridge/pending_relay.py) | 经 SFTP 拉取指令和撤单，只做收紧型本地检查后写入共享内存；从 QMT 日志读委托与成交，回传回执与心跳。 |
 | 本机 Windows | 控制台通道①（[qmt_pos_sftp_sync.py](../tools/qmt_pos_sftp_sync.py)） | 持续上传实时快照 `snapshot/latest_snapshot.json`；15:00:30 后上传一次收盘快照 `snapshot/close/<日期>.json`。 |
@@ -149,6 +150,32 @@ SFTP 账号 `sftp_qmt_auto` 只能访问本作用域目录（`internal-sftp`、�
 3. 用隔离通道核对 ContextInfo、首撤、补撤、终态和未结数。2026-12-11 13:00 的 2.0.2 日志只记录 ERROR_AttributeError，失效的初始化上下文可复现同类异常。2.0.4 保留实时回调上下文并在异常日志记录行号及脱敏摘要。正式放行前需要新版本实装证据。
 4. 回退前清点未发 cancel_outbox、在途及未完成退出，留存最新账本。旧版无法消费待发撤单，须先处理完再按第 6 节配套回退。不得以旧备份覆盖升级后产生的成交。
 
+### 影子跟单
+
+影子跟单用来在不下单的情况下观察跟单程序对当天真实输入的反应。它与正式服务读同一份 Redis 策略目标，运行相同的 `qmt_bridge` 代码，配置为 `full_auto`，但队列根目录是无人读取的 `/srv/hermes-qmt-bridge/prod/live/shadow-mirror`，写出的指令和撤单到不了 Windows。
+
+| 单元 | 作用 |
+|---|---|
+| `hermes-live-follow-shadow` | 影子跟单本体。用户 `hermes_shadow`，配置 `/etc/hermes-live-follow-shadow/live_follow.json`，账本 `/var/lib/hermes-live-follow-shadow/live_follow.sqlite`，订单链日志 `/var/log/hermes-live-follow-shadow`。 |
+| `hermes-live-follow-shadow-mirror` | 每秒把正式队列的心跳、实时快照和收盘快照（`snapshot/close/*.json`）单向复制到影子队列，影子因此与正式使用同一份开盘核对和本金基准。正式回执只在影子已经发出同一父单、且尚未消费该回执时才投递。 |
+| `hermes-live-follow-shadow-rebaseline`（定时器，工作日 08:50） | 停止影子和镜像，用 SQLite 在线备份把正式账本复制为影子账本，把前一日的影子账本和队列归档到 `days/`、`_days/`，再启动两个服务并检查表结构和启动日志。 |
+
+- **隔离**：三个单元都在 systemd 沙箱里运行。影子本体访问不到正式队列 `prod/live/auto`、正式账本目录和正式程序目录；镜像对正式队列只读；重置基线对正式账本只读。
+- **版本**：影子的 `qmt_bridge` 随正式服务一起更新，两边保持同一版本。
+- **部署**：
+
+```bash
+cd /opt/stock-v4-source && git pull --ff-only
+install -o root -g hermes_shadow -m 0640 qmt_bridge/{__init__,chain_log,protocol,shm_protocol,live_follow}.py /opt/hermes-live-follow-shadow/qmt_bridge/
+install -o root -g root -m 0644 tools/live_follow_shadow_mirror.py /opt/hermes-live-follow-shadow/mirror.py
+install -o root -g root -m 0644 tools/live_follow_shadow_rebaseline.py /opt/hermes-live-follow-shadow/rebaseline.py
+install -o root -g root -m 0644 deploy/hermes-live-follow-shadow.service deploy/hermes-live-follow-shadow-rebaseline.service deploy/hermes-live-follow-shadow-rebaseline.timer /etc/systemd/system/
+install -o root -g root -m 0640 deploy/hermes-live-follow-shadow-mirror.service /etc/systemd/system/
+systemctl daemon-reload && systemctl restart hermes-live-follow-shadow-mirror hermes-live-follow-shadow
+```
+
+首次搭建还要准备用户 `hermes_shadow`、`/opt/hermes-live-follow-shadow/.venv`、上表中的账本和日志目录，并按 [live_follow_shadow.example.json](../qmt_bridge/live_follow_shadow.example.json) 填写配置。镜像单元里的 `--gid 985` 是执行服务器上 `hermes_shadow` 的组号，换机时按实际组号修改。
+
 ### 打包与换电脑
 
 - **打包**（开发机）：`powershell -ExecutionPolicy Bypass -File deploy\windows\build_package.ps1 -Python <装有 PyInstaller 的 venv>\Scripts\python.exe`，输出 `HermesQmtBridge-<版本>-<提交>.zip`，内含 `app\HermesQmtConsole.exe`（自带 Python、tkinter、paramiko、pywin32）、`qmt_models\` 两个模型、`install.cmd`、`export_state.ps1`、`uninstall.ps1`、[安装说明](../deploy/windows/README-安装说明.md)和 `SHA256SUMS`。包内不含私钥、账号密码和本地账本。
@@ -164,3 +191,4 @@ SFTP 账号 `sftp_qmt_auto` 只能访问本作用域目录（`internal-sftp`、�
 
 - 本机（Windows，含共享内存与 QMT 模型）：`python -B -m unittest tests.test_live_follow tests.test_pending_relay tests.test_shm_reader_model tests.test_shm_roundtrip`
 - 调测服务器：`python -B -m unittest discover -s tests`（QMT 模型用例在 Linux 跳过）
+- 影子镜像：`python -B -m unittest tests.test_live_follow_shadow`

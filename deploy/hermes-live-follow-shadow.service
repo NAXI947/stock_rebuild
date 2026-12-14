@@ -1,0 +1,26 @@
+[Unit]
+Description=Shadow live_follow (same qmt_bridge as live) full_auto into an unread mirror queue (no live writes)
+After=network.target hermes-live-follow-shadow-mirror.service
+Requires=hermes-live-follow-shadow-mirror.service
+
+[Service]
+Type=simple
+User=hermes_shadow
+Group=hermes_shadow
+WorkingDirectory=/opt/hermes-live-follow-shadow
+ExecStart=/opt/hermes-live-follow-shadow/.venv/bin/python -B -m qmt_bridge.live_follow --config /etc/hermes-live-follow-shadow/live_follow.json --interval 1
+UMask=0027
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/hermes-qmt-bridge/prod/live/shadow-mirror /var/lib/hermes-live-follow-shadow /var/log/hermes-live-follow-shadow
+InaccessiblePaths=/srv/hermes-qmt-bridge/prod/live/auto /var/lib/hermes-signal-bridge /opt/hermes-signal-bridge /var/log/hermes-live-follow
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

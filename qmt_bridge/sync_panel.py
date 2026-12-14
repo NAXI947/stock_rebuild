@@ -24,7 +24,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 import webbrowser
 
-from .relay_control import CloseSnapshotScheduler, RelayController
+from .relay_control import CloseSnapshotScheduler, LinkView, RelayController
 
 BG = "#F3F6F5"
 INK = "#172E29"
@@ -144,8 +144,8 @@ class SyncPanel:
 
         root.title("Hermes 交易链路控制台")
         root.configure(bg=BG)
-        root.geometry("620x500")
-        root.minsize(500, 400)
+        root.geometry("680x560")
+        root.minsize(610, 500)
         root.resizable(True, True)
         root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
         self.relay = RelayController()
@@ -177,7 +177,7 @@ class SyncPanel:
         self.strip_sync.pack(side="left", padx=(0, 16))
         self.strip_link = tk.Label(strip, text="● 交易链路：—", font=(FONT, 9, "bold"), fg=MUTED, bg=BG)
         self.strip_link.pack(side="left", padx=(0, 16))
-        self.strip_server = tk.Label(strip, text="● 服务器：—", font=(FONT, 9, "bold"), fg=MUTED, bg=BG)
+        self.strip_server = tk.Label(strip, text="● 交易权限：—", font=(FONT, 9, "bold"), fg=MUTED, bg=BG)
         self.strip_server.pack(side="left")
 
         self.tabs = ttk.Notebook(wrap, style="H.TNotebook")
@@ -237,7 +237,7 @@ class SyncPanel:
         self.rebase_btn.pack(side="left", padx=(16, 0))
         self.rebase_busy = False
         hint = tk.Label(t2, font=(FONT, 9), fg=INK, bg=WHITE, justify="left", anchor="w", text=(
-            "连接：服务器策略信号自动在 QMT 实盘下单\n"
+            "连接：按策略、风控和可卖份额执行\n"
             "暂停新开：只执行卖出和撤单，不再买入\n"
             "断开：服务器撤掉在途委托，链路停止下单"))
         hint.pack(fill="x", side="bottom")
@@ -311,6 +311,8 @@ class SyncPanel:
         self.refresh()
 
     def _rewrap(self, event=None):
+        if self.closed or (event is not None and event.widget is not self.root):
+            return
         width = max(300, self.root.winfo_width() - 70)
         for label in self.wrapped:
             label.configure(wraplength=width)
@@ -559,24 +561,18 @@ class SyncPanel:
             self.err_lbl.configure(text="")
 
         try:
-            text, tone, lines = self.relay.summary()
+            view, lines = self.relay.display()
         except Exception as exc:   # never let the status view kill the console
-            text, tone, lines = "状态读取失败", "error", [str(exc)[:120]]
-        link_color = {"ok": GREEN, "warn": WARN, "error": ERROR}.get(tone, MUTED)
-        self.link_lbl.configure(text=text, fg=link_color)
-        self.strip_link.configure(text="● 交易链路：" + text.split("（")[0].split(" · ")[0], fg=link_color)
-        try:
-            btext, btone = self.relay.banner()
-            stext, stone = self.relay.server_short()
-        except Exception as exc:
-            btext, btone, stext, stone = "状态读取失败：" + str(exc)[:80], "error", "—", "muted"
+            view = LinkView("状态未知", "error", "待确认", "状态读取失败", "error")
+            lines = [str(exc)[:120]]
         palette = {"ok": ("#E1F3EA", GREEN), "warn": ("#FFF1DC", WARN), "error": ("#FBE2DE", ERROR),
                    "muted": ("#EEF1F0", INK)}
-        bg, fg = palette.get(btone, palette["muted"])
-        self.banner.configure(text=btext, bg=bg, fg=fg)
-        self.strip_server.configure(text="● 服务器：" + stext, fg=palette.get(stone, palette["muted"])[1])
-        if btone == "error" and self.relay.link_state() != "STOPPED":
-            self.strip_link.configure(fg=ERROR)
+        bg, fg = palette[view.tone]
+        link_color = palette[view.link_tone][1]
+        self.strip_link.configure(text="● 交易链路：" + view.link, fg=link_color)
+        self.strip_server.configure(text="● 交易权限：" + view.policy, fg=fg)
+        self.banner.configure(text=view.banner, bg=bg, fg=fg)
+        self.link_lbl.configure(text="交易链路 · " + view.link, fg=link_color)
         self.link_meta.configure(text="\n".join(lines))
         try:
             self.close_snap.tick()

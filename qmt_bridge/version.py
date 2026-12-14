@@ -1,1 +1,1 @@
-VERSION = "HermesQmtBridge 1.0.0"
+VERSION = "HermesQmtBridge 1.0.1"

@@ -15,12 +15,19 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import NamedTuple
 from uuid import uuid4
 
 SH = timezone(timedelta(hours=8))
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LINK_STATES = ("ACTIVE", "EXIT_ONLY", "STOPPED")
 REASONS = {
+    "BUY:INTRADAY_SYS_RISK": "盘中风险红灯",
+    "BUY:SYS_RISK_STALE": "风险信号已过期",
+    "BUY:SYS_RISK_MISSING": "缺少风险信号",
+    "BUY:SYS_RISK_BAD_CLOCK": "风险信号时间异常",
+    "BUY:SYS_RISK_OTHER_DAY": "风险信号日期不符",
+    "BUY:SYS_RISK_BAD_STATE": "风险信号状态异常",
     "NO_STRATEGY_TARGETS": "暂无策略目标（等待模拟账户发布，通常在盘前重算或开盘首笔行情后出现）",
     "TRIGGER_BOUNDARY:dry_run": "服务器处于空跑模式",
     "STALE_SNAPSHOT": "持仓快照过期（检查通道①持仓同步和 QMT 只读持仓模型）",
@@ -40,6 +47,8 @@ REASONS = {
 def reason_text(code):
     if code in REASONS:
         return REASONS[code]
+    if code.startswith("BUY:SYS_RISK_UNREADABLE"):
+        return "风险信号读取失败"
     if code.startswith("LINK:MULTIPLE_PCS"):
         return "两台电脑同时连接（请只保留一台）"
     if code.startswith("OPENING_CHECK"):
@@ -49,6 +58,16 @@ def reason_text(code):
     if ": " in code:
         sym, why = code.split(": ", 1)
         per_sym = {
+            "BUSY": f"{sym} 有在途委托",
+            "CYCLE_MISSING": f"{sym} 缺少模拟周期",
+            "DIRTY_SIM_VIEW": f"{sym} 模拟持仓数据异常",
+            "NO_REF_PRICE": f"{sym} 缺少参考价",
+            "BAD_OPENED_AT": f"{sym} 开仓时间异常",
+            "NO_SIM_FILL": f"{sym} 暂无模拟成交",
+            "FUSE_SINGLE_CAP": f"{sym} 超出单笔上限",
+            "FUSE_DAILY_COUNT": f"{sym} 今日买入次数已用完",
+            "NO_CASH": f"{sym} 可用买入额度不足",
+            "BELOW_UNIT": f"{sym} 不足一手",
             "MANUAL_INTERVENTION": f"{sym} 已手动撤单，今日暂停自动跟单（可用「一键对账」解除）",
             "WAIT_UNFREEZE": f"{sym} 等待撤单份额解冻后再重报",
             "SIM_WAIT_EXIT": f"{sym} 模拟盘待成交（WAIT_EXIT），等待模拟成交后再清仓",
@@ -59,6 +78,87 @@ def reason_text(code):
         if why in per_sym:
             return per_sym[why]
     return code
+
+
+class LinkView(NamedTuple):
+    link: str
+    link_tone: str
+    policy: str
+    banner: str
+    tone: str
+    details: tuple = ()
+
+
+def _fresh(stamp, now):
+    # The relay refreshes local status every second and reads server status every heartbeat.
+    try:
+        return -5 <= (now - datetime.fromisoformat(stamp)).total_seconds() <= 20
+    except (TypeError, ValueError):
+        return False
+
+
+def link_view(link, doc, now):
+    """Display only. A strategy restriction does not change transport health."""
+    def fault(message):
+        return LinkView("链路异常", "error", "请检查链路", message, "error")
+
+    if link == "STOPPED":
+        return LinkView("已断开", "muted", "已断开", "已断开 · 不发买卖新单，请留意在途委托", "muted")
+    if not doc or not _fresh(doc.get("at"), now):
+        return LinkView("等待心跳", "warn", "待确认", "本机状态未更新 · 请检查中转程序", "warn")
+    if doc.get("sftp") != "OK":
+        return fault("执行服务器连接失败 · " + str(doc.get("last_error") or "请检查网络")[:60])
+    if doc.get("kill"):
+        return fault("本机紧急停止已启用 · 请检查本机状态")
+    if len(doc.get("models") or []) > 1:
+        return fault("检测到多个下单模型 · 请只保留一份 SHM_READER_MODEL_ACTION")
+    if not doc.get("model_alive"):
+        return fault("未收到 QMT 下单模型心跳 · 请检查 SHM_READER_MODEL_ACTION")
+    if not doc.get("frame_fresh"):
+        return fault("持仓帧已过期 · 请检查 QMT 只读持仓模型")
+    if doc.get("model_dry"):
+        return LinkView("已连接", "ok", "模型空跑", "QMT 模型空跑 · 不向券商下单或撤单", "warn")
+    srv = doc.get("server") or {}
+    if not _fresh(srv.get("at"), now):
+        return LinkView("等待服务器", "warn", "待确认", "服务器状态未更新 · 交易权限待确认", "warn")
+    blocks = srv.get("blocked") or []
+    transport = [reason_text(x) for x in blocks if x.startswith("LINK:")]
+    if transport:
+        return fault(" · ".join(transport))
+    if doc.get("link") != link or srv.get("link") != link:
+        return LinkView("同步中", "warn", "待确认", "正在同步交易模式 · 等待服务器确认", "warn")
+
+    def policy(label, message, tone="warn", shown=()):
+        details = tuple(reason_text(x) for x in blocks if x not in shown)
+        return LinkView("连接正常", "ok", label, message, tone, details)
+
+    if srv.get("trigger_boundary") == "dry_run":
+        return policy("服务器空跑", "服务器空跑 · 不发买卖新单", shown=("TRIGGER_BOUNDARY:dry_run",))
+    if srv.get("trigger_boundary") != "full_auto":
+        return policy("待确认", "服务器交易模式未知 · 请核查")
+    buy = [x for x in blocks if x.startswith(("BUY:", "OPENING_CHECK")) or x == "NO_CAPITAL"]
+    symbols = [x for x in blocks if x.partition(": ")[0].endswith((".SH", ".SZ")) and ": " in x]
+    other = [x for x in blocks if x not in buy and x not in symbols]
+    if other:
+        return policy("下单受限", "下单受限 · " + "；".join(map(reason_text, other)), shown=other)
+    if link == "EXIT_ONLY":
+        return policy("手动暂停买入", "已手动暂停买入 · 卖出和撤单仍按规则执行")
+    if buy:
+        if "BUY:INTRADAY_SYS_RISK" in buy:
+            risk = srv.get("sys_risk") or {}
+            kind = {"A": "A 类 · 市场普跌", "B": "B 类 · 上涨占比回落",
+                    "AB": "AB 类 · 普跌和回落"}.get(risk.get("trigger"), "盘中风险")
+            stamp = str(risk.get("lit_at") or "")[11:19]
+            return policy("红灯 · 暂停买入", f"风控红灯（{kind}） {stamp} · 暂停买入\n"
+                          "卖出和撤单仍按规则执行 · 风控解除后自动复核，无需重连",
+                          shown=("BUY:INTRADAY_SYS_RISK",))
+        return policy("暂停买入", "暂停买入 · " + "；".join(map(reason_text, buy)) +
+                      "\n卖出和撤单仍按规则执行", shown=buy)
+    if symbols:
+        return policy("个别标的受限", "个别标的受限 · " + "；".join(map(reason_text, symbols)), shown=symbols)
+    if srv.get("can_trade") is True:
+        return policy("策略运行中", "自动跟单已连接 · 按策略信号和交易时段执行", "ok")
+    return policy("待确认", "服务器未放行 · 暂未返回原因，请核查")
 
 
 def default_relay_config():
@@ -170,46 +270,6 @@ class RelayController:
         except (OSError, ValueError):
             return None
 
-    def banner(self):
-        """One prominent line for the console: (text, tone) where tone is ok / warn / error / muted."""
-        if not self.configured:
-            return "✘ 交易链路未配置（缺少 relay\\config.json）", "error"
-        link = self.link_state()
-        if link == "STOPPED":
-            return "■ 已断开 · 不会自动下单", "muted"
-        if not self.alive():
-            return "✘ 交易链路程序未运行 · 请点「连接」", "error"
-        doc = self.status()
-        if not doc:
-            return "… 正在启动交易链路", "warn"
-        if doc.get("sftp") != "OK":
-            return "✘ 连不上执行服务器 · " + str(doc.get("last_error") or "")[:60], "error"
-        models = doc.get("models") or []
-        if len(models) > 1:
-            return "✘ QMT 同时运行了 %d 个下单模型 · 已停止下单，只保留 ACTION" % len(models), "error"
-        if not doc.get("model_alive"):
-            return "✘ QMT 下单模型未运行 · 请在 QMT 启动 SHM_READER_MODEL_ACTION（实盘模式）", "error"
-        if doc.get("model_dry"):
-            return "▲ QMT 下单模型是空跑模式（DRY_RUN=True）· 不会真实下单", "warn"
-        if not doc.get("frame_fresh"):
-            return "✘ QMT 持仓帧停滞 · 请检查 QMT_POSITION_READONLY_MODEL", "error"
-        srv = doc.get("server")
-        if not srv:
-            return "… 等待服务器状态", "warn"
-        if srv.get("can_trade"):
-            if link == "EXIT_ONLY":
-                return "▲ 暂停新开 · 只执行卖出和撤单", "warn"
-            return "✔ 全自动交易运行中 · 服务器可下单", "ok"
-        reasons = [reason_text(b) for b in srv.get("blocked") or []]
-        return "▲ 服务器暂停下单：" + "；".join(reasons or ["原因未知"]), "warn"
-
-    def server_short(self):
-        doc = self.status() or {}
-        srv = doc.get("server") or {}
-        if not srv or self.link_state() == "STOPPED" or not self.alive():
-            return "—", "muted"
-        return ("可下单", "ok") if srv.get("can_trade") else ("暂停下单", "warn")
-
     def log_dir(self):
         if self.cfg and self.cfg.get("log_dir"):
             return Path(self.cfg["log_dir"])
@@ -242,14 +302,16 @@ class RelayController:
         doc = self.status() or {}
         return self.link_state() == "STOPPED" and int(doc.get("open_orders") or 0) == 0
 
-    def summary(self):
+    def display(self):
         doc = self.status()
         link = self.link_state()
-        names = {"ACTIVE": "已连接（全自动交易中）", "EXIT_ONLY": "暂停新开（只卖出和撤单）", "STOPPED": "已断开"}
         if not self.configured:
-            return "未配置（缺少 relay\\config.json）", "warn", []
-        if not self.alive():
-            return names[link] + " · 中转程序未运行", "muted" if link == "STOPPED" else "error", []
+            return LinkView("未配置", "error", "不可用", "缺少交易链路配置", "error"), []
+        if not self.alive() and link != "STOPPED":
+            return LinkView("中转未运行", "error", "不可用", "交易中转程序未运行 · 请检查控制台", "error"), []
+        view = link_view(link, doc, self.now_fn())
+        if not self.alive() or not doc or not _fresh(doc.get("at"), self.now_fn()):
+            return view, []
         lines = []
         if doc:
             models = doc.get("models") or []
@@ -262,9 +324,9 @@ class RelayController:
             lines.append("持仓帧：%s · 总资产 %s 元 · 单笔保险丝 %s 元" % (
                 "正常" if doc.get("frame_fresh") else "停滞", doc.get("total_asset") or "—", doc.get("max_order_cny")))
             srv = doc.get("server") or {}
-            if srv:
-                lines.append("服务器：%s（%s）" % ("可下单" if srv.get("can_trade") else "暂停下单",
-                                              "全自动" if srv.get("trigger_boundary") == "full_auto" else "空跑"))
+            if srv and _fresh(srv.get("at"), self.now_fn()):
+                if view.details:
+                    lines.append("其他限制 · " + "；".join(view.details))
                 if srv.get("capital"):
                     lines.append("实盘策略本金：%s 元 · 服务器在途 %s 笔" % (srv["capital"], srv.get("open_parents", 0)))
             today = doc.get("today") or {}
@@ -273,10 +335,7 @@ class RelayController:
             if doc.get("last_error"):
                 lines.append("最近错误：" + str(doc["last_error"])[:120])
             lines.extend(self.forced_notice())
-        tone = "ok" if link == "ACTIVE" and doc and doc.get("model_alive") and doc.get("sftp") == "OK" and \
-            (doc.get("server") or {}).get("can_trade") else \
-            ("warn" if link != "STOPPED" else "muted")
-        return names[link], tone, lines
+        return view, lines
 
 
 class RebaseClient:

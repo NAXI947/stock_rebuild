@@ -1,24 +1,37 @@
-"""Bounded ETF history intake and point-in-time recommendation statistics."""
+"""Bounded ETF history intake and point-in-time recommendation statistics.
+
+Daily history comes from TickFlow (``/v1/klines/batch`` unadjusted daily bars and
+``/v1/klines/ex-factors``): two requests cover up to 200 products. Every product still gets its own
+stored daily and adjustment batch, so readers stay per product and point in time. Batches of the
+retired Tushare intake (``etf-history-v1``) remain stored and are never read.
+"""
 from copy import deepcopy
-from datetime import date, datetime, time
-from decimal import Decimal, localcontext
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 from pathlib import Path
+from time import sleep
+from urllib.parse import urlencode
 
 
 from ..ledger import encode, fingerprint
 from ..simulator import CHINA, CODE, PRECISION, decimal, moment
 from .bulk_collect import RequestLog
+from .http_json import get_json
 from .inputs import document, mapping_file
-from .market_bootstrap import ProbeError, save
+from .market_bootstrap import ProbeError, tickflow_config
 from .penetration import product_entry_reason, research_products
-from .tushare_bootstrap import SourceFailure, Tushare
-from .provider_errors import error_diagnostic
+from .provider_errors import ProviderFailure, error_diagnostic
 
-VERSION = "etf-history-v1"
-MAX_PRODUCTS = 24
-# The next-morning history attempt (maintenance_policy 'eod_history', 05:00 for the previous session)
-# may cover twice as many.
-ATTEMPT_PRODUCTS = {"eod_history": 48}
+VERSION = "etf-history-v2"
+PROVIDER = "tickflow"
+KLINES_URL = "https://api.tickflow.org/v1/klines/batch"
+FACTORS_URL = "https://api.tickflow.org/v1/klines/ex-factors"
+RAW_KLINES = "etf_statistics_klines"
+# TickFlow accepts 200 symbols per daily K-line or ex-factor request (60 requests a minute each).
+MAX_PRODUCTS = 200
+# Logical requests per endpoint and attempt: 12 batches cover 2,400 products.
+MAX_BATCHES = 12
+PACE_SECONDS = 1.1
 FETCH_DAYS = 25
 ATR_LAG_DAYS = 3
 DAILY = "etf_statistics_daily"
@@ -26,6 +39,12 @@ ADJUSTMENT = "etf_statistics_adj"
 START = time(15, 35)
 OBSERVED_SESSIONS = 5
 OBSERVED_FROM = time(14)
+TICK = Decimal("0.001")
+# A batch older than this cannot hold a session of the 25-session window; bounds the history scans.
+HISTORY_LOOKBACK = timedelta(days=60)
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+# Stored for a product: complete window, shorter than the window, or nothing from the provider.
+STORED_STATES = ("READY", "STORED", "EMPTY")
 
 
 def maintenance_attempt(calendar, now):
@@ -47,10 +66,10 @@ def _stored_window(ledger, codes, days, at):
             FROM (SELECT endpoint,scope,body,collected_at,batch_id,
                 row_number() OVER (PARTITION BY endpoint,scope->>'ts_code'
                     ORDER BY collected_at DESC,batch_id DESC) AS recent
-                FROM supplier_market_batches WHERE provider='tushare'
-                AND endpoint=ANY(%s) AND scope->>'ts_code'=ANY(%s) AND collected_at<=%s
+                FROM supplier_market_batches WHERE provider=%s
+                AND endpoint=ANY(%s) AND scope->>'ts_code'=ANY(%s) AND collected_at<=%s AND collected_at>=%s
             ) AS history WHERE recent<=3 ORDER BY collected_at,batch_id""",
-            ([DAILY, ADJUSTMENT], list(codes), at)).fetchall()
+            (PROVIDER, [DAILY, ADJUSTMENT], list(codes), at, at - HISTORY_LOOKBACK)).fetchall()
     coverage = {}
     batches = {}
     for endpoint, code, body, available, batch in rows:
@@ -73,23 +92,12 @@ def entry_ready(mapping, now):
     return {code for code, product in mapping.get("products", {}).items() if product_entry_reason(product, now) is None}
 
 
-def select_targets(ledger, mapping, calendar, now, *, limit=MAX_PRODUCTS):
-    """Held, pending and currently admissible products first (one tier), then recommended, then rotation."""
-    if type(limit) is not int or not 1 <= limit <= max(MAX_PRODUCTS, *ATTEMPT_PRODUCTS.values()):
-        raise ValueError("invalid ETF statistics batch limit")
-    eligible = sorted(research_products(mapping, now))
-    days = history_window(calendar, now, include_closed_today=True, size=FETCH_DAYS)
-    if not eligible or not days:
-        return []
-    complete = _stored_window(ledger, eligible, days, now)
-    eligible = [code for code in eligible if len(complete[code]) < 2]
-    if not eligible:
-        return []
+def _account_products(ledger):
+    """Held products and products with a pending buy or a queued candidate."""
+    held, pending = set(), set()
     with ledger._connect() as conn, conn.transaction():
         conn.execute("SET TRANSACTION READ ONLY")
-        pending = set()
         if getattr(ledger, "origin", None) == "LIVE" and ledger.settings.evaluation_rule == "hermes_signal_cycle_v2_2":
-            held = set()
             if conn.execute("SELECT to_regclass('v22_accounts')").fetchone()[0]:
                 rows = conn.execute("""SELECT jsonb_object_keys(body->'positions'), true
                     FROM v22_accounts WHERE ns=%s
@@ -104,46 +112,28 @@ def select_targets(ledger, mapping, calendar, now, *, limit=MAX_PRODUCTS):
             held = {row[0] for row in conn.execute(
                 "SELECT etf FROM cycles WHERE ns=%s AND status=ANY(%s)",
                 (ledger.ns, ["OPEN", "WAIT_BUY", "WAIT_EXIT"])).fetchall()}
-        # Every report of the latest published session, not only its last round.
-        from .postgres import has_report_summary_columns
-        cutoff = now.isoformat()
-        if has_report_summary_columns(conn, "recommended_etfs"):
-            recommended = {row[0] for row in conn.execute("""WITH latest_reports AS (SELECT recommended_etfs FROM report_summaries
-                WHERE ns=%s AND at<=%s AND left(at,10)=(SELECT left(max(at),10)
-                    FROM report_summaries WHERE ns=%s AND at<=%s))
-                SELECT jsonb_array_elements_text(COALESCE(recommended_etfs, '[]'::jsonb)) FROM latest_reports""",
-                (ledger.ns, cutoff, ledger.ns, cutoff)).fetchall()}
-        else:
-            recommended = {row[0] for row in conn.execute("""WITH latest_reports AS (SELECT payload FROM events
-                WHERE ns=%s AND kind='report' AND at<=%s AND left(at,10)=(SELECT left(max(at),10)
-                    FROM events WHERE ns=%s AND kind='report' AND at<=%s))
-                SELECT jsonb_object_keys(payload->'candidates') FROM latest_reports
-                UNION SELECT jsonb_array_elements_text(s.value->'representatives') FROM latest_reports,
-                    LATERAL jsonb_each(COALESCE(
-                        payload->'input_meta'->'etf_recommendations'->'sectors',
-                        payload->'input_meta'->'penetration'->'sectors',
-                        '{}'::jsonb
-                    )) s""",
-                (ledger.ns, cutoff, ledger.ns, cutoff)).fetchall()}
-        recent = {row[0]: row[1] for row in conn.execute("""SELECT scope->>'ts_code',max(collected_at)
-            FROM supplier_market_batches WHERE provider='tushare' AND endpoint=ANY(%s)
-            AND scope->>'ts_code'=ANY(%s) AND collected_at<=%s GROUP BY scope->>'ts_code'""",
-            ([DAILY, ADJUSTMENT], eligible, now)).fetchall()}
-    # Oldest-first plus a completed-session rotation prevents permanent code-order starvation.
-    offset = days[-1].toordinal() % len(eligible)
-    rotated = eligible[offset:] + eligible[:offset]
-    order = {code: i for i, code in enumerate(rotated)}
-    oldest = datetime.min.replace(tzinfo=CHINA)
-    age = lambda code: (recent.get(code, oldest), order[code])
-    # Positions, pending buys and the opening whitelist share the first tier; inside it the
-    # oldest stored history goes first (no member starves), then positions and pending buys.
-    first = held | pending | entry_ready(mapping, now)
-    priority = sorted((code for code in eligible if code in first | recommended),
-                      key=lambda code: (code not in first, recent.get(code, oldest), code not in held,
-                                        code not in pending, order[code]))
-    reserved = priority[:min(limit, max(1, limit - 1, len(first.intersection(eligible))))]
-    remaining = sorted((code for code in eligible if code not in reserved), key=age)
-    return (reserved + remaining)[:limit]
+    return held, pending
+
+
+def select_targets(ledger, mapping, calendar, now, *, limit=None):
+    """Every research product whose stored window is incomplete: positions, pending buys, then code order.
+
+    A batch request covers 200 products, so one run reaches the whole catalogue and no product waits
+    behind another; the order only decides which batch a product travels in.
+    """
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise ValueError("invalid ETF statistics batch limit")
+    eligible = sorted(research_products(mapping, now))
+    days = history_window(calendar, now, include_closed_today=True, size=FETCH_DAYS)
+    if not eligible or not days:
+        return []
+    complete = _stored_window(ledger, eligible, days, now)
+    eligible = [code for code in eligible if len(complete[code]) < 2]
+    if not eligible:
+        return []
+    held, pending = _account_products(ledger)
+    ordered = sorted(eligible, key=lambda code: (code not in held, code not in pending, code))
+    return ordered if limit is None else ordered[:limit]
 
 
 def history_window(calendar, at, *, include_closed_today=False, size=20):
@@ -155,45 +145,90 @@ def history_window(calendar, at, *, include_closed_today=False, size=20):
             (include_closed_today and day == last and at.time() >= START)][-size:]
 
 
-def normalize_daily(rows, symbol, days):
+def _session(value):
+    """TickFlow stamps a daily bar or an ex-date with the Beijing midnight of its session."""
+    if type(value) is not int or value <= 0:
+        raise ProbeError("invalid TickFlow session timestamp", kind="INVALID_TIMESTAMP")
+    stamp = (EPOCH + timedelta(milliseconds=value)).astimezone(CHINA)
+    if stamp.time() != time(0):
+        raise ProbeError("TickFlow daily timestamp is not a session date", kind="INVALID_TIMESTAMP")
+    return stamp.date()
+
+
+def normalize_factors(entries, symbol):
+    """Ex-right events of one product as ``{session: factor}``; a repeated date is rejected."""
     result = {}
-    allowed = set(days)
-    for row in rows:
+    for entry in entries or ():
         try:
-            day = date.fromisoformat(row["trade_date"])
-            values = {key: decimal(row[key]) for key in ("open", "high", "low", "close", "pre_close", "vol", "amount")}
+            day, factor = _session(entry["timestamp"]), decimal(entry["ex_factor"])
         except (ValueError, TypeError, ArithmeticError, KeyError):
-            raise SourceFailure("invalid ETF statistics daily value") from None
-        if row.get("ts_code") != symbol or day not in allowed or day in result:
-            raise SourceFailure("ETF statistics daily identity/date mismatch")
-        if (min(values[k] for k in ("open", "high", "low", "close", "pre_close")) <= 0
+            raise ProbeError("invalid ETF ex-factor", kind="FIELD_MISMATCH") from None
+        if day in result or factor <= 0:
+            raise ProbeError("ETF ex-factor identity/date mismatch", kind="FIELD_MISMATCH")
+        result[day] = factor
+    return result
+
+
+def normalize_klines(series, symbol, days, factors):
+    """Unadjusted daily rows of the completed ``days`` for one product.
+
+    ``pre_close_cny`` is the previous bar's close divided by the session's ex-factor, rounded to the
+    0.001 yuan tick: the exchange reference price on an ex-date, the plain previous close otherwise.
+    A bar without a predecessor in the response (the listing day) has no previous close and is not
+    stored. Bars outside ``days``, including the unfinished session, are ignored.
+    """
+    fields = ("timestamp", "open", "high", "low", "close", "volume", "amount")
+    if not isinstance(series, dict) or any(not isinstance(series.get(key), list) for key in fields):
+        raise ProbeError("TickFlow daily bars missing or misaligned", kind="FIELD_MISMATCH")
+    columns = [series[key] for key in fields]
+    if len({len(column) for column in columns}) != 1:
+        raise ProbeError("TickFlow daily bars missing or misaligned", kind="FIELD_MISMATCH")
+    allowed = set(days)
+    result, previous, last = {}, None, None
+    for stamp, opening, high, low, close, volume, amount in zip(*columns):
+        try:
+            day = _session(stamp)
+            values = dict(open=decimal(opening), high=decimal(high), low=decimal(low), close=decimal(close),
+                          volume=decimal(volume), amount=decimal(amount))
+        except (ValueError, TypeError, ArithmeticError):
+            raise ProbeError("invalid ETF statistics daily value", kind="FIELD_MISMATCH") from None
+        if last is not None and day <= last:
+            raise ProbeError("ETF statistics daily identity/date mismatch", kind="DATE_MISMATCH")
+        last = day
+        if (min(values[k] for k in ("open", "high", "low", "close")) <= 0
                 or values["low"] > min(values["open"], values["close"])
                 or values["high"] < max(values["open"], values["close"])
-                or values["vol"] < 0 or values["amount"] < 0):
-            raise SourceFailure("ETF statistics daily price/amount mismatch")
-        result[day] = dict(code=symbol, trade_date=day.isoformat(),
-                           close_cny=str(values["close"]), pre_close_cny=str(values["pre_close"]),
-                           high_cny=str(values["high"]), low_cny=str(values["low"]),
-                           volume_units=str(values["vol"] * 100),
-                           amount_cny=str(values["amount"] * 1000))
-    if not result:
-        raise SourceFailure("ETF statistics daily empty")
+                or values["volume"] < 0 or values["amount"] < 0):
+            raise ProbeError("ETF statistics daily price/amount mismatch", kind="FIELD_MISMATCH")
+        if day in allowed and previous is not None:
+            with localcontext(PRECISION):
+                base = (previous / factors.get(day, Decimal(1))).quantize(TICK, rounding=ROUND_HALF_UP)
+            if base <= 0:
+                raise ProbeError("ETF statistics daily price/amount mismatch", kind="FIELD_MISMATCH")
+            result[day] = dict(code=symbol, trade_date=day.isoformat(),
+                               open_cny=str(values["open"]), close_cny=str(values["close"]),
+                               pre_close_cny=str(base), high_cny=str(values["high"]), low_cny=str(values["low"]),
+                               volume_units=str(values["volume"] * 100), amount_cny=str(values["amount"]))
+        previous = values["close"]
     return [result[day] for day in sorted(result)]
 
 
-def normalize_adjustment(rows, symbol, days):
-    result = {}
-    for row in rows:
-        try:
-            day, factor = date.fromisoformat(row["trade_date"]), decimal(row["adj_factor"])
-        except (ValueError, TypeError, ArithmeticError, KeyError):
-            raise SourceFailure("invalid ETF adjustment factor") from None
-        if row.get("ts_code") != symbol or day not in days or day in result or factor <= 0:
-            raise SourceFailure("ETF adjustment identity/date mismatch")
-        result[day] = dict(code=symbol, trade_date=day.isoformat(), adj_factor=str(factor))
-    if not result:
-        raise SourceFailure("ETF adjustment factors empty")
-    return [result[day] for day in sorted(result)]
+def adjustment_rows(symbol, days, factors, upcoming=None):
+    """Cumulative ex-factor of each completed session, plus the upcoming session when it is known.
+
+    Readers only compare the factor between sessions: an unchanged value means no ex-right event
+    between them. The upcoming session's row lets a round see an ex-right dated today.
+    """
+    sessions = list(days) + ([upcoming] if upcoming and (not days or upcoming > days[-1]) else [])
+    rows, factor = [], Decimal(1)
+    events = sorted(factors.items())
+    for day in sessions:
+        with localcontext(PRECISION):
+            while events and events[0][0] <= day:
+                factor *= events.pop(0)[1]
+            value = factor.quantize(Decimal("0.0000000001"))
+        rows.append(dict(code=symbol, trade_date=day.isoformat(), adj_factor=format(value.normalize(), "f")))
+    return rows
 
 
 def derive(symbol, daily, factors, calendar, at):
@@ -290,17 +325,112 @@ def atr20(symbol, daily, calendar, at):
     return {key: value[key] for key in ("atr20", "atr_as_of")}
 
 
-def refresh(ledger, config, mapping, calendar, now, *, symbols=None, attempt=None, request=None):
-    """At most 48 requests per completed session/opportunity, with durable deduplication.
+def _tickflow(url, config, query):
+    """One physical TickFlow GET; the batch endpoints take literal comma delimiters."""
+    return get_json(url + "?" + urlencode(query, safe=","),
+                    headers=(("x-api-key", tickflow_config(config)),
+                             ("User-Agent", "stock-v4-tickflow-client/1.0")), timeout=15)
 
-    ``request`` optionally wraps each actual provider operation in the maintenance
-    job's shared budget. The inner budget also bounds restarts and repeated jobs.
+
+def _pause():
+    sleep(PACE_SECONDS)
+
+
+def fetch_factors(config, symbols, days):
+    """Ex-right events of one batch since the window start, as a small durable receipt."""
+    start = int(datetime.combine(days[0], time(0), CHINA).timestamp() * 1000)
+    data = _tickflow(FACTORS_URL, config, dict(symbols=",".join(symbols), start_time=start)).get("data")
+    if not isinstance(data, dict) or set(data) - set(symbols):
+        raise ProbeError("TickFlow ex-factor response scope mismatch", kind="FIELD_MISMATCH")
+    events = {}
+    for code in symbols:
+        factors = normalize_factors(data.get(code), code)
+        if factors:
+            events[code] = [[day.isoformat(), str(factor)] for day, factor in sorted(factors.items())]
+    return dict(status="FETCHED", events=events, received_at=datetime.now(CHINA).isoformat())
+
+
+def fetch_klines(config, symbols):
+    """Unadjusted daily bars of one batch: the window, one earlier close and the unfinished session."""
+    data = _tickflow(KLINES_URL, config, dict(symbols=",".join(symbols), period="1d", count=FETCH_DAYS + 2,
+                                              adjust="none")).get("data")
+    if not isinstance(data, dict) or set(data) - set(symbols):
+        raise ProbeError("TickFlow daily K-line response scope mismatch", kind="FIELD_MISMATCH")
+    return data
+
+
+def expected_sessions(product, days):
+    """Sessions of the window a product can have a stored row for (the listing day has none)."""
+    listed = str((product or {}).get("list_date") or "").replace("-", "")
+    try:
+        first = date(int(listed[:4]), int(listed[4:6]), int(listed[6:8])) if len(listed) == 8 else None
+    except ValueError:
+        first = None
+    return len(days) if first is None else sum(day > first for day in days)
+
+
+def _store(ledger, batches, received):
+    """Save one request's product batches in a single transaction, with the identity ``save`` uses."""
+    with ledger._connect() as conn, conn.transaction():
+        for endpoint, scope, body, count in batches:
+            conn.execute("""INSERT INTO supplier_market_batches VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                            ON CONFLICT DO NOTHING""",
+                         (fingerprint([PROVIDER, endpoint, scope, body, None]), PROVIDER, endpoint,
+                          encode(scope), received, None, count, encode(body)))
+
+
+def store_batch(ledger, config, mapping, symbols, days, upcoming, events):
+    """Fetch one daily K-line batch and store each product's rows; the receipt keeps only states."""
+    data = fetch_klines(config, symbols)
+    received = datetime.now(CHINA)
+    window = dict(start_date=days[0].strftime("%Y%m%d"), end_date=days[-1].strftime("%Y%m%d"),
+                  history_version=VERSION)
+    raw_scope = dict(window, symbols=fingerprint(sorted(symbols)), count=len(symbols))
+    batches = [(RAW_KLINES, raw_scope, dict(data=data, source_api="tickflow:klines/batch"), len(data))]
+    codes = {}
+    for code in symbols:
+        try:
+            factors = {date.fromisoformat(day): decimal(value) for day, value in events.get(code, ())}
+            rows = normalize_klines(data[code], code, days, factors) if code in data else []
+        except (ProviderFailure, ValueError, TypeError, ArithmeticError) as exc:
+            codes[code] = dict(status="FAILED", rows=0, **error_diagnostic(exc))
+            continue
+        if not rows:
+            codes[code] = dict(status="EMPTY", rows=0)
+            continue
+        scope = dict(window, ts_code=code)
+        adjustments = adjustment_rows(code, days, factors, upcoming)
+        batches.append((DAILY, scope, dict(rows=rows, source_api="tickflow:klines/batch",
+                                           units="amount_cny,volume_units", raw_symbols=raw_scope["symbols"]),
+                        len(rows)))
+        batches.append((ADJUSTMENT, scope, dict(rows=adjustments, source_api="tickflow:klines/ex-factors",
+                                                units="cumulative_ratio", events=events.get(code, [])),
+                        len(adjustments)))
+        complete = len(rows) >= expected_sessions(mapping.get("products", {}).get(code), days)
+        codes[code] = dict(status="READY" if complete else "STORED", rows=len(rows))
+    if len(symbols) >= 5 and not any(item["status"] in ("READY", "STORED") for item in codes.values()):
+        # A whole batch without one usable product is a provider fault, not two hundred quiet products.
+        raise ProbeError("TickFlow returned no usable daily bars", kind="NOT_PUBLISHED")
+    _store(ledger, batches, received)
+    return dict(status="STORED", history_as_of=days[-1].isoformat(), received_at=received.isoformat(), codes=codes)
+
+
+def refresh(ledger, config, mapping, calendar, now, *, symbols=None, attempt=None, request=None, operator=False):
+    """One TickFlow batch of at most 200 products: an ex-factor request, then a daily K-line request.
+
+    ``request`` optionally wraps each physical request in the maintenance job's shared budget. The
+    inner budget also bounds restarts and repeated jobs. ``operator`` names an attempt outside the
+    maintenance windows (a deployment backfill); it uses the same request budgets.
     """
     now = now.astimezone(CHINA)
-    due = maintenance_attempt(calendar, now)
-    if due is None or (attempt is not None and attempt != due):
-        return dict(status="OUTSIDE_WINDOW", new_requests=0)
-    attempt = due
+    if operator:
+        if not isinstance(attempt, str) or not attempt.startswith("operator-"):
+            raise ValueError("operator ETF statistics attempt needs an operator- name")
+    else:
+        due = maintenance_attempt(calendar, now)
+        if due is None or (attempt is not None and attempt != due):
+            return dict(status="OUTSIDE_WINDOW", new_requests=0)
+        attempt = due
     days = history_window(calendar, now, include_closed_today=True, size=FETCH_DAYS)
     if len(days) < 20:
         return dict(status="INSUFFICIENT_CALENDAR", new_requests=0)
@@ -308,56 +438,49 @@ def refresh(ledger, config, mapping, calendar, now, *, symbols=None, attempt=Non
         return dict(status="CONFIG_UNAVAILABLE", new_requests=0)
     eligible = sorted(research_products(mapping, now))
     if symbols is None:
-        symbols = select_targets(ledger, mapping, calendar, now)
+        symbols = select_targets(ledger, mapping, calendar, now, limit=MAX_PRODUCTS)
     else:
         symbols = list(symbols)
-        if (len(symbols) > MAX_PRODUCTS or len(set(symbols)) != len(symbols)
-                or any(code not in eligible for code in symbols)):
-            raise ValueError("ETF statistics scope outside catalog identities or bounded products")
+        if len(symbols) > MAX_PRODUCTS or len(set(symbols)) != len(symbols):
+            raise ValueError("ETF statistics scope outside bounded products")
+    # A product that left the catalogue after the scope was frozen is never requested.
+    outside = {code: dict(status="EMPTY", rows=0, reason="NOT_IN_CATALOG") for code in symbols if code not in eligible}
+    symbols = [code for code in symbols if code in eligible]
     if not symbols:
-        return dict(status="EMPTY_SCOPE", new_requests=0)
-    stored = _stored_window(ledger, symbols, days, now)
+        return (dict(status="READY", new_requests=0, codes=outside, attempt=attempt) if outside
+                else dict(status="EMPTY_SCOPE", new_requests=0))
+    sessions = sorted(date.fromisoformat(day) if isinstance(day, str) else day for day in calendar)
+    upcoming = next((day for day in sessions if day > days[-1]), None)
     run_key = "etf-stats:" + fingerprint([ledger.ns, days[-1].isoformat(), VERSION, attempt])[:48]
     budget = RequestLog(ledger, run_key)
-    results = []
-    for symbol in symbols:
-        params = dict(ts_code=symbol, start_date=days[0].strftime("%Y%m%d"), end_date=days[-1].strftime("%Y%m%d"))
-        for api, endpoint, normalizer in (("fund_daily", DAILY, normalize_daily),
-                                           ("fund_adj", ADJUSTMENT, normalize_adjustment)):
-            scope = dict(params, history_version=VERSION)
-            if endpoint in stored[symbol]:
-                results.append(dict(code=symbol, api=api, **stored[symbol][endpoint]))
-                continue
-            def operation(api=api, endpoint=endpoint, normalizer=normalizer, scope=scope, params=params, symbol=symbol):
-                client = Tushare(config, store=ledger)
-                client.config["timeout_seconds"] = min(15,int(client.config.get("timeout_seconds",15)))
-                override = (client.config.get("api_overrides") or {}).get(api)
-                if override:
-                    override["timeout_seconds"] = min(15,int(override.get("timeout_seconds",15)))
-                raw = client.fetch(api, params)
-                received = datetime.now(CHINA)
-                rows = normalizer(raw, symbol, set(days))
-                body = dict(rows=rows, source_api=api, raw=raw,
-                            units="fund_daily:amount_thousand_cny,vol_100_units" if api == "fund_daily" else "ratio")
-                return save(ledger, "tushare", endpoint, scope, body, len(rows), None, received)
-            try:
-                def counted():
-                    if request is None:
-                        return operation()
-                    response = request("tushare:" + endpoint, dict(scope, attempt=attempt), operation)
-                    if response.get("status") != "SAVED":
-                        raise SourceFailure.from_receipt(response)
-                    return response["receipt"]
-                result = budget.call("tushare:" + endpoint, scope, counted,
-                                     limit=ATTEMPT_PRODUCTS.get(attempt, MAX_PRODUCTS))
-                results.append(dict(code=symbol, api=api, status=result["status"], batch=result["batch"],
-                                    rows=result.get("rows"), complete=result.get("rows") == len(days)))
-            except (SourceFailure, ProbeError, OSError, ValueError, TypeError, KeyError) as exc:
-                results.append(dict(code=symbol, api=api, status="UNAVAILABLE", error=type(exc).__name__,
-                                    **error_diagnostic(exc)))
-    return dict(status="READY" if all(r["status"] in ("STORED", "ALREADY_STORED") and r.get("complete") is True for r in results) else "PARTIAL",
-                history_as_of=days[-1].isoformat(), attempt=attempt, new_requests=budget.new_calls, items=results,
-                evaluated_products=len(symbols), omitted_products=max(0,len(eligible)-len(symbols)))
+    scope = dict(symbols=fingerprint(sorted(symbols)), count=len(symbols), start_date=days[0].strftime("%Y%m%d"),
+                 end_date=days[-1].strftime("%Y%m%d"), history_version=VERSION)
+
+    def counted(endpoint, operation):
+        source = "tickflow:" + endpoint
+
+        def call():
+            if request is None:
+                return operation()
+            response = request(source, dict(scope, attempt=attempt), operation)
+            if response.get("status") != "SAVED":
+                raise ProbeError.from_receipt(response)
+            return response["receipt"]
+        return budget.call(source, scope, call, limit=MAX_BATCHES)
+
+    try:
+        factors = counted(ADJUSTMENT, lambda: fetch_factors(config, symbols, days))
+        _pause()
+        stored = counted(DAILY, lambda: store_batch(ledger, config, mapping, symbols, days, upcoming,
+                                                    factors.get("events") or {}))
+        codes = stored.get("codes") or {}
+    except (ProviderFailure, OSError, ValueError, TypeError, KeyError) as exc:
+        failure = dict(status="UNAVAILABLE", rows=0, error=type(exc).__name__, **error_diagnostic(exc))
+        codes = {code: dict(failure) for code in symbols}
+    codes = {code: codes.get(code) or dict(status="UNAVAILABLE", rows=0) for code in symbols} | outside
+    return dict(status="READY" if all(item["status"] in STORED_STATES for item in codes.values()) else "PARTIAL",
+                history_as_of=days[-1].isoformat(), attempt=attempt, new_requests=budget.new_calls, codes=codes,
+                evaluated_products=len(symbols), omitted_products=max(0, len(eligible) - len(symbols)))
 
 
 def overlay_mapping(ledger, mapping, calendar, at):
@@ -373,21 +496,23 @@ def overlay_mapping(ledger, mapping, calendar, at):
                        row_number() OVER (PARTITION BY endpoint,scope->>'ts_code'
                                           ORDER BY collected_at DESC,batch_id DESC) AS recent
                 FROM supplier_market_batches
-                WHERE provider='tushare' AND endpoint=ANY(%s)
-                    AND scope->>'ts_code'=ANY(%s) AND collected_at<=%s
+                WHERE provider=%s AND endpoint=ANY(%s)
+                    AND scope->>'ts_code'=ANY(%s) AND collected_at<=%s AND collected_at>=%s
             ) AS history WHERE recent<=3 ORDER BY collected_at,batch_id
-        """, ([DAILY,ADJUSTMENT], codes, at)).fetchall()
-    daily, factors = [], []
+        """, (PROVIDER, [DAILY,ADJUSTMENT], codes, at, at - HISTORY_LOOKBACK)).fetchall()
+    # Grouped by product: every product is stored now, so one flat list would be scanned per product.
+    daily, factors = {}, {}
     for endpoint, body, available, batch in rows:
         target = daily if endpoint == DAILY else factors
-        target.extend(row | dict(available_at=available.astimezone(CHINA).isoformat(), batch=batch)
-                      for row in document(body)["rows"])
+        stamp = available.astimezone(CHINA).isoformat()
+        for row in document(body)["rows"]:
+            target.setdefault(row.get("code"), []).append(row | dict(available_at=stamp, batch=batch))
     turnover = observed_turnover(ledger, codes, calendar, at)
     result = deepcopy(mapping)
     for code, product in result["products"].items():
         if not CODE.fullmatch(code):
             continue
-        product["recommendation_stats"] = derive(code,daily,factors,calendar,at)
+        product["recommendation_stats"] = derive(code,daily.get(code, ()),factors.get(code, ()),calendar,at)
         product["observed_turnover"] = turnover.get(code, [])
     return result
 
@@ -427,3 +552,47 @@ class StatisticsRefresh:
     """Retired compatibility entry: all history intake uses the maintenance queue."""
     def __init__(self, ledger, config, calendar_file, mapping_file_path):
         raise ValueError("ETF_STATISTICS_POLLING_RETIRED_USE_MAINTENANCE_QUEUE")
+
+
+def backfill(ledger, config, mapping, calendar, now, *, name):
+    """Operator run outside the maintenance windows: every incomplete product, batch by batch.
+
+    For a deployment or a missed morning run. It reads nothing but the provider and writes nothing
+    but the stored history batches; the request budgets of ``refresh`` apply to the named attempt.
+    """
+    attempt = "operator-" + name
+    targets = select_targets(ledger, mapping, calendar, now)
+    states, requests = {}, 0
+    for start in range(0, len(targets), MAX_PRODUCTS):
+        if start:
+            _pause()
+        result = refresh(ledger, config, mapping, calendar, now, symbols=targets[start:start + MAX_PRODUCTS],
+                         attempt=attempt, operator=True)
+        requests += result.get("new_requests", 0)
+        receipts = result.get("codes") or {code: dict(status=result["status"])
+                                           for code in targets[start:start + MAX_PRODUCTS]}
+        for receipt in receipts.values():
+            states[receipt["status"]] = states.get(receipt["status"], 0) + 1
+    return dict(attempt=attempt, products=len(targets), states=states, new_requests=requests)
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+    import os
+    import re
+
+    from ..runtime import _ledger
+    from .maintenance_store import live_mapping
+    from .reference_runtime import runtime_calendar
+
+    parser = argparse.ArgumentParser(description="Store the ETF daily history outside the maintenance windows.")
+    parser.add_argument("name", help="attempt label, for example cutover-20261215")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[a-z0-9-]{3,40}", args.name):
+        parser.error("name takes 3-40 lower-case letters, digits or hyphens")
+    store, moment_now = _ledger(), datetime.now(CHINA)
+    print(json.dumps(backfill(
+        store, Path(os.environ.get("APP_TICKFLOW_CONFIG", "/app/automation/tickflow.json")),
+        live_mapping(store, Path(os.environ.get("APP_MAPPING_FILE", "/app/data/etf-mapping.json")), moment_now),
+        runtime_calendar(store, Path(os.environ["APP_CALENDAR_FILE"]), moment_now), moment_now, name=args.name)))

@@ -226,17 +226,22 @@ class MaintenanceIntegration(unittest.TestCase):
         return prepared,state,select,refresh
 
     def test_next_morning_history_runs_alone_inside_its_own_budget(self):
-        from modules.strategy_hermes.etf_maintenance import EOD_MAX_REQUESTS
-        from modules.strategy_hermes.stage2.etf_statistics import ATTEMPT_PRODUCTS
-        self.assertEqual(EOD_MAX_REQUESTS,2*ATTEMPT_PRODUCTS['eod_history'])
+        from modules.strategy_hermes.etf_maintenance import EOD_MAX_REQUESTS, HISTORY_BATCH
+        from modules.strategy_hermes.stage2.etf_statistics import MAX_BATCHES, MAX_PRODUCTS
+        self.assertEqual(HISTORY_BATCH,MAX_PRODUCTS)                    # one job batch is one provider batch
+        self.assertGreaterEqual(EOD_MAX_REQUESTS,2*MAX_BATCHES)         # two requests for each batch
         for hour in ('04:59','05:45','14:40','15:41','16:00'):   # never on the session's own afternoon
             self.assertEqual(self.queue.prepare('eod_history',now=moment(stamp(D2,hour)))['state'],'SKIPPED')
         prepared,state,select,refresh=self.eod_run(D2,'READY')
         self.assertEqual((prepared['state'],prepared['request_budget']),('QUEUED',96))
         self.assertEqual(prepared['business_date'],D1)                 # previous session, scheduled on D2
         self.assertEqual(state,'SUCCEEDED')
-        self.assertEqual(select.call_args.kwargs['limit'],48)
-        self.assertEqual([c.kwargs['attempt'] for c in refresh.call_args_list],['eod_history','eod_history'])
+        self.assertEqual(select.call_args.kwargs,{})                    # every incomplete product, no cap
+        # Both products travel in one batch.
+        self.assertEqual([(c.kwargs['attempt'],c.kwargs['symbols']) for c in refresh.call_args_list],
+                         [('eod_history',['512480.SH','512800.SH'])])
+        items=self.queue.status(prepared['run_id'])['result']['items']
+        self.assertEqual([(item['status'],item['message']) for item in items],[('READY','日线就绪2只')])
         self.assertEqual(self.queue.prepare('eod_history',now=moment(stamp(D2,'05:30')))['run_id'],prepared['run_id'])
         with self.store._connect() as conn:
             self.assertEqual(conn.execute('SELECT count(*) FROM outbox WHERE ns=%s',(self.ns,)).fetchone()[0],0)
@@ -245,6 +250,10 @@ class MaintenanceIntegration(unittest.TestCase):
     def test_next_morning_history_notifies_only_when_incomplete(self):
         prepared,state,_,_=self.eod_run(D2,'PARTIAL')
         self.assertEqual(state,'PARTIAL')
+        items=self.queue.status(prepared['run_id'])['result']['items']
+        # One summary line, then the products that still need a retry.
+        self.assertEqual((items[0]['status'],items[0]['message']),('PARTIAL','日线就绪0只，待补2只'))
+        self.assertEqual([item.get('etf_code') for item in items[1:]],['512480.SH','512800.SH'])
         with self.store._connect() as conn:
             self.assertEqual(conn.execute('SELECT count(*) FROM outbox WHERE ns=%s',(self.ns,)).fetchone()[0],1)
 

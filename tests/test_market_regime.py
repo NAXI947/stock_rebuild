@@ -9,7 +9,6 @@ from unittest.mock import patch
 from modules.strategy_hermes.simulator import CHINA
 from modules.strategy_hermes.stage2 import etf_statistics as stats, macro_refresh, market_regime as regime
 from modules.strategy_hermes.stage2.market_bootstrap import ProbeError, normalize_kaipanla
-from modules.strategy_hermes.stage2.tushare_bootstrap import SourceFailure
 
 DAYS = [(date(2026, 9, 1) + timedelta(days=i)).isoformat() for i in range(30)]
 
@@ -113,19 +112,20 @@ class Atr(TestCase):
             self.assertIsNone(stats.atr20("512800.SH", rows, calendar, self.AT)["atr20"])
 
     def test_daily_rows_keep_high_and_low(self):
-        raw = [dict(ts_code="512800.SH", trade_date="2026-09-30", open="1", high="1.03", low="0.99",
-                    close="1.01", pre_close="1", vol="10", amount="20")]
-        row = stats.normalize_daily(raw, "512800.SH", {date(2026, 9, 30)})[0]
-        self.assertEqual((row["high_cny"], row["low_cny"]), ("1.03", "0.99"))
-        with self.assertRaises(SourceFailure):
-            stats.normalize_daily([raw[0] | dict(low="1.02")], "512800.SH", {date(2026, 9, 30)})
+        stamps = [int(datetime(2026, 9, day, tzinfo=CHINA).timestamp() * 1000) for day in (29, 30)]
+        raw = dict(timestamp=stamps, open=["1", "1"], high=["1", "1.03"], low=["1", "0.99"], close=["1", "1.01"],
+                   volume=[10, 10], amount=["20", "20"])
+        row = stats.normalize_klines(raw, "512800.SH", {date(2026, 9, 30)}, {})[0]
+        self.assertEqual((row["high_cny"], row["low_cny"], row["pre_close_cny"]), ("1.03", "0.99", "1.000"))
+        with self.assertRaises(ProbeError):
+            stats.normalize_klines(raw | dict(low=["1", "1.02"]), "512800.SH", {date(2026, 9, 30)}, {})
 
     def test_fetch_window_is_25_sessions_and_statistics_stay_on_20(self):
         calendar = [(date(2026, 8, 1) + timedelta(days=i)).isoformat() for i in range(40)]
         at = datetime(2026, 9, 20, 10, tzinfo=CHINA)
         self.assertEqual(len(stats.history_window(calendar, at, size=stats.FETCH_DAYS)), 25)
         self.assertEqual(len(stats.history_window(calendar, at)), 20)
-        self.assertEqual((stats.MAX_PRODUCTS, stats.FETCH_DAYS), (24, 25))
+        self.assertEqual((stats.MAX_PRODUCTS, stats.FETCH_DAYS), (200, 25))
 
 
 class IndexCollection(TestCase):

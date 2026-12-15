@@ -117,12 +117,11 @@ class RuleProjection(unittest.TestCase):
         with self.assertRaises(ValueError):
             co.read_validation(self.store, "engine=RULE")
         days = ["2031-03-03", "2031-03-04"]
-        from modules.strategy_hermes.stage2.market_bootstrap import save
-        save(self.store, "tushare", co.BAR_ENDPOINT, dict(purpose="candidate-outcomes", trade_date="2031-03-04", page=0),
-             dict(bars=co.normalize_bars([dict(ts_code=c, open=1.0, high=1.03, low=0.99, close=1.02)
-                                          for c in ("A", "A2", "B", "C")]), raw_rows=4), 4, None, datetime.now(CHINA))
-        self.addCleanup(self.clean_bars)
-        # The 03-04 session's bars count from 05:00 the next day (Tushare publishes same-day bars late).
+        from daily_bar_fixtures import ProductBars
+        bars = ProductBars(self.store, self.ns)
+        self.addCleanup(bars.clean)
+        bars.add("2031-03-04", [dict(ts_code=c, open=1.0, high=1.03, low=0.99, close=1.02) for c in ("A", "A2", "B", "C")])
+        # The 03-04 session's bars count from 05:00 the next day, when the history maintenance has stored them.
         self.assertGreaterEqual(co.refresh_labels(self.store, days, datetime(2031, 3, 5, 5, 0, tzinfo=CHINA)), 4)
         labelled = co.summary(self.store, "2031-03-01", "2031-03-31", engine="RULE")
         self.assertEqual(labelled["by_queue"]["Q1"]["target_first"], "1.0000")
@@ -131,12 +130,6 @@ class RuleProjection(unittest.TestCase):
         with self.store._connect() as conn:
             stored = conn.execute("SELECT discovery FROM candidate_rounds WHERE ns=%s AND engine='AI'", (self.ns,)).fetchone()
         self.assertIsNone(stored[0])  # this seeded report has no discovery record
-
-    def clean_bars(self):
-        with self.store._connect() as conn:
-            conn.execute("DELETE FROM supplier_market_batches WHERE endpoint=%s AND scope->>'trade_date'='2031-03-04' "
-                         "AND scope->>'purpose'='candidate-outcomes'", (co.BAR_ENDPOINT,))
-
 
 if __name__ == "__main__":
     unittest.main()

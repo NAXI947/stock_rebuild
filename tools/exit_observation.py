@@ -174,7 +174,7 @@ def report(cycles, quotes, closes, batches, calendar, since, until, now, rounds=
 
 
 def load(ledger, since):
-    from modules.strategy_hermes.stage2.etf_statistics import DAILY
+    from modules.strategy_hermes.stage2.etf_statistics import DAILY, PROVIDER
     from modules.strategy_hermes.stage2.inputs import document
     with ledger._connect() as conn, conn.transaction():
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -195,8 +195,8 @@ def load(ledger, since):
             quotes.setdefault(quote["etf"], []).append(quote)
         closes = {}
         for body, collected in conn.execute("""SELECT body,collected_at FROM supplier_market_batches
-                WHERE provider='tushare' AND endpoint=%s AND scope->>'ts_code'=ANY(%s)
-                ORDER BY collected_at,batch_id""", (DAILY, codes)).fetchall():
+                WHERE provider=ANY(%s) AND endpoint=%s AND scope->>'ts_code'=ANY(%s)
+                ORDER BY collected_at,batch_id""", (["tushare", PROVIDER], DAILY, codes)).fetchall():
             for row in document(body)["rows"]:
                 if row.get("close_cny"):
                     closes[(row["code"], row["trade_date"])] = dict(

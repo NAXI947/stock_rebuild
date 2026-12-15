@@ -25,9 +25,11 @@ from .maintenance_policy import (ACTIVE_MODES, HISTORY_ONLY_MODES, LEGACY_MODES,
 TERMINAL = {'SUCCEEDED','PARTIAL','FAILED','CANCELLED','SKIPPED','PAUSED'}
 MAX_REQUESTS = 120
 MAX_SECONDS = 12 * 60
-# Next-morning ETF daily history (previous session): at most 48 products, one fund_daily and one fund_adj request each.
-EOD_MAX_PRODUCTS = 48
-EOD_MAX_REQUESTS = 2 * EOD_MAX_PRODUCTS
+# Next-morning ETF daily history (previous session): TickFlow batches of 200 products, one ex-factor
+# and one daily K-line request each. The job budget leaves room for every catalogue product.
+HISTORY_BATCH = 200
+EOD_MAX_REQUESTS = 96
+HISTORY_FAILURES_SHOWN = 8
 GOOD_STATES = {'READY','OK','EMPTY','CURRENT','UNCHANGED','UPDATED','STORED','ALREADY_STORED','NOT_DUE'}
 
 
@@ -212,10 +214,8 @@ def _reference(executor,claim,request,checkpoint,now,result):
 
 def _history_targets(ledger,mapping,calendar,now,mode):
     from .stage2.etf_statistics import select_targets
-    if mode=='market':
-        return select_targets(ledger,mapping,calendar,now,limit=24)
-    if mode in HISTORY_ONLY_MODES:
-        return select_targets(ledger,mapping,calendar,now,limit=EOD_MAX_PRODUCTS)
+    if mode=='market' or mode in HISTORY_ONLY_MODES:
+        return select_targets(ledger,mapping,calendar,now)
     from .stage2.penetration import research_products
     previous=_latest_market_result(ledger,day=now.date().isoformat())
     eligible=research_products(mapping,now)
@@ -224,15 +224,35 @@ def _history_targets(ledger,mapping,calendar,now,mode):
     if 'history_plan' in previous:
         planned = sorted(previous['history_plan'].items(), key=lambda pair: pair[1]['rank'])
         return [code for code, receipt in planned
-                if receipt['status'] not in GOOD_STATES and code in eligible][:24]
+                if receipt['status'] not in GOOD_STATES and code in eligible]
     failed=[item.get('etf_code') or str(item.get('label',''))[:9]
             for item in previous.get('items',[])
-            if item.get('dataset')=='etf_history' and item.get('status') not in GOOD_STATES]
+            if item.get('dataset')=='etf_history' and item.get('etf_code') and item.get('status') not in GOOD_STATES]
     if failed:
-        return [code for code in dict.fromkeys(failed) if code in eligible][:24]
+        return [code for code in dict.fromkeys(failed) if code in eligible]
     if not any(item.get('dataset')=='etf_history' for item in previous.get('items', [])):
-        return select_targets(ledger,mapping,calendar,now,limit=24)
+        return select_targets(ledger,mapping,calendar,now)
     return []
+
+
+def _history_items(targets):
+    """One summary line for the whole history run, then the first products that still need a retry."""
+    states={}
+    for receipt in targets.values():
+        states[receipt['status']]=states.get(receipt['status'],0)+1
+    failed=[code for code in sorted(targets,key=lambda code: targets[code]['rank'])
+            if targets[code]['status'] not in GOOD_STATES]
+    parts=[f"日线就绪{states.get('READY',0)+states.get('ALREADY_STORED',0)}只"]
+    if states.get('STORED'):parts.append(f"不足窗口{states['STORED']}只")
+    if states.get('EMPTY'):parts.append(f"来源无数据{states['EMPTY']}只")
+    if failed:parts.append(f"待补{len(failed)}只")
+    items=[dict(dataset='etf_history',label='ETF历史统计',status='PARTIAL' if failed else 'READY',
+                message='，'.join(parts),details=dict(products=len(targets),states=states))]
+    for code in failed[:HISTORY_FAILURES_SHOWN]:
+        receipt=targets[code]
+        items.append(dict(dataset='etf_history',etf_code=code,label=code+'历史统计',status=receipt['status'],
+                          message=receipt.get('error_kind') or receipt.get('error_code') or receipt['status']))
+    return items
 
 
 def execute_job(executor,claim):
@@ -352,23 +372,28 @@ def execute_job(executor,claim):
                                         message=summary.get('message') or summary.get('status','已检查')))
         if not static:
             progress('ETF_HISTORY')
-            history_config=Path('/app/automation/etf-statistics.json')
+            history_config=Path(os.environ.get('APP_TICKFLOW_CONFIG','/app/automation/tickflow.json'))
             targets=result['history_plan']
             if not targets:
                 result['items'].append(dict(dataset='etf_history',status='CURRENT',message='本轮无历史统计补采目标'))
-            for code in sorted(targets, key=lambda code: targets[code]['rank']):
-                checkpoint()
-                update=targets[code]
-                if update['status'] not in GOOD_STATES:
+            else:
+                pending=[code for code in sorted(targets, key=lambda code: targets[code]['rank'])
+                         if targets[code]['status'] not in GOOD_STATES]
+                for start in range(0,len(pending),HISTORY_BATCH):
+                    checkpoint()
+                    batch=pending[start:start+HISTORY_BATCH]
                     try:
                         update=refresh(queue.ledger,history_config,mapping,calendar,datetime.now(CHINA),
-                                       symbols=[code],attempt=claim.body['mode'],request=request)
+                                       symbols=batch,attempt=claim.body['mode'],request=request)
+                        # A run that never reached the provider (window, calendar, configuration) has no
+                        # per-product receipts; every product of the batch then carries the run state.
+                        receipts=update.get('codes') or {code: dict(status=update['status']) for code in batch}
                     except (ValueError, TypeError, KeyError, OSError, psycopg.Error) as exc:
-                        update=dict(status='FAILED',error_code=type(exc).__name__)
-                    targets[code]=dict(update,rank=targets[code]['rank'])
+                        receipts={code: dict(status='FAILED',error_code=type(exc).__name__) for code in batch}
+                    for code in batch:
+                        targets[code]=dict(receipts.get(code) or dict(status='FAILED'),rank=targets[code]['rank'])
                     queue.progress(claim,result)
-                result['items'].append(dict(dataset='etf_history',etf_code=code,label=code+'历史统计',status=update['status'],
-                                           message=update['status'],details=update))
+                result['items'].extend(_history_items(targets))
         result['progress']['phase']='COMPLETE'
         state='PARTIAL' if any(x.get('status') not in GOOD_STATES for x in result['items']) else 'SUCCEEDED'
     except Interrupted as exc:

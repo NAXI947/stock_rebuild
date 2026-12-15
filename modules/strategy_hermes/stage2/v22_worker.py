@@ -47,7 +47,7 @@ def stored_daily_closes(conn, codes, days, at, *, cutoff=None, limits=None):
     (etf_statistics_adj) refuses it (``daily_trend.stored_closes``).
     """
     from .daily_trend import stored_closes
-    from .etf_statistics import ADJUSTMENT, DAILY
+    from .etf_statistics import ADJUSTMENT, DAILY, PROVIDER
     from .inputs import document
 
     cutoff = at if not cutoff else moment(cutoff) if isinstance(cutoff, str) else cutoff
@@ -56,8 +56,8 @@ def stored_daily_closes(conn, codes, days, at, *, cutoff=None, limits=None):
     result = {}
     for code in codes:
         rows = conn.execute("""SELECT body,collected_at FROM supplier_market_batches
-            WHERE provider='tushare' AND endpoint=%s AND scope->>'ts_code'=%s AND collected_at<=%s
-            ORDER BY collected_at DESC,batch_id DESC LIMIT 3""", (DAILY, code, at)).fetchall()
+            WHERE provider=%s AND endpoint=%s AND scope->>'ts_code'=%s AND collected_at<=%s
+            ORDER BY collected_at DESC,batch_id DESC LIMIT 3""", (PROVIDER, DAILY, code, at)).fetchall()
         daily = [row | dict(available_at=available.isoformat())
                  for body, available in rows for row in document(body)["rows"]]
         low, high = conn.execute("""SELECT min(pre_close_cny),max(pre_close_cny) FROM supplier_etf_quote_observations
@@ -65,8 +65,8 @@ def stored_daily_closes(conn, codes, days, at, *, cutoff=None, limits=None):
             (code, start, cutoff)).fetchone()
         pre_close = str(low) if low is not None and low == high else None
         adjustments = conn.execute("""SELECT body FROM supplier_market_batches
-            WHERE provider='tushare' AND endpoint=%s AND scope->>'ts_code'=%s AND collected_at<=%s
-            ORDER BY collected_at DESC,batch_id DESC LIMIT 1""", (ADJUSTMENT, code, at)).fetchone()
+            WHERE provider=%s AND endpoint=%s AND scope->>'ts_code'=%s AND collected_at<=%s
+            ORDER BY collected_at DESC,batch_id DESC LIMIT 1""", (PROVIDER, ADJUSTMENT, code, at)).fetchone()
         factors = {row.get("trade_date"): row.get("adj_factor")
                    for row in (document(adjustments[0])["rows"] if adjustments else ()) if row.get("code") == code}
         earlier = [d for d in sorted(factors) if d < day.isoformat()]

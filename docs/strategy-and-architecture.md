@@ -11,6 +11,7 @@
 | 实盘 | `hermes-live-follow` 以 `full_auto` 跟随 2026-12-07 09:00 之后开仓的模拟周期，按资金比例换算份额下单，不另算止盈止损，见第 7 节。QMT 下单模型 `HSHM-2.0.4`。 |
 | 市场与 ETF | `REGIME_MODE=DUAL`，`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`。五轮使用 OCTOP，研判事实协议 `scoped-facts-v2`。 |
 | 成本 | `fee_rate=0.0001`，`minimum_fee=5.00`，`slippage_bps=1`。 |
+| ETF 日线 | TickFlow 不复权日 K 线与除权因子（`etf-history-v2`，2026-12-15 收盘后生效），每轮覆盖全部目录产品。ATR20、日线多头过滤、成交额统计和研判对比的 T+1 结果都读这一份；此前的 Tushare 逐只日线批次保留但不再读取。 |
 | 时钟 | 交易日按沪深日历和 `Asia/Shanghai`。分别保留轮次计划时刻、事实观测时刻、实际可用时刻、报告发布时间、报价/盘口源时刻与处理时刻。回放的输入按当时已知事实冻结。 |
 | 单位 | 金额为人民币元，数量为份，买入交易单位 100 份。公式中的涨跌幅、ATR、费率均为小数比例，例如 `0.025 = 2.5%`；1 bp 为 `0.0001`。 |
 
@@ -111,7 +112,7 @@ TR_ratio[d] = max(H_d − L_d, abs(H_d − P_d), abs(L_d − P_d)) / P_d
 ATR20 = mean(TR_ratio[d] for d in 20 consecutive trading sessions)
 ```
 
-只用报告交易日前已结束日线，行情需在该日 15:00 之后可用，且实际可用时刻不晚于所选 `known_at`。先尝试截至 T−1 的连续 20 日，再依次向前移 1、2 个交易日。任一窗口缺有效日则换窗，三窗均缺时 `atr20=null`，并记录覆盖和原因。每值保存至 6 位小数，并保存窗口、滞后、批次及可用时间。需检验历史报告时，后补数据的可用时点保留原值。
+日线取自 TickFlow 不复权日 K 线。前收 `P_d` 为前一根日线的收盘价除以当日除权因子，按 0.001 元四舍五入：除权日即交易所除权参考价，其余交易日即前一日收盘价。只用报告交易日前已结束日线，行情需在该日 15:00 之后可用，且实际可用时刻不晚于所选 `known_at`。先尝试截至 T−1 的连续 20 日，再依次向前移 1、2 个交易日。任一窗口缺有效日则换窗，三窗均缺时 `atr20=null`，并记录覆盖和原因。每值保存至 6 位小数，并保存窗口、滞后、批次及可用时间。需检验历史报告时，后补数据的可用时点保留原值。
 
 | 现行回退 A | 10% 涨跌幅 ETF | 20% 涨跌幅 ETF |
 | --- | ---: | ---: |
@@ -149,9 +150,9 @@ MA20_now  = (C2 + … + C20 + P) / 20
 ```
 
 - 状态为 `READY` 且非多头的候选跳过，同轮后序候选递补。
-- 仅缺前一交易日（T−1）而 T−20…T−2 共 19 日已入库时，`C20` 取同日研判截点前 TickFlow 冻结报价（`supplier_etf_quote_observations`）的 `pre_close_cny`。同日多笔报价昨收不一致、当日 `etf_statistics_adj` 已知复权因子变化、昨收非正或偏离 `C19` 超过一个涨跌幅限制时不回补。
+- 仅缺前一交易日（T−1）而 T−20…T−2 共 19 日已入库时，`C20` 取同日研判截点前 TickFlow 冻结报价（`supplier_etf_quote_observations`）的 `pre_close_cny`。同日多笔报价昨收不一致、当日 `etf_statistics_adj`（TickFlow 除权因子的累乘值，含当日）已知复权因子变化、昨收非正或偏离 `C19` 超过一个涨跌幅限制时不回补。
 - 其余缺日线、日历缺口或 `P` 无效时状态为 `UNKNOWN`，放行并记 `DAILY_TREND_UNKNOWN`。
-- 日线覆盖由 [ETF 资料维护](etf-reference-maintenance.md)保证：交易日 05:00 `eod_history` 补前一交易日 48 只、10:00 主维护 24 只，持仓、待买与当前可开仓白名单最优先。
+- 日线覆盖由 [ETF 资料维护](etf-reference-maintenance.md)保证：交易日 05:00 `eod_history` 用 TickFlow 批量接口补齐全部目录产品截至前一交易日的日线，10:00 主维护和 14:15 复核只补仍不完整或失败的产品。上市不足 20 个交易日的产品和 TickFlow 不提供日线的产品（主要是 LOF）状态仍为 `UNKNOWN`。
 - 报告事件 `choices[].daily_trend` 保存 `status/above/slope_nonnegative/ma20_now/ma20_prev/price/as_of/coverage/c20_basis(STORED|PRE_CLOSE)/unknown_reason`。月报 `tools/monthly_daily.metrics()` 调用同一纯函数。
 
 [入场检查 report](../modules/strategy_hermes/account_v22.py) · [daily_trend](../modules/strategy_hermes/stage2/daily_trend.py)
@@ -536,7 +537,7 @@ flowchart LR
 | 实盘链路 | 独立于容器运行。`hermes-live-follow` 读 Redis 中的模拟周期，按实盘资金换算份额，经 SFTP 向 Windows 发指令与撤单；Windows `pending_relay` 转发指令并附带 `HERMES_POS` 的柜台 `sysid` 经共享内存交给 `HSHM-2.0.4` 执行（2026-12-12 待发布）。模拟投影附交易日历，跟单冻结交收日、校验回执并持久补发撤单。PC 仅按已有撤单及健康委托帧间隔 20 交易秒最多补撤两次。模拟 `WAIT_EXIT` 等待、`CLOSE_ALL` 实时快照价阶梯追单与解冻等待（`WAIT_UNFREEZE`）、券商端手工撤单自动锁定（`MANUAL_INTERVENTION`）及外部平仓同步（`EXTERNAL_SELL_SYNC`）均在 `live_follow` 本地账本闭环。`hermes-qmt-position-sync` 把 QMT 持仓快照写入 `qmt_live_snapshots`，并把当日及最近 7 日收盘快照中的策略成交幂等写入 `actual_trades`，「实盘记账」页按 ETF 和周期匹配同步服务从 SQLite 只读提取的冻结系数，用模拟剩余份额换算跟单目标，再与 QMT 持仓、实盘账本核对。系数缺失时显示待核对。「策略持仓」复用相同周期匹配。`v22_views` 提供策略成本、门限和行情时间，`qmt_position_sync` 将退出基础线随对账行只读返回，Web 展示止损、保本、首次止盈、移动止盈和采样价差。详见[展示口径](qmt-live-shm.md#实盘记账中的策略退出指标)。开盘核对未通过或需解除人工锁定时，控制台「一键对账」经 SFTP 请求独立服务 `hermes-live-follow-rebase` 核对并重建当日基准。见 [QMT 实盘链路](qmt-live-shm.md)。 |
 | Outbox / Redis / QQ | Redis 投影由专门子进程消费已提交 Outbox，多次投递按幂等键及版本处理，保留投递/积压状态。QQ 通过受控 OCTOP 桥接投递，重试使用原通知。模拟账户的成交、撤单与候补转待买通知由 `v22_execution_notices.py` 在账户事务内生成并写入 Outbox。全市场行情读取和长维护任务与前台查询容量分离。 |
 | 盘中风险红灯 | worker 内独立线程 `intraday-breadth`（[intraday_breadth](../modules/strategy_hermes/stage2/intraday_breadth.py)，经 `runtime.py` 注册，官方采集开启时运行）。交易日 09:25–11:31、12:59–15:01 每分钟采开盘啦 018 一次、041 全部分页，存 `supplier_market_batches`（`scope.purpose=intraday-breadth / intraday-boards`，含 `trade_date/minute`），请求经 `RequestLog`（`intraday-breadth:<日>:<HHMM>`、`intraday-boards:<日>:<HHMM>`，来源 `kaipanla:018:intraday`、`kaipanla:041:intraday`）。不写研判轮次快照；全景、新闻板块榜、LEFT/RIGHT 与热门板块读取均排除这两类批次，`MacroRefresh` 的 900 秒 018 不变。09:25–15:01 每分钟（含午休）由已存样本重算状态，写 `snapshot_state(dataset=intraday-risk)` 与 Outbox，Redis 子进程写 `<redis_prefix>snap:hermes:intraday_risk`；状态变化时写 `sys_risk` 账户事件。重启后由已存样本得到同样状态。「大盘全景」显示该快照。 |
-| 供应商 | TickFlow 提供 ETF 行情与盘口，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供盘后和 ETF 日线、成分权重等资料，Findesk 补 IOPV。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。共享传输默认请求 gzip 并在解压后按同一 4 MiB 上限校验；TickFlow 5 秒 ETF 行情与盘口由唯一 worker 复用一条空闲不超过 20 秒的连接，每次调用仍是一次物理请求，失败即丢弃连接、不隐式重试。 |
+| 供应商 | TickFlow 提供 ETF 行情、盘口、ETF 日线与除权因子，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供 ETF 目录、成分权重、规模和个股盘后资料，Findesk 补 IOPV。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。共享传输默认请求 gzip 并在解压后按同一 4 MiB 上限校验；TickFlow 5 秒 ETF 行情与盘口由唯一 worker 复用一条空闲不超过 20 秒的连接，每次调用仍是一次物理请求，失败即丢弃连接、不隐式重试。 |
 | 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0030`（`0030` 为 `supplier_market_batches(provider,endpoint,collected_at)` 索引）。 |
 
 一次轮次按 `round_tasks` 的日期、slot 和 `report_id` 定位，查报告中的映射版本、快照 ID、事实截点和候选，沿同 ID 的账户事件和接续订单核对盘口时钟、成交、FIFO 与等待原因。Redis 与 QQ 回执通过 `outbox.event_key` 及投影修订复核。事件同 ID 同摘要可重试，冲突要回滚。实体状态以 PostgreSQL 为准，Redis 补投读取已经提交的回执。[调度](octop-native-automation.md) · [写入事务](../modules/strategy_hermes/stage2/postgres.py) · [账本与重放](../modules/strategy_hermes/stage2/v22_replay.py) · [Outbox](../modules/strategy_hermes/stage2/outbox.py) · [Compose](../deploy/docker-compose.prod.yml)

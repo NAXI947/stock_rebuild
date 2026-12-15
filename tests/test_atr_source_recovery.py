@@ -45,7 +45,7 @@ class AtrSourceRecovery(TestCase):
         with patch.object(etf_maintenance,"_latest_market_result",return_value=legacy), \
              patch.object(stats,"select_targets",return_value=codes) as selected:
             self.assertEqual(etf_maintenance._history_targets(None,mapping,[],now,"retry"),codes)
-            self.assertEqual(selected.call_args.kwargs,{"limit":24})
+            self.assertEqual(selected.call_args.kwargs,{})
 
     def test_after_the_fact_window_keeps_real_acquisition_clock_and_batch(self):
         days = [(date(2026,10,1)+timedelta(days=i)).isoformat() for i in range(23)]

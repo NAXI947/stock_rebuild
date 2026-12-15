@@ -279,10 +279,9 @@ def _worker(ledger, cache):
     candidates = None
     if _file("APP_CALENDAR_FILE"):
         from .stage2.candidate_outcomes import CandidateOutcomeRefresh
-        # Projection needs only committed reports; daily bars need official collection.
-        candidates = CandidateOutcomeRefresh(
-            ledger, _file("APP_TUSHARE_CONFIG", "/app/automation/tushare-eod.json") if collect else None,
-            _file("APP_CALENDAR_FILE"), external_enabled=lambda: collect and external_enabled())
+        # Projection needs only committed reports; labels read the daily bars the ETF history
+        # maintenance stores.
+        candidates = CandidateOutcomeRefresh(ledger, _file("APP_CALENDAR_FILE"))
     eod_history = None
     if collect:
         from .etf_maintenance import EodHistoryTrigger, MaintenanceQueue

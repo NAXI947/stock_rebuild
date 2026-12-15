@@ -163,12 +163,12 @@ class PostgresLedger(Ledger):
         """Read only stored 107 bars and ETF statistics as known at the fill; no provider call."""
         if self.origin != "LIVE":
             return {}
-        from .etf_statistics import DAILY, atr_evidence
+        from .etf_statistics import DAILY, PROVIDER, atr_evidence
         from .inputs import document
         result = self._stored_regime(db.connection, at, calendar.days, rules)
         rows = db.connection.execute("""SELECT body,collected_at,batch_id FROM supplier_market_batches
-            WHERE provider='tushare' AND endpoint=%s AND scope->>'ts_code'=%s AND collected_at<=%s
-            ORDER BY collected_at DESC,batch_id DESC LIMIT 3""", (DAILY, code, at)).fetchall()
+            WHERE provider=%s AND endpoint=%s AND scope->>'ts_code'=%s AND collected_at<=%s
+            ORDER BY collected_at DESC,batch_id DESC LIMIT 3""", (PROVIDER, DAILY, code, at)).fetchall()
         daily = [row | dict(available_at=available.isoformat(), batch=batch)
                  for body, available, batch in rows for row in document(body)["rows"]]
         return result | atr_evidence(code, daily, calendar.days, at)

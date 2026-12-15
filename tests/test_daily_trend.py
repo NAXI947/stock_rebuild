@@ -83,9 +83,9 @@ class WorkerInputs(unittest.TestCase):
         from modules.strategy_hermes.stage2.market_bootstrap import save
         received = datetime.fromisoformat(WINDOW[-2] + "T16:00:00+08:00")
         body = dict(rows=[{k: v for k, v in r.items() if k != "available_at"} for r in rows(days)])
-        save(self.store, "tushare", "etf_statistics_daily", dict(ts_code=CODE), body, len(days), None, received)
+        save(self.store, "tickflow", "etf_statistics_daily", dict(ts_code=CODE), body, len(days), None, received)
         if factors:
-            save(self.store, "tushare", "etf_statistics_adj", dict(ts_code=CODE),
+            save(self.store, "tickflow", "etf_statistics_adj", dict(ts_code=CODE),
                  dict(rows=[dict(code=CODE, trade_date=d, adj_factor=f) for d, f in factors]), len(factors), None,
                  AT - timedelta(minutes=5))
 

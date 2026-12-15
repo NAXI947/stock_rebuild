@@ -216,17 +216,20 @@ def _stored(pg, db, targets, now):
     earliest = datetime.combine(_day(first), time.min, CN)
     for code, endpoint, body, observed, ref in pg.execute("""
         SELECT coalesce(scope->>'ts_code',scope->'symbols'->>0), endpoint,body,collected_at,batch_id
-        FROM supplier_market_batches WHERE provider='tushare' AND endpoint IN ('etf_statistics_daily','fund_daily')
+        FROM supplier_market_batches WHERE provider IN ('tushare','tickflow')
+        AND endpoint IN ('etf_statistics_daily','fund_daily')
         AND coalesce(scope->>'ts_code',scope->'symbols'->>0)=ANY(%s) AND collected_at BETWEEN %s AND %s
         ORDER BY collected_at""", (codes, earliest, now)):
         days = targets[code]
+        # Daily history is TickFlow since 2026-12-15; the retired Tushare batches cover earlier sessions.
+        name = "TICKFLOW_DAILY" if str(body.get("source_api", "")).startswith("tickflow:") else "TUSHARE_FUND_DAILY"
         if body.get("raw"):
-            _store_raw(db, code, days, body["raw"], "TUSHARE_FUND_DAILY", ref, observed)
+            _store_raw(db, code, days, body["raw"], name, ref, observed)
         else:
             for row in body.get("rows", body.get("bars", [])):
                 if row.get("code", row.get("etf")) != code or row.get("trade_date") not in days:
                     continue
-                _put(db, code, _day(row["trade_date"]), "TUSHARE_FUND_DAILY", ref, observed,
+                _put(db, code, _day(row["trade_date"]), name, ref, observed,
                      {k: row.get(k + "_cny") for k in ("open", "high", "low", "close", "amount")})
 
     for code, day, low, high, available in pg.execute("""

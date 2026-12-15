@@ -10,7 +10,6 @@ from decimal import Decimal
 
 from modules.strategy_hermes.simulator import CHINA
 from modules.strategy_hermes.stage2 import etf_statistics as stats
-from modules.strategy_hermes.stage2.tushare_bootstrap import SourceFailure
 
 CODE = "512800.SH"
 DAYS = [(date(2026,10,1)+timedelta(days=i)).isoformat() for i in range(21)]
@@ -27,43 +26,6 @@ def inputs():
 
 
 class EtfStatistics(TestCase):
-    def test_unverified_catalog_product_can_collect_research_without_execution_grant(self):
-        from modules.strategy_hermes.stage2.penetration import instrument_units
-        mapping = {'products': {CODE: dict(index_code='399986.SZ', list_status='L',
-                    rule=dict(verified=False, reason='PRODUCT_REFERENCE_REQUIRES_VERIFICATION'))}}
-        self.assertEqual(instrument_units(mapping, AT), {})
-        operations = []
-        class Budget:
-            new_calls = 0
-            def call(self, source, scope, operation, *, limit):
-                operations.append((source, scope, limit))
-                return operation()
-        def request(source, scope, operation):
-            return dict(status='SAVED', receipt=dict(status='STORED', batch=source, rows=len(DAYS)))
-        with patch.object(stats.Path, 'is_file', return_value=True), \
-             patch.object(stats, '_stored_window', return_value={CODE:{}}), \
-             patch.object(stats, 'RequestLog', return_value=Budget()):
-            result = stats.refresh(SimpleNamespace(ns='test'), 'private', mapping, DAYS+['2026-10-22'],
-                AT.replace(hour=10, minute=0), symbols=[CODE], request=request)
-        self.assertEqual(result['status'], 'READY')
-        self.assertEqual(len(operations), 2)
-        self.assertTrue(all(limit == stats.MAX_PRODUCTS for _, _, limit in operations))
-        self.assertEqual(instrument_units(mapping, AT), {})
-
-    def test_research_target_rotation_uses_unverified_catalog_with_same_batch_limit(self):
-        from contextlib import nullcontext
-        codes = [f'51200{i}.SH' for i in range(8)]
-        mapping = {'products': {code:dict(index_code='index-'+str(i), rule=dict(verified=False))
-                                for i,code in enumerate(codes)}}
-        def execute(sql, params=None):
-            return SimpleNamespace(fetchall=lambda:[])
-        conn = SimpleNamespace(transaction=lambda:nullcontext(), execute=execute)
-        ledger = SimpleNamespace(ns='test', _connect=lambda:nullcontext(conn))
-        with patch.object(stats, '_stored_window', return_value={code:{} for code in codes}):
-            targets = stats.select_targets(ledger, mapping, DAYS+['2026-10-22'], AT, limit=3)
-        self.assertEqual(len(targets), 3)
-        self.assertTrue(set(targets).issubset(codes))
-
     def test_exact_completed_window_and_factor_basis(self):
         daily,factors=inputs()
         result=stats.derive(CODE,daily,factors,DAYS,AT)
@@ -101,64 +63,11 @@ class EtfStatistics(TestCase):
         factors[-1]["available_at"]="2026-10-22T11:00:00+08:00"
         self.assertEqual(stats.derive(CODE,daily,factors,DAYS,AT)["ma5_basis_status"],"UNVERIFIED")
 
-    def test_normalization_uses_supplier_units_once_and_rejects_bad_identity(self):
-        row=dict(ts_code=CODE,trade_date="20261021",open="10",high="11",low="9",close="10",
-                 pre_close="10",vol="100",amount="1000")
-        result=stats.normalize_daily([row],CODE,{date(2026,10,21)})
-        self.assertEqual(result[0]["amount_cny"],"1000000")
-        self.assertEqual(result[0]["volume_units"],"10000")
-        self.assertEqual(stats.normalize_adjustment([dict(ts_code=CODE,trade_date="20261021",adj_factor="1")],
-                          CODE,{date(2026,10,21)})[0]["adj_factor"],"1")
-        for invalid in ([row,row],[dict(row,vol="-1")],[dict(row,ts_code="512480.SH")]):
-            with self.subTest(invalid=invalid),self.assertRaises(SourceFailure):
-                stats.normalize_daily(invalid,CODE,{date(2026,10,21)})
-
-    def test_refresh_one_completed_date_range_per_source_in_bounded_window(self):
-        now=AT.replace(hour=10,minute=0)
-        mapping={"products":{CODE:{}}}
-        budget=SimpleNamespace(new_calls=0)
-        calls=[]
-        def bounded(source,scope,operation,*,limit):
-            calls.append((source,scope,limit))
-            return {"status":"STORED","batch":"b","rows":len(DAYS)}
-        budget.call=bounded
-        with patch.object(stats,"research_products",return_value={CODE:100}),patch.object(stats.Path,"is_file",return_value=True),\
-             patch.object(stats,"RequestLog",return_value=budget) as factory, \
-             patch.object(stats,"select_targets",return_value=[CODE]), \
-             patch.object(stats,"_stored_window",return_value={CODE:{}}):
-            self.assertEqual(stats.refresh(None,"private",mapping,DAYS+["2026-10-22"],AT)["status"],"OUTSIDE_WINDOW")
-            factory.assert_not_called()
-            result=stats.refresh(SimpleNamespace(ns="test"),"private",mapping,DAYS+["2026-10-22"],now)
-        self.assertEqual(result["status"],"READY")
-        self.assertEqual(len(calls),2)
-        self.assertEqual({call[0] for call in calls},{"tushare:etf_statistics_daily","tushare:etf_statistics_adj"})
-        self.assertTrue(all(call[1]["ts_code"]==CODE and call[1]["start_date"]=="20261001" and call[1]["end_date"]=="20261021" and call[2]==stats.MAX_PRODUCTS for call in calls))
-
-
     def test_retired_poller_cannot_bypass_unified_queue_in_any_trigger_mode(self):
         with patch.object(stats,'refresh') as refresh:
             with self.assertRaisesRegex(ValueError,'POLLING_RETIRED_USE_MAINTENANCE_QUEUE'):
                 stats.StatisticsRefresh(object(),'config','calendar','mapping')
             refresh.assert_not_called()
-
-    def test_provider_failure_retains_typed_safe_details_without_source_text(self):
-        class Budget:
-            new_calls=0
-            def call(self,source,scope,operation,*,limit):return operation()
-        response=dict(status='FAILED',error_code='SourceFailure',error_kind='HTTP_STATUS',
-                      error_details=dict(http_status=503,url='https://private.invalid/token'))
-        with patch.object(stats,'research_products',return_value={CODE:100}), \
-             patch.object(stats.Path,'is_file',return_value=True), \
-             patch.object(stats,'_stored_window',return_value={CODE:{}}), \
-             patch.object(stats,'RequestLog',return_value=Budget()):
-            result=stats.refresh(SimpleNamespace(ns='test'),'private',{'products':{}},DAYS+['2026-10-22'],
-                AT.replace(hour=10,minute=0),symbols=[CODE],request=lambda *args:response)
-        self.assertEqual(result['status'],'PARTIAL')
-        for item in result['items']:
-            self.assertEqual(item['error_kind'],'HTTP_STATUS')
-            self.assertEqual(item['error_details'],{'http_status':503})
-            self.assertNotIn('reason',item)
-        self.assertNotIn('private.invalid',str(result))
 
     def test_only_two_maintenance_opportunities_and_trading_calendar(self):
         calendar = DAYS + ["2026-10-22"]
@@ -167,76 +76,6 @@ class EtfStatistics(TestCase):
                                      (14,27,None),(14,30,None),(18,0,None),(21,0,None)):
             self.assertEqual(stats.maintenance_attempt(calendar,AT.replace(hour=hour,minute=minute)),expected)
         self.assertIsNone(stats.maintenance_attempt(DAYS,AT.replace(hour=10,minute=0)))
-
-    def test_complete_window_is_reused_and_does_not_consume_external_budget(self):
-        existing={endpoint:dict(status="ALREADY_STORED",batch=endpoint,rows=20,complete=True)
-                  for endpoint in (stats.DAILY,stats.ADJUSTMENT)}
-        with patch.object(stats,"research_products",return_value={CODE:100}), \
-             patch.object(stats.Path,"is_file",return_value=True), \
-             patch.object(stats,"_stored_window",return_value={CODE:existing}), \
-             patch.object(stats,"RequestLog") as factory:
-            factory.return_value.new_calls=0
-            result=stats.refresh(SimpleNamespace(ns="test"),"private",{"products":{}},DAYS+["2026-10-22"],
-                                 AT.replace(hour=14,minute=15),symbols=[CODE],attempt="retry",request=lambda *a:self.fail("HTTP"))
-        self.assertEqual(result["status"],"READY")
-        self.assertEqual(result["new_requests"],0)
-        factory.return_value.call.assert_not_called()
-
-    def test_failed_market_can_retry_once_but_duplicate_retry_is_bounded(self):
-        history={}
-        operations=[]
-        class Budget:
-            def __init__(self,ledger,key):self.key,self.new_calls=key,0
-            def call(self,source,scope,operation,*,limit):
-                key=(self.key,source,str(scope))
-                if key in history:
-                    if history[key] is None:raise stats.ProbeError("already attempted")
-                    return history[key]
-                history[key]=None
-                self.new_calls+=1
-                value=operation();history[key]=value
-                return value
-        def request(source,scope,operation):
-            operations.append((source,scope["attempt"]))
-            if scope["attempt"]=="market":return dict(status="FAILED",error_code="TEMPORARY")
-            return dict(status="SAVED",receipt=dict(status="STORED",batch="b",rows=len(DAYS)))
-        with patch.object(stats,"research_products",return_value={CODE:100}), \
-             patch.object(stats.Path,"is_file",return_value=True), \
-             patch.object(stats,"_stored_window",return_value={CODE:{}}),patch.object(stats,"RequestLog",Budget):
-            run=lambda hour:stats.refresh(SimpleNamespace(ns="test"),"private",{"products":{}},
-                       DAYS+["2026-10-22"],AT.replace(hour=hour,minute=0 if hour==10 else 15),symbols=[CODE],request=request)
-            self.assertEqual(run(10)["status"],"PARTIAL")
-            self.assertEqual(run(10)["new_requests"],0)
-            self.assertEqual(run(14)["status"],"READY")
-            self.assertEqual(run(14)["new_requests"],0)
-        self.assertEqual(len(operations),4)
-
-    def test_expanded_universe_targets_include_unheld_products_after_first_three(self):
-        from contextlib import nullcontext
-        codes=[f"51200{i}.SH" for i in range(8)]
-        def execute(sql,params=None):
-            if "SELECT etf FROM cycles" in sql:
-                self.assertEqual(params[1],["OPEN","WAIT_BUY","WAIT_EXIT"])
-                return SimpleNamespace(fetchall=lambda:[(codes[0],)])
-            if "WITH latest_reports" in sql:
-                return SimpleNamespace(fetchall=lambda:[(codes[1],),(codes[2],)])
-            return SimpleNamespace(fetchall=lambda:[])
-        conn=SimpleNamespace(transaction=lambda:nullcontext(),execute=execute)
-        ledger=SimpleNamespace(ns="test",_connect=lambda:nullcontext(conn))
-        with patch.object(stats,"research_products",return_value=dict.fromkeys(codes,100)), \
-             patch.object(stats,"_stored_window",return_value={code:{} for code in codes}):
-            a=stats.select_targets(ledger,{"products":{}},DAYS+["2026-10-22"],AT.replace(hour=10,minute=0),limit=3)
-            b=stats.select_targets(ledger,{"products":{}},DAYS+["2026-10-22","2026-10-23"],
-                                   AT.replace(day=23,hour=10,minute=0),limit=3)
-        self.assertEqual(a[0],codes[0])
-        self.assertEqual(a[1],codes[1])
-        self.assertNotEqual(a[-1],b[-1])
-        self.assertTrue(set(a+b)-set(codes[:3]))
-        with patch.object(stats,"research_products",return_value=dict.fromkeys(codes,100)), \
-             patch.object(stats,"_stored_window",return_value={code:{} for code in codes}):
-            full=stats.select_targets(ledger,{"products":{}},DAYS+["2026-10-22"],AT.replace(hour=10,minute=0),limit=8)
-        self.assertEqual(full[0],codes[0])
-        self.assertEqual(set(full[1:3]),{codes[1],codes[2]})
 
     def test_overlay_preserves_original_candidate_statistics(self):
         from contextlib import nullcontext
@@ -260,6 +99,352 @@ class EtfStatistics(TestCase):
         self.assertEqual(enriched["products"][CODE]["stats"]["adv20"],"7")
         self.assertEqual(enriched["products"][CODE]["recommendation_stats"]["adv20"],"40000000")
         self.assertNotIn("recommendation_stats",original["products"][CODE])
+
+
+def stamp(day):
+    """TickFlow session timestamp: the Beijing midnight of the day, in milliseconds."""
+    return int(datetime.combine(date.fromisoformat(day), time(0), CHINA).timestamp() * 1000)
+
+
+def series(days, *, close="1.000", volume=1000, amount="100000.0"):
+    """A compact TickFlow daily series; prices are strings, as the JSON reader keeps them exact."""
+    closes = close if isinstance(close, list) else [close] * len(days)
+    return dict(timestamp=[stamp(day) for day in days], open=list(closes), high=list(closes), low=list(closes),
+                close=list(closes), volume=[volume] * len(days), amount=[amount] * len(days))
+
+
+WINDOW = [date.fromisoformat(day) for day in DAYS]
+BEFORE = "2026-09-30"
+CALENDAR = DAYS + ["2026-10-22"]
+MARKET = AT.replace(hour=10, minute=0)
+
+
+class Budget:
+    """RequestLog stand-in: one logical request per source and scope inside a run."""
+    history = None
+
+    def __init__(self, ledger=None, key="run"):
+        self.key, self.new_calls = key, 0
+        self.seen = [] if Budget.history is None else Budget.history
+
+    def call(self, source, scope, operation, *, limit):
+        self.seen.append((self.key, source, scope, limit))
+        self.new_calls += 1
+        return operation()
+
+
+class TickflowHistory(TestCase):
+    """Daily history from TickFlow batches: normalisation, per-product storage and request bounds."""
+
+    def provider(self, data, factors=None, calls=None):
+        def fetch(url, config, query):
+            if calls is not None:
+                calls.append((url, query))
+            if url == stats.FACTORS_URL:
+                return dict(data=factors or {})
+            return dict(data=data)
+        return fetch
+
+    def run_refresh(self, codes, data, *, factors=None, now=MARKET, mapping=None, request=None, calls=None, **options):
+        stored = []
+        mapping = mapping or {"products": {code: {} for code in codes}}
+        with patch.object(stats, "research_products", return_value=dict.fromkeys(mapping["products"], 1)), \
+             patch.object(stats.Path, "is_file", return_value=True), \
+             patch.object(stats, "RequestLog", Budget), patch.object(stats, "_pause"), \
+             patch.object(stats, "_tickflow", self.provider(data, factors, calls)), \
+             patch.object(stats, "_store", lambda ledger, batches, received: stored.extend(batches)):
+            result = stats.refresh(SimpleNamespace(ns="test"), "private", mapping, CALENDAR, now,
+                                   symbols=codes, request=request, **options)
+        return result, stored
+
+    def test_bars_become_unadjusted_rows_with_the_previous_close(self):
+        days = [BEFORE] + DAYS[:3] + ["2026-10-22"]                 # one earlier close, then an unfinished session
+        bars = series(days, close=["2.000", "2.100", "2.050", "1.030", "9.999"], volume=12, amount="3456.5")
+        bars["high"][3], bars["low"][3] = "1.040", "1.020"
+        rows = stats.normalize_klines(bars, CODE, WINDOW, {WINDOW[2]: Decimal("2")})
+        self.assertEqual([row["trade_date"] for row in rows], DAYS[:3])   # only completed sessions of the window
+        self.assertEqual(rows[0], dict(code=CODE, trade_date=DAYS[0], open_cny="2.100", close_cny="2.100",
+                                       pre_close_cny="2.000", high_cny="2.100", low_cny="2.100",
+                                       volume_units="1200", amount_cny="3456.5"))
+        # An ex-right session takes the previous close divided by its factor, on the 0.001 tick.
+        self.assertEqual((rows[2]["pre_close_cny"], rows[2]["high_cny"], rows[2]["low_cny"]), ("1.025", "1.040", "1.020"))
+        self.assertEqual(rows[1]["pre_close_cny"], "2.100")
+
+    def test_listing_day_has_no_previous_close_and_is_not_stored(self):
+        rows = stats.normalize_klines(series(DAYS[5:8]), CODE, WINDOW, {})
+        self.assertEqual([row["trade_date"] for row in rows], DAYS[6:8])
+        self.assertEqual(stats.expected_sessions(dict(list_date=DAYS[5].replace("-", "")), WINDOW), len(DAYS) - 6)
+        self.assertEqual(stats.expected_sessions(dict(list_date="20200101"), WINDOW), len(DAYS))
+        self.assertEqual(stats.expected_sessions({}, WINDOW), len(DAYS))
+        self.assertEqual(stats.normalize_klines(series([]), CODE, WINDOW, {}), [])
+
+    def test_inconsistent_bars_are_rejected(self):
+        good = series([BEFORE] + DAYS[:2])
+        broken = []
+        for change in (dict(volume=good["volume"][:-1]),                       # misaligned columns
+                       dict(timestamp=[good["timestamp"][0] + 3600000] + good["timestamp"][1:]),   # not a session date
+                       dict(timestamp=[good["timestamp"][1], good["timestamp"][0], good["timestamp"][2]]),
+                       dict(low=["1.000", "1.200", "1.000"]),                  # low above the open and close
+                       dict(close=["1.000", "0", "1.000"]),
+                       dict(volume=[1, -1, 1]),
+                       dict(open=["1.000", 1.0, "1.000"])):                    # a float never reaches exact arithmetic
+            broken.append(good | change)
+        broken.append("not a series")
+        for case in broken:
+            with self.subTest(case=case), self.assertRaises(stats.ProbeError):
+                stats.normalize_klines(case, CODE, WINDOW, {})
+
+    def test_ex_factors_and_cumulative_adjustment_rows(self):
+        entries = [dict(timestamp=stamp(DAYS[2]), ex_factor="2.0"), dict(timestamp=stamp("2026-10-22"), ex_factor="1.5")]
+        factors = stats.normalize_factors(entries, CODE)
+        self.assertEqual(factors, {WINDOW[2]: Decimal("2.0"), date(2026, 10, 22): Decimal("1.5")})
+        rows = stats.adjustment_rows(CODE, WINDOW[:4], factors, date(2026, 10, 22))
+        self.assertEqual([(row["trade_date"], row["adj_factor"]) for row in rows],
+                         [(DAYS[0], "1"), (DAYS[1], "1"), (DAYS[2], "2"), (DAYS[3], "2"), ("2026-10-22", "3")])
+        # Without a known upcoming session the rows stop at the last completed one.
+        self.assertEqual(len(stats.adjustment_rows(CODE, WINDOW[:4], factors)), 4)
+        for invalid in ([entries[0], entries[0]], [dict(timestamp=stamp(DAYS[2]), ex_factor="0")],
+                        [dict(timestamp="x", ex_factor="1")], [dict(ex_factor="1")]):
+            with self.subTest(invalid=invalid), self.assertRaises(stats.ProbeError):
+                stats.normalize_factors(invalid, CODE)
+        self.assertEqual(stats.normalize_factors(None, CODE), {})
+
+    def test_one_batch_is_two_requests_and_every_product_keeps_its_own_batches(self):
+        codes = [CODE, "512480.SH", "159039.SZ"]
+        data = {CODE: series([BEFORE] + DAYS), "512480.SH": series([BEFORE] + DAYS[-4:])}      # the third is not served
+        factors = {CODE: [dict(timestamp=stamp(DAYS[3]), ex_factor="1.25")]}
+        calls = []
+        Budget.history = seen = []
+        self.addCleanup(setattr, Budget, "history", None)
+        result, stored = self.run_refresh(codes, data, factors=factors, calls=calls)
+        self.assertEqual([url for url, _ in calls], [stats.FACTORS_URL, stats.KLINES_URL])
+        self.assertEqual(calls[1][1], dict(symbols=",".join(codes), period="1d", count=stats.FETCH_DAYS + 2, adjust="none"))
+        self.assertEqual(calls[0][1]["start_time"], stamp(DAYS[0]))
+        self.assertEqual([(source, limit) for _, source, _, limit in seen],
+                         [("tickflow:etf_statistics_adj", stats.MAX_BATCHES), ("tickflow:etf_statistics_daily", stats.MAX_BATCHES)])
+        self.assertEqual({scope["count"] for _, _, scope, _ in seen}, {3})
+        self.assertEqual({(scope["start_date"], scope["end_date"], scope["history_version"]) for _, _, scope, _ in seen},
+                         {("20261001", "20261021", "etf-history-v2")})
+        self.assertEqual(result["status"], "READY")
+        self.assertEqual({code: (item["status"], item["rows"]) for code, item in result["codes"].items()},
+                         {CODE: ("READY", 21), "512480.SH": ("STORED", 4), "159039.SZ": ("EMPTY", 0)})
+        self.assertEqual((result["attempt"], result["history_as_of"], result["new_requests"]), ("market", "2026-10-21", 2))
+        by_endpoint = {}
+        for endpoint, scope, body, count in stored:
+            by_endpoint.setdefault(endpoint, []).append((scope, body, count))
+        self.assertEqual(len(by_endpoint[stats.RAW_KLINES]), 1)                # the provider response, once
+        self.assertEqual(by_endpoint[stats.RAW_KLINES][0][1]["data"], data)
+        self.assertEqual({scope["ts_code"] for scope, _, _ in by_endpoint[stats.DAILY]}, {CODE, "512480.SH"})
+        daily = {scope["ts_code"]: body for scope, body, _ in by_endpoint[stats.DAILY]}
+        self.assertEqual(len(daily[CODE]["rows"]), 21)
+        self.assertEqual(daily[CODE]["rows"][3]["pre_close_cny"], "0.800")     # 1.000 / 1.25 on the ex-date
+        adjustment = {scope["ts_code"]: body for scope, body, _ in by_endpoint[stats.ADJUSTMENT]}
+        self.assertEqual([row["adj_factor"] for row in adjustment[CODE]["rows"]][2:5], ["1", "1.25", "1.25"])
+        self.assertEqual(adjustment[CODE]["rows"][-1]["trade_date"], "2026-10-22")   # the upcoming session
+        self.assertEqual(adjustment[CODE]["events"], [[DAYS[3], "1.25"]])
+        self.assertTrue(all(scope["history_version"] == "etf-history-v2" for scope, _, _ in by_endpoint[stats.DAILY]))
+
+    def test_new_listing_is_complete_once_every_session_since_listing_is_stored(self):
+        mapping = {"products": {CODE: dict(list_date=DAYS[-5].replace("-", ""))}}
+        result, _ = self.run_refresh([CODE], {CODE: series(DAYS[-5:])}, mapping=mapping)
+        self.assertEqual((result["codes"][CODE]["status"], result["codes"][CODE]["rows"]), ("READY", 4))
+
+    def test_window_scope_and_operator_attempt(self):
+        data = {CODE: series([BEFORE] + DAYS)}
+        self.assertEqual(self.run_refresh([CODE], data, now=AT)[0]["status"], "OUTSIDE_WINDOW")
+        self.assertEqual(self.run_refresh([CODE], data, attempt="retry")[0]["status"], "OUTSIDE_WINDOW")
+        result, stored = self.run_refresh([CODE], data, now=AT.replace(hour=20), attempt="operator-cutover", operator=True)
+        self.assertEqual((result["status"], result["attempt"]), ("READY", "operator-cutover"))
+        # After the close the session of the day belongs to the window.
+        self.assertEqual(result["history_as_of"], "2026-10-22")
+        with self.assertRaises(ValueError):
+            self.run_refresh([CODE], data, now=AT.replace(hour=20), attempt="market", operator=True)
+        with self.assertRaises(ValueError):
+            self.run_refresh([CODE, CODE], data)
+        with self.assertRaises(ValueError):
+            self.run_refresh([f"51{i:04d}.SH" for i in range(stats.MAX_PRODUCTS + 1)], data,
+                             mapping={"products": {f"51{i:04d}.SH": {} for i in range(stats.MAX_PRODUCTS + 1)}})
+        self.assertEqual(stats.MAX_PRODUCTS, 200)
+
+    def test_product_outside_the_catalogue_is_never_requested(self):
+        calls = []
+        mapping = {"products": {CODE: {}}}
+        result, stored = self.run_refresh([CODE, "159999.SZ"], {CODE: series([BEFORE] + DAYS)}, mapping=mapping, calls=calls)
+        self.assertEqual({query["symbols"] for _, query in calls}, {CODE})
+        self.assertEqual(result["codes"]["159999.SZ"], dict(status="EMPTY", rows=0, reason="NOT_IN_CATALOG"))
+        self.assertEqual((result["status"], result["codes"][CODE]["status"]), ("READY", "READY"))
+        calls.clear()
+        gone, _ = self.run_refresh(["159999.SZ"], {}, mapping=mapping, calls=calls)
+        self.assertEqual((gone["status"], gone["new_requests"], calls), ("READY", 0, []))
+
+    def test_one_bad_product_does_not_block_the_batch(self):
+        bad = series([BEFORE] + DAYS)
+        bad["low"][4] = "5.000"
+        result, stored = self.run_refresh([CODE, "512480.SH"], {CODE: series([BEFORE] + DAYS), "512480.SH": bad})
+        self.assertEqual(result["status"], "PARTIAL")
+        self.assertEqual(result["codes"][CODE]["status"], "READY")
+        self.assertEqual((result["codes"]["512480.SH"]["status"], result["codes"]["512480.SH"]["error_kind"]),
+                         ("FAILED", "FIELD_MISMATCH"))
+        self.assertEqual({scope.get("ts_code") for endpoint, scope, _, _ in stored if endpoint == stats.DAILY}, {CODE})
+
+    def test_batch_without_any_usable_product_is_a_provider_fault(self):
+        codes = [f"51200{i}.SH" for i in range(5)]
+        result, stored = self.run_refresh(codes, {})
+        self.assertEqual(result["status"], "PARTIAL")
+        self.assertEqual({item["status"] for item in result["codes"].values()}, {"UNAVAILABLE"})
+        self.assertEqual({item["error_kind"] for item in result["codes"].values()}, {"NOT_PUBLISHED"})
+        self.assertEqual(stored, [])
+        # A few quiet products alone are not a fault.
+        self.assertEqual(self.run_refresh(codes[:2], {})[0]["status"], "READY")
+
+    def test_provider_failure_retains_typed_safe_details_without_source_text(self):
+        response = dict(status='FAILED', error_code='ProviderHTTPError', error_kind='HTTP_STATUS',
+                        error_details=dict(http_status=429, retry_after_seconds=30, url='https://private.invalid/token'))
+        result, stored = self.run_refresh([CODE, "512480.SH"], {CODE: series([BEFORE] + DAYS)}, request=lambda *args: response)
+        self.assertEqual(result['status'], 'PARTIAL')
+        for item in result['codes'].values():
+            self.assertEqual((item['status'], item['error_kind']), ('UNAVAILABLE', 'HTTP_STATUS'))
+            self.assertEqual(item['error_details'], {'http_status': 429, 'retry_after_seconds': 30})
+        self.assertNotIn('private.invalid', str(result))
+        self.assertEqual(stored, [])
+
+    def test_failed_attempt_is_bounded_and_the_next_window_retries(self):
+        history, operations = {}, []
+
+        class Durable:
+            def __init__(self, ledger, key):
+                self.key, self.new_calls = key, 0
+
+            def call(self, source, scope, operation, *, limit):
+                key = (self.key, source, str(scope))
+                if key in history:
+                    if history[key] is None:
+                        raise stats.ProbeError("already attempted")
+                    return history[key]
+                history[key] = None
+                self.new_calls += 1
+                history[key] = value = operation()
+                return value
+
+        def request(source, scope, operation):
+            operations.append((source, scope["attempt"]))
+            if scope["attempt"] == "market":
+                return dict(status="FAILED", error_code="TEMPORARY")
+            return dict(status="SAVED", receipt=operation())
+        with patch.object(stats, "research_products", return_value={CODE: 1}), \
+             patch.object(stats.Path, "is_file", return_value=True), patch.object(stats, "_pause"), \
+             patch.object(stats, "_tickflow", self.provider({CODE: series([BEFORE] + DAYS)})), \
+             patch.object(stats, "_store", lambda *args: None), patch.object(stats, "RequestLog", Durable):
+            run = lambda hour: stats.refresh(SimpleNamespace(ns="test"), "private", {"products": {CODE: {}}}, CALENDAR,
+                                             AT.replace(hour=hour, minute=0 if hour == 10 else 15), symbols=[CODE],
+                                             request=request)
+            first = run(10)
+            self.assertEqual((first["status"], first["codes"][CODE]["status"]), ("PARTIAL", "UNAVAILABLE"))
+            self.assertEqual(run(10)["new_requests"], 0)                 # the failed request is not issued again
+            self.assertEqual(run(14)["status"], "READY")
+            self.assertEqual(run(14)["new_requests"], 0)                 # a stored receipt is replayed
+        self.assertEqual(operations, [("tickflow:etf_statistics_adj", "market"),
+                                      ("tickflow:etf_statistics_adj", "retry"), ("tickflow:etf_statistics_daily", "retry")])
+
+    def test_operator_backfill_runs_every_batch_under_one_named_attempt(self):
+        codes = [f"51{i:04d}.SH" for i in range(stats.MAX_PRODUCTS + 3)]
+        runs = []
+
+        def refresh(ledger, config, mapping, calendar, now, *, symbols, attempt, operator):
+            runs.append((len(symbols), attempt, operator))
+            if len(symbols) == 3:
+                return dict(status="CONFIG_UNAVAILABLE", new_requests=0)
+            return dict(status="READY", new_requests=2, codes={code: dict(status="READY") for code in symbols})
+        with patch.object(stats, "select_targets", return_value=codes), patch.object(stats, "refresh", refresh), \
+             patch.object(stats, "_pause") as pause:
+            result = stats.backfill(None, "private", {}, CALENDAR, AT.replace(hour=20), name="cutover-test")
+        self.assertEqual(runs, [(stats.MAX_PRODUCTS, "operator-cutover-test", True), (3, "operator-cutover-test", True)])
+        self.assertEqual(pause.call_count, 1)                           # paced between batches
+        self.assertEqual(result, dict(attempt="operator-cutover-test", products=len(codes),
+                                      states=dict(READY=stats.MAX_PRODUCTS, CONFIG_UNAVAILABLE=3), new_requests=2))
+
+    def test_next_morning_attempt_stores_the_previous_session(self):
+        from modules.strategy_hermes.maintenance_policy import allowed_window, maintenance_attempt
+        day = date(2026, 10, 23)
+        at = lambda h, m: datetime.combine(day, time(h, m), CHINA)
+        self.assertEqual(maintenance_attempt(at(5, 0)), "eod_history")
+        self.assertEqual(maintenance_attempt(at(5, 44)), "eod_history")
+        self.assertIsNone(maintenance_attempt(at(4, 59)))
+        self.assertIsNone(maintenance_attempt(at(5, 45)))
+        for hour, minute in ((15, 40), (16, 0), (16, 30)):
+            self.assertIsNone(maintenance_attempt(at(hour, minute)))
+        self.assertFalse(allowed_window("eod_history", at(10, 5)))
+        days = DAYS + ["2026-10-22", "2026-10-23"]
+        with patch.object(stats, "research_products", return_value={CODE: 1}), \
+             patch.object(stats.Path, "is_file", return_value=True), patch.object(stats, "_pause"), \
+             patch.object(stats, "RequestLog", Budget), patch.object(stats, "_store", lambda *args: None), \
+             patch.object(stats, "_tickflow", self.provider({CODE: series([BEFORE] + DAYS + ["2026-10-22"])})):
+            result = stats.refresh(SimpleNamespace(ns="test"), "private", {"products": {CODE: {}}}, days, at(5, 10),
+                                   symbols=[CODE], attempt="eod_history")
+        # The previous session is the last day of the window, so 09:35 the same morning has T-20..T-1 stored.
+        self.assertEqual((result["attempt"], result["history_as_of"]), ("eod_history", "2026-10-22"))
+        self.assertEqual(result["codes"][CODE], dict(status="READY", rows=22))
+
+
+class TargetSelection(TestCase):
+    """Every incomplete catalogue product is a target; positions and pending buys travel first."""
+
+    def ledger(self, held=(), pending=(), live=True):
+        from contextlib import nullcontext
+
+        class Rows(list):
+            def fetchone(self):
+                return self[0] if self else None
+
+            def fetchall(self):
+                return self
+
+        def execute(sql, params=None):
+            if "to_regclass('v22_accounts')" in sql:
+                return Rows([("v22_accounts",)])
+            if "jsonb_object_keys(body->'positions')" in sql:
+                return Rows([(c, True) for c in held] + [(c, False) for c in pending])
+            if "SELECT etf FROM cycles" in sql:
+                self.assertEqual(params[1], ["OPEN", "WAIT_BUY", "WAIT_EXIT"])
+                return Rows([(c,) for c in held])
+            return Rows()
+        conn = SimpleNamespace(transaction=lambda: nullcontext(), execute=execute)
+        if not live:
+            return SimpleNamespace(ns="test", _connect=lambda: nullcontext(conn))
+        return SimpleNamespace(ns="test", origin="LIVE", settings=SimpleNamespace(evaluation_rule="hermes_signal_cycle_v2_2"),
+                               _connect=lambda: nullcontext(conn))
+
+    def test_all_incomplete_products_with_positions_and_pending_first(self):
+        codes = [f"51{i:04d}.SH" for i in range(450)]
+        mapping = {"products": {code: {} for code in codes}}
+        complete = {code: ({} if index % 3 else {stats.DAILY: 1, stats.ADJUSTMENT: 1}) for index, code in enumerate(codes)}
+        held, pending = [codes[401], codes[200]], [codes[310]]
+        with patch.object(stats, "_stored_window", return_value=complete), \
+             patch.object(stats, "research_products", return_value=dict.fromkeys(codes, 1)):
+            targets = stats.select_targets(self.ledger(held, pending), mapping, CALENDAR, AT)
+            capped = stats.select_targets(self.ledger(held, pending), mapping, CALENDAR, AT, limit=3)
+            legacy = stats.select_targets(self.ledger(held[:1], live=False), mapping, CALENDAR, AT, limit=2)
+            for invalid in (0, -1, "3"):
+                with self.assertRaises(ValueError):
+                    stats.select_targets(self.ledger(), mapping, CALENDAR, AT, limit=invalid)
+        incomplete = [code for index, code in enumerate(codes) if index % 3]
+        self.assertEqual(len(targets), len(incomplete))                 # nothing waits for a later run
+        self.assertEqual(targets[:3], [codes[200], codes[401], codes[310]])
+        self.assertEqual(targets[3:], [code for code in incomplete if code not in targets[:3]])
+        self.assertEqual(capped, targets[:3])
+        self.assertEqual(legacy, [codes[401], incomplete[0]])
+
+    def test_complete_window_needs_no_request(self):
+        codes = ["512480.SH", CODE]
+        done = {code: {stats.DAILY: 1, stats.ADJUSTMENT: 1} for code in codes}
+        with patch.object(stats, "_stored_window", return_value=done), \
+             patch.object(stats, "research_products", return_value=dict.fromkeys(codes, 1)), \
+             patch.object(stats.Path, "is_file", return_value=True), patch.object(stats, "RequestLog") as factory:
+            self.assertEqual(stats.select_targets(self.ledger(), {"products": {}}, CALENDAR, MARKET), [])
+            result = stats.refresh(self.ledger(), "private", {"products": {}}, CALENDAR, MARKET)
+        self.assertEqual(result, dict(status="EMPTY_SCOPE", new_requests=0))
+        factory.assert_not_called()
+
 
 
 @skipUnless(os.environ.get("STAGE2_TEST_ENV_FILE"), "requires isolated PostgreSQL")
@@ -355,61 +540,7 @@ class AfterCloseHistory(TestCase):
         return SimpleNamespace(ns="test", origin="LIVE", settings=SimpleNamespace(evaluation_rule="hermes_signal_cycle_v2_2"),
                                _connect=lambda: nullcontext(conn))
 
-    def test_positions_pending_and_entry_whitelist_share_the_first_tier(self):
-        codes = [f"51{i:04d}.SH" for i in range(60)]
-        mapping = {"products": {code: {} for code in codes}}
-        held, pending, recommended = codes[50:52], codes[52:53], codes[40:45]
-        ready = set(codes[:25])
-        with patch.object(stats, "_stored_window", return_value={code: {} for code in codes}), \
-             patch.object(stats, "research_products", return_value={code: 1 for code in codes}), \
-             patch.object(stats, "entry_ready", return_value=ready), \
-             patch("modules.strategy_hermes.stage2.postgres.has_report_summary_columns", return_value=True):
-            targets = stats.select_targets(self.ledger(held, pending, recommended), mapping, DAYS + ["2026-10-22"], AT,
-                                           limit=24)
-            wide = stats.select_targets(self.ledger(held, pending, recommended), mapping, DAYS + ["2026-10-22"], AT,
-                                        limit=48)
-        first = set(held) | set(pending) | ready
-        self.assertTrue(set(targets) <= first)                     # 28 first-tier codes fill all 24 slots
-        self.assertEqual(len(targets), 24)
-        self.assertEqual(set(wide[:28]), first)                    # 48: the whole first tier, then recommended
-        self.assertEqual(set(wide[28:33]), set(recommended))
-        self.assertEqual(len(wide), 48)
-        with self.assertRaises(ValueError):
-            stats.select_targets(self.ledger(), mapping, DAYS, AT, limit=49)
-
     def test_entry_whitelist_is_the_published_admission_rule(self):
         mapping = {"products": {"512480.SH": {"a": 1}, "512800.SH": {"b": 2}}}
         with patch.object(stats, "product_entry_reason", side_effect=lambda p, now: None if "a" in p else "PAUSED"):
             self.assertEqual(stats.entry_ready(mapping, AT), {"512480.SH"})
-
-    def test_next_morning_attempt_window_and_48_product_budget(self):
-        from modules.strategy_hermes.maintenance_policy import allowed_window, maintenance_attempt
-        # The session 2026-10-22 closed; its bars are collected at 05:00 on the next trading day.
-        day = date(2026, 10, 23)
-        at = lambda h, m: datetime.combine(day, time(h, m), CHINA)
-        self.assertEqual(maintenance_attempt(at(5, 0)), "eod_history")
-        self.assertEqual(maintenance_attempt(at(5, 44)), "eod_history")
-        self.assertIsNone(maintenance_attempt(at(4, 59)))
-        self.assertIsNone(maintenance_attempt(at(5, 45)))
-        for hour, minute in ((15, 40), (16, 0), (16, 30)):             # nothing Tushare-dependent on the session day
-            self.assertIsNone(maintenance_attempt(at(hour, minute)))
-        self.assertFalse(allowed_window("eod_history", at(10, 5)))
-        calls = []
-        budget = SimpleNamespace(new_calls=0)
-
-        def bounded(source, scope, operation, *, limit):
-            calls.append((source, scope["end_date"], limit))
-            return {"status": "STORED", "batch": "b", "rows": 21}
-        budget.call = bounded
-        days = DAYS + ["2026-10-22", "2026-10-23"]
-        with patch.object(stats, "research_products", return_value={CODE: 1}), \
-             patch.object(stats.Path, "is_file", return_value=True), \
-             patch.object(stats, "RequestLog", return_value=budget), \
-             patch.object(stats, "_stored_window", return_value={CODE: {}}):
-            result = stats.refresh(SimpleNamespace(ns="test"), "private", {"products": {CODE: {}}}, days, at(5, 10),
-                                   symbols=[CODE], attempt="eod_history")
-        self.assertEqual(result["attempt"], "eod_history")
-        self.assertEqual(result["history_as_of"], "2026-10-22")
-        # The previous session is the last day of the window, so 09:35 the same morning has T-20..T-1 stored.
-        self.assertEqual({(source, end, limit) for source, end, limit in calls},
-                         {("tushare:etf_statistics_daily", "20261022", 48), ("tushare:etf_statistics_adj", "20261022", 48)})

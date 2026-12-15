@@ -1,9 +1,10 @@
 """Per-round candidate ETF records and their T+1 / three-session outcomes (news plan P1).
 
 Records are projected from committed reports and their frozen round inputs after the close, off the
-publication path. Daily bars come from Tushare ``fund_daily`` by trade date (one request per page),
-saved as supplier batches like other provider data. Labels follow the current exit lines and carry
-``LABEL_VERSION`` so a later parameter change starts a new label set instead of rewriting history.
+publication path. Daily bars are the TickFlow product batches the ETF history maintenance already
+stores (``etf_statistics``); this module issues no provider request. Labels follow the current exit
+lines and carry ``LABEL_VERSION`` so a later parameter change starts a new label set instead of
+rewriting history.
 """
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
@@ -15,11 +16,8 @@ import psycopg
 
 from ..simulator import CHINA, moment
 from . import priority_guard
-from .bulk_collect import RequestLog
 from .inputs import trading_days
-from .market_bootstrap import ProbeError, save
 from .provider_errors import ProviderFailure
-from ..ledger import fingerprint
 from .research_contract import BUY_PRIORITY_CONTRACT
 
 LOG = logging.getLogger(__name__)
@@ -27,19 +25,14 @@ ENGINE = "AI"
 VERSION = "candidate-outcomes-v1"
 LABEL_VERSION = "touch-2.2-2.0-3d"
 TARGET, STOP, SESSIONS = Decimal("0.022"), Decimal("-0.020"), 3
-BAR_ENDPOINT = "fund_daily_market"
-BAR_SOURCE = "tushare:fund_daily:market"
-PAGE_ROWS = 2000
-MAX_PAGES = 4
-# Physical bar requests per calendar day for this job; a backfill of a week needs about ten.
-DAILY_BAR_REQUESTS = 24
+# Product batches collected within this many days hold every session a pending label needs.
+BAR_LOOKBACK_DAYS = 10
 ROUNDS_PER_TICK = 2
 ENTRY_PHASES = priority_guard.ENTRY_PHASES
 # Outside the session on trading days; rounds, quotes and maintenance own 09:00-15:10.
 ACTIVE_FROM, ACTIVE_UNTIL = time(15, 10), time(23, 30)
 MORNING_UNTIL = time(9)
-# Tushare publishes a session's bars hours after the close at a variable time (observed from 16:30
-# to after 16:35). A session's bars are requested from 05:00 on the following calendar day.
+# The ETF history maintenance stores a session's bars at 05:00 on the next trading day.
 BARS_READY = time(5)
 
 
@@ -197,78 +190,42 @@ def project(ledger, *, limit=ROUNDS_PER_TICK):
 
 # ---------------------------------------------------------------- daily bars
 
-def normalize_bars(rows):
-    bars = {}
-    for row in rows:
-        code = row.get("ts_code")
-        values = [_number(row.get(key)) for key in ("open", "high", "low", "close")]
-        if not isinstance(code, str) or any(value is None for value in values):
-            continue
-        opening, high, low, close = values
-        if not 0 < low <= min(opening, close) <= max(opening, close) <= high:
-            continue
-        bars[code] = dict(open=str(opening), high=str(high), low=str(low), close=str(close),
-                          pre_close=_text(row.get("pre_close")), amount=_text(row.get("amount")))
-    return bars
+def load_bars(ledger, days, codes):
+    """Stored TickFlow daily bars of the candidate ETFs as ``{day: {etf: bar}}``.
 
-
-def stored_pages(conn, day):
-    rows = conn.execute(
-        """SELECT DISTINCT ON ((scope->>'page')::int) (scope->>'page')::int, row_count, body
-           FROM supplier_market_batches
-           WHERE provider='tushare' AND endpoint=%s AND scope->>'trade_date'=%s
-           ORDER BY (scope->>'page')::int, collected_at DESC, batch_id DESC""", (BAR_ENDPOINT, day)).fetchall()
-    return {page: (count, _json(body)) for page, count, body in rows}
-
-
-def bars_complete(pages):
-    """A day is complete once a page returned fewer rows than a full page.
-
-    An empty first page means the provider has not published that session yet; it is
-    requested again later instead of counting as a day without bars.
+    A session is present once the latest product batch covers it. An ETF without a row on such a
+    session has no bar that day (suspended, or not served by the provider).
     """
-    return (pages.get(0, (0, None))[0] > 0 and any(count < PAGE_ROWS for count, _ in pages.values())
-            and all(page in pages for page in range(len(pages))))
-
-
-def load_bars(ledger, days):
-    result = {}
+    from .etf_statistics import DAILY, PROVIDER
+    days, codes = sorted(set(days)), sorted(set(codes))
+    if not days or not codes:
+        return {}
     with ledger._connect() as conn:
-        for day in days:
-            pages = stored_pages(conn, day)
-            if pages and bars_complete(pages):
-                merged = {}
-                for _, body in pages.values():
-                    merged.update(body.get("bars") or {})
-                result[day] = merged
+        latest = conn.execute(
+            """SELECT scope->>'end_date', collected_at FROM supplier_market_batches
+               WHERE provider=%s AND endpoint=%s ORDER BY collected_at DESC, batch_id DESC LIMIT 1""",
+            (PROVIDER, DAILY)).fetchone()
+        if not latest or not latest[0] or len(latest[0]) != 8:
+            return {}
+        rows = conn.execute(
+            """SELECT DISTINCT ON (scope->>'ts_code') scope->>'ts_code', body FROM supplier_market_batches
+               WHERE provider=%s AND endpoint=%s AND collected_at>=%s AND scope->>'ts_code'=ANY(%s)
+               ORDER BY scope->>'ts_code', collected_at DESC, batch_id DESC""",
+            (PROVIDER, DAILY, latest[1] - timedelta(days=BAR_LOOKBACK_DAYS), codes)).fetchall()
+    covered = f"{latest[0][:4]}-{latest[0][4:6]}-{latest[0][6:]}"
+    result = {day: {} for day in days if day <= covered}
+    for code, body in rows:
+        for row in _json(body).get("rows") or ():
+            day = row.get("trade_date")
+            values = [_number(row.get(key)) for key in ("open_cny", "high_cny", "low_cny", "close_cny")]
+            if day not in result or row.get("code") != code or any(value is None for value in values):
+                continue
+            opening, high, low, close = values
+            if not 0 < low <= min(opening, close) <= max(opening, close) <= high:
+                continue
+            result[day][code] = dict(open=str(opening), high=str(high), low=str(low), close=str(close),
+                                     pre_close=_text(row.get("pre_close_cny")), amount=_text(row.get("amount_cny")))
     return result
-
-
-def collect_page(ledger, config, day, page, run_key):
-    from .tushare_bootstrap import Tushare
-
-    scope = bar_scope(day, page)
-
-    def fetch():
-        params = dict(trade_date=day.replace("-", ""), offset=page * PAGE_ROWS, limit=PAGE_ROWS)
-        raw = Tushare(config, store=ledger).fetch("fund_daily", params, allow_empty=True)
-        received = datetime.now(CHINA)
-        bars = normalize_bars(raw)
-        return save(ledger, "tushare", BAR_ENDPOINT, scope, dict(bars=bars, raw_rows=len(raw)), len(raw), None, received)
-
-    budget = RequestLog(ledger, run_key)
-    result = budget.call(BAR_SOURCE, scope, fetch, limit=DAILY_BAR_REQUESTS)
-    return result | {"new_requests": budget.new_calls}
-
-
-def bar_scope(day, page):
-    return dict(purpose="candidate-outcomes", trade_date=day, page=page)
-
-
-def attempted_today(conn, run_key):
-    rows = conn.execute("SELECT request_key, status FROM collection_requests WHERE run_key=%s AND source=%s",
-                        (run_key, BAR_SOURCE)).fetchall()
-    return {key: status for key, status in rows}
 
 
 # ---------------------------------------------------------------- labels
@@ -361,8 +318,12 @@ def account_status(conn, ns):
     return status
 
 
-def refresh_labels(ledger, days, now):
-    """Write outcomes for candidates whose following sessions have stored bars."""
+def refresh_labels(ledger, days, now, report=None):
+    """Write outcomes for candidates whose following sessions have stored bars.
+
+    ``report`` optionally receives ``waiting_bars``: the first closed session a pending candidate
+    needs that no stored batch covers yet.
+    """
     closed = closed_days(days, now)
     with ledger._connect() as conn:
         pending = conn.execute(
@@ -374,7 +335,9 @@ def refresh_labels(ledger, days, now):
             (LABEL_VERSION, ledger.ns)).fetchall()
         accounts = account_status(conn, ledger.ns)
     needed = sorted({day for _, _, _, entry, _, _ in pending for day in sessions_after(days, entry) if day in closed})
-    bars = load_bars(ledger, needed)
+    bars = load_bars(ledger, needed, {etf for _, _, etf, _, _, _ in pending})
+    if report is not None:
+        report["waiting_bars"] = next((day for day in needed if day not in bars), None)
     written = 0
     for report_id, sector_id, etf, entry, reference, engine in pending:
         following = sessions_after(days, entry)
@@ -414,40 +377,12 @@ def refresh_labels(ledger, days, now):
     return written
 
 
-def missing_bar_page(ledger, days, now, run_key=None):
-    """First (day, page) still needed by an unlabelled candidate and not yet attempted in ``run_key``."""
-    closed = closed_days(days, now)
-    with ledger._connect() as conn:
-        tried = attempted_today(conn, run_key) if run_key else {}
-        if len(tried) >= DAILY_BAR_REQUESTS:
-            return None
-        entries = [row[0] for row in conn.execute(
-            """SELECT DISTINCT s.trade_date::text FROM candidate_scores s LEFT JOIN candidate_outcomes o
-                 ON o.ns = s.ns AND o.report_id = s.report_id AND o.engine = s.engine
-                AND o.sector_id = s.sector_id AND o.etf = s.etf AND o.label_version = %s
-               WHERE s.ns = %s AND (o.status IS NULL OR o.status <> 'COMPLETE')""",
-            (LABEL_VERSION, ledger.ns)).fetchall()]
-        # NO_BAR candidates stay in scope: a day whose stored bars are complete requests nothing,
-        # while a day the provider had not yet published is retried from its first page.
-        for day in sorted({item for entry in entries for item in sessions_after(days, entry) if item in closed}):
-            pages = stored_pages(conn, day)
-            if pages and bars_complete(pages):
-                continue
-            page = 0 if not pages or pages[0][0] == 0 else max(pages) + 1
-            if page >= MAX_PAGES or fingerprint(bar_scope(day, page)) in tried:
-                continue
-            return day, page
-    return None
-
-
 class CandidateOutcomeRefresh:
-    """After-close projection, at most one bar request per tick, then labelling. Off the round path."""
+    """After-close projection and labelling from stored bars. Off the round path, no provider request."""
 
-    def __init__(self, ledger, tushare_config, calendar_path, *, external_enabled=lambda: True):
+    def __init__(self, ledger, calendar_path):
         self.ledger = ledger
-        self.config = Path(tushare_config) if tushare_config else None
         self.calendar = Path(calendar_path)
-        self.external_enabled = external_enabled
         self.due = 0
         self.status = None
 
@@ -466,27 +401,13 @@ class CandidateOutcomeRefresh:
             projected = project(self.ledger)
             from . import rule_engine
             shadow = rule_engine.project(self.ledger)
-            requested, bar_error = None, None
-            run_key = "candidate-outcomes:" + today
-            missing = missing_bar_page(self.ledger, days, now, run_key)
-            if missing and self.config and self.external_enabled():
-                day, page = missing
-                try:
-                    requested = collect_page(self.ledger, self.config, day, page, run_key)
-                except (ProviderFailure, OSError, ValueError) as exc:
-                    # A failed page is retried on the next calendar day; labelling continues meanwhile.
-                    bar_error = dict(trade_date=day, page=page, error=type(exc).__name__)
-                    LOG.warning("candidate bars %s page %s failed: %s", day, page, type(exc).__name__)
-                self.due = monotonic + 5
-            labelled = refresh_labels(self.ledger, days, now)
+            report = {}
+            labelled = refresh_labels(self.ledger, days, now, report)
             if projected or shadow:
                 self.due = monotonic + 5
-            self.status = dict(state="UPDATED" if projected or requested or labelled else "UP_TO_DATE",
+            self.status = dict(state="UPDATED" if projected or labelled else "UP_TO_DATE",
                                projected_rounds=projected, shadow_rounds=shadow, labelled=labelled,
-                               bars=dict(trade_date=missing[0], page=missing[1], status=requested.get("status"))
-                               if requested else None,
-                               bar_error=bar_error,
-                               waiting_bars=missing[0] if missing and not requested else None)
+                               waiting_bars=report.get("waiting_bars"))
         except (OSError, ValueError, KeyError, TypeError, ArithmeticError, ProviderFailure, psycopg.Error) as exc:
             self.status = dict(state="FAILED", error=type(exc).__name__)
             LOG.warning("candidate outcome refresh failed: %s", type(exc).__name__)

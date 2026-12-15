@@ -87,12 +87,35 @@ def _stored_window(ledger, codes, days, at):
     return completed
 
 
+def _window_complete(daily, factors, codes, days):
+    """The same exact-coverage rule as ``_stored_window``, on rows ``stored_rows`` has already read."""
+    expected = {day.isoformat() for day in days}
+    completed = {code: {} for code in codes}
+    if not expected:
+        return completed
+    closes = {day: datetime.combine(date.fromisoformat(day), time(15), CHINA) for day in expected}
+    stamps = {}                                     # one batch stamps all of its rows alike
+
+    def available(row):
+        stamp = row["available_at"]
+        return stamps[stamp] if stamp in stamps else stamps.setdefault(stamp, moment(stamp))
+
+    for endpoint, source in ((DAILY, daily), (ADJUSTMENT, factors)):
+        for code in codes:
+            valid = {row["trade_date"] for row in source.get(code, ())
+                     if row.get("code") == code and row.get("trade_date") in expected
+                     and closes[row["trade_date"]] <= available(row)}
+            if valid == expected:
+                completed[code][endpoint] = dict(status="ALREADY_STORED", rows=len(expected), complete=True)
+    return completed
+
+
 def entry_ready(mapping, now):
     """Products the published mapping currently admits for new entries (the opening whitelist)."""
     return {code for code, product in mapping.get("products", {}).items() if product_entry_reason(product, now) is None}
 
 
-def _account_products(ledger):
+def account_products(ledger):
     """Held products and products with a pending buy or a queued candidate."""
     held, pending = set(), set()
     with ledger._connect() as conn, conn.transaction():
@@ -115,11 +138,12 @@ def _account_products(ledger):
     return held, pending
 
 
-def select_targets(ledger, mapping, calendar, now, *, limit=None):
+def select_targets(ledger, mapping, calendar, now, *, limit=None, stored=None):
     """Every research product whose stored window is incomplete: positions, pending buys, then code order.
 
     A batch request covers 200 products, so one run reaches the whole catalogue and no product waits
-    behind another; the order only decides which batch a product travels in.
+    behind another; the order only decides which batch a product travels in. ``stored`` passes the
+    ``stored_rows`` result of the same products and time, so a caller that has read them does not read again.
     """
     if limit is not None and (type(limit) is not int or limit < 1):
         raise ValueError("invalid ETF statistics batch limit")
@@ -127,11 +151,12 @@ def select_targets(ledger, mapping, calendar, now, *, limit=None):
     days = history_window(calendar, now, include_closed_today=True, size=FETCH_DAYS)
     if not eligible or not days:
         return []
-    complete = _stored_window(ledger, eligible, days, now)
+    complete = (_stored_window(ledger, eligible, days, now) if stored is None
+                else _window_complete(*stored, eligible, days))
     eligible = [code for code in eligible if len(complete[code]) < 2]
     if not eligible:
         return []
-    held, pending = _account_products(ledger)
+    held, pending = account_products(ledger)
     ordered = sorted(eligible, key=lambda code: (code not in held, code not in pending, code))
     return ordered if limit is None else ordered[:limit]
 
@@ -359,13 +384,18 @@ def fetch_klines(config, symbols):
     return data
 
 
-def expected_sessions(product, days):
-    """Sessions of the window a product can have a stored row for (the listing day has none)."""
+def listing_date(product):
+    """The catalogue listing day of a product, or None when it is not recorded."""
     listed = str((product or {}).get("list_date") or "").replace("-", "")
     try:
-        first = date(int(listed[:4]), int(listed[4:6]), int(listed[6:8])) if len(listed) == 8 else None
+        return date(int(listed[:4]), int(listed[4:6]), int(listed[6:8])) if len(listed) == 8 else None
     except ValueError:
-        first = None
+        return None
+
+
+def expected_sessions(product, days):
+    """Sessions of the window a product can have a stored row for (the listing day has none)."""
+    first = listing_date(product)
     return len(days) if first is None else sum(day > first for day in days)
 
 
@@ -483,11 +513,12 @@ def refresh(ledger, config, mapping, calendar, now, *, symbols=None, attempt=Non
                 evaluated_products=len(symbols), omitted_products=max(0, len(eligible) - len(symbols)))
 
 
-def overlay_mapping(ledger, mapping, calendar, at):
-    """Read stored history only, without changing persisted mapping or trading rules."""
-    codes = sorted(mapping["products"])
-    if not codes:
-        return mapping
+def stored_rows(ledger, codes, at):
+    """Stored daily and adjustment rows of each product known at ``at``, from its latest three batches.
+
+    Every row carries the collection time and batch of its own batch. The rounds and the workspace
+    collection page both read history through this function.
+    """
     with ledger._connect() as conn, conn.transaction():
         conn.execute("SET TRANSACTION READ ONLY")
         rows = conn.execute("""
@@ -499,7 +530,7 @@ def overlay_mapping(ledger, mapping, calendar, at):
                 WHERE provider=%s AND endpoint=ANY(%s)
                     AND scope->>'ts_code'=ANY(%s) AND collected_at<=%s AND collected_at>=%s
             ) AS history WHERE recent<=3 ORDER BY collected_at,batch_id
-        """, (PROVIDER, [DAILY,ADJUSTMENT], codes, at, at - HISTORY_LOOKBACK)).fetchall()
+        """, (PROVIDER, [DAILY,ADJUSTMENT], list(codes), at, at - HISTORY_LOOKBACK)).fetchall()
     # Grouped by product: every product is stored now, so one flat list would be scanned per product.
     daily, factors = {}, {}
     for endpoint, body, available, batch in rows:
@@ -507,6 +538,15 @@ def overlay_mapping(ledger, mapping, calendar, at):
         stamp = available.astimezone(CHINA).isoformat()
         for row in document(body)["rows"]:
             target.setdefault(row.get("code"), []).append(row | dict(available_at=stamp, batch=batch))
+    return daily, factors
+
+
+def overlay_mapping(ledger, mapping, calendar, at):
+    """Read stored history only, without changing persisted mapping or trading rules."""
+    codes = sorted(mapping["products"])
+    if not codes:
+        return mapping
+    daily, factors = stored_rows(ledger, codes, at)
     turnover = observed_turnover(ledger, codes, calendar, at)
     result = deepcopy(mapping)
     for code, product in result["products"].items():

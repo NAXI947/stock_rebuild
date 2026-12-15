@@ -39,6 +39,8 @@ ASSETS = {"":("index.html","text/html"), "/":("index.html","text/html"),
           "/data-updates.css":("data-updates.css","text/css"),
           "/etf-mapping.js":("etf-mapping.js","text/javascript"),
           "/etf-mapping.css":("etf-mapping.css","text/css"),
+          "/etf-collection.js":("etf-collection.js","text/javascript"),
+          "/etf-collection.css":("etf-collection.css","text/css"),
           "/exit-thresholds.js":("exit-thresholds.js","text/javascript"),
           "/template-layout.js":("template-layout.js","text/javascript"),
           "/template-layout.css":("template-layout.css","text/css")}
@@ -389,6 +391,25 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
             return 200, export_dataset(ledger, calendar, env.get("QUERY_STRING", ""), mapping_file=mapping_file)
         except ValueError:
             raise APIError(400, "INVALID_ETF_MAPPING_QUERY") from None
+    if path in (API+"/etf-collection", API+"/etf-collection/backfill"):
+        from . import etf_collection
+        from .etf_maintenance import BackfillRefused
+        from .left_right_backfill import QueueFull, RequestConflict
+        if env.get("QUERY_STRING"):
+            raise APIError(400, "INVALID_ETF_COLLECTION_QUERY")
+        if method == "GET" and path == API+"/etf-collection":
+            return 200, etf_collection.read_overview(ledger, calendar, mapping_file=mapping_file, paused=paused)
+        if method == "POST" and path == API+"/etf-collection/backfill":
+            try:
+                return 202, etf_collection.submit_backfill(ledger, calendar, _body(env, allowed={"request_id"}),
+                                                           paused=paused)
+            except BackfillRefused as exc:
+                raise APIError(409, exc.code) from None
+            except RequestConflict:
+                raise APIError(409, "BACKFILL_REQUEST_CONFLICT") from None
+            except QueueFull:
+                raise APIError(429, "BACKFILL_QUEUE_FULL") from None
+        raise APIError(404, "NOT_FOUND")
     if path in (API+"/data-updates", API+"/data-update-jobs"):
         from . import data_updates
         from .left_right_backfill import QueueFull, RequestConflict

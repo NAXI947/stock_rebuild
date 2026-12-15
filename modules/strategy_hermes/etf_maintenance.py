@@ -19,8 +19,8 @@ from .stage2.penetration import missing_strategy_weights
 from .stage2.reference_runtime import runtime_calendar, calendar_status
 from .qq_message_fields import maintenance_fields
 from .qq_templates import MESSAGE_FORMAT
-from .maintenance_policy import (ACTIVE_MODES, HISTORY_ONLY_MODES, LEGACY_MODES, MODES,
-                                 allowed_window, completed_session)
+from .maintenance_policy import (ACTIVE_MODES, HISTORY_ONLY_MODES, LEGACY_MODES, MODES, OPERATOR_MODES,
+                                 allowed_window, completed_session, maintenance_attempt)
 
 TERMINAL = {'SUCCEEDED','PARTIAL','FAILED','CANCELLED','SKIPPED','PAUSED'}
 MAX_REQUESTS = 120
@@ -30,11 +30,20 @@ MAX_SECONDS = 12 * 60
 HISTORY_BATCH = 200
 EOD_MAX_REQUESTS = 96
 HISTORY_FAILURES_SHOWN = 8
+# Operator history backfills from the workspace on one day; each has the eod job's request budget.
+OPERATOR_DAILY_LIMIT = 6
 GOOD_STATES = {'READY','OK','EMPTY','CURRENT','UNCHANGED','UPDATED','STORED','ALREADY_STORED','NOT_DUE'}
 
 
 def _notification_key(job_id,result):
     return 'maintenance:'+job_id
+
+
+class BackfillRefused(ValueError):
+    """The operator history backfill cannot be queued now; ``code`` names the reason."""
+    def __init__(self,code):
+        super().__init__(code)
+        self.code=code
 
 
 class MaintenanceQueue:
@@ -99,6 +108,59 @@ class MaintenanceQueue:
         except QueueFull:
             return dict(state='SKIPPED',mode=mode,reason='MAINTENANCE_QUEUE_FULL',hermes='CONTINUES')
         return self.status(job['job_id'])
+
+    def backfill_gate(self,*,now=None):
+        """Whether an operator history backfill may be queued now, with the reason when it may not."""
+        from .stage2.etf_statistics import FETCH_DAYS, history_window
+        now=(now or datetime.now(CHINA)).astimezone(CHINA)
+        today=now.date().isoformat()
+        days=self.queue.calendar()
+        with self.ledger._connect() as conn:
+            active=conn.execute("SELECT job_id,status,body->>'mode' FROM left_right_backfill_jobs WHERE ns=%s "
+                "AND body->>'task'='etf_maintenance' AND status IN ('QUEUED','RUNNING') "
+                "ORDER BY created_at LIMIT 1",(self.ledger.ns,)).fetchone()
+            used=conn.execute("SELECT count(*) FROM left_right_backfill_jobs WHERE ns=%s "
+                "AND body->>'task'='etf_maintenance' AND body->>'mode'=ANY(%s) AND body->>'scheduled_date'=%s",
+                (self.ledger.ns,sorted(OPERATOR_MODES),today)).fetchone()[0]
+        reason=None
+        if self.paused():
+            reason='RELEASE_PAUSED'
+        elif len(history_window(days,now,include_closed_today=True,size=FETCH_DAYS))<20:
+            reason='INSUFFICIENT_CALENDAR'
+        elif active:
+            reason='MAINTENANCE_ACTIVE'
+        elif today in days and maintenance_attempt(now):
+            # The scheduled run of this window fetches the same products.
+            reason='MAINTENANCE_WINDOW'
+        elif used>=OPERATOR_DAILY_LIMIT:
+            reason='BACKFILL_DAILY_LIMIT'
+        return dict(allowed=reason is None,reason=reason,used_today=used,daily_limit=OPERATOR_DAILY_LIMIT,
+                    active=dict(job_id=active[0],status=active[1],mode=active[2]) if active else None,
+                    business_date=completed_session(days,now))
+
+    def history_backfill(self,request_id,*,now=None):
+        """Queue one operator run of the ETF daily history for every product with an incomplete window.
+
+        The worker fetches the same TickFlow batches as the scheduled runs, under an attempt name of this
+        request, so an earlier receipt is never replayed. The same ``request_id`` returns its job.
+        """
+        from .left_right_backfill import REQUEST_ID
+        now=(now or datetime.now(CHINA)).astimezone(CHINA)
+        if not isinstance(request_id,str) or not REQUEST_ID.fullmatch(request_id) or len(request_id)>60:
+            raise ValueError('invalid backfill request id')
+        request='etf-history-op-'+request_id
+        with self.ledger._connect() as conn:
+            known=conn.execute('SELECT job_id FROM left_right_backfill_jobs WHERE ns=%s AND request_id=%s',
+                               (self.ledger.ns,request)).fetchone()
+        if known:
+            return self.status(known[0])
+        gate=self.backfill_gate(now=now)
+        if not gate['allowed']:
+            raise BackfillRefused(gate['reason'])
+        body=dict(request_id=request,task='etf_maintenance',mode='operator_history',
+                  attempt_name='web-'+fingerprint(request)[:16],business_date=gate['business_date'],
+                  scheduled_date=now.date().isoformat(),version='etf-maintenance-v2')
+        return self.status(self.queue.enqueue(body,EOD_MAX_REQUESTS)['job_id'])
 
     def status(self,run_id):
         job=self.queue.get(run_id)
@@ -263,6 +325,7 @@ def execute_job(executor,claim):
     repair=mode=='weight_repair'
     static=repair
     history_only=mode in HISTORY_ONLY_MODES
+    operator=mode in OPERATOR_MODES
     started=monotonic()
     result=dict(items=[],progress={},hermes='CONTINUES')
     prior=queue.get(claim.job_id).get('result') or {}
@@ -278,7 +341,7 @@ def execute_job(executor,claim):
                                 (queue.ns,claim.job_id)).fetchone()[0]
         if monotonic()-started>=MAX_SECONDS or elapsed>=MAX_SECONDS:
             raise Interrupted('MAINTENANCE_TIME_BUDGET')
-        if not static and not allowed_window(claim.body['mode'],datetime.now(CHINA)):
+        if not static and not operator and not allowed_window(claim.body['mode'],datetime.now(CHINA)):
             raise Interrupted('MAINTENANCE_WINDOW_ENDED')
     def request(source,scope,operation):
         permitted={'weight_repair':{'maintenance:index_weight','maintenance:weight_constituents'}}
@@ -342,6 +405,9 @@ def execute_job(executor,claim):
             count=sum(item['status']=='READY' for item in result['items'])
             summary.update(status='READY' if count==len(targets) else 'PARTIAL',
                            parent_job_id=claim.body['parent_job_id'],message=f'原任务指定的 {len(targets)} 个指数已处理，{count} 个核验通过。')
+        elif operator:
+            # History rows only: the published mapping stays as it is.
+            updated,summary=mapping,dict(status='CURRENT',message='仅补采ETF日线，映射不变')
         elif history_only:
             # No reference work, but a changed admission rule table still republishes the products.
             from .stage2.product_admission import republish_admission
@@ -382,9 +448,12 @@ def execute_job(executor,claim):
                 for start in range(0,len(pending),HISTORY_BATCH):
                     checkpoint()
                     batch=pending[start:start+HISTORY_BATCH]
+                    # An operator run names its own attempt and is not bound to a maintenance window.
+                    attempt=(dict(attempt='operator-'+claim.body['attempt_name'],operator=True) if operator
+                             else dict(attempt=claim.body['mode']))
                     try:
                         update=refresh(queue.ledger,history_config,mapping,calendar,datetime.now(CHINA),
-                                       symbols=batch,attempt=claim.body['mode'],request=request)
+                                       symbols=batch,request=request,**attempt)
                         # A run that never reached the provider (window, calendar, configuration) has no
                         # per-product receipts; every product of the batch then carries the run state.
                         receipts=update.get('codes') or {code: dict(status=update['status']) for code in batch}
@@ -413,8 +482,9 @@ def execute_job(executor,claim):
             WHERE ns=%s AND job_id=%s AND claim_token=%s AND status='RUNNING'
                 AND lease_until>clock_timestamp() RETURNING status""",
             (state,encode(result),state,queue.ns,claim.job_id,claim.token)).fetchone()
-        # The daily history-only run only notifies when it did not fully succeed.
-        notify=not history_only or saved and saved[0]!='SUCCEEDED'
+        # The daily history-only run only notifies when it did not fully succeed; an operator run is
+        # read on the collection page that queued it.
+        notify=not operator and (not history_only or saved and saved[0]!='SUCCEEDED')
         if (saved and notify and saved[0] not in ('CANCELLED','QUEUED')
                 and os.environ.get('ENABLE_QQ_PUSH','false').lower()=='true'):
             conn.execute("INSERT INTO outbox(ns,report_id,event_key,target,payload) VALUES(%s,%s,%s,'octop',%s) ON CONFLICT DO NOTHING",

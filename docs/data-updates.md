@@ -18,7 +18,7 @@
 
 盘中系统性风险红灯（OCTOP v2.2.1）的分钟数据也不走日更队列：worker 独立线程在交易日 09:25–11:31、12:59–15:01 每分钟采开盘啦 018 一次、041 全部分页（同分钟分页按板块编号去重，去重后有效板块 ≥200 才计算板块上涨比例），存 `supplier_market_batches`（`scope.purpose=intraday-breadth / intraday-boards`），请求记入 `collection_requests`（`intraday-breadth:<日>:<HHMM>`、`intraday-boards:<日>:<HHMM>`），不补采、不回填，见[现行策略 6.5 与 8](strategy-and-architecture.md)。
 
-ETF 历史统计（`etf_statistics_daily/adj`，来源 TickFlow）也不走本页的日更队列：交易日 05:00 的 `eod_history`（补前一交易日）、10:00 主维护与 14:15 复核三个维护窗口采集，见 [ETF 资料维护](etf-reference-maintenance.md)。
+ETF 历史统计（`etf_statistics_daily/adj`，来源 TickFlow）也不走本页的日更队列：交易日 05:00 的 `eod_history`（补前一交易日）、10:00 主维护与 14:15 复核三个维护窗口采集，见 [ETF 资料维护](etf-reference-maintenance.md)。板块穿透到 ETF 用到的各类数据（ETF 日线、板块成员、指数权重、目录与规模、盘中红灯分钟数据）的入库情况、维护任务执行记录和 ETF 日线的手动补采在工作台「系统管理 → ETF 数据采集」查看，本页只管个股侧的 11 类数据。
 
 研判候选的日线（研判对比用）不单独采集，直接读上面 ETF 历史统计存下的 TickFlow 日线。口径见[研判对比](candidate-validation.md)。
 

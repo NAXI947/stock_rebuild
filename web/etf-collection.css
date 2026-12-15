@@ -1,0 +1,129 @@
+/* ETF data collection page; cards, tables and tones come from data-updates.css and etf-mapping.css. */
+.etf-collection-page .ec-verdict {
+  display: grid;
+  gap: 12px;
+  padding: 16px 18px;
+  border: 1px solid var(--em-border);
+  border-left: 5px solid var(--em-ok);
+  border-radius: 12px;
+  background: #F3FAF7;
+}
+
+.etf-collection-page .ec-verdict--warn {
+  border-color: #EAD8AB;
+  border-left-color: var(--em-warn);
+  background: #FFFBEF;
+}
+
+.etf-collection-page .ec-verdict--bad {
+  border-color: #F3B8B2;
+  border-left-color: var(--em-danger);
+  background: #FFF6F5;
+}
+
+.etf-collection-page .ec-verdict__head,
+.etf-collection-page .ec-issue__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.etf-collection-page .ec-verdict__title {
+  margin: 0;
+  color: var(--em-ink);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.etf-collection-page .ec-issue {
+  display: grid;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--em-border-soft);
+}
+
+.etf-collection-page .ec-issue strong {
+  color: var(--em-ink);
+  font-size: 13px;
+}
+
+.etf-collection-page .ec-issue p {
+  margin: 0;
+  color: var(--em-ink);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.etf-collection-page .ec-issue .ec-issue__detail {
+  color: var(--em-muted);
+}
+
+.etf-collection-page .ec-lines {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+}
+
+.etf-collection-page .ec-lines p {
+  margin: 0;
+  color: var(--em-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.etf-collection-page .ec-backfill {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--em-border-soft);
+  border-radius: 10px;
+  background: #F8FBFB;
+}
+
+.etf-collection-page .ec-backfill__copy {
+  flex: 1 1 420px;
+  min-width: 0;
+}
+
+.etf-collection-page .ec-backfill__copy strong {
+  color: var(--em-ink);
+  font-size: 13px;
+}
+
+.etf-collection-page .ec-backfill__copy p {
+  margin: 4px 0 0;
+  color: var(--em-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.etf-collection-page .ec-backfill__copy .ec-backfill__state {
+  color: var(--em-warn);
+  font-weight: 600;
+}
+
+.etf-collection-page .ec-backfill__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.etf-collection-page .admin-empty {
+  margin: 0;
+  padding: 16px;
+  color: var(--em-muted);
+  font-size: 13px;
+}
+
+@media (max-width: 900px) {
+  .etf-collection-page .ec-backfill__actions {
+    width: 100%;
+  }
+
+  .etf-collection-page .ec-backfill__actions .admin-button {
+    flex: 1;
+  }
+}

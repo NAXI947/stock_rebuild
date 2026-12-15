@@ -25,5 +25,5 @@ echo "== acceptance"
 ./t.sh -c "import sys; sys.path.insert(0, 'tests'); import unittest; unittest.main(module='tools.etf_v32_acceptance', argv=['x', '-q'])" 2>&1 | tail -1
 echo "== web"
 docker run --rm -v "$SRC":/src:ro -w /src node:22-alpine sh -c "
-  for f in web/app.js web/data-updates.js web/etf-mapping.js web/exit-thresholds.js web/template-layout.js; do node --check \$f || exit 1; done
-  node --test tests/test_data_coverage_ui.mjs tests/test_etf_mapping_ui.mjs tests/test_left_right_ui.mjs tests/test_exit_thresholds_ui.mjs tests/test_backtest_trades_ui.mjs 2>&1 | grep -E '^# (pass|fail)'"
+  for f in web/app.js web/data-updates.js web/etf-mapping.js web/etf-collection.js web/exit-thresholds.js web/template-layout.js; do node --check \$f || exit 1; done
+  node --test tests/test_data_coverage_ui.mjs tests/test_etf_mapping_ui.mjs tests/test_etf_collection_ui.mjs tests/test_left_right_ui.mjs tests/test_exit_thresholds_ui.mjs tests/test_backtest_trades_ui.mjs 2>&1 | grep -E '^# (pass|fail)'"

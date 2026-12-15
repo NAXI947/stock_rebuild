@@ -257,6 +257,58 @@ class MaintenanceIntegration(unittest.TestCase):
         with self.store._connect() as conn:
             self.assertEqual(conn.execute('SELECT count(*) FROM outbox WHERE ns=%s',(self.ns,)).fetchone()[0],1)
 
+    def test_operator_history_runs_outside_the_windows_under_an_attempt_of_its_own(self):
+        from datetime import date
+        from modules.strategy_hermes import etf_maintenance as maintenance
+        days,day=[],date.fromisoformat(D2)
+        while len(days)<30:
+            if day.weekday()<5:days.append(day.isoformat())
+            day-=timedelta(days=1)
+        self.calendar.write_text(encode(dict(schema_version='hotspot_trade_calendar_v1',source='quant.trade_calendar',
+            exchange='SSE',range_start=days[-1],range_end=days[0],days={d:True for d in days})),encoding='utf-8')
+        frozen=moment(stamp(D2,'16:00'))                                  # after the close, outside every window
+        with self.assertRaises(maintenance.BackfillRefused) as refused:
+            self.queue.history_backfill('op-1',now=moment(stamp(D2,'10:05')))
+        self.assertEqual(refused.exception.code,'MAINTENANCE_WINDOW')
+        prepared=self.queue.history_backfill('op-1',now=frozen)
+        self.assertEqual((prepared['state'],prepared['mode'],prepared['request_budget'],prepared['business_date']),
+                         ('QUEUED','operator_history',maintenance.EOD_MAX_REQUESTS,D2))
+        claim=self.queue.queue.claim()
+        self.assertRegex(claim.body['attempt_name'],r'^web-[0-9a-f]{16}$')
+        executor=SimpleNamespace(queue=self.queue.queue,stop=Event(),paused=lambda:False,external_enabled=lambda:True,
+                                 config='unused',captures='unused')
+        class Clock(datetime):
+            @classmethod
+            def now(cls,tz=None):return frozen
+        forbidden=AssertionError('an operator history run only stores history rows')
+        refresh=Mock(return_value=dict(status='PARTIAL'))
+        with patch.object(maintenance,'datetime',Clock), \
+             patch.object(maintenance,'_reference',side_effect=forbidden), \
+             patch('modules.strategy_hermes.stage2.mapping_maintenance.maintain',side_effect=forbidden), \
+             patch('modules.strategy_hermes.stage2.product_admission.republish_admission',side_effect=forbidden), \
+             patch('modules.strategy_hermes.stage2.etf_statistics.select_targets',return_value=['512480.SH','512800.SH']), \
+             patch('modules.strategy_hermes.stage2.etf_statistics.refresh',refresh), \
+             patch.dict(os.environ,APP_MAPPING_FILE=str(self.mapping),ENABLE_QQ_PUSH='true'):
+            state=execute_job(executor,claim)
+        self.assertEqual(state,'PARTIAL')
+        call,=refresh.call_args_list
+        self.assertEqual((call.kwargs['attempt'],call.kwargs['operator'],call.kwargs['symbols']),
+                         ('operator-'+claim.body['attempt_name'],True,['512480.SH','512800.SH']))
+        status=self.queue.status(prepared['run_id'])
+        self.assertEqual([(item['status'],item['message']) for item in status['result']['items']][0],
+                         ('PARTIAL','日线就绪0只，待补2只'))
+        self.assertIn('【ETF资料维护｜手动补采】',status['feedback'])
+        with self.store._connect() as conn:
+            # Read on the page that queued it: no QQ notice even when products are left over, and no new mapping.
+            self.assertEqual(conn.execute('SELECT count(*) FROM outbox WHERE ns=%s',(self.ns,)).fetchone()[0],0)
+            self.assertEqual(conn.execute('SELECT count(*) FROM maintained_mappings WHERE ns=%s',(self.ns,)).fetchone()[0],0)
+        self.assertEqual(self.queue.history_backfill('op-1',now=frozen)['run_id'],prepared['run_id'])
+        second=self.queue.history_backfill('op-2',now=frozen)
+        self.assertNotEqual(second['run_id'],prepared['run_id'])
+        gate=self.queue.backfill_gate(now=frozen)
+        self.assertEqual((gate['allowed'],gate['reason'],gate['used_today'],gate['active']['job_id']),
+                         (False,'MAINTENANCE_ACTIVE',2,second['run_id']))
+
     def test_worker_submits_previous_session_history_once_per_trading_day(self):
         from modules.strategy_hermes.etf_maintenance import EodHistoryTrigger
         clock={'now':moment(stamp(D2,'04:59'))}

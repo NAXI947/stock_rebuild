@@ -47,6 +47,17 @@ class MaintenancePolicy(unittest.TestCase):
         calendar=['2026-11-13','2026-11-16','2026-11-17']
         self.assertEqual(completed_session(calendar,NOW.replace(hour=5,minute=0)),'2026-11-16')
 
+    def test_operator_history_has_no_clock_window_and_cannot_be_prepared_by_the_schedule(self):
+        from modules.strategy_hermes import maintenance_policy as policy
+        self.assertEqual(policy.OPERATOR_MODES,{'operator_history':'手动补采'})
+        self.assertIn('operator_history',policy.HISTORY_ONLY_MODES)
+        self.assertEqual(policy.MODES['operator_history'],'手动补采')
+        self.assertNotIn('operator_history',policy.ACTIVE_MODES)
+        for hour,minute in ((5,0),(10,0),(14,15),(16,0)):
+            self.assertFalse(allowed_window('operator_history',NOW.replace(hour=hour,minute=minute)))
+        with self.assertRaisesRegex(ValueError,'unknown maintenance mode'):
+            maintenance.MaintenanceQueue(Mock(),'unused').prepare('operator_history',now=NOW)
+
     def reference(self,mode,ages,previous,*,broken_config=False):
         def execute(sql,params):
             age=ages[params[0]]

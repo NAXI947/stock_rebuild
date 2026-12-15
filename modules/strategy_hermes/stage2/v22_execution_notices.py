@@ -32,6 +32,9 @@ def cancellation_reason(change):
         return f"{EXIT_LABELS[change['replacing_reason']]}触发清仓，取代原减仓指令"
     if reason == "SKIP_PRICE_DEVIATION":
         return f"最新价 {change['last_price']} 元超出准入区间 {change['low']}–{change['high']} 元"
+    if reason == "SKIP_CHASE_DAY_GAIN":
+        return (f"最新价 {change['last_price']} 元较昨收 {change['prev_close']} 元上涨 "
+                f"{decimal(change['day_gain']):.2%}，达到当前档位禁追高上限 {decimal(change['max_day_gain']):.2%}")
     if reason == "OVERNIGHT_REVIEW_CANCELLED":
         if change.get("trigger_reason") == "TARGET_PROFIT_REDUCE":
             return "隔夜复核时收益已低于目标止盈幅度的 60%"

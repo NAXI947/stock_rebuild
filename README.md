@@ -6,7 +6,7 @@ OCTOP 驱动 Hermes 五轮研判。系统保存板块判断和 ETF 证据，由 
 
 | 要做的事 | 入口 |
 | --- | --- |
-| 查实盘策略（入场、止损、止盈、退出的规则和公式）、调参入口和系统架构 | [实盘策略 v1.0 与系统架构](docs/strategy-and-architecture.md) |
+| 查实盘策略（入场、止损、止盈、退出的规则和公式）、调参入口和系统架构 | [实盘策略 v1.1 与系统架构](docs/strategy-and-architecture.md) |
 | 看懂一轮研判如何形成买卖意图 | [Hermes 研判到买卖](docs/hermes-研判到买卖链路.md) |
 | 核对模拟账户、风控、盘口与成交 | [v2.2 模拟账户](docs/hermes-simulation-v2_2.md) |
 | 解释某只 ETF 为什么入选、观察或暂停买入 | [配对代表性与入场条件](docs/etf-v3.2.md) · [板块与 ETF 信息页](docs/sector-etf-info.md) |

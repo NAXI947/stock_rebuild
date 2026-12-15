@@ -67,6 +67,9 @@ def published_event(report, context, regime, atr_by_code, *, strategy_revision=N
                     daily_trend(daily.get("closes"), choices[-1]["reference_price"], as_of=daily.get("as_of")),
                     coverage=daily.get("coverage", 0), c20_basis=daily.get("basis"),
                     unknown_reason=daily.get("reason"))
+            if exits.is_v223(strategy_revision):
+                # Previous close of the same frozen quote: the no-chase guard measures the day gain from it.
+                choices[-1]["prev_close"] = options[code]["quote"].get("prev_close")
             if strategy_revision:
                 choices[-1]["explicit_selection"] = True
                 choices[-1]["atr_facts"] = (facts if isinstance(facts, dict) else

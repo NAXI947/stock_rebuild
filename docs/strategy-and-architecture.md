@@ -1,12 +1,12 @@
-# 板块穿透 ETF 实盘策略 v1.0（现行策略与系统架构）
+# 板块穿透 ETF 实盘策略 v1.1（现行策略与系统架构）
 
-**实盘 v1.0** 以 2026-12-14（北京时间）收盘后的执行服务器为准：Stock API、worker 与 Web 镜像来自 GitHub `main@4d65173` 的已审批构建，数据库迁移到 `0030`，策略修订 `v222-20261214`，止盈止损门限版本 1。本文只描述现行实现，历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。策略规则变化时更新本文版本号并在变更记录登记；只在工作台调整门限数值时由系统按版本记录。
+**实盘 v1.1** 在 v1.0 上增加弱势、震荡档的禁追高（5.1、5.3）：策略修订 `v223-20261216`，止盈止损门限版本 1，数据库迁移仍为 `0030`。镜像提交号、发布时间和修订的实际生效时刻见[变更记录](strategy-architecture-changelog.md)。本文只描述现行实现，历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。策略规则变化时更新本文版本号并在变更记录登记；只在工作台调整门限数值时由系统按版本记录。
 
 ## 1. 版本与口径
 
 | 项目 | 现行值或行为 |
 | --- | --- |
-| 实盘策略版本 | **v1.0**：策略修订 `v222-20261214`（2026-12-14 09:00 盘前生效），止盈止损门限版本 1（2026-12-09 生效）。开仓订单绑定当时的修订、费用规则和来源证据，持仓按绑定的修订退出。 |
+| 实盘策略版本 | **v1.1**：策略修订 `v223-20261216`（切换后的首个交易日 09:00 盘前生效），止盈止损门限版本 1（2026-12-09 生效）。v1.0 为 `v222-20261214`（2026-12-14 09:00 盘前生效）。开仓订单绑定当时的修订、费用规则和来源证据，持仓按绑定的修订退出。 |
 | 模拟账户 | `stock-v4:prod:baseline`，`MODEL_EVALUATION_RULE=hermes_signal_cycle_v2_2`，参考本金 `C=50,000.00` 元，多个 ETF 共用一个现金账本。准入、档位、预算和止盈止损都在这里计算。 |
 | 实盘 | `hermes-live-follow` 以 `full_auto` 跟随 2026-12-07 09:00 之后开仓的模拟周期，按资金比例换算份额下单，不另算止盈止损，见第 7 节。QMT 下单模型 `HSHM-2.0.4`。 |
 | 市场与 ETF | `REGIME_MODE=DUAL`，`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`。五轮使用 OCTOP，研判事实协议 `scoped-facts-v2`。 |
@@ -135,11 +135,12 @@ ATR20 = mean(TR_ratio[d] for d in 20 consecutive trading sessions)
 | 3 | 有实测 ATR20，或涨跌幅为 10%、20% 可用回退值（4.2） | `SKIP_UNCONFIGURED_ATR_FALLBACK` |
 | 4 | 已知暴露度在 15%–100%，日均成交额不低于 500 万元，参考价为正（第 3 节） | `SKIP_ENTRY_FACTS` |
 | 5 | 账户档位为震荡时通过日线多头过滤（见下） | `SKIP_NON_BULLISH_DAILY_IN_RANGE` |
-| 6 | 这只 ETF 没有持仓和在途订单 | `SKIP_ACTIVE` |
-| 7 | 报告数据截点不早于这只 ETF 上次平仓的时刻 | `SKIP_STALE_REPORT` |
-| 8 | 当日未触发硬止损，或满足 6.13 的豁免 | `SKIP_STOPPED_TODAY` |
-| 9 | 行情未因连续失败而暂停（6.13） | `SKIP_FEED_PAUSED` |
-| 10 | 红灯期间只有尾盘轮次可以入队，并标记 `fast_exit`（6.9） | `SKIP_INTRADAY_SYS_RISK` |
+| 6 | 账户档位为弱势或震荡时，ETF 当日涨幅低于禁追高上限（见下） | `SKIP_CHASE_DAY_GAIN` |
+| 7 | 这只 ETF 没有持仓和在途订单 | `SKIP_ACTIVE` |
+| 8 | 报告数据截点不早于这只 ETF 上次平仓的时刻 | `SKIP_STALE_REPORT` |
+| 9 | 当日未触发硬止损，或满足 6.13 的豁免 | `SKIP_STOPPED_TODAY` |
+| 10 | 行情未因连续失败而暂停（6.13） | `SKIP_FEED_PAUSED` |
+| 11 | 红灯期间只有尾盘轮次可以入队，并标记 `fast_exit`（6.9） | `SKIP_INTRADAY_SYS_RISK` |
 
 **震荡档日线多头过滤。** 只在账户档位为 `RANGE_ROTATION` 时拦截，弱势、强势档不拦截。`C1…C20` 为报告日前 20 个已收盘交易日的不复权收盘价（`etf_statistics_daily`，只用报告时刻已入库、且晚于该日 15:00 采集的行），`P` 为候选冻结参考价：
 
@@ -155,7 +156,26 @@ MA20_now  = (C2 + … + C20 + P) / 20
 - 日线覆盖由 [ETF 资料维护](etf-reference-maintenance.md)保证：交易日 05:00 `eod_history` 用 TickFlow 批量接口补齐全部目录产品截至前一交易日的日线，10:00 主维护和 14:15 复核只补仍不完整或失败的产品。上市不足 20 个交易日的产品和 TickFlow 不提供日线的产品（主要是 LOF）状态仍为 `UNKNOWN`。
 - 报告事件 `choices[].daily_trend` 保存 `status/above/slope_nonnegative/ma20_now/ma20_prev/price/as_of/coverage/c20_basis(STORED|PRE_CLOSE)/unknown_reason`。月报 `tools/monthly_daily.metrics()` 调用同一纯函数。
 
-[入场检查 report](../modules/strategy_hermes/account_v22.py) · [daily_trend](../modules/strategy_hermes/stage2/daily_trend.py)
+**禁追高（`v223-*`）。** 上限写在修订的 `chase_guard.max_day_gain`，按账户当时的档位取值；`null` 表示该档位不设限。`P` 为候选冻结参考价，`P_pre` 为同一笔冻结报价的昨收价（`etf_options.products[].quote.prev_close`）：
+
+```text
+day_gain = P / P_pre − 1
+跳过当且仅当 day_gain ≥ max_day_gain[档位]
+```
+
+| 档位 | `max_day_gain` |
+| --- | ---: |
+| `BEAR_DEFENSE` | 0.025 |
+| `RANGE_ROTATION` | 0.020 |
+| `BULL_OFFENSE` | 不设限 |
+
+- 这是一条独立的入场条件，在分配名额和资金之前逐只检查，与账户是否有空余名额无关。被跳过的候选不占名额，同轮后序候选按顺位递补；同板块不替补（5.2）。没有放行条件。
+- 成交前按报价再检查一次，见 5.3。
+- 昨收价缺失、非正或格式无效时无法计算，放行并记 `CHASE_GAIN_UNKNOWN`。
+- 审计行除原因码外保存 `regime/day_gain/max_day_gain`；账户当日已有盘中广度样本（6.9）时一并保存 `sys_risk_state/up_ratio/board_up_ratio/breadth_at`，供以后评估放行条件，不参与判断。
+- 只对修订为 `v223-*` 的账户生效；`v222-*` 及更早修订的事件不带昨收价，行为不变。
+
+[入场检查 report](../modules/strategy_hermes/account_v22.py) · [daily_trend](../modules/strategy_hermes/stage2/daily_trend.py) · [chase_gain](../modules/strategy_hermes/ratchet_v22.py) · [test_v223_chase_guard](../tests/test_v223_chase_guard.py)
 
 ### 5.2 排队、同板块限制和预占
 
@@ -183,6 +203,8 @@ spread = (ask1 − bid1) / ((ask1 + bid1) / 2)
 ```
 
 价格带端点包含在内。偏价立即撤单 `SKIP_PRICE_DEVIATION`。例：`P_ref=10` 元，弱势 10% 产品缺 ATR 时 `A=0.0290`，区间为 `[9.9275,10.1015]`。实时波动率和盘口最好分开检验，防止把现价门槛当作成交价门槛。
+
+价格带通过后，绑定 `v223-*` 修订的买单再按 5.1 的禁追高公式检查一次：`P` 取报价最新价 `P_last`，`P_pre` 取同一报价的昨收价（`prev_close`），档位取账户当前档位。`P_last / P_pre − 1 ≥ max_day_gain[档位]` 时撤单 `SKIP_CHASE_DAY_GAIN` 并释放预占，订单的 `chase_guard` 保存 `last_price/prev_close/day_gain/max_day_gain/regime` 和当时的广度样本。报价缺昨收价时不做这次检查。价格带上沿比参考价高 `0.35 × A`，这次检查防止研判后继续上涨的候选以超过上限的涨幅成交。
 
 必须是当日有效报价，报价观测时刻不早于下单时刻，成交需由覆盖该待单的盘口计划支持。`bid1>0`、`ask1>0`、`bid1≤ask1`、`spread≤0.0025`、`ask1_depth_cny≥20,000` 元（交易所盘口卖一总挂单的流动性门槛，与 5.2 节档位预占预算无关）且可交易。可交易但卖一为空且买一有效时取消 `SKIP_LIMIT_UP`。停牌、缺盘口、交叉盘、价差过大、卖一深度不足按 5 秒节拍，首次检查加 3 次，仍失败时 `SKIP_THIN_BOOK`。资料复核期间暂停撮合，14:55 起停止买入并释放预占。[账户 buy_quote](../modules/strategy_hermes/account_v22.py) · [行情监控](../modules/strategy_hermes/stage2/v22_monitor.py) · [执行通知](../modules/strategy_hermes/stage2/v22_execution_notices.py)
 
@@ -475,13 +497,14 @@ p = max(peak, 现价)
 
 ### 6.14 策略修订的切换与历史差异
 
-修订结构为 `{id, fallback_atr, sys_risk, weak_policy}`，参数变更需新建修订。部署环境的 `MODEL_STRATEGY_REVISION_CONFIG` 改为新修订后，worker 以待切换启动，在下一交易日 09:00 盘前事件之前、没有待买单时写入 `strategy_revision` 账户事件，同一事务更新 `v22_accounts` 的修订并追加 `revision_history`。只允许切到日期更晚的修订，不能回退或同号切换。
+修订结构为 `{id, fallback_atr, sys_risk, weak_policy, chase_guard}`，参数变更需新建修订。部署环境的 `MODEL_STRATEGY_REVISION_CONFIG` 改为新修订后，worker 以待切换启动，在下一交易日 09:00 盘前事件之前、没有待买单时写入 `strategy_revision` 账户事件，同一事务更新 `v22_accounts` 的修订并追加 `revision_history`。修订号按文本比较，只允许切到更新的修订：`v223-*` 新于 `v222-*`、`v221-*`，同一系列内日期更晚者为新；不能回退或同号切换。账户切到新系列后，不认识该系列的旧镜像无法读取账户，回退镜像前须先确认修订仍是旧镜像支持的系列。
 
 账户级规则（入场过滤、红灯买入端、`fast_exit` 标记）看账户当前修订，持仓级规则（退出）看持仓开仓时绑定的修订：
 
 | 持仓绑定的修订 | 与本文的差异 |
 | --- | --- |
-| `v222-*` | 无，适用本文全部规则。 |
+| `v223-*` | 无，适用本文全部规则。 |
+| `v222-*` | 退出规则与 `v223-*` 相同。禁追高是账户级入场规则，看账户当前修订和买单绑定的修订，对已有持仓没有影响。 |
 | `v221-*` | 没有尾盘修复清零（6.8）。 |
 | `v22-freeze-20261127` | 没有日线多头过滤、红灯、转弱量价确认和 `fast_exit`；减半成交后不重建移动线，隔夜撤销减半单时清空移动线。已无持仓，只用于历史回放（固定事件流逐字段比对）。 |
 

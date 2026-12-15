@@ -129,6 +129,17 @@ def v222_position(pos):
     return exits.is_v222(pos.get("strategy_revision"))
 
 
+def chase_evidence(state, at, limit, gain):
+    """Facts kept with a no-chase refusal: the gain, its limit and the market breadth known at that time."""
+    facts = dict(regime=state["regime"], day_gain=exits.stored_decimal(gain), max_day_gain=str(limit))
+    risk = state.get("sys_risk") or {}
+    if risk.get("trade_date") == moment(at).date().isoformat():
+        metrics = risk.get("metrics") or {}
+        facts.update(sys_risk_state=risk.get("state"), up_ratio=metrics.get("up_ratio"),
+                     board_up_ratio=metrics.get("board_up_ratio"), breadth_at=metrics.get("breadth_at"))
+    return facts
+
+
 def red(state, at):
     """RED only counts on the trading day it was evaluated for."""
     risk = state.get("sys_risk") or {}
@@ -406,6 +417,8 @@ def report(state, event, calendar=None):
             continue
         reason = None
         signal = signals.get(row["sector"], {})
+        limit, gain = exits.chase_gain(state.get("strategy_revision"), state["regime"],
+                                       row.get("reference_price"), row.get("prev_close"))
         if signal.get("state") != "UP":
             reason = "SKIP_DIRECTION"
         elif row["verified"] is not True or not row.get("limit_ratio") or decimal(row["limit_ratio"]) <= 0:
@@ -423,6 +436,8 @@ def report(state, event, calendar=None):
               and (row.get("daily_trend") or {}).get("status") == "READY"
               and not (row["daily_trend"]["above"] is True and row["daily_trend"]["slope_nonnegative"] is True)):
             reason = "SKIP_NON_BULLISH_DAILY_IN_RANGE"
+        elif limit is not None and gain is not None and gain >= limit:
+            reason = "SKIP_CHASE_DAY_GAIN"
         elif code in state["positions"] or active(state, code):
             reason = "SKIP_ACTIVE"
         elif code in state["closed"] and moment(event["data_at"]) < moment(state["closed"][code]):
@@ -433,7 +448,11 @@ def report(state, event, calendar=None):
             reason = "SKIP_FEED_PAUSED"
         if reason:
             record(state, event, reason, code)
+            if reason == "SKIP_CHASE_DAY_GAIN":
+                state["audit"][-1].update(chase_evidence(state, event["at"], limit, gain))
             continue
+        if limit is not None and gain is None:
+            record(state, event, "CHASE_GAIN_UNKNOWN", code)
         late = False
         if v221_account(state):
             if (state["regime"] == "RANGE_ROTATION"
@@ -507,6 +526,13 @@ def buy_quote(state, event, o, q, calendar, dispatch=None):
     low, high = ref * (1 - D(".25") * basis), ref * (1 + D(".35") * basis)
     if not low <= price <= high:
         cancel(state, event, o, "SKIP_PRICE_DEVIATION", last_price=str(price), low=str(low), high=str(high))
+        return
+    # v223: the price may have run on since the report; the guard is checked again on the fill quote.
+    limit, gain = exits.chase_gain(revision, state["regime"], q["price_cny"], q.get("prev_close"))
+    if limit is not None and gain is not None and gain >= limit:
+        o["chase_guard"] = dict(chase_evidence(state, event["at"], limit, gain), last_price=str(price),
+                                prev_close=str(q["prev_close"]))
+        cancel(state, event, o, "SKIP_CHASE_DAY_GAIN", **o["chase_guard"])
         return
     if not book_covered(event, o):
         return

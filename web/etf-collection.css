@@ -111,6 +111,13 @@
   gap: 8px;
 }
 
+/* Counts, dates and status pills stay on one line; the wrapper scrolls sideways on narrow screens. */
+.etf-collection-page .em-mini-bar,
+.etf-collection-page .admin-badge,
+.etf-collection-page .ec-nowrap {
+  white-space: nowrap;
+}
+
 .etf-collection-page .admin-empty {
   margin: 0;
   padding: 16px;

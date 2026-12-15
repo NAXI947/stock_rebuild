@@ -87,8 +87,9 @@
       return node;
     };
     const named = (map, key) => map[key] || ["unknown", key || "—"];
-    const pair = (primary, secondary) => {
-      const box = el("div");
+    const fixed = text => el("span", text, "ec-nowrap");
+    const pair = (primary, secondary, cls = "") => {
+      const box = el("div", undefined, cls);
       box.append(el("span", primary, "admin-table__primary"));
       if (secondary) box.append(el("span", secondary, "admin-table__secondary"));
       return box;
@@ -217,7 +218,7 @@
         pair(SCOPES[row.scope] || row.scope, listed),
         stack(badge(state[0], state[1]), missing ? [missing] : []),
         stack(share(row.days, 20, tone, row.days + "/20"), row.pending_last ? ["最新一日待 05:00 采集"] : []),
-        pair(row.latest || "—", row.collected_at ? "入库 " + fmtTime(row.collected_at) : ""),
+        pair(row.latest || "—", row.collected_at ? "入库 " + fmtTime(row.collected_at) : "", "ec-nowrap"),
         atr, badge(trend[0], trend[1]), receipt,
       ];
     }
@@ -276,8 +277,8 @@
           badge(status[0], status[1]),
           item.total === null || item.total === undefined ? "—"
             : share(item.complete, item.total, tone, integer(item.complete) + "/" + integer(item.total)),
-          item.latest || "—",
-          fmtTime(item.collected_at),
+          fixed(item.latest || "—"),
+          fixed(fmtTime(item.collected_at)),
           stack(el("span", item.summary, "admin-table__primary"), item.details),
         ];
       });
@@ -296,7 +297,7 @@
       const box = card("定时维护执行情况", "近 5 个交易日的三个维护窗口。窗口已过而没有任务记录的显示为“没有执行”。");
       const labels = data.schedule.length ? data.schedule[0].cells.map(cell => cell.label) : [];
       const rows = data.schedule.map(day => [
-        pair(day.day, day.day === data.meta.today ? "今天" : ""),
+        pair(day.day, day.day === data.meta.today ? "今天" : "", "ec-nowrap"),
         ...day.cells.map(cell => stack(runBadge(cell.state, cell.attention), cell.text ? [cell.text] : [])),
         day.operator_runs ? day.operator_runs + " 次" : "—",
       ]);
@@ -392,12 +393,12 @@
     function jobsCard() {
       const box = card("维护任务记录", "最近 " + data.jobs.length + " 个 ETF 资料维护任务，包含定时窗口和手动补采。");
       const rows = data.jobs.map(job => [
-        pair(fmtTime(job.created_at), job.finished_at ? "完成 " + fmtTime(job.finished_at) : ""),
+        pair(fmtTime(job.created_at), job.finished_at ? "完成 " + fmtTime(job.finished_at) : "", "ec-nowrap"),
         pair(job.operator ? job.mode_label : job.mode_label + " " + ({ eod_history: "日线补采", market: "主维护", retry: "缺项复核" }[job.mode] || ""),
-          "资料日 " + (job.business_date || "—")),
+          "资料日 " + (job.business_date || "—"), "ec-nowrap"),
         runBadge(job.status, job.attention),
-        job.requests_used + " / " + job.request_budget,
-        job.elapsed_seconds + " 秒",
+        fixed(job.requests_used + " / " + job.request_budget),
+        fixed(job.elapsed_seconds + " 秒"),
         stack(null, [...job.issues, ...job.notes].slice(0, 5)),
       ]);
       box.body.append(table(["提交时间", "类型", "状态", "请求用量", "耗时", "结果"], rows,

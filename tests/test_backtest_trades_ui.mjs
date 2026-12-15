@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import vm from "node:vm";
-import {test} from "node:test";
+import {test, afterEach} from "node:test";
 
 class Element {
   constructor(tag,document){
@@ -69,7 +69,11 @@ const button=(root,label)=>walk(root,n=>n.tagName==="button"&&n.textContent===la
 const buttons=(root,label)=>walk(root,n=>n.tagName==="button"&&n.textContent===label);
 const named=(root,name)=>walk(root,n=>n.name===name)[0];
 
-function createHarness(responder){
+const harnessContexts=[];
+// Trades page schedules its own refresh; stop it so each test file can exit.
+afterEach(()=>{for(const context of harnessContexts.splice(0)) vm.runInContext("stopPoll()",context);});
+
+function createHarness(responder,overrides={}){
   const nodes=new Map(), calls=[];
   const document={
     createElement(tag){return new Element(tag,this);},
@@ -88,7 +92,9 @@ function createHarness(responder){
       calls.push({url,method:options?.method||"GET",body:options?.body?JSON.parse(options.body):null});
       return {ok:true,json:async()=>responder(url,options)};
     },
+    ...overrides,
   });
+  harnessContexts.push(context);
   vm.runInContext(readFileSync(new URL("../web/app.js",import.meta.url),"utf8"),context);
   vm.runInContext('state.token="tok";',context);
   return {context,document,calls,screen:document.getElementById("screen")};
@@ -364,4 +370,64 @@ test("exit proximity uses enabled lines and suppresses stale, pending and comple
   assert.equal(badges({target_filled:true}).textContent,"距保护线 0.40%");
   assert.equal(badges({reduced:true,locked_until:"2026-12-15"}).textContent,"策略 T+1距保护线 0.40%");
   assert.equal(badges({trailing_price:"1.1",target_price:"1"}).textContent,"已到保护线已到止盈价");
+});
+
+
+test("trades page refreshes itself while open and pauses for dialogs, closed market and other pages",async()=>{
+  const timers=[];
+  const fakeSetTimeout=(fn,ms)=>{const t={fn,ms,cleared:false};timers.push(t);return t;};
+  const fakeClearTimeout=t=>{if(t)t.cleared=true;};
+  const pending=()=>timers.filter(t=>!t.cleared);
+  const fire=async()=>{const [t]=pending();assert.ok(t,"refresh timer pending");t.cleared=true;await t.fn();};
+  let syncState="LIVE_ONLINE", price="1.261";
+  const sync=()=>({sync_state:syncState,age_seconds:3,reconciliation:[{etf:"159207.SZ",qmt_shares:14300,qmt_sellable:14300,
+    qmt_unit_cost:"1.240",qmt_current_price:price,target_shares:14300,status:"MATCHED"}]});
+  const ov=sampleOverview();
+  const {screen,context,calls}=createHarness(url=>url.endsWith("/qmt-sync")?sync():url.endsWith("/overview")?ov:{summary:{},fills:[]},
+    {setTimeout:fakeSetTimeout,clearTimeout:fakeClearTimeout});
+  const syncReads=()=>calls.filter(c=>c.url.endsWith("/qmt-sync")).length;
+
+  await context.navigate("trades");
+  assert.equal(pending().length,1);
+  assert.equal(pending()[0].ms,10000);
+  assert.ok(screen.textContent.includes("自动刷新 10 秒"));
+  assert.ok(screen.textContent.includes("1.2610"));
+
+  price="1.300";
+  let reads=syncReads();
+  await fire();
+  assert.equal(syncReads(),reads+1);
+  assert.ok(screen.textContent.includes("1.3000"));
+  assert.equal(pending().length,1);
+
+  // An open dialog keeps its draft: the tick skips the fetch and waits for the next one.
+  await button(screen,"+ 录入成交").dispatch("click");
+  const dialog=walk(screen,n=>n.tagName==="dialog"&&n.open)[0];
+  named(dialog,"price_cny").value="1.234";
+  reads=syncReads();
+  await fire();
+  assert.equal(syncReads(),reads);
+  assert.equal(dialog.open,true);
+  assert.equal(named(dialog,"price_cny").value,"1.234");
+  assert.equal(pending().length,1);
+  await button(dialog,"取消").dispatch("click");
+  context.document.activeElement=null;
+
+  // After the close the page slows down to one read per minute.
+  syncState="MARKET_CLOSED";
+  await fire();
+  assert.equal(syncReads(),reads+1);
+  assert.equal(pending()[0].ms,60000);
+  assert.ok(screen.textContent.includes("自动刷新 60 秒"));
+
+  // A failed background read keeps the rendered page and retries.
+  const text=screen.textContent, onlineFetch=context.fetch;
+  context.fetch=async()=>{throw new Error("offline");};
+  await fire();
+  assert.equal(screen.textContent,text);
+  assert.equal(pending().length,1);
+  context.fetch=onlineFetch;
+
+  await context.navigate("overview");
+  assert.equal(pending().length,0);
 });

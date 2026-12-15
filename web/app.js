@@ -5,7 +5,7 @@ const backtests = "/api/v2/backtests";
 const OVERVIEW_REUSE_MS = 15000;
 const state = {token: "", page: "overview", view: null, viewFetchedAt: 0, draft: null, editor: null, parent: null, mode: "auto", timer: null, compareDraftIds: [], autoPeriod: "recent"};
 const backtestUI = {tab: "active", q: "", curveMetric: "pnl", focusEtf: ""};
-const tradesUI = {tab: "positions", fillQ: "", fillSource: "ALL", fillFee: "ALL", fillPage: 1, fillPageSize: 20};
+const tradesUI = {tab: "positions", fillQ: "", fillSource: "ALL", fillFee: "ALL", fillPage: 1, fillPageSize: 20, syncState: null};
 const panoramaUI = {reload:null, token:"", data:null, slot:null};
 const sectorEtfUI = {request:0, timer:null, reload:null, kind:"sectors", q:"", sort:"return_desc", page:1};
 const lrDefaults = () => ({min_left:70,min_right_gain:3,max_ma20_distance:0.10});
@@ -272,7 +272,7 @@ function logout() {
   Object.assign(hotUI,{request:hotUI.request+1,timer:null,days:"5",limit:"10",q:"",selected:"",selectedDay:"",metric:"strength_raw",data:null,reload:null});
   Object.assign(state,{token:"",page:"overview",view:null,viewFetchedAt:0,draft:null,editor:null,parent:null,mode:"auto",compareDraftIds:[],autoPeriod:"recent"});
   Object.assign(backtestUI,{tab:"active",q:"",curveMetric:"pnl",focusEtf:""});
-  Object.assign(tradesUI,{tab:"positions",fillQ:"",fillSource:"ALL",fillFee:"ALL",fillPage:1,fillPageSize:20});
+  Object.assign(tradesUI,{tab:"positions",fillQ:"",fillSource:"ALL",fillFee:"ALL",fillPage:1,fillPageSize:20,syncState:null});
   $("workspace").hidden=true; $("screen").replaceChildren(); $("login").hidden=false; $("logout").hidden=true;
   $("login-form").reset(); $("freshness").textContent=""; $("login-status").textContent="";
 }
@@ -2995,13 +2995,49 @@ function showExitDetail(modal, r, sync) {
   modal.dialog.scrollTop=0;
 }
 
-async function renderTrades() {
-  const screen=$("screen");
-  const [data, qmtSync] = await Promise.all([
-    api(apiRoot+"/trades"),
-    api(apiRoot+"/qmt-sync").catch(()=>null),
-  ]);
-  if (state.page!=="trades") return;
+// Live ledger auto refresh: while the page is open, re-read the saved QMT sync and ledger
+// data (10 s during live sync, 60 s otherwise). Paused while a dialog is open, a text
+// field has focus or the browser tab is hidden, so drafts are never wiped.
+const TRADES_REFRESH_LIVE_MS=10000, TRADES_REFRESH_IDLE_MS=60000;
+function tradesRefreshDelay() {
+  return ["LIVE_ONLINE","LIVE_STALE"].includes(tradesUI.syncState) ? TRADES_REFRESH_LIVE_MS : TRADES_REFRESH_IDLE_MS;
+}
+function tradesPageBusy() {
+  if ([...$("screen").querySelectorAll("dialog")].some(d=>d.open)) return true;
+  const tag=String(document.activeElement?.tagName || "").toUpperCase();
+  return tag==="INPUT" || tag==="TEXTAREA";
+}
+function scheduleTradesRefresh() {
+  stopPoll();
+  if (state.page!=="trades" || !state.token) return;
+  const token=state.token;
+  state.timer=setTimeout(async()=>{
+    state.timer=null;
+    if (state.page!=="trades" || state.token!==token) return;
+    if (document.hidden || tradesPageBusy()) { scheduleTradesRefresh(); return; }
+    try { await renderTrades({auto:true}); } catch { /* keep the last rendered data */ }
+  },tradesRefreshDelay());
+}
+document.addEventListener?.("visibilitychange",()=>{
+  if (document.hidden || state.page!=="trades" || !state.token || tradesPageBusy()) return;
+  renderTrades({auto:true}).catch(()=>{});
+});
+async function renderTrades({auto = false} = {}) {
+  const screen=$("screen"), token=state.token;
+  let data, qmtSync;
+  try {
+    [data, qmtSync] = await Promise.all([
+      api(apiRoot+"/trades"),
+      api(apiRoot+"/qmt-sync").catch(()=>null),
+    ]);
+  } catch (error) {
+    if (state.page==="trades" && state.token===token) scheduleTradesRefresh();
+    throw error;
+  }
+  if (state.page!=="trades" || state.token!==token) return;
+  // A background refresh never replaces the page with a degraded view or under an open form.
+  if (auto && (!qmtSync || document.hidden || tradesPageBusy())) { scheduleTradesRefresh(); return; }
+  tradesUI.syncState=qmtSync?.sync_state ?? null;
 
   const snap=qmtSync?.snapshot;
   const ps=qmtSync?.portfolio_summary || {};
@@ -3175,7 +3211,10 @@ async function renderTrades() {
   s3.append(elt("span","冻结资金"),elt("strong",decimalText(snap?.cash_frozen ?? "0")+" 元","numeric"));
   const s4=elt("span",undefined,"status-strip-item");
   s4.append(elt("span","费率"),elt("strong",formatFeeSummary(rules)));
-  statusStrip.append(elt("span","|","status-strip-sep"),s3,elt("span","|","status-strip-sep"),s4);
+  const s5=elt("span",undefined,"status-strip-item");
+  const loadedAt=new Intl.DateTimeFormat("zh-CN",{timeZone:"Asia/Shanghai",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date());
+  s5.append(elt("span","自动刷新 "+tradesRefreshDelay()/1000+" 秒"),elt("strong","更新于 "+loadedAt,"numeric"));
+  statusStrip.append(elt("span","|","status-strip-sep"),s3,elt("span","|","status-strip-sep"),s4,elt("span","|","status-strip-sep"),s5);
 
   // 2. Actionable anomaly alert banner (only when deviations/missing buys/unconfirmed fees exist)
   const diffRows=reconList.filter(r=>r.status==="TARGET_DIFF" || r.status==="LEDGER_DIFF" || r.ledger_issue);
@@ -3480,7 +3519,13 @@ async function renderTrades() {
   renderFillsTable();
   blocks.push(fillsCard,entryModal.dialog,feeModal.dialog,adjustModal.dialog,exitModal.dialog);
 
+  const scrollY=window.scrollY, tableScroll=auto ? [...screen.querySelectorAll(".table-scroll")].map(n=>n.scrollLeft) : [];
   screen.replaceChildren(...blocks);
+  if (auto) {
+    [...screen.querySelectorAll(".table-scroll")].forEach((n,i)=>{ if (tableScroll[i]) n.scrollLeft=tableScroll[i]; });
+    if (Number.isFinite(scrollY)) window.scrollTo?.(0,scrollY);
+  }
+  scheduleTradesRefresh();
 }
 async function renderRuntimeStatus() {
   const data = await api(apiRoot+"/status");

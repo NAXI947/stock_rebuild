@@ -258,7 +258,7 @@ test("live accounting overview and trades view round QMT display numbers to 2 de
     closed_summary:tradesResp.closed_summary,
   };
   const fetch=async(url)=>({ok:true,json:async()=>url.endsWith("/trades")?tradesResp:url.endsWith("/qmt-sync")?qmtResp:{reference:null}});
-  const context=vm.createContext({window:{},document,Node:Element,Intl,Date,URLSearchParams,fetch});
+  const context=vm.createContext({window:{},document,Node:Element,Intl,Date,URLSearchParams,fetch,setTimeout,clearTimeout});
   vm.runInContext(readFileSync(new URL("../web/app.js",import.meta.url),"utf8"),context);
   const ov=context.qmtOverviewCard({
     sync_state:"MARKET_CLOSED",snapshot_at:"2026-12-02T16:22:36+08:00",account_alias:"hermes-auto",account_tail:"9072",
@@ -270,6 +270,7 @@ test("live accounting overview and trades view round QMT display numbers to 2 de
 
   vm.runInContext('state.token="tok";state.page="trades";',context);
   await context.renderTrades();
+  vm.runInContext("stopPoll()",context); // the page schedules its own refresh
   const screenText=nodes.get("screen").textContent;
   for (const val of ["0.45","38.93","45.20","1491.00","0.40","105.50","105.30","1.90%","5 秒前"]) {
     assert.ok(screenText.includes(val),val);

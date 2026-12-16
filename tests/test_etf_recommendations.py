@@ -387,6 +387,41 @@ class Recommendations(unittest.TestCase):
         self.assertNotIn(CODES[0], current)
         self.assertIn(CODES[0], _usable_stock_quotes(stocks, AT, AT, cache))
 
+    def test_etf_clocks_that_admit_the_same_stock_quotes_share_one_view(self):
+        from datetime import timedelta
+        from modules.strategy_hermes.stage2.penetration import _usable_stock_quotes
+        stocks = self.market.body['stock_research']['quotes']
+        stocks[CODES[0]]['observed_at'] = (AT-timedelta(seconds=150)).isoformat()
+        cache = {}
+        views = [_usable_stock_quotes(stocks, AT, AT-timedelta(seconds=offset), cache)
+                 for offset in (0, 10, 29, 30, 31, 60)]
+        # An ETF clock less than 30 seconds back is more than 120 seconds from the older stock quote.
+        self.assertTrue(all(view is views[0] for view in views[:3]))
+        self.assertEqual(list(views[0]), CODES[1:])
+        # From 30 seconds back, the boundary included, all four quotes are within 120 seconds.
+        self.assertTrue(all(view is views[3] for view in views[3:]))
+        self.assertEqual(list(views[3]), CODES)
+
+    def test_returns_parsed_once_per_snapshot_give_the_same_metrics(self):
+        from modules.strategy_hermes.stage2 import penetration
+        stocks = self.market.body['stock_research']['quotes']
+        stocks[CODES[1]]['return_ratio'] = '-.031'
+        stocks[CODES[2]]['observed_at'] = '2026-11-13T14:00:00+08:00'
+        cache = {}
+        self.assertIsNone(penetration._aligned_returns(stocks, AT, cache))
+        usable = penetration._usable_stock_quotes(stocks, AT, AT, cache)
+        self.assertEqual(list(usable), [CODES[0], CODES[1], CODES[3]])
+        ratios = penetration._aligned_returns(stocks, AT, cache)
+        _, rows, w = penetration.weights(self.mapping['weights']['index'], AT.date())
+        members, core = set(CODES[:3]), set(CODES[:2])
+        exact = lambda metrics: [(key, str(value)) for key, value in metrics.items()]
+        parsed = penetration._metrics(rows, w, members, core, usable, AT)
+        self.assertEqual(exact(penetration._metrics(rows, w, members, core, usable, AT, ratios=ratios)), exact(parsed))
+        self.assertEqual(str(parsed['Q']), '0.8')
+        # A member outside the index adds nothing to the exposure.
+        self.assertEqual(exact(penetration._metrics(rows, w, members | {'600999.SH'}, core, usable, AT, ratios=ratios)),
+                         exact(parsed))
+
 
     def test_compact_recommendations_for_storage_preserves_admitted_and_slims_non_admitted(self):
         from modules.strategy_hermes.stage2.penetration import compact_recommendations_for_storage

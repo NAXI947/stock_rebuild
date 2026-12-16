@@ -1,5 +1,6 @@
 """Versioned ETF association facts, direction choices and execution eligibility."""
-from datetime import date
+from bisect import bisect_left, bisect_right
+from datetime import date, timedelta
 from decimal import Decimal, localcontext
 import re
 
@@ -181,34 +182,39 @@ def maintained_stats(product, at):
     return result
 
 
-def _metrics(rows, w, members, core, stock_quotes, at):
-    weighted=lambda keys:sum((w.get(code,Decimal(0)) for code in sorted(keys)),Decimal(0))
+def _metrics(rows, w, members, core, stock_quotes, at, ratios=None):
+    # A code outside the index adds nothing, so only the index's own codes are summed, in code order.
+    weighted=lambda keys:sum((w[code] for code in sorted(w.keys() & keys)),Decimal(0))
     top3=[row["code"] for row in rows[:3]]
     top10={row["code"] for row in rows[:10]}
-    covered={}
-    for code in w:
-        row=stock_quotes.get(code)
-        if not isinstance(row,dict):
-            continue
-        try:
-            seen=moment(row["observed_at"])
-        except (KeyError,TypeError,ValueError):
-            continue
-        ratio=number(row.get("return_ratio"))
-        if seen.date()==at.date() and seen<=at and ratio is not None:
-            covered[code]=ratio
+    if ratios is not None:
+        # Aligned quotes already passed the cutoff checks; their returns were parsed once per snapshot.
+        covered={code:ratios[code] for code in w if code in stock_quotes}
+    else:
+        covered={}
+        for code in w:
+            row=stock_quotes.get(code)
+            if not isinstance(row,dict):
+                continue
+            try:
+                seen=moment(row["observed_at"])
+            except (KeyError,TypeError,ValueError):
+                continue
+            ratio=number(row.get("return_ratio"))
+            if seen.date()==at.date() and seen<=at and ratio is not None:
+                covered[code]=ratio
     exposure=weighted(members)
     q=weighted(covered)
     targets=members.intersection(covered)
     target_weight=weighted(targets)
-    m=weighted(row["code"] for row in rows if row.get("mainboard") is True)
-    unknown=weighted(row["code"] for row in rows if row.get("mainboard") is None)
+    m=weighted([row["code"] for row in rows if row.get("mainboard") is True])
+    unknown=weighted([row["code"] for row in rows if row.get("mainboard") is None])
     core=core.intersection(members)
     r_top3=(sum(w[code]*covered[code] for code in top3)/weighted(top3)
             if top3 and all(code in covered for code in top3) else None)
     return dict(E=exposure,E_sector=exposure,Cw=weighted(core),Cc=Decimal(len(core.intersection(w)))/len(core) if core else None,Hit10=len(core.intersection(top10)),
         core_count=len(core),M=m,M_unknown=unknown,Q=q,Qt=target_weight/exposure if exposure else None,
-        R_top3=r_top3,U_active=weighted(code for code in targets if covered[code]>=Decimal(".015"))/target_weight
+        R_top3=r_top3,U_active=weighted([code for code in targets if covered[code]>=Decimal(".015")])/target_weight
           if target_weight else None,
         R_est=sum(w[code]*value for code,value in covered.items())/q if q>=Decimal(".85") else None)
 
@@ -332,28 +338,39 @@ def _verified_events(entry, at, sources):
 def _usable_stock_quotes(stock_quotes, at, reference, cache):
     """Reuse quote alignment within one immutable recommendation run.
 
-    The checks that ignore the ETF clock run once per snapshot; each ETF clock then only
-    compares times, because a catalog holds far more distinct clocks than the cache keeps.
+    The checks that ignore the ETF clock, and the parsed returns, are kept once per snapshot.
+    A catalog holds hundreds of distinct ETF clocks, so the clocks that admit the same stock
+    quotes share one aligned view.
     """
     from .momentum import MAX_SKEW_SECONDS, valid_quote
     if reference is None:
         return {}
     snapshot = (id(stock_quotes), at)
-    key = (*snapshot, reference)
+    if snapshot not in cache:
+        for stale in [item for item in cache if len(item) == 2]:
+            del cache[stale]
+        rows = [(code, row, seen, ratio) for code, row in stock_quotes.items()
+                if isinstance(row, dict) and row.get("source")
+                and (seen := valid_quote(row, at)) is not None
+                and (ratio := number(row.get("return_ratio"))) is not None]
+        cache[snapshot] = (rows, sorted(seen for _, _, seen, _ in rows),
+                           {code: ratio for code, _, _, ratio in rows})
+    rows, clocks, _ = cache[snapshot]
+    skew = timedelta(seconds=MAX_SKEW_SECONDS)
+    first, last = reference - skew, reference + skew
+    key = (*snapshot, bisect_left(clocks, first), bisect_right(clocks, last))
     if key not in cache:
-        if snapshot not in cache:
-            for stale in [item for item in cache if len(item) == 2]:
-                del cache[stale]
-            cache[snapshot] = [(code, row, seen) for code, row in stock_quotes.items()
-                               if isinstance(row, dict) and row.get("source")
-                               and (seen := valid_quote(row, at)) is not None
-                               and number(row.get("return_ratio")) is not None]
-        # Bound memory even if a large catalog has many different source clocks.
+        # Bound memory even if the stock quotes are spread over many different windows.
         if len(cache) >= 16:
-            cache.pop(next(item for item in cache if len(item) == 3))
-        cache[key] = {code: row for code, row, seen in cache[snapshot]
-                      if abs((seen - reference).total_seconds()) <= MAX_SKEW_SECONDS}
+            cache.pop(next(item for item in cache if len(item) == 4))
+        cache[key] = {code: row for code, row, seen, _ in rows if first <= seen <= last}
     return cache[key]
+
+
+def _aligned_returns(stock_quotes, at, cache):
+    """Returns parsed for the snapshot that _usable_stock_quotes aligned, or None before any alignment."""
+    entry = cache.get((id(stock_quotes), at))
+    return entry[2] if entry else None
 
 
 def _formal_members(mapping, sid, at):
@@ -440,8 +457,9 @@ def _recommend_sector(mapping, sid, market, at, core, core_status, events, *, qu
         quote = quotes.get(etf) or {}
         ref = valid_quote(quote, at)
         usable = _usable_stock_quotes(stock_quotes, at, ref or (at if direction_policy else None), quote_cache)
-        m = _metrics(rows, w, target, core, usable, at)
-        m["E_sector"] = sum((w.get(code, Decimal(0)) for code in sorted(members)), Decimal(0)) if members else None
+        m = _metrics(rows, w, target, core, usable, at,
+                     ratios=_aligned_returns(stock_quotes, at, quote_cache) if usable else None)
+        m["E_sector"] = sum((w[code] for code in sorted(w.keys() & members)), Decimal(0)) if members else None
         m["core_outside_target"] = core_outside
         stats = {**(product.get("stats") or {}), **(product.get("recommendation_stats") or {})}
         history = history_ready(stats, at)

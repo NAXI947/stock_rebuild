@@ -244,7 +244,8 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
                     result["round"] = "NO_DUE_ROUND" if update.get("state") in ("IDLE", "EMPTY", None) else "NATIVE_" + update["state"]
                     if result["round"] != "NO_DUE_ROUND":
                         result["native"] = {key: update[key] for key in
-                                            ("state", "run_id", "report_id", "slot", "error", "stage")
+                                            ("state", "run_id", "report_id", "slot", "error", "stage",
+                                             "prepare_seconds")
                                             if key in update}
                 except (psycopg.Error, RedisError, OSError, ValueError, KeyError, TypeError) as exc:
                     result = {"round": "WORKER_ERROR", "error_type": type(exc).__name__}

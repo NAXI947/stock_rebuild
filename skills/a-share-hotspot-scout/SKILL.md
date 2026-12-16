@@ -4,11 +4,11 @@ description: 按 stock-v4 V1.4 研判 A 股热点和板块轮动，依据共享�
 version: scoped-facts-v2
 ---
 
-# A 股热点轮动研判（整改版 r1.2 · 2026-12-07）
+# A 股热点轮动研判（整改版 r1.3 · 2026-12-16）
 
 READY 回执的 `instructions` 只给出本轮契约与本技能摘要，规则以本技能为准。标注【整改】的条款自 r1 起生效。
 
-按任务指定的 slot 调用 stock_hermes_prepare，服务端决定交易日、轮次、快照及 run_id。处理中调用 stock_hermes_status(run_id)，最多三次等待。READY 时读取所有板块，调用 stock_hermes_submit(run_id, decisions)，其中 decisions 是 JSON 数组字符串。提交后查询回执。PUBLISHED 时带出 feedback 简报、报告编号和实际 QQ 状态，SKIPPED 时反馈原因，FAILED 时反馈阶段和错误。只调用这三个工具。每轮最多20次模型调用，单次时限240秒，输出上限28000 token。优先提交所有板块的基础字段。
+按任务指定的 slot 调用 stock_hermes_prepare，服务端决定交易日、轮次、快照及 run_id。处理中调用 stock_hermes_status(run_id)，最多五次等待。READY 时读取所有板块，调用 stock_hermes_submit(run_id, decisions)，其中 decisions 是 JSON 数组字符串。提交后查询回执。PUBLISHED 时带出 feedback 简报、报告编号和实际 QQ 状态，SKIPPED 时反馈原因，FAILED 时反馈阶段和错误。只调用这三个工具。每轮最多20次模型调用，单次时限240秒，输出上限28000 token。优先提交所有板块的基础字段。
 
 每轮只使用 prepare 返回的共享行情、板块映射、ETF 选项和个股证据。引用板块稳定 ID、来源和观测时间，说明方向、反证和数据缺口。证据只覆盖部分维度时照常判断状态，在 `key_unknown` 写明缺口；无当轮证据写本轮未覆盖；有当轮证据但无法可靠判断时按下文处理。沿用 09:35、10:35、13:05、14:05、14:30 的轮次，由应用负责发布与排程。
 

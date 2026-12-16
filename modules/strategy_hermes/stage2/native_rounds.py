@@ -20,7 +20,7 @@ from .inputs import SharedMarket, committed_market, mapping_file, shared_market,
 from .market_snapshots import uses_live_etf_feed
 from .reference_runtime import runtime_calendar
 from .maintenance_store import live_mapping
-from .octop_analyst import OctopAnalyst, research_sector_ids
+from .octop_analyst import Laps, OctopAnalyst, research_sector_ids
 from .octop_decision import PHASES
 from .compact_research import compact_sector, freeze_compact_request
 from .research_contract import BOARD_FACTS, BUY_PRIORITY_CONTRACT, CONTRACT, SKILL_PATH, compact_instructions
@@ -619,12 +619,14 @@ def _request(ledger, claim, market):
 
 def _prepare_context(queue, cache, args, client, job, now):
     ledger,claim = queue.ledger,job['claim']
+    laps = job.get('laps') or Laps()
     days = runtime_calendar(ledger,queue.calendar,queue.clock(now))
     mapping = live_mapping(ledger,args.mapping,queue.clock(now))
     collect = args.tickflow_config and args.kaipanla_captures
     live = collect and uses_live_etf_feed(ledger)
     market = (committed_market(ledger) if live else
               shared_market(ledger, cache, key=args.snapshot_key, path=args.snapshot_file))
+    laps.mark('inputs')
     if collect:
         from .intraday import refresh
         options = {}
@@ -637,14 +639,19 @@ def _prepare_context(queue, cache, args, client, job, now):
         if result is None:
             return None
         market = committed_market(ledger) if live else shared_market(ledger, cache, key=args.snapshot_key)
+        laps.mark('supplier_refresh')
     from .etf_statistics import overlay_mapping
     request = _request(ledger,claim,market)
     cutoff = queue.clock(now)
+    laps.mark('account_inputs')
     mapping = overlay_mapping(ledger,mapping,days,cutoff)
+    laps.mark('overlay_mapping')
     analyst = OctopAnalyst(ledger,mapping,market,client,cutoff)
+    analyst.laps = laps
     request = analyst.prepare(request,RequestBudget(ledger,claim,seconds=25),
                               require_candidate_pool=True,retain=direction_retention_enabled())
     freeze_compact_request(ledger, request, mapping, market.body if market else None, cutoff)
+    laps.mark('freeze_compact')
     sectors = list(request['evidence'].values())
     analysis = {key:request[key] for key in ('trade_date','round_slot','planned_at')}
     analysis.update(input_kind=ledger.origin,sectors=sectors,research_explanations=True,
@@ -653,6 +660,7 @@ def _prepare_context(queue, cache, args, client, job, now):
                     etf_selection_contract=request.get('etf_selection_contract'),
                     research_sector_ids=research_sector_ids(sectors))
     analysis = _bounded_native_analysis(analysis)
+    laps.mark('model_view')
     return dict(calendar=days,mapping=mapping,market=market.body if market else None,
                 cutoff=cutoff.isoformat(),request=request,analysis=analysis,
                 instructions=_instructions(request['etf_policy']['prompt_version']))
@@ -678,6 +686,7 @@ def native_tick(queue, cache, args, client, now=None):
         job = queue._start(run_id)
         if job is None:
             return queue.status(run_id)
+        laps = job['laps'] = Laps()
         try:
             if job['state'] == 'PREPARING':
                 context = _prepare_context(queue,cache,args,client,job,now)
@@ -687,6 +696,7 @@ def native_tick(queue, cache, args, client, now=None):
                     ready = conn.execute('''UPDATE native_round_jobs SET state='READY',context=%s,updated_at=clock_timestamp()
                         WHERE ns=%s AND run_id=%s AND state='PREPARING' AND expires_at>clock_timestamp()''',
                         (encode(context),ledger.ns,run_id)).rowcount
+                laps.mark('save')
                 # The limit only applies where _prepare_context bounds the input.
                 if ready and args.qq:
                     try:
@@ -722,4 +732,8 @@ def native_tick(queue, cache, args, client, now=None):
                     conn.execute(f'''UPDATE {job['table']} SET state='FAILED',error_code=%s,failure_stage=%s,
                         updated_at=clock_timestamp() WHERE ns=%s AND run_id=%s''',
                         (error,'PREPARE' if job['state']=='PREPARING' else 'PUBLISH',ledger.ns,run_id))
-        return queue.status(run_id)
+        result = queue.status(run_id)
+        if job['state'] == 'PREPARING' and laps.steps:
+            # Worker log only; the MCP status that the expert reads does not carry it.
+            result['prepare_seconds'] = laps.steps
+        return result

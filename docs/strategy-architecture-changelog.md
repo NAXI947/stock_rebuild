@@ -1,5 +1,19 @@
 # 策略与架构变更记录
 
+## 2026-12-16 · 研判技能 r1.3：准备等待放宽到五次；worker 输出准备分步耗时（系统架构）
+
+- **阶段**。技能 r1.3 已于 2026-12-16 10:57 写入执行服务器 OCTOP 工作区，首个生效轮次为当日 13:05。应用改动（分步耗时）随本次提交构建，发布结果另记。
+- **起因**。2026-12-16 10:35 轮未发布。任务 10:35:03 入库，10:38:31 进入 `READY`，准备用时 208 秒。专家按 r1.2「最多三次等待」，在约 10:38:29 结束第三次 `stock_hermes_status` 后停止（prepare 与每次 status 各长轮询 50 秒，合计约 200 秒），会话以 `STOCK_NATIVE_ROUND_NOT_COMMITTED` 结束；任务 10:45:03 记 `NATIVE_ROUND_DEADLINE`，阶段 `ANALYZE`。该轮供应商采集 14 秒完成，其后 194 秒用于证据冻结。12-14 至 12-16 的 12 轮中，TickFlow 全市场个股行情拉取失败的 4 轮在约 100 秒内就绪，拉取成功的 8 轮为 150–260 秒；12-14 10:35、14:30 和 12-15 09:35、10:35 四轮在 206–258 秒就绪，专家查了第四次才得以发布。同期冻结映射由 5.6MB 增至 8.4MB。worker 每轮只有一行日志，无法确定耗时步骤。
+- **变更**。
+  - 技能升至 r1.3：状态为 `PREPARING` 时最多查询五次 `stock_hermes_status`（原三次），其余条款不变。工作区技能 SHA-256 `3d260807f75729aad22612520b790e1769c24eebc4555b6e9ed23931ee4c50dd`，改前全文留底为同目录 `SKILL.md.before-wait5-20261216105727`（SHA-256 `6767ce3b…`）。仓库技能文件正文与工作区一致。`scoped-facts-v2.txt` 是旧提示版本的冻结指令，保持原样。
+  - worker 在 `NATIVE_READY` 或准备阶段失败的轮次日志行输出 `native.prepare_seconds`：供应商采集、账户输入、映射叠加、方向筛选、前序报告、板块证据、ETF 政策与配对事实、事实目录、方向保留、紧凑请求冻结、模型视图和保存各步骤的耗时（秒）。
+- **影响范围**。专家可等待的准备时间由约 200 秒增至约 300 秒；轮次期限仍为 600 秒，准备超过约 300 秒的轮次仍会以同样方式失败，就绪越晚留给研判、提交和发布的时间越少。研判规则、提交契约、冻结输入、专家读到的状态回执和发布流程不变。无数据库迁移。10:35 轮当日无法补发：再次 prepare 返回已有的失败记录，恢复授权只覆盖 `PUBLISH` 阶段失败。
+- **入口**。`skills/a-share-hotspot-scout/SKILL.md`；`modules/strategy_hermes/stage2/octop_analyst.py`（`Laps`、`OctopAnalyst.prepare`）、`modules/strategy_hermes/stage2/native_rounds.py`（`_prepare_context`、`native_tick`）、`modules/strategy_hermes/stage2/schedule.py`（轮次日志行）。
+- **验证**。执行服务器 `tools/check_octop_research_skill.py`：`SKILL.md` 检查通过，SHA-256 同上。调测服务器回归（`/opt/workspace/stock-v4-wip-prepare-laps`，`390187d` 加本次改动）：迁移升级通过；全量 `Ran 1378 tests in 382.044s`，1 项失败、11 项跳过，失败项为 `test_ready_input_near_the_limit_queues_one_alert_and_leaves_the_input_alone`，它断言 worker 轮次结果的字段集合，本次新增 `prepare_seconds` 后不再相等；该断言已改为「worker 轮次结果多出 `prepare_seconds`，专家读到的 `status` 回执字段集合不变」，修改后 `test_native_*.py` 49 项、`test_stage2_postgres.py` 18 项及方向保留、发现、事实目录、历史共 26 项通过；ETF 验收 `OK`；前端 49 项通过、0 项失败。修改后的全量结果以 GitHub 验收为准。
+- **回退**。技能：把留底全文写回工作区 `SKILL.md` 并运行检查脚本。应用：按发布手册回退镜像，日志行恢复为不含 `prepare_seconds`。
+- **待办**。用 13:05 起各轮的 `prepare_seconds` 定位证据冻结的耗时步骤，把准备时间压回约 100 秒。
+- **说明文档**。[OCTOP 原生研判](octop-native-automation.md)。
+
 ## 2026-12-16 · 实盘策略 v1.1（`v223-*`）：弱势、震荡档禁追高
 
 - **阶段**。已于 2026-12-16 03:01 发布到执行服务器。应用 `a093e51`（[构建 49619270348](https://github.com/NAXI947/stock_rebuild/actions/runs/49619270348)，[审批 49621405787](https://github.com/NAXI947/stock_rebuild/actions/runs/49621405787)，发布记录 `25395020…`，backend `sha256:d2df6ee4…`，web `sha256:ef91d545…`，迁移仍为 `0030`）。生产 `.env` 的 `MODEL_STRATEGY_REVISION_CONFIG` 已改为 `v223-20261216`，worker 以待切换启动：账户存量修订仍为 `v222-20261214`，无待买单和排队候选，待 2026-12-16 09:00 盘前事件前切换。本机、调测服务器（`/opt/workspace/stock-v4-source`）与执行服务器（`/opt/stock-v4-source`）三端对齐。

@@ -334,12 +334,19 @@ class NativeRoundIntegration(unittest.TestCase):
     def test_native_prepare_submit_publish_is_idempotent_and_no_provider_receipt_is_invented(self):
         ready = self.prepare()
         run_id = ready['run_id']
+        # Step timings go to the worker's round line only; the expert's status does not carry them.
+        steps = ready['prepare_seconds']
+        self.assertLessEqual({'inputs','overlay_mapping','sector_evidence','etf_facts','freeze_compact',
+                              'model_view','save'},steps.keys())
+        self.assertTrue(all(isinstance(value,float) and value >= 0 for value in steps.values()),steps)
+        self.assertNotIn('prepare_seconds',self.queue.status(run_id))
         decisions = self.decisions(ready)
         self.assertEqual(self.queue.prepare('09:35',self.now)['run_id'],run_id)
         self.assertEqual(self.queue.submit(run_id,decisions)['state'],'SUBMITTED')
         self.assertEqual(self.queue.submit(run_id,decisions)['state'],'SUBMITTED')
         result = native_tick(self.queue,self.cache,self.args,self.peer,now=self.now+timedelta(seconds=5))
         self.assertEqual(result['state'],'PUBLISHED',result)
+        self.assertNotIn('prepare_seconds',result)
         self.assertEqual(result['qq']['state'],'PENDING')
         for part in ('🔥 值得关注','🟢 候选：','💼 正在交易','当前空仓','🤖 节点：','⚠️ 风险预警'):
             self.assertIn(part,result['feedback'])
@@ -374,7 +381,10 @@ class NativeRoundIntegration(unittest.TestCase):
                          ('input-size:'+run_id,'task-status:research-input:'+run_id,'octop','PENDING'))
         self.assertEqual(json.loads(payload)['template_kind'],'status')
         self.assertEqual(encode(ready['analysis']),encode(json.loads(stored)))
-        self.assertEqual(set(ready),{'run_id','state','trade_date','slot','expires_at','error','analysis','instructions'})
+        # The worker's tick adds its step timings for the round line; the receipt the expert reads is unchanged.
+        receipt = {'run_id','state','trade_date','slot','expires_at','error','analysis','instructions'}
+        self.assertEqual(set(ready),receipt | {'prepare_seconds'})
+        self.assertEqual(set(self.queue.status(run_id)),receipt)
         # enqueue_status skips a run that already has a result row under its own id.
         with self.store._connect() as conn:
             taken = conn.execute("SELECT count(*) FROM outbox WHERE ns=%s AND report_id=%s AND target='octop'",

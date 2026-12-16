@@ -1,6 +1,7 @@
 """Scheduled OCTOP inputs and v1 report assembly on the worker side."""
 from datetime import datetime
 from hashlib import sha256
+from time import monotonic
 from decimal import Decimal
 import json
 import logging
@@ -152,7 +153,21 @@ def mx_items(reply, cutoff):
     return items
 
 
+class Laps:
+    """Wall-clock seconds per named step of one preparation, reported on the worker's round line."""
+
+    def __init__(self):
+        self.steps, self._at = {}, monotonic()
+
+    def mark(self, name):
+        now = monotonic()
+        self.steps[name] = round(self.steps.get(name, 0) + now - self._at, 1)
+        self._at = now
+
+
 class OctopAnalyst:
+    laps = None  # set by the native preparation to time the steps of prepare()
+
     def __init__(self, ledger, mapping, market, client, cutoff):
         self.ledger, self.mapping, self.market = ledger, mapping, market
         self.client, self.cutoff = client, cutoff.astimezone(CHINA)
@@ -237,6 +252,7 @@ class OctopAnalyst:
         account_at = request.get("account_last_event_at")
         if account_at and moment(account_at) > self.cutoff:
             raise ValueError("live v2.2 research account is newer than cutoff")
+        lap = self.laps.mark if self.laps else lambda name: None
         boards = {row["sector_id"]: row for row in (self.market.body.get("sectors") or [])
                   if isinstance(row, dict) and isinstance(row.get("sector_id"), str)} if self.market else {}
         active = request["active_directions"]
@@ -249,8 +265,10 @@ class OctopAnalyst:
             etf_mapped = etf_mapped_sectors(self.mapping)
         ids, discovery = select_directions(boards, active, tracked, self.cutoff, news=self._news(),
                                            etf_mapped=etf_mapped)
+        lap("directions")
         current_by_sector = {sid: board_observation(boards.get(sid, {}), self.cutoff) for sid in ids}
         prior = self._prior(current_by_sector)
+        lap("prior_reports")
         evidence = {}
         for sid in ids:
             row = boards.get(sid, {})
@@ -286,6 +304,7 @@ class OctopAnalyst:
             if stocks:
                 evidence[sid]["stock_evidence"] = stocks
 
+        lap("sector_evidence")
         # One targeted catalyst query on follow-up or on a held direction reversal.
         slot = request["round_slot"]
         eligible = []
@@ -322,14 +341,19 @@ class OctopAnalyst:
                 mx = {"status": "UNAVAILABLE", "error_type": type(exc).__name__, "items": [], "sector_id": selected}
         from .etf_representativeness import freeze_policy
         from .penetration import freeze_pair_facts, prepare_etf_facts
+        lap("catalyst_query")
         policy = freeze_policy(self.mapping, self.cutoff, require_candidate_pool=require_candidate_pool)
+        lap("etf_policy")
         representation = freeze_pair_facts(self.mapping, self.cutoff, evidence, policy)
+        lap("pair_facts")
         options = prepare_etf_facts(self.mapping, self.market, self.cutoff, evidence,
                                     held_codes=request.get("held_etfs", ()),
                                     representation=representation)
+        lap("etf_facts")
         if policy["taxonomy_version"]:
             from .etf_support_facts import attach_static_support
             attach_static_support(options, self.mapping, representation, policy)
+        lap("static_support")
         common = market_facts(self.market, self.cutoff)
         for sid, row in evidence.items():
             row["etf_options"] = {**options.get(sid, {}), "mapping_version": self.mapping["version"]}
@@ -337,6 +361,7 @@ class OctopAnalyst:
                 row["etf_options"]["entry_block"] = policy["parameters"]["entry_block"]
             row.update(numeric_contract=NUMERIC_CONTRACT, etf_selection_contract=ETF_SELECTION_CONTRACT,
                        fact_catalog=fact_catalog(row, common))
+        lap("fact_catalog")
         if retain:
             from .discovery import retain_directions
             median = discovery.get("market_median_return")
@@ -349,7 +374,9 @@ class OctopAnalyst:
             options = {sid: row for sid, row in options.items() if sid in evidence}
             representation = {sid: row for sid, row in representation.items() if sid in evidence}
             discovery = {**discovery, "retention": retention}
+        lap("retention")
         compact_pairs = _compact_pair_facts(representation, options, self.mapping, policy)
+        lap("compact_pairs")
         return {**request, "evidence": evidence, "mx": mx, "discovery": discovery,
                 "etf_policy": policy, "etf_pair_facts": compact_pairs,
                 "numeric_contract": NUMERIC_CONTRACT, "etf_selection_contract": ETF_SELECTION_CONTRACT}

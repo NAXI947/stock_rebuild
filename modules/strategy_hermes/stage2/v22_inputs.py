@@ -6,6 +6,18 @@ from .. import ratchet_v22 as exits
 from ..simulator import moment
 
 
+def _day_high(row, quote, cutoff):
+    """Day high of the frozen market quote that the option quote was taken from, else None."""
+    try:
+        observed = moment(row["observed_at"])
+        if observed != moment(quote["observed_at"]) or observed.date() != cutoff.date() or observed > cutoff:
+            return None
+        value = row.get("high_cny")
+        return value if isinstance(value, str) else None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
 def published_event(report, context, regime, atr_by_code, *, strategy_revision=None, daily_by_code=None):
     """``strategy_revision`` is the account's effective revision; ``daily_by_code`` maps an ETF to
     its stored 20-session closes ``{"closes": [...] or None, "as_of", "coverage", "basis", "reason"}``
@@ -70,6 +82,10 @@ def published_event(report, context, regime, atr_by_code, *, strategy_revision=N
             if exits.is_v223(strategy_revision):
                 # Previous close of the same frozen quote: the no-chase guard measures the day gain from it.
                 choices[-1]["prev_close"] = options[code]["quote"].get("prev_close")
+            if exits.is_v224(strategy_revision):
+                # Day high of the same frozen quote; ``market_quotes`` is the round's frozen market snapshot.
+                choices[-1]["day_high"] = _day_high((context.get("market_quotes") or {}).get(code),
+                                                    options[code]["quote"], cutoff)
             if strategy_revision:
                 choices[-1]["explicit_selection"] = True
                 choices[-1]["atr_facts"] = (facts if isinstance(facts, dict) else

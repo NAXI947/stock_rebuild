@@ -129,9 +129,16 @@ def v222_position(pos):
     return exits.is_v222(pos.get("strategy_revision"))
 
 
-def chase_evidence(state, at, limit, gain):
-    """Facts kept with a no-chase refusal: the gain, its limit and the market breadth known at that time."""
-    facts = dict(regime=state["regime"], day_gain=exits.stored_decimal(gain), max_day_gain=str(limit))
+def chase_evidence(state, at, limit, gain, *, high=None):
+    """Facts kept with a no-chase refusal: the gain, its limit and the market breadth known at that time.
+
+    ``high`` is the day high of a day-high refusal; its gain and limit are stored under their own names.
+    """
+    if high is None:
+        facts = dict(regime=state["regime"], day_gain=exits.stored_decimal(gain), max_day_gain=str(limit))
+    else:
+        facts = dict(regime=state["regime"], day_high=str(high), day_high_gain=exits.stored_decimal(gain),
+                     max_day_high_gain=str(limit))
     risk = state.get("sys_risk") or {}
     if risk.get("trade_date") == moment(at).date().isoformat():
         metrics = risk.get("metrics") or {}
@@ -419,6 +426,9 @@ def report(state, event, calendar=None):
         signal = signals.get(row["sector"], {})
         limit, gain = exits.chase_gain(state.get("strategy_revision"), state["regime"],
                                        row.get("reference_price"), row.get("prev_close"))
+        high_limit, high_gain, day_high = exits.chase_high(
+            state.get("strategy_revision"), state["regime"], row.get("reference_price"), row.get("day_high"),
+            row.get("prev_close"))
         if signal.get("state") != "UP":
             reason = "SKIP_DIRECTION"
         elif row["verified"] is not True or not row.get("limit_ratio") or decimal(row["limit_ratio"]) <= 0:
@@ -438,6 +448,8 @@ def report(state, event, calendar=None):
             reason = "SKIP_NON_BULLISH_DAILY_IN_RANGE"
         elif limit is not None and gain is not None and gain >= limit:
             reason = "SKIP_CHASE_DAY_GAIN"
+        elif high_limit is not None and high_gain is not None and high_gain >= high_limit:
+            reason = "SKIP_CHASE_DAY_HIGH"
         elif code in state["positions"] or active(state, code):
             reason = "SKIP_ACTIVE"
         elif code in state["closed"] and moment(event["data_at"]) < moment(state["closed"][code]):
@@ -450,9 +462,15 @@ def report(state, event, calendar=None):
             record(state, event, reason, code)
             if reason == "SKIP_CHASE_DAY_GAIN":
                 state["audit"][-1].update(chase_evidence(state, event["at"], limit, gain))
+            elif reason == "SKIP_CHASE_DAY_HIGH":
+                state["audit"][-1].update(chase_evidence(state, event["at"], high_limit, high_gain, high=day_high))
+                if gain is not None:
+                    state["audit"][-1]["day_gain"] = exits.stored_decimal(gain)
             continue
         if limit is not None and gain is None:
             record(state, event, "CHASE_GAIN_UNKNOWN", code)
+        if high_limit is not None and high_gain is None:
+            record(state, event, "CHASE_HIGH_UNKNOWN", code)
         late = False
         if v221_account(state):
             if (state["regime"] == "RANGE_ROTATION"
@@ -533,6 +551,14 @@ def buy_quote(state, event, o, q, calendar, dispatch=None):
         o["chase_guard"] = dict(chase_evidence(state, event["at"], limit, gain), last_price=str(price),
                                 prev_close=str(q["prev_close"]))
         cancel(state, event, o, "SKIP_CHASE_DAY_GAIN", **o["chase_guard"])
+        return
+    # v224: the same check on the day's high, so a pull-back after a spike does not reopen the entry.
+    high_limit, high_gain, day_high = exits.chase_high(revision, state["regime"], q["price_cny"], q.get("high_cny"),
+                                                       q.get("prev_close"))
+    if high_limit is not None and high_gain is not None and high_gain >= high_limit:
+        o["chase_guard"] = dict(chase_evidence(state, event["at"], high_limit, high_gain, high=day_high),
+                                last_price=str(price), prev_close=str(q["prev_close"]))
+        cancel(state, event, o, "SKIP_CHASE_DAY_HIGH", **o["chase_guard"])
         return
     if not book_covered(event, o):
         return

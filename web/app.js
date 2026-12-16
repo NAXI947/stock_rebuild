@@ -1904,6 +1904,7 @@ const executionReasons = {
   WAIT_BOOK:"等待盘口", WAIT_BID:"等待买一报价", HALTED:"停牌",
   WAIT_REVIEW:"等待隔夜复核", ENTRY_WITHDRAWN:"研判撤回买入",
   SKIP_THIN_BOOK:"盘口深度不足", SKIP_PRICE_DEVIATION:"价格偏离", SKIP_CHASE_DAY_GAIN:"当日涨幅达到禁追高上限",
+  SKIP_CHASE_DAY_HIGH:"日内最高涨幅达到禁追高上限",
   SKIP_LIMIT_UP:"涨停", SKIP_ENTRY_CUTOFF:"超出买入时段",
   PRODUCT_REVIEW_REQUIRED:"产品资料待复核", PRE_APPROVAL_QUOTE:"等待审核后的报价",
   OVERNIGHT_REVIEW_CANCELLED:"隔夜复核取消", BELOW_TRADING_UNIT:"不足一手",

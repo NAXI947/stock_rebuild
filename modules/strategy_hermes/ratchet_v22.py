@@ -147,6 +147,15 @@ _V223_ID = re.compile(r"v223-(20[0-9]{2})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])
 CHASE_GUARD_DEFAULTS = {
     "max_day_gain": {"BEAR_DEFENSE": "0.025", "RANGE_ROTATION": "0.020", "BULL_OFFENSE": None},
 }
+V224_PREFIX = "v224-"
+_V224_ID = re.compile(r"v224-(20[0-9]{2})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])")
+# OCTOP v2.2.4: v2.2.3 plus a limit on the day's high. An ETF whose intraday high (high / previous
+# close - 1) has reached the regime's limit is not bought even after it has pulled back below
+# max_day_gain; a regime mapped to None has no limit.
+CHASE_GUARD_V224_DEFAULTS = {
+    "max_day_gain": {"BEAR_DEFENSE": "0.025", "RANGE_ROTATION": "0.020", "BULL_OFFENSE": None},
+    "max_day_high_gain": {"BEAR_DEFENSE": None, "RANGE_ROTATION": "0.020", "BULL_OFFENSE": None},
+}
 # OCTOP v2.2.1 intraday systemic-risk rules (ratios are fractions, clocks Beijing time,
 # minutes are trading minutes). Each v221 revision carries its own complete copy.
 SYS_RISK_DEFAULTS = {
@@ -269,32 +278,39 @@ def late_repair_confirmed(quote, at, *, polled_at=None, paused=False, require_vw
     return previous is not None and price >= previous
 
 
+def is_v224(revision):
+    """True for an OCTOP v2.2.4 revision snapshot (account- or order-level)."""
+    return isinstance(revision, dict) and isinstance(revision.get("id"), str) and revision["id"].startswith(V224_PREFIX)
+
+
 def is_v223(revision):
-    """True for an OCTOP v2.2.3 revision snapshot (account- or order-level)."""
-    return isinstance(revision, dict) and isinstance(revision.get("id"), str) and revision["id"].startswith(V223_PREFIX)
+    """True for an OCTOP v2.2.3 or later (v2.2.4 inherits every v2.2.3 rule) revision snapshot."""
+    return (isinstance(revision, dict) and isinstance(revision.get("id"), str)
+            and revision["id"].startswith((V223_PREFIX, V224_PREFIX)))
 
 
 def is_v222(revision):
-    """True for an OCTOP v2.2.2 or later (v2.2.3 inherits every v2.2.2 rule) revision snapshot."""
+    """True for an OCTOP v2.2.2 or later (v2.2.3 and v2.2.4 inherit every v2.2.2 rule) revision snapshot."""
     return (isinstance(revision, dict) and isinstance(revision.get("id"), str)
-            and revision["id"].startswith((V222_PREFIX, V223_PREFIX)))
+            and revision["id"].startswith((V222_PREFIX, V223_PREFIX, V224_PREFIX)))
 
 
 def is_v221(revision):
-    """True for an OCTOP v2.2.1 or later (v2.2.2 and v2.2.3 inherit every v2.2.1 rule) revision snapshot."""
+    """True for an OCTOP v2.2.1 or later (every later family inherits the v2.2.1 rules) revision snapshot."""
     return (isinstance(revision, dict) and isinstance(revision.get("id"), str)
-            and revision["id"].startswith((V221_PREFIX, V222_PREFIX, V223_PREFIX)))
+            and revision["id"].startswith((V221_PREFIX, V222_PREFIX, V223_PREFIX, V224_PREFIX)))
 
 
-def _validate_chase_guard(table):
-    if not isinstance(table, dict) or set(table) != set(CHASE_GUARD_DEFAULTS):
-        raise ValueError("v223 revision requires the complete chase_guard table")
-    limits = table["max_day_gain"]
-    if not isinstance(limits, dict) or set(limits) != set(PARAMETERS):
-        raise ValueError("chase_guard max_day_gain requires the three regimes")
-    for regime, value in limits.items():
-        if value is not None and (not isinstance(value, str) or not 0 < decimal(value) < 1):
-            raise ValueError("chase_guard limit must be null or an exact fractional string: " + regime)
+def _validate_chase_guard(table, defaults=CHASE_GUARD_DEFAULTS):
+    if not isinstance(table, dict) or set(table) != set(defaults):
+        raise ValueError("revision requires the complete chase_guard table: " + ", ".join(sorted(defaults)))
+    for name in defaults:
+        limits = table[name]
+        if not isinstance(limits, dict) or set(limits) != set(PARAMETERS):
+            raise ValueError("chase_guard " + name + " requires the three regimes")
+        for regime, value in limits.items():
+            if value is not None and (not isinstance(value, str) or not 0 < decimal(value) < 1):
+                raise ValueError("chase_guard limit must be null or an exact fractional string: " + regime)
 
 
 def chase_gain(revision, regime, price, previous):
@@ -318,6 +334,34 @@ def chase_gain(revision, regime, price, previous):
         return limit, None
     with localcontext(PRECISION):
         return limit, price / previous - 1
+
+
+def chase_high(revision, regime, price, high, previous):
+    """Inputs of the v224 day-high guard as ``(limit, gain, high)``.
+
+    ``limit`` is None when the revision carries no day-high guard or the regime has no limit.
+    ``high`` is the larger of the reported day high and the price, ``gain`` is
+    ``high / previous - 1``; both are None when the day high or the previous close is missing,
+    malformed or not positive. An entry is refused when both are known and ``gain >= limit``.
+    """
+    if not is_v224(revision):
+        return None, None, None
+    limit = revision["chase_guard"]["max_day_high_gain"].get(regime)
+    if limit is None:
+        return None, None, None
+    limit = decimal(limit)
+    try:
+        high, previous = decimal(high), decimal(previous)
+    except (TypeError, ValueError):
+        return limit, None, None
+    if high <= 0 or previous <= 0:
+        return limit, None, None
+    try:
+        high = max(high, decimal(price))
+    except (TypeError, ValueError):
+        pass
+    with localcontext(PRECISION):
+        return limit, high / previous - 1, high
 
 
 def _validate_weak_policy(table):
@@ -374,6 +418,12 @@ def validate_revision(revision):
         _validate_sys_risk(revision["sys_risk"])
         _validate_weak_policy(revision["weak_policy"])
         _validate_chase_guard(revision["chase_guard"])
+    elif _V224_ID.fullmatch(revision["id"]):
+        if set(revision) != {"id", "fallback_atr", "sys_risk", "weak_policy", "chase_guard"}:
+            raise ValueError("v224 revision requires id, fallback_atr, sys_risk, weak_policy and chase_guard")
+        _validate_sys_risk(revision["sys_risk"])
+        _validate_weak_policy(revision["weak_policy"])
+        _validate_chase_guard(revision["chase_guard"], CHASE_GUARD_V224_DEFAULTS)
     else:
         raise ValueError("unsupported v2.2 strategy revision")
     table = revision["fallback_atr"]
@@ -387,7 +437,7 @@ def validate_revision(revision):
 
 
 def revision_upgrade_allowed(current, target):
-    """Only forward switches: the v2.2 freeze to any v221/v222/v223, or one of those to a later one.
+    """Only forward switches: the v2.2 freeze to any v221/v222/v223/v224, or one of those to a later one.
 
     Revision ids compare as text, so a later family or a later date within a family is newer.
     """

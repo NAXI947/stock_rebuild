@@ -798,7 +798,8 @@ def _buy_plan_lines(buy_plan, names, meta):
                "SKIP_DIRECTION": "方向未满足开仓条件", "SKIP_UNVERIFIED": "产品资料未通过核验",
                "SKIP_ENTRY_FACTS": "开仓所需数据或门槛未满足", "SKIP_STALE_REPORT": "报告早于上次平仓",
                "SKIP_STOPPED_TODAY": "当日止损后暂停买入", "SKIP_FEED_PAUSED": "行情异常，暂停买入",
-               "SKIP_ENTRY_CUTOFF": "已过当日开仓时限", "SKIP_CHASE_DAY_GAIN": "当日涨幅达到禁追高上限"}
+               "SKIP_ENTRY_CUTOFF": "已过当日开仓时限", "SKIP_CHASE_DAY_GAIN": "当日涨幅达到禁追高上限",
+               "SKIP_CHASE_DAY_HIGH": "日内最高涨幅达到禁追高上限"}
     excluded = [f"{code}（{reasons.get(reason, reason)}，跳过买入）" for code, reason in skipped.items()]
     return candidates, excluded
 

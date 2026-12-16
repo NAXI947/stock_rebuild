@@ -114,7 +114,9 @@ def publish_round(ledger, claim, envelope, days, mapping, market, *, targets=("r
     quoted = sorted(octop.get("market_evidence", {}))
     options = {"etf_projection": dict(policy=policy, pairs=pairs, mapping=mapping, quote_sectors=quoted)}
     if getattr(ledger,"v22_worker",None):
-        options["v22_context"]=dict(request=prepared,mapping=mapping,cutoff=octop["input_cutoff"])
+        # market_quotes: the frozen snapshot's ETF quotes, read by the account for the day high (v224).
+        options["v22_context"]=dict(request=prepared,mapping=mapping,cutoff=octop["input_cutoff"],
+                                    market_quotes=(getattr(market,"body",None) or {}).get("quotes") or {})
     return ledger.publish(claim,event,days,instrument_units(mapping,at),metadata,targets=targets,**options)
 
 

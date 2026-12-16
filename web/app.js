@@ -645,7 +645,7 @@ function qmtOverviewCard(qs) {
   if (qs.unconfirmed_fee_count) alerts.push("有 "+qs.unconfirmed_fee_count+" 笔成交费用为规则估算或未填，可核销确认");
   if (alerts.length) box.append(elt("p",alerts.join("；"),"muted"));
   if (qs.top_positions?.length) {
-    const reconLabels={MATCHED:"一致",TARGET_UNKNOWN:"目标待核对",TARGET_DIFF:"目标偏差",LEDGER_DIFF:"账本偏差",T1_LOCKED:"暂无可卖",NO_SNAPSHOT:"无快照"};
+    const reconLabels={MATCHED:"一致",TARGET_UNKNOWN:"目标待核对",RED_LIGHT_SKIPPED:"红灯未跟",TARGET_DIFF:"目标偏差",LEDGER_DIFF:"账本偏差",T1_LOCKED:"暂无可卖",NO_SNAPSHOT:"无快照"};
     box.append(table(["ETF","名称","QMT 实盘份额","市值（元）","仓位占比","浮盈（元）","状态"],qs.top_positions.map(p=>[
       p.etf,p.name ?? "—",p.qmt_shares,decimalText(p.qmt_market_value),pct(p.weight_pct),
       decimalText(p.qmt_float_profit),reconLabels[p.status] ?? p.status,
@@ -2896,6 +2896,7 @@ function estimateFeePreview(side, priceText, qtyValue, rules) {
 const RECON_META = {
   MATCHED:["一致","ok"],
   TARGET_UNKNOWN:["目标待核对","muted"],
+  RED_LIGHT_SKIPPED:["红灯未跟","muted"],
   TARGET_DIFF:["目标偏差","warn"],
   LEDGER_DIFF:["账本偏差","danger"],
   T1_LOCKED:["暂无可卖","info"],
@@ -3308,7 +3309,7 @@ async function renderTrades({auto = false} = {}) {
       if (diffTarget!=null && diffTarget!==0) diffParts.push("差 "+(diffTarget>0?"+":"")+diffTarget+" 份");
       diffParts.push("可卖 "+String(r.qmt_sellable ?? 0));
       const shareNode=cellStack(
-        "实盘 "+r.qmt_shares+" / 跟单目标 "+(r.target_shares ?? "待核对"),
+        "实盘 "+r.qmt_shares+" / 跟单目标 "+(r.status==="RED_LIGHT_SKIPPED" ? "不跟（红灯期间入场）" : r.target_shares ?? "待核对"),
         diffParts.join(" · "),
         {subTone:(diffTarget!=null && diffTarget!==0)?"warn":""},
       );
@@ -3736,10 +3737,42 @@ function newsCompareTable(news) {
     validationRow(NEWS_GROUPS[key], news.compare_queued[key])), "暂无"));
   return node;
 }
+// Cycles the simulation opened under the RED light. The live follower never buys them, so the page
+// shows what the simulation made of each and what the same entry would have been at the live capital.
+const SKIP_CYCLE_STATUS = {OPEN:"持有中", WAIT_EXIT:"等待卖出", CLOSED:"已平仓"};
+function redLightSkipsCard(skips) {
+  const node = card("红灯期间入场：模拟买了、实盘没跟的周期");
+  if (!skips) { node.append(elt("p","接口暂不可用。","muted")); return node; }
+  node.append(elt("p","盘中红灯期间，模拟账户只放行尾盘轮次的买入，实盘跟单对这些周期永久跳过。这里逐笔列出模拟结果，并按当日实盘本金折算同一笔买入的份额和盈亏：估算盈亏为正表示跳过后少赚，为负表示跳过后少亏。估算按模拟成交价和份额比例折算，不含实盘自身的成交价差与费用。","muted"));
+  const t = skips.totals;
+  if (!t.cycles) { node.append(empty("还没有红灯期间入场的周期")); return node; }
+  const strip = elt("div",undefined,"turnover-metrics validation-metrics");
+  for (const [label, value, detail, tone] of [
+    ["跳过的周期", t.cycles+" 个", "已平仓 "+t.closed+" 个 · 未平仓 "+t.open+" 个", ""],
+    ["模拟盈亏合计（元）", fmtSignedDecimal(t.sim_profit), "已平仓中盈利 "+t.closed_wins+" 个", toneOf(t.sim_profit)],
+    ["估算实盘盈亏合计（元）", fmtSignedDecimal(t.live_profit),
+     t.live_estimated+" 个有当日实盘本金 · 估算买入 "+decimalText(t.live_amount)+" 元", toneOf(t.live_profit)]]) {
+    const item = elt("div",undefined,"turnover-metric");
+    item.append(elt("span",label,"muted"),elt("strong",value,"numeric "+tone),elt("small",detail,"muted"));
+    strip.append(item);
+  }
+  const signed = (value, text) => elt("span",text,"numeric "+toneOf(value));
+  node.append(strip, table(
+    ["入场时间","ETF","状态","模拟份额","模拟买入价","模拟盈亏（元）","模拟收益率","当日实盘本金","跟单系数","估算实盘份额","估算实盘金额","估算实盘盈亏（元）"],
+    skips.cycles.map(r => [String(r.opened_at).slice(5,16).replace("T"," "), r.etf+(r.name ? " "+r.name : ""),
+      SKIP_CYCLE_STATUS[r.status] || r.status, r.sim.shares, decimalText(r.sim.price,3),
+      signed(r.sim.profit, fmtSignedDecimal(r.sim.profit)), signed(r.sim.return_pct, fmtSignedPct(r.sim.return_pct)),
+      decimalText(r.live.capital), r.live.ratio == null ? "—" : Number(r.live.ratio).toFixed(4), r.live.shares ?? "—",
+      decimalText(r.live.amount), signed(r.live.profit, fmtSignedDecimal(r.live.profit))]),
+    "还没有红灯期间入场的周期"));
+  if (t.live_estimated < t.cycles)
+    node.append(elt("p","没有当日实盘本金的周期只显示模拟结果：实盘跟单服务当时没有记录到这次跳过，或持仓同步还没有上传这项数据。","muted"));
+  return node;
+}
 async function renderValidation() {
   const suffix = validationQuery();
-  const [data, news] = await Promise.all([api(apiRoot+"/candidate-validation"+suffix),
-    api(apiRoot+"/news-windows"+suffix).catch(() => null)]);
+  const [data, news, skips] = await Promise.all([api(apiRoot+"/candidate-validation"+suffix),
+    api(apiRoot+"/news-windows"+suffix).catch(() => null), api(apiRoot+"/red-light-skips").catch(() => null)]);
   if (!state.token || state.page!=="validation") return;
   const start = input("date","start",false), end = input("date","end",false);
   start.value = data.range.start; end.value = data.range.end;
@@ -3752,7 +3785,8 @@ async function renderValidation() {
     " 记止盈，先触达 "+pct(rule.stop,100)+" 记止损。新规则在收盘后用旧规则当轮的同一份冻结数据补算，不参与买卖。标签版本 "+
     data.label_version+"，规则版本 "+(data.rule_params?.version || "")+"。","muted validation-note");
   $("screen").replaceChildren(title("研判对比","旧规则（AI 研判，现行下单）与新规则（规则打分 + 新闻，影子）的收益对比",controls),
-    validationMetrics(data), ruleDefinitions(), validationChart(data), engineTable(data), newsCompareTable(news), note);
+    validationMetrics(data), ruleDefinitions(), validationChart(data), engineTable(data), newsCompareTable(news), note,
+    redLightSkipsCard(skips));
 }
 
 // News plan P2: news window operations, shown on the runtime status page.

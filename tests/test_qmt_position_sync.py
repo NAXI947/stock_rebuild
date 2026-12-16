@@ -62,6 +62,43 @@ class ClassifySnapshotTests(unittest.TestCase):
         self.assertTrue(norm["non_strategy_positions"][0]["read_only"])
         self.assertTrue(norm["non_strategy_positions"][0]["excluded_from_strategy"])
 
+    def test_skipped_cycles_are_optional_display_metadata(self):
+        snap = _sample_snapshot()
+        self.assertEqual(qmt_position_sync.classify_snapshot(snap, ALLOWED)["skipped_cycles"], {})
+        good = dict(etf="159613.SZ", reason="SKIP_INTRADAY_SYS_RISK", skipped_at="2026-12-16T14:38:48.909472+08:00",
+                    capital="75411.10")
+        snap["skipped_cycles"] = {
+            "v22:159613.SZ:2026-12-16": good,                                 # an ETF the account never held
+            "no-capital": dict(good, capital=None), "bad-capital": dict(good, capital="-1"),
+            "float-capital": dict(good, capital=75411.1), "bad-etf": dict(good, etf="159613"),
+            "bad-reason": dict(good, reason="not a code"), "bad-clock": dict(good, skipped_at="2026-12-16 14:38"),
+            "naive-clock": dict(good, skipped_at="2026-12-16T14:38:48"), "not-a-row": "x", "": good,
+        }
+        result = qmt_position_sync.classify_snapshot(snap, ALLOWED)["skipped_cycles"]
+        self.assertEqual(result["v22:159613.SZ:2026-12-16"], good)
+        self.assertEqual(sorted(result), ["bad-capital", "float-capital", "no-capital", "v22:159613.SZ:2026-12-16"])
+        self.assertEqual({result[key]["capital"] for key in ("bad-capital", "float-capital", "no-capital")}, {None})
+        for junk in ([], "x", None, 3):
+            snap["skipped_cycles"] = junk
+            self.assertEqual(qmt_position_sync.classify_snapshot(snap, ALLOWED)["skipped_cycles"], {})
+
+    def test_red_light_cycle_without_a_ratio_is_not_a_target_to_resolve(self):
+        sym = "515880.SH"
+        cycle = dict(id="key", etf=sym, status="OPEN", sys_risk_at_open=True, book=dict(lots=[dict(remaining=300)]))
+
+        def resolve(follow=None):
+            return qmt_position_sync._strategy_open_targets(None, None, follow or {}, snapshot_view=dict(cycles=[cycle]))[sym]
+
+        self.assertEqual((resolve().target, resolve().red_light), (None, True))
+        cycle["status"] = "WAIT_EXIT"
+        self.assertTrue(resolve().red_light)
+        # A cycle the follower did buy keeps its target, and one that closed has nothing left to show.
+        cycle["status"] = "OPEN"
+        followed = resolve({"key": dict(etf=sym, k="2")})
+        self.assertEqual((followed.target, followed.red_light), (600, False))
+        cycle["sys_risk_at_open"] = False
+        self.assertFalse(resolve().red_light)
+
     def test_missing_invalid_or_unmatched_ratio_and_lots(self):
         sym = "515880.SH"
         cycle = dict(id="key", etf=sym, status="OPEN", book=dict(lots=[dict(remaining=300)]))
@@ -280,6 +317,81 @@ class QmtPositionSyncIntegrationTests(unittest.TestCase):
         cycle.update(id=key+"-new", status="OPEN", book=dict(lots=[dict(remaining=9400)]))
         row, count = read()
         self.assertEqual((row["status"], row["target_shares"], count), ("TARGET_UNKNOWN", None, 0))
+
+    def test_red_light_cycle_is_labelled_and_compared_through_the_api(self):
+        # One tail-round cycle opened under the RED light, produced by the real engine.
+        from decimal import Decimal
+        from modules.strategy_hermes.simulator import Calendar, money
+        from modules.strategy_hermes.stage2.v22_replay import apply
+        from test_engine_v22 import DAYS as ENGINE_DAYS, V221, candidate, published, quote, risk
+        state = account_v22.account("50000", strategy_revision=V221)
+        days = Calendar(ENGINE_DAYS)
+        report = published(1, hour="14:30:00")
+        report.update(slot="14:30", regime="RANGE_ROTATION")
+        report["id"] += "14:30"
+        for row in report["choices"]:
+            row["explicit_selection"] = True
+        for event in (risk(0, "10:00:00"), report, quote(hour="14:31:00")):
+            apply(state, event, days)
+        state["last_event_at"] = ENGINE_DAYS[0] + "T14:31:00+08:00"
+        code_etf = candidate(1)["etf"]
+        position = state["positions"][code_etf]
+        self.assertIs(position["sys_risk_at_open"], True)
+        shares = position["book"]["fills"][0]["quantity"]
+        key = f"v22:{code_etf}:{ENGINE_DAYS[0]}"
+        with self.ledger._connect() as conn, conn.transaction():
+            conn.execute("INSERT INTO v22_accounts(ns,config,body) VALUES(%s,'{}',%s)", (self.ns, json.dumps(state)))
+        self.app = application(self.ledger, self.token, calendar=tuple(ENGINE_DAYS))
+
+        def get(path):
+            status, raw = self.request("GET", API + path)
+            self.assertEqual(status, 200, raw)
+            return json.loads(raw)
+
+        # Before the relay reports the skip only the simulated side is known.
+        view = get("/red-light-skips")
+        row, = view["cycles"]
+        self.assertEqual((row["cycle_id"], row["etf"], row["status"], row["sim"]["shares"], row["sim"]["price"]),
+                         (key, code_etf, "OPEN", shares, "10"))
+        self.assertEqual((row["live"], row["skip"]),
+                         (dict(capital=None, ratio=None, shares=None, amount=None, profit=None), None))
+        self.assertEqual((view["sim_capital"], view["totals"]["cycles"], view["totals"]["open"],
+                          view["totals"]["live_estimated"], view["totals"]["live_profit"]),
+                         ("50000.00", 1, 1, 0, None))
+
+        snap = dict(_sample_snapshot(), allowed_etfs=ALLOWED, positions=[], deals=[], skipped_cycles={
+            key: dict(etf=code_etf, reason="SKIP_INTRADAY_SYS_RISK", skipped_at=ENGINE_DAYS[0] + "T14:31:01+08:00",
+                      capital="75411.10")})
+        status, raw = self.request("POST", API + "/qmt-sync", snap)
+        self.assertEqual(status, 200, raw)
+        view = get("/red-light-skips")
+        row, = view["cycles"]
+        live_shares = int(Decimal("75411.10") / Decimal("50000.00") * shares // 100) * 100
+        self.assertGreater(live_shares, shares)
+        profit = Decimal(row["sim"]["profit"])
+        self.assertEqual(row["live"], dict(capital="75411.10", ratio="1.508222", shares=live_shares,
+                                           amount=str(money(Decimal(10) * live_shares)),
+                                           profit=str(money(profit * live_shares / shares))))
+        self.assertEqual(row["skip"], dict(reason="SKIP_INTRADAY_SYS_RISK", skipped_at=ENGINE_DAYS[0] + "T14:31:01+08:00"))
+        self.assertEqual((view["totals"]["live_estimated"], view["totals"]["live_amount"], view["totals"]["live_profit"]),
+                         (1, row["live"]["amount"], row["live"]["profit"]))
+
+        # The live ledger page names the reason instead of asking for the target to be checked.
+        sync = get("/qmt-sync")
+        recon = {item["etf"]: item for item in sync["reconciliation"]}[code_etf]
+        self.assertEqual((recon["status"], recon["target_shares"], recon["qmt_shares"], recon["sim_shares"]),
+                         ("RED_LIGHT_SKIPPED", None, 0, shares))
+        self.assertEqual(sync["portfolio_summary"]["target_diff_count"], 0)
+        # Shares of it in the account are not explained by the skip and still need checking.
+        held = dict(snap, snapshot_at="2026-12-02T15:16:40+08:00", reported_at="2026-12-02T15:16:40+08:00",
+                    allowed_etfs=ALLOWED + [code_etf],
+                    positions=[dict(symbol=code_etf, total_shares=100, sellable_shares=100, market_value="1000",
+                                    unit_cost="10")])
+        status, raw = self.request("POST", API + "/qmt-sync", held)
+        self.assertEqual(status, 200, raw)
+        recon = {item["etf"]: item for item in get("/qmt-sync")["reconciliation"]}[code_etf]
+        self.assertNotEqual(recon["status"], "RED_LIGHT_SKIPPED")
+        self.assertEqual(self.request("POST", API + "/red-light-skips", {})[0], 404)
 
     def test_ingest_monotonic_idempotent_and_web_api(self):
         # 1. Auth & pause checks

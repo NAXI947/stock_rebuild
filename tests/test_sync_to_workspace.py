@@ -105,6 +105,66 @@ class BackfillCloseTests(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(sent["body"]["deals"][0]["time"], "093009")
         self.assertTrue(sent["body"]["sync_actual_trades"])
+        self.assertNotIn("skipped_cycles", sent["body"])
+        with mock.patch.object(relay.request, "urlopen", fake_urlopen):
+            skipped = {"v22:159613.SZ:2026-12-16": dict(etf="159613.SZ", reason="SKIP_INTRADAY_SYS_RISK",
+                                                        skipped_at="2026-12-16T14:38:48+08:00", capital="75411.10")}
+            relay.push_once(self.dir / "2026-12-09.json", "http://x", "t", ["515880.SH"], skipped_cycles=skipped)
+            self.assertEqual(sent["body"]["skipped_cycles"], skipped)
+            relay.push_once(self.dir / "2026-12-09.json", "http://x", "t", ["515880.SH"], skipped_cycles={})
+            self.assertNotIn("skipped_cycles", sent["body"])
+
+    def test_skipped_cycles_carry_the_capital_of_the_day_the_cycle_opened(self):
+        path = self.dir / "skipped.sqlite"
+        db = sqlite3.connect(path)
+        db.executescript("""
+            CREATE TABLE skipped_cycle(cycle_key text primary key, symbol text, reason text, created_at text);
+            CREATE TABLE meta(k text primary key, v text);
+            INSERT INTO skipped_cycle VALUES
+                ('v22:159613.SZ:2026-12-16','159613.SZ','SKIP_INTRADAY_SYS_RISK','2026-12-16T14:38:48.909472+08:00'),
+                ('v22:512480.SH:2026-12-10','512480.SH','SKIP_INTRADAY_SYS_RISK','2026-12-11T09:31:00+08:00'),
+                ('v22:515880.SH:2026-12-09','515880.SH','SKIP_INTRADAY_SYS_RISK','2026-12-09T14:40:00+08:00');
+            INSERT INTO meta VALUES
+                ('basis:2026-12-16','{"day":"2026-12-16","ok":true,"capital":"75411.10"}'),
+                ('basis:2026-12-10','{"day":"2026-12-10","ok":false,"capital":"76480.01"}'),
+                ('basis:2026-12-11','{"day":"2026-12-11","ok":true,"capital":"75525.86"}');
+        """)
+        db.close()
+        skipped = relay.skipped_context(path)
+        self.assertEqual(list(skipped), ["v22:159613.SZ:2026-12-16", "v22:512480.SH:2026-12-10", "v22:515880.SH:2026-12-09"])
+        self.assertEqual(skipped["v22:159613.SZ:2026-12-16"],
+                         dict(etf="159613.SZ", reason="SKIP_INTRADAY_SYS_RISK",
+                              skipped_at="2026-12-16T14:38:48.909472+08:00", capital="75411.10"))
+        # Recorded a day late: the capital is that of the day the cycle opened, and an unusable basis gives none.
+        self.assertIsNone(skipped["v22:512480.SH:2026-12-10"]["capital"])
+        self.assertIsNone(skipped["v22:515880.SH:2026-12-09"]["capital"])
+        legacy = self.dir / "legacy-skip.sqlite"
+        db = sqlite3.connect(legacy)
+        db.executescript("CREATE TABLE live_cycle(symbol);")
+        db.close()
+        self.assertEqual(relay.skipped_context(legacy), {})
+        self.assertEqual(relay.skipped_context(self.dir / "missing.sqlite"), {})
+
+    def test_an_api_without_the_field_still_receives_positions(self):
+        snapshot, token = self.dir / "2026-12-09.json", self.dir / "token"
+        token.write_text("t" * 32, encoding="utf-8")
+        skipped = {"v22:159613.SZ:2026-12-16": dict(etf="159613.SZ", reason="SKIP_INTRADAY_SYS_RISK",
+                                                    skipped_at="2026-12-16T14:38:48+08:00", capital="75411.10")}
+        argv = ["relay", "--snapshot", str(snapshot), "--token-file", str(token), "--live-ledger", "unused",
+                "--backfill-close-days", "0", "--once"]
+        for replies, sent in (([(400, "{}"), (200, "{}")], [skipped, None]), ([(200, "{}")], [skipped]),
+                              ([(400, "{}"), (400, "{}")], [skipped, None])):
+            calls = []
+
+            def fake_push(path, url, token_text, symbols, *, follow_cycles=None, skipped_cycles=None):
+                calls.append(skipped_cycles)
+                return replies[len(calls) - 1]
+            with mock.patch.object(relay, "push_once", fake_push), \
+                 mock.patch.object(relay, "live_context", lambda path: ([], {})), \
+                 mock.patch.object(relay, "skipped_context", lambda path: skipped), \
+                 mock.patch("sys.argv", argv), mock.patch("builtins.print"):
+                relay.main()
+            self.assertEqual(calls, sent)
 
 
 class UploaderAndModelTests(unittest.TestCase):

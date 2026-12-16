@@ -431,3 +431,47 @@ test("trades page refreshes itself while open and pauses for dialogs, closed mar
   await context.navigate("overview");
   assert.equal(pending().length,0);
 });
+
+test("a red-light cycle the live account skipped is labelled instead of asking for its target",async()=>{
+  const sync={sync_state:"LIVE_ONLINE",reconciliation:[
+    {etf:"159613.SZ",name:"信息安全ETF",sim_shares:14200,follow_ratio:null,target_shares:null,qmt_shares:0,
+      qmt_sellable:0,target_minus_qmt:null,status:"RED_LIGHT_SKIPPED"},
+    {etf:"515880.SH",sim_shares:500,follow_ratio:null,target_shares:null,qmt_shares:100,target_minus_qmt:null,status:"TARGET_UNKNOWN"}]};
+  const {screen,context}=createHarness(url=>url.endsWith("/qmt-sync")?sync:{summary:{},fills:[]});
+  await context.navigate("trades");
+  assert.ok(screen.textContent.includes("红灯未跟"));
+  assert.ok(screen.textContent.includes("实盘 0 / 跟单目标 不跟（红灯期间入场）"));
+  assert.ok(screen.textContent.includes("模拟持仓 14200 · 跟单系数 —"));
+  assert.ok(screen.textContent.includes("实盘 100 / 跟单目标 待核对"));
+  assert.equal(css(screen,"alert-banner").length,0);
+});
+
+test("the comparison page lists red-light cycles with the estimate at the live capital",()=>{
+  const {context}=createHarness(()=>({}));
+  const skips={totals:{cycles:2,closed:1,open:1,closed_wins:1,sim_profit:"95.40",live_estimated:1,
+      live_amount:"17483.80",live_profit:"143.77"},
+    cycles:[
+      {cycle_id:"v22:159613.SZ:2026-12-16",etf:"159613.SZ",name:"信息安全ETF",status:"CLOSED",
+        opened_at:"2026-12-16T14:38:47.120000+08:00",
+        sim:{shares:14200,price:"0.817",entry_cost:"11607.56",profit:"95.40",return_pct:"0.8219"},
+        live:{capital:"75411.10",ratio:"1.508222",shares:21400,amount:"17483.80",profit:"143.77"},
+        skip:{reason:"SKIP_INTRADAY_SYS_RISK",skipped_at:"2026-12-16T14:38:48+08:00"}},
+      {cycle_id:"v22:512480.SH:2026-12-10",etf:"512480.SH",name:null,status:"OPEN",opened_at:"2026-12-10T14:33:10+08:00",
+        sim:{shares:7200,price:"0.808",entry_cost:"5822.60",profit:"-12.30",return_pct:"-0.2112"},
+        live:{capital:null,ratio:null,shares:null,amount:null,profit:null},skip:null}]};
+  const node=context.redLightSkipsCard(skips);
+  for (const part of ["2 个","已平仓 1 个 · 未平仓 1 个","+95.40","已平仓中盈利 1 个","+143.77","1 个有当日实盘本金 · 估算买入 17483.80 元",
+      "没有当日实盘本金的周期只显示模拟结果"]) assert.ok(node.textContent.includes(part),part);
+  const [head,first,second]=walk(node,n=>n.tagName==="tr");
+  assert.equal(head.cells.length,12);
+  assert.deepEqual(first.cells.map(c=>c.textContent),["12-16 14:38","159613.SZ 信息安全ETF","已平仓","14200","0.817","+95.40","+0.82%",
+    "75411.10","1.5082","21400","17483.80","+143.77"]);
+  assert.deepEqual(second.cells.map(c=>c.textContent),["12-10 14:33","512480.SH","持有中","7200","0.808","-12.30","-0.21%",
+    "—","—","—","—","—"]);
+  assert.ok(first.cells[5].children[0].className.includes("up"));
+  assert.ok(second.cells[5].children[0].className.includes("down"));
+  const none=context.redLightSkipsCard({totals:{cycles:0},cycles:[]});
+  assert.ok(none.textContent.includes("还没有红灯期间入场的周期"));
+  assert.equal(walk(none,n=>n.tagName==="tr").length,0);
+  assert.ok(context.redLightSkipsCard(null).textContent.includes("接口暂不可用"));
+});

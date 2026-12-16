@@ -24,6 +24,9 @@ from .simulator import CHINA, CODE, Calendar, decimal, integer, moment, money
 from .v22_views import read_etf_names
 
 ALIAS_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+SKIP_REASON_RE = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
+CAPITAL_RE = re.compile(r"[0-9]{1,12}(?:[.][0-9]{1,2})?\Z")
+MAX_SKIPPED_CYCLES = 500
 CLEAN_ID_RE = re.compile(r"[^A-Za-z0-9_-]")
 PRICE_QUANT = Decimal("0.0001")
 
@@ -103,6 +106,27 @@ def _follow_cycles(raw, allowed):
                 continue
             if re.fullmatch(r"[0-9]{1,10}(?:[.][0-9]{1,28})?", k) and Decimal(k) > 0:
                 result[key] = dict(etf=sym, k=k)
+    return result
+
+
+def _skipped_cycles(raw):
+    """Cycles the live follower skipped, with that day's strategy capital. Display metadata like follow_cycles."""
+    result = {}
+    if isinstance(raw, dict):
+        for key, row in list(raw.items())[:MAX_SKIPPED_CYCLES]:
+            if not isinstance(key, str) or not key or len(key) > 256 or not isinstance(row, dict):
+                continue
+            sym, reason, capital = row.get("etf"), row.get("reason"), row.get("capital")
+            if (not isinstance(sym, str) or not CODE.fullmatch(sym)
+                    or not isinstance(reason, str) or not SKIP_REASON_RE.fullmatch(reason)):
+                continue
+            try:
+                skipped_at = moment(row.get("skipped_at")).isoformat()
+            except (TypeError, ValueError):
+                continue
+            if not (isinstance(capital, str) and CAPITAL_RE.fullmatch(capital) and Decimal(capital) > 0):
+                capital = None
+            result[key] = dict(etf=sym, reason=reason, skipped_at=skipped_at, capital=capital)
     return result
 
 
@@ -203,6 +227,7 @@ def classify_snapshot(doc, allowed_etfs, *, account_alias=None):
         non_strategy_market_value=_fmt_dec(non_strategy_mv),
         allowed_etfs=allowed,
         follow_cycles=_follow_cycles(doc.get("follow_cycles"), allowed_set),
+        skipped_cycles=_skipped_cycles(doc.get("skipped_cycles")),
         strategy_positions=strategy_positions,
         non_strategy_positions=non_strategy_positions,
         orders_count=_nonneg_int(doc.get("orders_count", 0)) if doc.get("orders_count") is not None else 0,
@@ -298,6 +323,7 @@ class _FollowTarget(NamedTuple):
     ratio: str | None = None
     target: int | None = None
     cycle: dict | None = None
+    red_light: bool = False
 
 
 def _exit_indicators(cycle, now, calendar, ttl_seconds):
@@ -384,7 +410,9 @@ def _strategy_open_targets(ledger, calendar, follow, *, snapshot_view=None):
             targets[sym] = _FollowTarget()
         else:
             matched = cycle if ratio and remaining and state in ("OPEN", "WAIT_EXIT") else None
-            targets[sym] = _FollowTarget(remaining, ratio, target, matched)
+            # Opened under the RED light: the follower never buys it, so it has no frozen ratio.
+            red_light = cycle.get("sys_risk_at_open") is True and not ratio and state in ("OPEN", "WAIT_EXIT")
+            targets[sym] = _FollowTarget(remaining, ratio, target, matched, red_light)
     return targets
 
 
@@ -461,7 +489,7 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60,
     reconciliation = []
     qmt_float_total = Decimal("0.00")
     for sym in symbols:
-        sim_shares, follow_ratio, target_shares, cycle = targets.get(sym, _FollowTarget())
+        sim_shares, follow_ratio, target_shares, cycle, red_light = targets.get(sym, _FollowTarget())
         qpos = qmt_map.get(sym)
         lpos = ledger_map.get(sym)
         qmt_shares = qpos["total_shares"] if qpos else 0
@@ -476,7 +504,8 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60,
         elif qmt_minus_ledger not in (0, None):
             status = "LEDGER_DIFF"
         elif target_shares is None:
-            status = "TARGET_UNKNOWN"
+            # A RED-light cycle that the account holds none of needs no check; anything held still does.
+            status = "RED_LIGHT_SKIPPED" if red_light and qmt_shares == 0 and ledger_shares == 0 else "TARGET_UNKNOWN"
         elif qmt_shares > 0 and qmt_sellable == 0:
             status = "T1_LOCKED" if target_minus_qmt == 0 else "TARGET_DIFF"
         elif target_minus_qmt != 0:

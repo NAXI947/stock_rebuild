@@ -36,7 +36,12 @@ def normalize_deal_times(deals):
     return out
 
 
-def push_once(snap_path: Path, api_url: str, token: str, allowed_etfs: list[str], *, follow_cycles=None) -> tuple[int, str]:
+CYCLE_DAY = re.compile(r":([0-9]{4}-[0-9]{2}-[0-9]{2})\Z")
+MAX_SKIPPED_CYCLES = 200
+
+
+def push_once(snap_path: Path, api_url: str, token: str, allowed_etfs: list[str], *, follow_cycles=None,
+              skipped_cycles=None) -> tuple[int, str]:
     raw_doc = json.loads(snap_path.read_bytes().decode("utf-8"))
     doc = {k: v for k, v in raw_doc.items() if k in ALLOWED_BODY_FIELDS}
     if isinstance(doc.get("deals"), list):
@@ -45,6 +50,8 @@ def push_once(snap_path: Path, api_url: str, token: str, allowed_etfs: list[str]
     doc["sync_actual_trades"] = True
     if follow_cycles is not None:
         doc["follow_cycles"] = follow_cycles
+    if skipped_cycles:
+        doc["skipped_cycles"] = skipped_cycles
     raw = json.dumps(doc, ensure_ascii=False).encode("utf-8")
     req = request.Request(
         api_url,
@@ -110,6 +117,42 @@ def live_context(ledger_path):
         return [], {}
 
 
+def skipped_context(ledger_path):
+    """Cycles the follower skipped under the RED light, with that day's strategy capital.
+
+    Read-only display metadata for the workbench comparison; an unreadable ledger yields nothing.
+    """
+    path = Path(ledger_path)
+    if not path.is_file():
+        return {}
+    try:
+        conn = sqlite3.connect("file:%s?mode=ro" % path.as_posix(), uri=True, timeout=2)
+        try:
+            conn.execute("BEGIN")
+            result = {}
+            rows = conn.execute("SELECT cycle_key, symbol, reason, created_at FROM skipped_cycle"
+                                " ORDER BY created_at DESC LIMIT ?", (MAX_SKIPPED_CYCLES,)).fetchall()
+            for key, symbol, reason, created_at in rows:
+                # The basis of the day the cycle opened is the capital its first live buy would have used.
+                day = CYCLE_DAY.search(str(key))
+                basis = conn.execute("SELECT v FROM meta WHERE k=?",
+                                     ("basis:" + (day.group(1) if day else str(created_at)[:10]),)).fetchone()
+                capital = None
+                try:
+                    doc = json.loads(basis[0]) if basis else None
+                    if isinstance(doc, dict) and doc.get("ok") is True and isinstance(doc.get("capital"), str):
+                        capital = doc["capital"]
+                except (TypeError, ValueError):
+                    pass
+                result[key] = dict(etf=symbol, reason=reason, skipped_at=created_at, capital=capital)
+            return result
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        print(f"SYNC_SKIPPED_ERROR {type(exc).__name__}", flush=True)
+        return {}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--snapshot", default="/srv/hermes-qmt-bridge/prod/live/auto/snapshot/latest_snapshot.json")
@@ -129,6 +172,7 @@ def main():
     last_mtime = None
     close_dir = Path(args.close_dir) if args.close_dir else snap_path.parent / "close"
     close_backfilled = args.backfill_close_days <= 0
+    send_skipped = True
 
     while True:
         try:
@@ -143,7 +187,17 @@ def main():
                     token = token_path.read_text(encoding="utf-8").strip()
                     admitted, cycles = live_context(args.live_ledger)
                     symbols = sorted(set(allowed) | set(admitted))
-                    code, body = push_once(snap_path, args.api_url, token, symbols, follow_cycles=cycles)
+                    skipped = skipped_context(args.live_ledger) if send_skipped else {}
+                    code, body = push_once(snap_path, args.api_url, token, symbols, follow_cycles=cycles,
+                                           skipped_cycles=skipped)
+                    if code == 400 and skipped:
+                        # An API that predates this field rejects the whole snapshot. Positions and fills
+                        # come first: resend without it, and if that is accepted stop sending the field
+                        # until this relay restarts.
+                        code, body = push_once(snap_path, args.api_url, token, symbols, follow_cycles=cycles)
+                        if code == 200:
+                            send_skipped = False
+                            print("SYNC_SKIPPED_REJECTED sent without skipped_cycles", flush=True)
                     print(f"SYNC_HTTP status={code} body={body}", flush=True)
                     if code == 200:
                         last_mtime = mtime

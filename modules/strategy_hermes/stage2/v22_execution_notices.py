@@ -91,6 +91,8 @@ def transition_line(change):
             f" × {change['quantity']:,} 份｜成交金额 {decimal(change['amount']):,.2f} 元")
     if change.get("remaining"):
         line += f"｜尚待卖出 {change['remaining']:,} 份"
+    if change["action"] == "BUY" and change.get("sys_risk_at_open"):
+        line += "｜红灯期间入场，实盘不跟"
     return line
 
 

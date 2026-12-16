@@ -1,5 +1,24 @@
 # 策略与架构变更记录
 
+## 2026-12-16 · 红灯期间入场的周期：通知、实盘记账标签与研判对比（系统架构）
+
+- **阶段**。调测服务器验收完成，尚未发布到执行服务器；发布结果另记。
+- **起因**。2026-12-16 13:32 红灯点亮（B 类）后，14:30 轮的 159613.SZ 在模拟账户 14:38:47 成交，持仓带 `sys_risk_at_open=true`；实盘跟单 14:38:48 按规则记 `SKIP_CYCLE`（`SKIP_INTRADAY_SYS_RISK`），没有发指令。这是该规则第一次触发，暴露出三处缺口：QQ 成交通知不提红灯入场和实盘不跟；工作台「实盘记账」把它归入「目标待核对」，与缺系数、周期冲突等需要处理的情况无法区分；没有任何页面比较这些周期的模拟结果与实盘少做的部分。
+- **变更**。都只读，不改买卖和跟单规则。
+  - QQ：红灯期间入场的买入成交行末加「红灯期间入场，实盘不跟」。成交回执的结构化明细在这类买入上多一项 `sys_risk_at_open=true`，其余回执不变。
+  - 实盘记账：新增状态 `RED_LIGHT_SKIPPED`（「红灯未跟」）。模拟仍持有、QMT 与实盘成交账本都没有该标的、且模拟周期带 `sys_risk_at_open` 时使用，跟单目标一栏写「不跟（红灯期间入场）」，不计入目标偏差；账户里有该标的份额时仍按原规则显示。
+  - 研判对比：页面底部新增「红灯期间入场：模拟买了、实盘没跟的周期」，逐笔列出模拟份额、买入价、盈亏、收益率，以及按周期开仓日实盘基准本金折算的系数、份额、金额和盈亏，并给出合计。接口 `GET /api/v2/workspace/red-light-skips`。
+  - 持仓同步：`hermes-qmt-position-sync` 从跟单账本只读取出 `skipped_cycle`（最近 200 条）和对应开仓日的基准本金，随快照以 `skipped_cycles` 上报；`POST /qmt-sync` 接受并校验该可选字段，随最新快照保存。旧 API 拒绝该字段时，同步服务不带该字段重发并在重启前停止发送，持仓和成交入库不受影响。
+- **影响范围**。模拟账户状态、成交、撤单、策略参数、实盘跟单服务（`live_follow`）、Windows 控制台和 QMT 模型均不变；无数据库迁移。「研判对比」的新旧规则对比不变。与最初的设想不同，折算所需的当日实盘本金工作台里没有历史记录，只能由持仓同步服务从跟单账本读取，因此本次改动包含主机上的 `sync_to_workspace.py`。
+- **口径**。`系数 = 开仓日实盘基准本金 / 模拟本金`，`估算份额 = floor(模拟买入份额 × 系数 / 100) × 100`（与跟单服务相同），`估算金额 = 模拟买入时卖一价 × 估算份额`，`估算盈亏 = 模拟盈亏 × 估算份额 / 模拟买入份额`。不含实盘自身的成交价差与费用差异。详见[研判对比](candidate-validation.md#红灯期间入场的周期实盘未跟)。
+- **入口**。`modules/strategy_hermes/account_v22.py`（`finish`）、`modules/strategy_hermes/stage2/v22_execution_notices.py`、`modules/strategy_hermes/qmt_position_sync.py`（`_skipped_cycles`、`_strategy_open_targets`、`read_sync_view`）、`modules/strategy_hermes/red_light_skips.py`（新增）、`modules/strategy_hermes/workspace_web.py`、`qmt_bridge/sync_to_workspace.py`（`skipped_context`）、`web/app.js`。
+- **发布顺序**。先发布 API 与网页，再把主机 `/opt/hermes-signal-bridge/sync_to_workspace.py` 换成本版并重启 `hermes-qmt-position-sync`，等下一帧核验 `SYNC_HTTP status=200`。回退顺序相反。
+- **验证**。
+  - 调测服务器回归（`/opt/workspace/stock-v4-wip-red-light`，`217ff6d` 加本次改动）：迁移升级通过；后端 `Ran 1386 tests in 394.885s OK (skipped=11)`，含新增 6 项；ETF 验收 `OK`；前端 51 项通过、0 项失败，含新增 2 项。
+  - 新增用例覆盖：真实引擎在红灯下由 14:30 轮开出的周期，成交通知带标记和「红灯期间入场，实盘不跟」，同一笔买入在非红灯下两者都没有；该周期经 `POST /qmt-sync` 上报后，`/red-light-skips` 返回的系数、份额、金额、盈亏与公式逐项相等，上报前只有模拟一侧；`/qmt-sync` 对应行为 `RED_LIGHT_SKIPPED` 且不计目标偏差，账户里出现该标的份额后不再使用该状态；`skipped_cycles` 的非法行被丢弃、非法本金置空，不影响快照入库；同步服务按周期开仓日取基准本金，基准不可用时为空，旧账本和缺文件返回空；API 以 400 拒绝该字段时改为不带字段重发。
+  - 执行服务器只读核对：用本版 `skipped_context` 读取正式跟单账本，得到 `v22:159613.SZ:2026-12-16`、本金 75,411.10 元，与同日 588200.SH 冻结的系数 1.508222 一致。按此折算该周期为 21,400 份。
+- **说明文档**。[QMT 实盘链路](qmt-live-shm.md)、[研判对比](candidate-validation.md)、[现行策略与系统架构](strategy-and-architecture.md) 6.9、[QQ 通知模板](qq-message-templates.md)。
+
 ## 2026-12-16 · ETF 关联事实计算提速：个股行情对齐与涨跌幅解析各做一次（系统架构）
 
 - **阶段**。已于 2026-12-16 16:26 收盘后发布到执行服务器。应用 `801fda9`（[构建 49750502036](https://github.com/NAXI947/stock_rebuild/actions/runs/49750502036)，[审批 49752328682](https://github.com/NAXI947/stock_rebuild/actions/runs/49752328682)，发布记录 `dd1b6626…`，backend `sha256:6e38c939…`，web `sha256:b9dd4673…`，迁移仍为 `0030`）。首个生效轮次为 2026-12-17 09:35。本机、调测服务器与执行服务器三端对齐。

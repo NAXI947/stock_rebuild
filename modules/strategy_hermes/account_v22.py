@@ -619,10 +619,14 @@ def finish(state, event, o, result, q):
     state["positions"][o["etf"]]["book"]["fills"].append(fill)
     if o.get("remaining", 0) == 0:
         o.update(state="FILLED", closed_at=event["at"])
+    details = {}
+    if o["action"] == "BUY" and state["positions"][o["etf"]].get("sys_risk_at_open") is True:
+        # Opened under the intraday RED light: the notice says the live follower does not follow it.
+        details["sys_risk_at_open"] = True
     execution_change(event, "FILL", o, reason=o["reason"], price=fill["price"], quantity=fill["quantity"],
                      amount=fill["amount"], fee=fill["fee"], data_at=fill["data_at"],
                      remaining=o.get("remaining", 0), trigger_price=o.get("trigger_price"),
-                     bid=fill["bid"], ask=fill["ask"], ask_depth_cny=fill["ask_depth_cny"])
+                     bid=fill["bid"], ask=fill["ask"], ask_depth_cny=fill["ask_depth_cny"], **details)
 
 
 def sale_locked_today(book, day):

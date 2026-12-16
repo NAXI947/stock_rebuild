@@ -51,6 +51,31 @@ class ExecutionNotices(unittest.TestCase):
         self.assertIn("买入成交", filled["text"])
         self.assertEqual(self.transitions(quote(3, hour="09:35:30")), [])
 
+    def test_red_light_entry_says_the_live_account_does_not_follow(self):
+        from test_engine_v22 import V221, risk
+
+        def late_report():
+            report = published(1, hour="14:30:00")
+            report.update(slot="14:30", regime="RANGE_ROTATION")
+            report["id"] += "14:30"
+            for row in report["choices"]:
+                row["explicit_selection"] = True
+            return report
+
+        self.state = engine.account("50000", strategy_revision=V221)
+        self.assertEqual(self.transitions(risk(0, "10:00:00")), [])
+        self.transitions(late_report())
+        filled, = self.transitions(quote(hour="14:31:00"))
+        self.assertIs(filled["transitions"][0]["sys_risk_at_open"], True)
+        self.assertIn("买入成交", filled["text"])
+        self.assertTrue(filled["text"].endswith("｜红灯期间入场，实盘不跟"), filled["text"])
+        # The same entry without the RED light carries neither the flag nor the sentence.
+        self.state = engine.account("50000", strategy_revision=V221)
+        self.transitions(late_report())
+        normal, = self.transitions(quote(hour="14:31:00"))
+        self.assertNotIn("sys_risk_at_open", normal["transitions"][0])
+        self.assertNotIn("红灯", normal["text"])
+
     def test_ask_depth_cancellation_wait_label_and_fill_wording(self):
         self.transitions(published(3))
         for seconds in (5, 10, 15):

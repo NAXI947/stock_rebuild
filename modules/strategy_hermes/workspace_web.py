@@ -358,6 +358,11 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
             return 200, read_validation(ledger, env.get("QUERY_STRING", ""))
         except ValueError:
             raise APIError(400, "INVALID_VALIDATION_QUERY") from None
+    if path == API+"/red-light-skips":
+        if method != "GET" or env.get("QUERY_STRING"):
+            raise APIError(404, "NOT_FOUND")
+        from . import red_light_skips
+        return 200, red_light_skips.read(ledger, calendar, datetime.now(CHINA))
     if path == API+"/news-windows":
         if method != "GET":
             raise APIError(404, "NOT_FOUND")
@@ -547,6 +552,7 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
                 "account_alias","account_tail","snapshot_at","at","reported_at",
                 "cash_available","cash_frozen","total_asset","positions","deals",
                 "orders_count","deals_count","statuses","allowed_etfs","sync_actual_trades","follow_cycles",
+                "skipped_cycles",
             })
             allowed_etfs=body.get("allowed_etfs")
             if not isinstance(allowed_etfs,list) or not allowed_etfs:

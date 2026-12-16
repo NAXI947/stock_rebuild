@@ -31,6 +31,7 @@
 
 - **盘中系统性风险熔断（OCTOP v2.2.1）**：每轮 `run_pass()` 读 `<redis_prefix>snap:hermes:intraday_risk`（逻辑键 `snap:hermes:intraday_risk`，与 `snap:hermes:cycle_positions` 同前缀）。`RED` 且快照有效：暂停所有新实盘买单，并对未终结、未发撤单的实盘买单撤单（`INTRADAY_SYS_RISK`）。快照读不到、`trade_date` 不是当日或 `evaluated_at` 距今超过 `sys_risk_ttl_seconds=180` 秒：状态未知（fail-closed），暂停新买单、不主动撤单，恢复后当日开出的周期仍可补买，跨日不补。`DATA_STALE_SILENT` 或 `NORMAL` 且快照有效：照常跟随。卖出、减仓、清仓、撤单与回执在任何状态下都不受影响。
 - **永久跳过**：模拟周期 `sys_risk_at_open=true`（红灯期间开出）写入 SQLite `skipped_cycle(cycle_key, symbol, reason, created_at)`，`reason=SKIP_INTRADAY_SYS_RISK`，此后不买、红灯解除也不补；该周期没有 `live_cycle` 持有量，后续减仓/平仓信号自然忽略。在途买单被红灯撤销的周期已有 `live_cycle`，按原规则不再补买。状态变化、撤单和跳过写入 `ledger.log()`（`SYS_RISK`、`CANCEL`、`SKIP_CYCLE`）及订单链日志，`status/live_follow.json` 增加 `sys_risk` 字段，被拦截时 `blocked` 含 `BUY:INTRADAY_SYS_RISK` 或 `BUY:SYS_RISK_*`。
+- **跳过周期的提示与对比**：模拟账户这类买入的 QQ 成交通知末尾写「红灯期间入场，实盘不跟」；工作台「实盘记账」把模拟持有、账户未持有的这类周期标为「红灯未跟」；「研判对比」页逐笔列出模拟结果和按当日实盘本金折算的份额、盈亏。数据来源和口径见下文「工作台跟单目标核对」第 5 条与[研判对比](candidate-validation.md#红灯期间入场的周期实盘未跟)。三者都只读，不改跟单规则，也不产生任何指令。
 - **上线顺序**：该熔断随 `qmt_bridge/live_follow.py` 单独更新。先确认 worker 已在发布 `snap:hermes:intraday_risk`（否则按状态未知暂停全部新买），以 `dry_run` 运行至少 1 个交易日并留存 RED、状态未知、`DATA_STALE_SILENT`、永久跳过的记录，再经人工批准恢复 `full_auto`。
 
 参数默认值在 `live_follow.py` 的 `DEFAULTS` 和 `pending_relay.py` 的 `DEFAULTS`，部署值见 [live_follow.example.json](../qmt_bridge/live_follow.example.json) 和 [pending_relay.example.json](../qmt_bridge/pending_relay.example.json)。
@@ -55,6 +56,7 @@ OPEN、WAIT_EXIT 要有非空批次、非负整数余额、总量大于零且不
 2. 工作台把有效系数随快照存入 `qmt_live_snapshots.body`。读取时按周期 ID 和 ETF 同时匹配模拟账户。开仓周期按 `floor(模拟剩余份额 × 冻结系数 / 100) × 100` 计算目标。页面仅将系数显示为四位小数，计算使用原始十进制值。差额为跟单目标减 QMT 实持，正值表示实持偏少，负值表示实持偏多。
 3. 同周期模拟已平仓且剩余为零时目标为零。等待退出、缺少匹配系数、同标的有多个候选周期或剩余份额无效时，目标及差额为空，显示「目标待核对」。不计入目标偏差。QMT 与实盘成交账本的差异仍优先显示。「仅看偏差」保留目标偏差、账本偏差及缺失成本记录。
 4. 发布先更新 API 和网页，再更新主机 `qmt_bridge/sync_to_workspace.py` 并重启 `hermes-qmt-position-sync`，等下一帧核验。回退顺序相反，旧 API 会拒绝新增字段。无需数据库迁移，不调整跟单服务、Windows 控制台或 QMT 模型。
+5. 红灯期间开出的模拟周期（`sys_risk_at_open=true`）没有跟单系数。模拟仍持有（开仓或等待退出）、QMT 与实盘成交账本都没有该标的时，状态为 `RED_LIGHT_SKIPPED`，显示「红灯未跟」，跟单目标一栏写「不跟（红灯期间入场）」，不计入目标偏差；账户里出现该标的份额时仍按账本偏差或「目标待核对」处理。判断只用模拟周期自带的标记。`hermes-qmt-position-sync` 另在同一次提交里带上 `skipped_cycles[cycle_key] = {etf, reason, skipped_at, capital}`：周期来自跟单账本的 `skipped_cycle`（最近 200 条），`capital` 是周期开仓日的开盘基准本金（`meta` 的 `basis:<日期>`，基准不可用时为空）。工作台把它随最新快照保存，只供「研判对比」页折算，不参与目标核对。旧 API 拒绝该字段时，同步服务改为不带该字段重发，保证持仓和成交照常入库，并在重启前不再发送。
 
 ### 实盘记账中的策略退出指标
 

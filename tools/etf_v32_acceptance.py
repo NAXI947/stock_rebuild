@@ -598,7 +598,7 @@ class PublishAcceptance(unittest.TestCase):
         text = render_message("research", sections)["text"]
         for label in ("穿透统计", "可选配对", "当前资料范围未找到", "缺成分权重", "IOPV"):
             self.assertNotIn(label, text)
-        self.assertIn("正在交易", text)
+        self.assertIn("【模拟交易】", text)
         self.assertIn(f"{code}｜待买", text)
         self.assertIn(code+" 买入", text)
         self.assertEqual(orders, [("BUY", "PENDING")])

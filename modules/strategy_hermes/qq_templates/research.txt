@@ -1,23 +1,24 @@
 {{title}}
-{{clock}}
+🕒 {{clock}}
 
-【模拟交易】
+📋【模拟交易】
 {{simulation}}
 {{etf_candidates}}
 
-【持仓与待买】
+💼【持仓与待买】
 {{holdings}}
 
-【交易限制】
+⛔【交易限制】
 {{etf_blocked}}
 
-【市场】{{regime}}
+📊【大盘】{{regime}}
 {{market}}
 {{leaders}}
 
-【板块关注】
+🔎【板块关注】
 {{attention_boards}}
-【风险提示】
+
+⚠️【风险提示】
 {{risk_boards}}
 {{details}}
 

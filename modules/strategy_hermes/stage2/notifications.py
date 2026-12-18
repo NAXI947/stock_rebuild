@@ -755,6 +755,8 @@ def _holding_line(cycle, at, *, compact=False):
             state = "满仓"
     title = " ".join(filter(None, (cycle["etf"], _text(cycle.get("display_name"), 18))))
     if status == "WAIT_BUY":
+        if compact:
+            title = "⏳ " + title
         pending = _pending_label("BUY", None, at, cycle.get("pending_reason"))
         order = next((o for o in cycle.get("orders", ()) if o["action"] == "BUY" and o["status"] == "PENDING"), {})
         reserved = _reserved_amount(order.get("budget"))
@@ -795,7 +797,8 @@ def _holding_line(cycle, at, *, compact=False):
             parts.append(f"最高{peak:+.2%}")
         if protection not in ("未启用保本", "—"):
             parts.append(protection)
-        return f"{title}｜{label}\n  " + " · ".join(filter(None, parts))
+        marker = "▪" if not current else "▼" if current < 0 else "▲"
+        return f"◆ {title}｜{label}\n  {marker} " + " · ".join(filter(None, parts))
     return f"{title}｜{state}｜浮盈 {value}（峰 {high}）｜{timing}｜{protection}"
 
 
@@ -880,7 +883,7 @@ def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), reg
     if buy_plan is not None:
         if isinstance(scope, dict):
             counts = scope.get("board_counts") or {}
-            market = "板块 " + " · ".join(
+            market = "📌 板块 " + " · ".join(
                 label + (str(counts[k]) if type(counts.get(k)) is int else "未知")
                 for k, label in (("up", "涨"), ("down", "跌"), ("flat", "平"), ("unknown", "缺数据"))
                 if k in ("up", "down") or counts.get(k) != 0)
@@ -893,11 +896,11 @@ def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), reg
             clock = f"报告 {at:%H:%M:%S} · " + (f"行情 {moment(observed):%H:%M:%S}" if observed else "行情时间未知")
             clock += {"READY": "", "PARTIAL": " · 数据不全", "UNAVAILABLE": " · 数据缺失"}[report["status"]]
         return dict(title=title, clock=clock, regime=REGIME_LABELS.get(regime, "状态待确认"),
-                    market=market, leaders=leaders.replace("🚀 ", "").replace("💧 ", ""),
+                    market=market, leaders=leaders.replace("🚀 ", "📈 ").replace("💧 ", "📉 "),
                     attention_boards="\n".join(attention[:4]) or "无新增或加强板块",
                     risk_boards="\n".join(held_risks + risks[:2]) or "暂无板块预警",
-                    simulation="\n".join(nodes).replace("等待节点后新报价", "等待研判后的新报价") or ("试发，无交易指令" if preview else "无待执行订单"),
-                    etf_candidates="\n".join(candidates),
+                    simulation="\n".join("▸ " + node for node in nodes).replace("等待节点后新报价", "等待研判后的新报价") or ("试发，无交易指令" if preview else "○ 无待执行订单"),
+                    etf_candidates="\n".join("▸ " + item for item in candidates),
                     holdings="\n".join(_holding_line(c, at, compact=True) for c in cycles).replace(
                         "等待节点后新报价", "等待研判后的新报价") or "空仓",
                     etf_blocked="\n".join(dict.fromkeys(blocked)) or "无",

@@ -44,12 +44,19 @@ def restriction_lines(skipped):
             label = REASONS.get(reason, "交易受限，原因待核实")
             if reason == "SKIP_WEAK_QUOTE_UNAVAILABLE" and issue in QUOTE_ISSUES:
                 label = QUOTE_ISSUES[issue] + "，暂未确认转弱"
-            groups.setdefault(label, []).append(code)
+            icon = {
+                "SKIP_WEAK_QUOTE_UNAVAILABLE": "⚠️",
+                "SKIP_WEAK_T0_LOCKED": "🔒",
+                "SKIP_CHASE_DAY_HIGH": "🚫",
+                "SKIP_CHASE_DAY_GAIN": "🚫",
+                "SKIP_INTRADAY_SYS_RISK": "🛑",
+            }.get(reason, "▪")
+            groups.setdefault((icon, label), []).append(code)
     lines = []
-    for label, codes in groups.items():
+    for (icon, label), codes in groups.items():
         if len(codes) == 1:
-            lines.append(f"{codes[0]}（{label}）")
+            lines.append(f"{icon} {codes[0]}（{label}）")
         else:
-            lines.append(label + "：")
+            lines.append(f"{icon} {label}：")
             lines.extend("  " + "、".join(codes[i:i+3]) for i in range(0, len(codes), 3))
     return lines

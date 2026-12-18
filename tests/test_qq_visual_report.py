@@ -390,6 +390,9 @@ class CompactResearch(TestCase):
         for label in ("T+1限制卖出", "盘中最高涨幅", "市场风险过高", "原因待核实"):
             self.assertIn(label, text)
         self.assertEqual(text.count("行情不可用"), 1)
+        for tag in ("📋【模拟交易】", "💼【持仓与待买】", "⛔【交易限制】", "📊【大盘】",
+                    "⚠️ 行情不可用", "🔒 159796.SZ", "🚫 159766.SZ", "📈 领涨", "📉 领跌"):
+            self.assertIn(tag, text)
         for wrong in ("SKIP_", "跳过买入", "核心明细", "板块关联"):
             self.assertNotIn(wrong, text)
 

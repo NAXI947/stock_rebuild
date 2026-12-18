@@ -107,11 +107,11 @@ class ReportConsistency(TestCase):
                        recommendation_status='CONFIRMED', representativeness=pair)
         entry['input_meta']['etf_recommendations'] = dict(method='etf-direction-first-v3',
             sectors={SID: dict(representatives=[ETF], products=[product])})
-        self.assertIn('暴露 33.34%', visual_brief_sections('13:05', entry, [])['etf_candidates'])
+        self.assertIn('板块权重 33.34%', visual_brief_sections('13:05', entry, [])['etf_candidates'])
         pair['exposure_basis'] = 'KNOWN_LOWER_BOUND'
-        self.assertIn('暴露 ≥33.33%', visual_brief_sections('13:05', entry, [])['etf_candidates'])
+        self.assertIn('板块权重 ≥33.33%', visual_brief_sections('13:05', entry, [])['etf_candidates'])
         pair['known_exposure'] = 'NaN'
-        self.assertIn('暴露 待核实', visual_brief_sections('13:05', entry, [])['etf_candidates'])
+        self.assertIn('板块权重 待核实', visual_brief_sections('13:05', entry, [])['etf_candidates'])
 
     def test_entry_pause_reason_matches_recommendation_and_pending_order(self):
         for reason, label in (
@@ -139,6 +139,6 @@ class ReportConsistency(TestCase):
                      association_basis='EXPLICIT_INDEX_RELATION',matched=[],quality=['WEIGHTS_UNVERIFIED'])])})
         fields = visual_brief_sections('13:05', entry, [])
         self.assertIn(ETF, fields['etf_candidates'])
-        self.assertIn('暴露 待核实', fields['etf_candidates'])
+        self.assertIn('板块权重 待核实', fields['etf_candidates'])
         self.assertNotIn('1351只ETF', render_message('research',fields)['text'])
         self.assertEqual(fields['etf_blocked'],'')

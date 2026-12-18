@@ -348,7 +348,7 @@ class NativeRoundIntegration(unittest.TestCase):
         self.assertEqual(result['state'],'PUBLISHED',result)
         self.assertNotIn('prepare_seconds',result)
         self.assertEqual(result['qq']['state'],'PENDING')
-        for part in ('🔥 值得关注','🟢 候选：','💼 正在交易','当前空仓','🤖 节点：','⚠️ 风险预警'):
+        for part in ('【板块关注】','【交易限制】','【持仓与待买】','当前空仓','【模拟交易】','【风险提示】'):
             self.assertIn(part,result['feedback'])
         for part in ('📈 个股：','穿透统计','IOPV'):
             self.assertNotIn(part,result['feedback'])

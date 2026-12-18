@@ -4,7 +4,7 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `research.txt` | 五轮报告的机会、候选、持仓、交易节点、风险和详情。 |
+| `research.txt` | 五轮模拟交易、持仓、交易限制、市场与板块提示。v2.2 详细依据保留在工作台。 |
 | `maintenance.txt` | ETF 资料维护的状态、资料日期、缺项及任务 ID。 |
 | `status.txt` | 失败、跳过、暂停及原生会话异常。 |
 | `validation.txt` | 用已核实的联调结果生成人工验收消息。 |
@@ -26,3 +26,9 @@ python -B -m unittest discover -s tests -p 'test_qq_*.py' -v
 ```
 
 数据库用例需要隔离 PostgreSQL、Redis 和 `STAGE2_TEST_ENV_FILE`。投递与重试逻辑见 [notifications.py](../modules/strategy_hermes/stage2/notifications.py)，挂载配置见 [自动化 Compose](../deploy/docker-compose.automation.yml)。
+
+## 盘中简报
+
+v2.2 按交易审计原因分组列出 ETF，同一标的可有多项限制。转弱检查与开仓限制分别解释。
+新记录的 quote_issue 细分报价缺失、超时、暂停和价格基准缺失等情况。历史记录沿用通用原因。
+发布时同步 research.txt 到受管模板目录。验证时使用 tests/test_qq_visual_report.py 和 tests/test_qq_templates.py。

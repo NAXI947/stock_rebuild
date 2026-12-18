@@ -17,7 +17,7 @@ class QQTemplates(unittest.TestCase):
                       details=['【银行】\n✅ 依据：上涨\n⚡ 反证：待核实\n🛡️ 风控：条件未满足'])
         before=deepcopy(fields)
         text=render_message('research',fields)['text']
-        self.assertIn('🤖 节点：无待执行',text)
+        self.assertIn('【模拟交易】\n无待执行',text)
         self.assertIn('涨10\n243板块',text)
         self.assertIn('反证：待核实',text)
         self.assertEqual(fields,before)

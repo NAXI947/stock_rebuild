@@ -44,7 +44,7 @@ def cancellation_reason(change):
             return "隔夜复核时收益已低于目标止盈幅度的 60%"
         return "隔夜止损单满足反包撤销条件"
     if reason != "SKIP_THIN_BOOK":
-        return CANCEL_REASONS.get(reason, reason)
+        return CANCEL_REASONS.get(reason, "撤单原因待核实")
     block = change["block"]
     if block == "SPREAD_TOO_WIDE":
         bid, ask = decimal(change["bid"]), decimal(change["ask"])
@@ -76,7 +76,7 @@ def transition_line(change):
         return (f"候补转待买｜{symbol}｜{cause}，按{rank}递补"
                 f"｜预占 {decimal(change['budget']):,.2f} 元，等待节点后新报价核验")
     action = {"BUY": "买入", "REDUCE": "减仓", "EXIT": "清仓"}[change["action"]]
-    reason = EXIT_LABELS.get(change["reason"], change["reason"])
+    reason = EXIT_LABELS.get(change["reason"], "成交原因待核实")
     if change["reason"] == "REPORT_ENTRY":
         reason = "报告入场，按卖一撮合"
         if change.get("ask") and change.get("bid"):

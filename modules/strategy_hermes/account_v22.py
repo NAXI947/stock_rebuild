@@ -88,9 +88,9 @@ def account(capital, parameters=None, costs=None, *, strategy_revision=None):
     return state
 
 
-def record(state, event, reason, code=None):
+def record(state, event, reason, code=None, **details):
     state["audit"].append(
-        dict(event=event["id"], data_at=event["data_at"], published_at=event["at"], reason=reason, etf=code)
+        dict(event=event["id"], data_at=event["data_at"], published_at=event["at"], reason=reason, etf=code, **details)
     )
 
 
@@ -323,10 +323,11 @@ def weak_v221(state, event, code, pos, day):
     if not new_day and not reason:
         return
     q = state["quotes"].get(code)
+    diagnostics = {}
     blocked = exits.weak_confirmation(q, event["at"], polled_at=pos.get("quote_polled_at"),
-                                      paused=bool(state["paused"]))
+                                      paused=bool(state["paused"]), diagnostics=diagnostics)
     if blocked:
-        record(state, event, blocked, code)
+        record(state, event, blocked, code, **diagnostics)
         return
     if new_day:
         pos["weak_days"].append(day)

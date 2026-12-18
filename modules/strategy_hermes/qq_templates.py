@@ -14,7 +14,7 @@ FIELDS = {
     'daily': 'sentiment mainline stock stock_state logic levels risk_note',
 }
 LEGACY_RESEARCH_FIELDS = 'title clock market leaders boards etf_candidates etf_watch etf_blocked etf_gaps stocks simulation iopv active_directions details report_id'
-RESEARCH_PRIORITY = ('holdings', 'simulation', 'attention_boards', 'risk_boards', 'etf_candidates')
+RESEARCH_PRIORITY = ('attention_boards', 'risk_boards', 'etf_candidates', 'holdings', 'simulation', 'etf_blocked')
 SLOT = re.compile(r'\{\{([a-z_]+)\}\}')
 LIMITS = {'maintenance': 1400}
 
@@ -117,7 +117,7 @@ def render_message(kind, fields, *, preview=False, template_dir=None):
         for key in keys:
             if len(draw())<=maximum:break
             if key not in values:continue
-            if key not in ('details','items') and len(values[key])==1 and '\n' in values[key][0]:
+            if key not in ('details','items','holdings') and len(values[key])==1 and '\n' in values[key][0]:
                 values[key]=values[key][0].splitlines()
             minimum = 2 if key == 'etf_candidates' else 0 if key in optional else 1
             while len(draw())>maximum and len(values[key])>minimum:
@@ -132,9 +132,9 @@ def render_message(kind, fields, *, preview=False, template_dir=None):
                 compacted=True
 
     if kind == 'research' and not legacy:
-        trim_rows(('details','leaders','etf_blocked','etf_candidates','market'), {'details','leaders','etf_blocked'})
+        trim_rows(('details','leaders','etf_candidates','market'), {'details','leaders'})
         summarize([key for key in values if key not in RESEARCH_PRIORITY])
-        trim_rows(RESEARCH_PRIORITY, ())
+        trim_rows(('attention_boards','risk_boards','etf_candidates'), ())
         summarize(RESEARCH_PRIORITY)
     else:
         trim_rows(('details','items','leaders','active_directions','etf_watch','boards','stocks','etf_blocked',

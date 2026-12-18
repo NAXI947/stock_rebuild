@@ -427,7 +427,7 @@ class StageTwo(unittest.TestCase):
         self.assertEqual(after["orders"][0]["status"], "FILLED")
         self.assertEqual(after["orders"][0]["target"], 1000)
         self.assertNotIn("1000份",peer.sends[0][1]["text"])
-        self.assertIn("🤖 节点：",peer.sends[0][1]["text"])
+        self.assertIn("【模拟交易】\n",peer.sends[0][1]["text"])
         self.publish("qq-weak",D1,"10:35","减弱",self.market(D1,"10:34","11",2))
         self.assertEqual(dispatch(self.store,"octop",send,retry_delay=0),"FAILED")
         self.assertEqual(dispatch(self.store,"octop",send,retry_delay=0),"EMPTY")

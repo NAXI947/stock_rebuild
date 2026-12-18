@@ -534,7 +534,12 @@ def qq_buy_plan(state, report_id):
     for row in state["audit"]:
         code, reason = row.get("etf"), row["reason"]
         if row["event"] == report_id and code and code not in admitted_codes and reason.startswith("SKIP_"):
-            skipped[code] = "ALREADY_HELD" if reason == "SKIP_ACTIVE" and code in state["positions"] else reason
+            if reason == "SKIP_ACTIVE" and code in state["positions"]:
+                reason = "ALREADY_HELD"
+            if reason == "SKIP_WEAK_QUOTE_UNAVAILABLE" and row.get("quote_issue"):
+                reason += ":" + row["quote_issue"]
+            skipped.setdefault(code, {})[reason] = None
+    skipped = {code: next(iter(keys)) if len(keys) == 1 else tuple(keys) for code, keys in skipped.items()}
     return ranked, skipped
 
 

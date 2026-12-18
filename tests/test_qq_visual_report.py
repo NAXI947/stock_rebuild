@@ -129,8 +129,8 @@ class QQVisualReport(TestCase):
             self.assertIn("待买" if rank == 1 else "候补", line)
         self.assertIn(candidate(1)["etf"] + "（已有活动订单，跳过买入）", fields["etf_blocked"])
         text = render_message("research", fields)["text"]
-        self.assertIn("待买 预占 10,000.00 元 [等待节点后新报价]", text)
-        self.assertIn("待买｜预占 10,000.00 元｜等待节点后新报价", text)
+        self.assertIn("待买 预占 10,000.00 元 [等待研判后的新报价]", text)
+        self.assertIn("待买｜预占 10,000.00 元｜等待研判后的新报价", text)
         self.assertNotIn("买入0份", text)
 
     def test_pending_buy_uses_last_block_and_filled_buy_uses_the_account_fill(self):
@@ -375,3 +375,28 @@ class QQVisualReport(TestCase):
         card = visual_brief_sections('14:30', entry, [])['details'][0]
         self.assertIn('依据：见首行已核验事实', card)
         self.assertNotIn(explanation['rationale'], card)
+
+class CompactResearch(TestCase):
+    def test_all_restrictions_and_multiple_causes_survive(self):
+        entries = [("159326.SZ", "WEAK_QUOTE_UNAVAILABLE"), ("588200.SH", "WEAK_QUOTE_UNAVAILABLE"),
+                   ("159796.SZ", "WEAK_T0_LOCKED"), ("159766.SZ", "CHASE_DAY_HIGH"),
+                   ("159766.SZ", "INTRADAY_SYS_RISK"), ("510001.SH", "UNKNOWN_NEW")]
+        state = dict(orders=[], queue=[], positions={}, audit=[
+            dict(event="r", etf=code, reason="SKIP_" + reason) for code, reason in entries])
+        fields = visual_brief_sections("14:30", fixture(), [], buy_plan=qq_buy_plan(state, "r"))
+        text = render_message("research", fields)["text"]
+        for code, _ in entries:
+            self.assertIn(code, text)
+        for label in ("T+1限制卖出", "盘中最高涨幅", "市场风险过高", "原因待核实"):
+            self.assertIn(label, text)
+        self.assertEqual(text.count("行情不可用"), 1)
+        for wrong in ("SKIP_", "跳过买入", "核心明细", "板块关联"):
+            self.assertNotIn(wrong, text)
+
+    def test_quote_diagnosis_keeps_original_decision(self):
+        from modules.strategy_hermes.ratchet_v22 import weak_confirmation
+        for paused, issue in [(True, "PAUSED"), (False, "MISSING")]:
+            diagnostics = {}
+            result = weak_confirmation(None, fixture()["at"], paused=paused, diagnostics=diagnostics)
+            self.assertEqual(result, "SKIP_WEAK_QUOTE_UNAVAILABLE")
+            self.assertEqual(diagnostics["quote_issue"], issue)

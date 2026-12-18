@@ -252,14 +252,14 @@ def _recommendation_sections(report, ranked, names, *, show_exposure=False):
                 reference_groups[2].append(f"{names[sid]} {product['etf']}（{label}）")
                 continue
             if direction_first and state in ("PENDING", "REJECTED") and product.get("ai_selected"):
-                reasons = [ETF_REASONS.get(reason, reason) for reason in product.get("execution_reasons", ())]
+                reasons = [ETF_REASONS.get(reason, "交易资格待核验") for reason in product.get("execution_reasons", ())]
                 blocked.append(f"{names[sid]} {product['etf']}（{'、'.join(reasons) or '执行条件待核验'}）")
             elif not direction_first and product.get("execution_status") == "FAILED":
                 blocked.append(f"{names[sid]} {product['etf']}（交易条件未通过）")
             elif (state == "CONFIRMED" and product.get("representative_current")
                   and (not isinstance(selected, list) or product["etf"] in selected)):
                 if show_exposure:
-                    line = line[:-1] + f" · 暴露 {_exposure_label(product, pair)}）"
+                    line = line[:-1] + f" · 板块权重 {_exposure_label(product, pair)}）"
                 if not direction_first and product.get("execution_status") == "PARTIAL":
                     line = line[:-1] + "，交易条件部分未核验）"
                 candidates.append(line)
@@ -742,7 +742,7 @@ def _visual_card(sid, name, state, raw, octop):
             f"🛡️ 风控：{condition} ｜ ⏳ 待核：{unknown}")
 
 
-def _holding_line(cycle, at):
+def _holding_line(cycle, at, *, compact=False):
     status = cycle["status"]
     state = {"WAIT_BUY": "待买", "WAIT_EXIT": "待平仓"}.get(status)
     if state is None:
@@ -781,6 +781,21 @@ def _holding_line(cycle, at):
         reason = EXIT_LABELS.get(pending.get("trigger_reason"), ACTIONS[pending["action"]])
         protection = reason + "·" + _qq_pending_label(
             pending["action"], pending.get("eligible_at"), at, cycle.get("pending_reason"), cycle)
+    if compact:
+        label = "未减仓" if state == "满仓" else state
+        if current is not None:
+            pnl = f"浮亏 {-current:.2%}" if current < 0 else f"浮盈 {current:.2%}" if current else "持平"
+        else:
+            pnl = "盈亏暂无数据" if value == "待核实" else value.replace("策略样本", "估算收益")
+        age = "今日买入" if held == 0 else f"买入后{held}个交易日" if held is not None else ""
+        if maximum and age:
+            age += f"（上限{maximum}日）"
+        parts = [pnl, age]
+        if peak is not None and peak > 0:
+            parts.append(f"最高{peak:+.2%}")
+        if protection not in ("未启用保本", "—"):
+            parts.append(protection)
+        return f"{title}｜{label}\n  " + " · ".join(filter(None, parts))
     return f"{title}｜{state}｜浮盈 {value}（峰 {high}）｜{timing}｜{protection}"
 
 
@@ -792,15 +807,10 @@ def _buy_plan_lines(buy_plan, names, meta):
     for rank, (candidate, status) in enumerate(ranked, 1):
         sid, code = candidate["sector"], candidate["etf"]
         pair = pairs.get(sid, {}).get(code)
-        exposure = f" · 暴露 {_exposure_label({}, pair)}" if pair else ""
+        exposure = f" · 板块权重 {_exposure_label({}, pair)}" if pair else ""
         candidates.append(f"第{rank}顺位 {names.get(sid, sid)} {code}（{labels[status]}{exposure}）")
-    reasons = {"ALREADY_HELD": "已有持仓", "SKIP_ACTIVE": "已有活动订单", "SKIP_ACCOUNT_LIMIT": "账户额度或名额已满",
-               "SKIP_DIRECTION": "方向未满足开仓条件", "SKIP_UNVERIFIED": "产品资料未通过核验",
-               "SKIP_ENTRY_FACTS": "开仓所需数据或门槛未满足", "SKIP_STALE_REPORT": "报告早于上次平仓",
-               "SKIP_STOPPED_TODAY": "当日止损后暂停买入", "SKIP_FEED_PAUSED": "行情异常，暂停买入",
-               "SKIP_ENTRY_CUTOFF": "已过当日开仓时限", "SKIP_CHASE_DAY_GAIN": "当日涨幅达到禁追高上限",
-               "SKIP_CHASE_DAY_HIGH": "日内最高涨幅达到禁追高上限"}
-    excluded = [f"{code}（{reasons.get(reason, reason)}，跳过买入）" for code, reason in skipped.items()]
+    from ..qq_restrictions import restriction_lines
+    excluded = restriction_lines(skipped)
     return candidates, excluded
 
 
@@ -836,7 +846,7 @@ def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), reg
         phase += f" {change:+.2%}" if change is not None else " 涨跌待核"
         if state["state"] == "UP" and state["phase"] in ("NEW", "STRENGTHEN", "STRENGTHEN_X2") and not state.get("duplicate_evidence"):
             streak = 1 if state["phase"] == "NEW" else state.get("streak")
-            suffix = f" ×{streak}" if streak and "×" not in label else ""
+            suffix = f" ×{streak}" if streak and str(streak) != "1" and "×" not in label else ""
             attention.append(phase + suffix)
         weak = state["state"] in ("WEAK", "EXIT")
         if weak and sid in held:
@@ -867,6 +877,31 @@ def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), reg
             line += "（前轮）"
         nodes.append(line)
     market, leaders = _visual_market(scope)
+    if buy_plan is not None:
+        if isinstance(scope, dict):
+            counts = scope.get("board_counts") or {}
+            market = "板块 " + " · ".join(
+                label + (str(counts[k]) if type(counts.get(k)) is int else "未知")
+                for k, label in (("up", "涨"), ("down", "跌"), ("flat", "平"), ("unknown", "缺数据"))
+                if k in ("up", "down") or counts.get(k) != 0)
+        if held_risks:
+            held_risks = ["持仓板块"] + [line.removeprefix("持仓主线 ") for line in held_risks]
+            if risks:
+                held_risks.append("其他板块")
+        if not recovery and not preview:
+            title = f"【Hermes 模拟】{at:%m-%d} {slot}轮"
+            clock = f"报告 {at:%H:%M:%S} · " + (f"行情 {moment(observed):%H:%M:%S}" if observed else "行情时间未知")
+            clock += {"READY": "", "PARTIAL": " · 数据不全", "UNAVAILABLE": " · 数据缺失"}[report["status"]]
+        return dict(title=title, clock=clock, regime=REGIME_LABELS.get(regime, "状态待确认"),
+                    market=market, leaders=leaders.replace("🚀 ", "").replace("💧 ", ""),
+                    attention_boards="\n".join(attention[:4]) or "无新增或加强板块",
+                    risk_boards="\n".join(held_risks + risks[:2]) or "暂无板块预警",
+                    simulation="\n".join(nodes).replace("等待节点后新报价", "等待研判后的新报价") or ("试发，无交易指令" if preview else "无待执行订单"),
+                    etf_candidates="\n".join(candidates),
+                    holdings="\n".join(_holding_line(c, at, compact=True) for c in cycles).replace(
+                        "等待节点后新报价", "等待研判后的新报价") or "空仓",
+                    etf_blocked="\n".join(dict.fromkeys(blocked)) or "无",
+                    details=[], report_id="详见工作台报告 " + _text(report["id"], 128))
     selected = {choice["sector_id"] for group in report["candidates"].values() for choice in group}
     detail_order = sorted(_detail_order(report, ranked, orders), key=lambda sid: (sid not in held, sid not in selected))
     details = []
@@ -882,8 +917,7 @@ def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), reg
     holding_lines = [_holding_line(cycle, at) for cycle in cycles]
     return dict(title=title, clock=clock, regime=REGIME_LABELS.get(regime, "待核实"), market=market, leaders=leaders,
                 attention_boards=_visual_entries(attention, "本轮无新增/加强板块，建议观望", 6, 240),
-                etf_candidates=(_visual_entries(candidates, "本轮无待买或候补", len(candidates), 8192)
-                                if buy_plan is not None else _visual_entries(candidates, "本轮无", 3, 200, " ｜ ")),
+                etf_candidates=_visual_entries(candidates, "本轮无", 3, 200, " ｜ "),
                 holdings=_visual_entries(holding_lines, "当前空仓", len(holding_lines), 8192),
                 etf_blocked=_blocked_text(blocked),
                 simulation=_visual_entries(nodes, "本次试发无节点" if preview else "无待执行", 5, 200, " ｜ "),

@@ -208,7 +208,7 @@ def trading_seconds(at):
     return _AM_CLOSE - _OPEN + min(s, _CLOSE) - _PM_OPEN
 
 
-def weak_confirmation(quote, at, *, polled_at=None, paused=False):
+def weak_confirmation(quote, at, *, polled_at=None, paused=False, diagnostics=None):
     """Program price check for a v221 AI WEAK: ``None`` confirms, otherwise the skip reason.
 
     The stored quote must be from the report day, observed no later than the report, tradeable
@@ -225,11 +225,25 @@ def weak_confirmation(quote, at, *, polled_at=None, paused=False):
         polled = moment(polled_at) if polled_at else None
     except (KeyError, TypeError, ValueError, InvalidOperation):
         observed = price = polled = None
-    if (paused or observed is None or price is None or price <= 0 or quote.get("tradeable") is not True
-            or observed.date() != at.date() or observed > at
-            or polled is None or polled.date() != at.date() or polled > at
-            or trading_seconds(at) - trading_seconds(polled) > WEAK_QUOTE_MAX_AGE):
+    def unavailable(detail):
+        if diagnostics is not None:
+            diagnostics["quote_issue"] = detail
         return "SKIP_WEAK_QUOTE_UNAVAILABLE"
+
+    if paused:
+        return unavailable("PAUSED")
+    if not quote:
+        return unavailable("MISSING")
+    if observed is None or price is None or price <= 0:
+        return unavailable("INVALID")
+    if quote.get("tradeable") is not True:
+        return unavailable("NOT_TRADEABLE")
+    if observed.date() != at.date() or observed > at:
+        return unavailable("OBSERVED_TIME")
+    if polled is None or polled.date() != at.date() or polled > at:
+        return unavailable("POLL_TIME")
+    if trading_seconds(at) - trading_seconds(polled) > WEAK_QUOTE_MAX_AGE:
+        return unavailable("STALE")
     avg = vwap(quote)
     if avg is not None:
         return None if price < avg else "SKIP_WEAK_ABOVE_VWAP"
@@ -239,7 +253,7 @@ def weak_confirmation(quote, at, *, polled_at=None, paused=False):
     except (TypeError, ValueError, InvalidOperation):
         previous = None
     if previous is None or previous <= 0:
-        return "SKIP_WEAK_QUOTE_UNAVAILABLE"
+        return unavailable("NO_BASELINE")
     return None if price < previous else "SKIP_WEAK_ABOVE_PREV_CLOSE"
 
 

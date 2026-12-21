@@ -1,6 +1,6 @@
 """Regression coverage for month allocation, partial exits, unknown fees and sampled prices."""
 import json
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 import sqlite3
@@ -206,7 +206,7 @@ class MonthlyBookTest(unittest.TestCase):
                 return super().execute(sql,params)
         book.freeze_fee_basis(self.db,"ns",state)
         c,_,_=book.cycle_review(RichPG(state),self.db,"ns",state,pos)
-        self.assertEqual(len(c),38)
+        self.assertEqual(len(c),42)
         self.assertEqual(c[26],"10:35")
         self.assertEqual(c[27],Decimal("0.035"))
         self.assertEqual(c[28],"2026-11-26")
@@ -223,7 +223,7 @@ class MonthlyBookTest(unittest.TestCase):
                 sheet=ET.fromstring(z.read("xl/worksheets/sheet2.xml"))
                 ns={"s":"http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
                 self.assertEqual(sheet.find(".//s:c[@r='AB2']",ns).get("s"),"2")
-                self.assertEqual(sheet.find(".//s:c[@r='AM2']",ns),None)
+                self.assertEqual(sheet.find(".//s:c[@r='AQ2']",ns),None)
                 self.assertEqual(sheet.find(".//s:c[@r='AF2']//s:t",ns).text,"Y")
 
         # Next-day peak and neither breakeven nor target touched
@@ -278,6 +278,13 @@ class MonthlyBookTest(unittest.TestCase):
                 if "FROM round_tasks" in sql and "report_id=%s" in sql:
                     return Rows([("09:35",)])
                 if "FROM supplier_market_batches" in sql and "endpoint='018'" in sql:
+                    win_start=params[0]
+                    if getattr(win_start,"hour",0)==14 and getattr(win_start,"minute",0)==55:
+                        if win_start.date()==date(2026,12,16):
+                            return Rows([({"up_ratio":"0.48"},)])
+                        if win_start.date()==date(2026,12,17):
+                            return Rows([({"up_ratio":"0.31"},)])
+                        return Rows([])
                     return Rows([({"up_ratio":"0.60"},)])
                 if "FROM supplier_market_batches" in sql and "endpoint='041'" in sql:
                     return Rows([])
@@ -290,24 +297,36 @@ class MonthlyBookTest(unittest.TestCase):
                         return Rows([(Decimal("1.10"),)])
                     return Rows([])
                 return super().execute(sql,params)
+        after_close=datetime(2026,12,21,15,5,tzinfo=book.CHINA)
+        mid_day=datetime(2026,12,21,11,0,tzinfo=book.CHINA)
         book.freeze_fee_basis(self.db,"ns",state)
         skipped=book.live_skipped_cycles(GatePG(state),"ns")
-        c,fills,_=book.cycle_review(GatePG(state),self.db,"ns",state,pos,skipped_map=skipped,breadth_cache={})
+        c,fills,_=book.cycle_review(GatePG(state),self.db,"ns",state,pos,skipped_map=skipped,
+                                    breadth_cache={},eod_cache={},next_day_cache={},now=after_close)
         self.assertEqual(c[32],"v224-20261217")
         self.assertEqual(c[34],Decimal("0.60"))
         self.assertEqual(c[36],"RED")
         self.assertEqual(c[37],"实盘红灯跳过")
         self.assertEqual(fills[0][11:13],[Decimal("10.00"),Decimal("500000")])
         self.assertEqual(fills[1][11:13],[Decimal("10.99"),Decimal("300000")])
-        guards=book.guard_review(GatePG(state),self.db,"ns",state,date(2026,12,1),date(2027,1,1),breadth_cache={})
+        # Real-time snapshot at/before decision timestamp wins over stale audit value (0.40)
+        guards=book.guard_review(GatePG(state),self.db,"ns",state,date(2026,12,1),date(2027,1,1),
+                                 breadth_cache={},eod_cache={},next_day_cache={},now=after_close)
         self.assertEqual(len(guards),3)
+        self.assertEqual(len(guards[0]),21)
         by_reason={r[6]:r for r in guards}
+        self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][10],Decimal("0.60"))
         self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][14],Decimal("0.05"))
         self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][15],Decimal("0.10"))
+        self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][17],Decimal("0.48"))
+        self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][19],Decimal("0.31"))
         self.assertEqual(by_reason["SKIP_INTRADAY_SYS_RISK"][12],"RED")
         self.assertIsNone(by_reason["SKIP_INTRADAY_SYS_RISK"][14])
         self.assertEqual(by_reason["SKIP_CHASE_DAY_HIGH"][5],"成交前撤单")
         self.assertEqual(by_reason["SKIP_CHASE_DAY_HIGH"][8],Decimal("0.02"))
+        # Unclosed session (11:00 < 15:00) must never populate close price or EOD breadth
+        self.assertIsNone(book.local_close_on(GatePG(state),self.db,"159613.SZ",date(2026,12,21),now=mid_day))
+        self.assertEqual(book.eod_breadth_on(GatePG(state),date(2026,12,21),now=mid_day),(None,None))
 
         with TemporaryDirectory() as td:
             file=Path(td)/"gates.xlsx"

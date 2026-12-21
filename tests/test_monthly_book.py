@@ -34,6 +34,14 @@ class PG:
             return Rows([])
         if "FROM round_tasks" in sql:
             return Rows([])
+        if "FROM supplier_market_batches" in sql:
+            return Rows([])
+        if "FROM qmt_live_snapshots" in sql:
+            return Rows([])
+        if "FROM supplier_etf_quote_observations" in sql:
+            return Rows([])
+        if "FROM supplier_trade_calendar" in sql:
+            return Rows([])
         raise AssertionError(sql)
 
 
@@ -198,7 +206,7 @@ class MonthlyBookTest(unittest.TestCase):
                 return super().execute(sql,params)
         book.freeze_fee_basis(self.db,"ns",state)
         c,_,_=book.cycle_review(RichPG(state),self.db,"ns",state,pos)
-        self.assertEqual(len(c),32)
+        self.assertEqual(len(c),38)
         self.assertEqual(c[26],"10:35")
         self.assertEqual(c[27],Decimal("0.035"))
         self.assertEqual(c[28],"2026-11-26")
@@ -210,10 +218,12 @@ class MonthlyBookTest(unittest.TestCase):
             file=Path(td)/"dec32.xlsx"
             book.export_month(RichPG(state),self.db,"ns","2026-12",file)
             with ZipFile(file) as z:
+                self.assertEqual(len(ET.fromstring(z.read("xl/workbook.xml")).findall(
+                    ".//{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet")),10)
                 sheet=ET.fromstring(z.read("xl/worksheets/sheet2.xml"))
                 ns={"s":"http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
                 self.assertEqual(sheet.find(".//s:c[@r='AB2']",ns).get("s"),"2")
-                self.assertEqual(sheet.find(".//s:c[@r='AG2']",ns),None)
+                self.assertEqual(sheet.find(".//s:c[@r='AM2']",ns),None)
                 self.assertEqual(sheet.find(".//s:c[@r='AF2']//s:t",ns).text,"Y")
 
         # Next-day peak and neither breakeven nor target touched
@@ -235,6 +245,80 @@ class MonthlyBookTest(unittest.TestCase):
         book.freeze_fee_basis(self.db,"ns",state2)
         c2,_,_=book.cycle_review(NextDayPG(state2),self.db,"ns",state2,pos2)
         self.assertEqual(c2[26:32],["14:30",Decimal("0.010"),"2026-11-27","N","N","N"])
+
+    def test_entry_gates_breadth_book_depth_and_local_followup(self):
+        pos,orders=makepos(1,closed="2026-12-17T11:00:00+08:00")
+        pos["strategy_revision"]={"id":"v224-20261217"}
+        pos["sys_risk_at_open"]=True
+        pos["book"]["fills"][0]["ask"]="10.00"
+        pos["book"]["fills"][0]["ask_depth_cny"]="500000"
+        pos["book"]["fills"][1]["bid"]="10.99"
+        pos["book"]["fills"][1]["bid_depth_cny"]="300000"
+        cid=f"v22:{pos['etf']}:{pos['day']}"
+        orders.append({
+            "id":"octop-cancel1:512170.SH:BUY","etf":"512170.SH","action":"BUY","state":"CANCELLED",
+            "at":"2026-12-17T09:38:00+08:00","closed_at":"2026-12-17T09:39:00+08:00",
+            "close_reason":"SKIP_CHASE_DAY_HIGH",
+            "chase_guard":{"regime":"RANGE_ROTATION","last_price":"1.02","prev_close":"1.00",
+                           "day_high_gain":"0.025","max_day_high_gain":"0.020",
+                           "up_ratio":"0.55","board_up_ratio":"0.45","sys_risk_state":"NORMAL"},
+        })
+        audit=[
+            {"etf":"159613.SZ","event":"octop-rep1","reason":"SKIP_CHASE_DAY_GAIN","regime":"RANGE_ROTATION",
+             "published_at":"2026-12-16T09:38:00+08:00","day_gain":"0.030","max_day_gain":"0.020",
+             "up_ratio":"0.40","board_up_ratio":"0.20","sys_risk_state":"NORMAL","last_price":"1.00"},
+            {"etf":"516810.SH","event":"octop-rep2","reason":"SKIP_INTRADAY_SYS_RISK",
+             "published_at":"2026-12-16T10:38:00+08:00"},
+        ]
+        state={"orders":orders,"closed_cycles":[pos],"audit":audit}
+        class GatePG(PG):
+            def execute(self,sql,params):
+                if "FROM qmt_live_snapshots" in sql:
+                    return Rows([({"skipped_cycles":{cid:{"reason":"SKIP_INTRADAY_SYS_RISK"}}},)])
+                if "FROM round_tasks" in sql and "report_id=%s" in sql:
+                    return Rows([("09:35",)])
+                if "FROM supplier_market_batches" in sql and "endpoint='018'" in sql:
+                    return Rows([({"up_ratio":"0.60"},)])
+                if "FROM supplier_market_batches" in sql and "endpoint='041'" in sql:
+                    return Rows([])
+                if "FROM supplier_trade_calendar" in sql:
+                    return Rows([(date(2026,12,17),),(date(2026,12,18),),(date(2026,12,21),)])
+                if "FROM supplier_etf_quote_observations" in sql:
+                    if params[0]=="159613.SZ" and len(params)==2 and params[1]==date(2026,12,17):
+                        return Rows([(Decimal("1.05"),)])
+                    if params[0]=="159613.SZ" and len(params)==2 and params[1]==date(2026,12,21):
+                        return Rows([(Decimal("1.10"),)])
+                    return Rows([])
+                return super().execute(sql,params)
+        book.freeze_fee_basis(self.db,"ns",state)
+        skipped=book.live_skipped_cycles(GatePG(state),"ns")
+        c,fills,_=book.cycle_review(GatePG(state),self.db,"ns",state,pos,skipped_map=skipped,breadth_cache={})
+        self.assertEqual(c[32],"v224-20261217")
+        self.assertEqual(c[34],Decimal("0.60"))
+        self.assertEqual(c[36],"RED")
+        self.assertEqual(c[37],"实盘红灯跳过")
+        self.assertEqual(fills[0][11:13],[Decimal("10.00"),Decimal("500000")])
+        self.assertEqual(fills[1][11:13],[Decimal("10.99"),Decimal("300000")])
+        guards=book.guard_review(GatePG(state),self.db,"ns",state,date(2026,12,1),date(2027,1,1),breadth_cache={})
+        self.assertEqual(len(guards),3)
+        by_reason={r[6]:r for r in guards}
+        self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][14],Decimal("0.05"))
+        self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][15],Decimal("0.10"))
+        self.assertEqual(by_reason["SKIP_INTRADAY_SYS_RISK"][12],"RED")
+        self.assertIsNone(by_reason["SKIP_INTRADAY_SYS_RISK"][14])
+        self.assertEqual(by_reason["SKIP_CHASE_DAY_HIGH"][5],"成交前撤单")
+        self.assertEqual(by_reason["SKIP_CHASE_DAY_HIGH"][8],Decimal("0.02"))
+
+        with TemporaryDirectory() as td:
+            file=Path(td)/"gates.xlsx"
+            res=book.export_month(GatePG(state),self.db,"ns","2026-12",file)
+            self.assertEqual((res["sheets"],res["guard_rows"]),(10,3))
+            with ZipFile(file) as z:
+                s1=ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
+                ns={"s":"http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+                labels=[el.text for el in s1.findall(".//s:c/s:is/s:t",ns)]
+                self.assertIn("禁止追高拦截次数",labels)
+                self.assertIn("红灯开仓周期数（实盘跳过）",labels)
 
     def test_one_invalid_closed_cycle_keeps_fill_evidence_and_other_rows(self):
         good,og=makepos(1)

@@ -23,6 +23,15 @@ UNKNOWN_FAMILY = "待核大类"
 NICHE_FAMILY = "小众题材"
 SKIP_FAMILY = {UNKNOWN_FAMILY, NICHE_FAMILY}
 TURNOVER_MIN = 30000000
+MIN_BOARDS = 200
+GUARD_REASONS = {
+    "SKIP_CHASE_DAY_GAIN",
+    "SKIP_CHASE_DAY_HIGH",
+    "SKIP_INTRADAY_SYS_RISK",
+    "SKIP_NON_BULLISH_DAILY_IN_RANGE",
+    "SKIP_THIN_BOOK",
+}
+CHASE_REASONS = {"SKIP_CHASE_DAY_GAIN", "SKIP_CHASE_DAY_HIGH"}
 
 
 def load_families(path=FAMILY_FILE):
@@ -315,7 +324,142 @@ def cycle_milestones(pos, buy_avg, peak_price, reasons):
     return hit_be, hit_target
 
 
-def cycle_review(pg, db, ns, state, pos):
+def _percent_num(value):
+    text = str(value).strip() if value is not None else ""
+    if not text:
+        return None
+    try:
+        return D(text[:-1]) / D(100) if text.endswith("%") else D(text) / D(100)
+    except Exception:
+        return None
+
+
+def _board_ratio(pages):
+    """Exact offline copy of intraday_breadth.board_ratio (MIN_BOARDS = 200)."""
+    rows, totals, days = {}, set(), set()
+    for body in pages:
+        body = obj(body)
+        if not isinstance(body, dict):
+            return None
+        totals.add(body.get("reported_total"))
+        days.update(body.get("trade_days") or ())
+        for row in body.get("rows") or ():
+            if not isinstance(row, list) or len(row) < 4:
+                return None
+            rows[str(row[0])] = row
+    if len(totals) != 1 or len(days) != 1:
+        return None
+    values = [v for v in (_percent_num(row[3]) for row in rows.values()) if v is not None and v.is_finite()]
+    if len(values) < MIN_BOARDS:
+        return None
+    return D(sum(v > 0 for v in values)) / D(len(values))
+
+
+def market_breadth_at(pg, at, cache=None):
+    """Latest saved Kaipanla 018 market up_ratio and 041 board_up_ratio at or before `at`."""
+    if not at:
+        return None, None
+    key = (at.date().isoformat(), at.strftime("%H:%M"))
+    if cache is not None and key in cache:
+        return cache[key]
+    day_start = datetime.combine(at.date(), time.min, CHINA)
+    up_ratio = None
+    row18 = pg.execute(
+        """SELECT body FROM supplier_market_batches
+           WHERE provider='kaipanla' AND endpoint='018'
+             AND collected_at>=%s AND collected_at<=%s
+           ORDER BY collected_at DESC LIMIT 1""",
+        (day_start, at),
+    ).fetchone()
+    if row18:
+        body18 = obj(row18[0]) or {}
+        up_ratio = num(body18.get("up_ratio"))
+        if up_ratio is None:
+            up, down = body18.get("up_count"), body18.get("down_count")
+            if type(up) is int and type(down) is int and (up + down) > 0:
+                up_ratio = D(up) / D(up + down)
+    board_up = None
+    day_text = at.date().isoformat()
+    min_row = pg.execute(
+        """SELECT scope->>'minute' FROM supplier_market_batches
+           WHERE provider='kaipanla' AND endpoint='041'
+             AND scope->>'purpose'='intraday-boards' AND scope->>'trade_date'=%s
+             AND collected_at>=%s AND collected_at<=%s
+           ORDER BY collected_at DESC LIMIT 1""",
+        (day_text, day_start, at),
+    ).fetchone()
+    if min_row and min_row[0]:
+        pages = pg.execute(
+            """SELECT body FROM supplier_market_batches
+               WHERE provider='kaipanla' AND endpoint='041'
+                 AND scope->>'purpose'='intraday-boards' AND scope->>'trade_date'=%s
+                 AND scope->>'minute'=%s AND collected_at>=%s AND collected_at<=%s
+               ORDER BY collected_at, batch_id""",
+            (day_text, min_row[0], day_start, at),
+        ).fetchall()
+        if pages:
+            board_up = _board_ratio([r[0] for r in pages])
+    res = (up_ratio, board_up)
+    if cache is not None:
+        cache[key] = res
+    return res
+
+
+def live_skipped_cycles(pg, ns):
+    """Read-only skipped_cycles map from the latest QMT live snapshot."""
+    row = pg.execute(
+        "SELECT body FROM qmt_live_snapshots WHERE ns=%s ORDER BY snapshot_at DESC LIMIT 1",
+        (ns,),
+    ).fetchone()
+    if not row:
+        return None
+    body = obj(row[0]) or {}
+    skips = body.get("skipped_cycles")
+    return skips if isinstance(skips, dict) else {}
+
+
+def local_close_on(pg, db, etf, day):
+    """Pure local read-only close price (SQLite md_bars -> PG quote obs). Never calls Tushare."""
+    from tools.monthly_daily import daily_bar
+    bar = daily_bar(db, etf, day)
+    if bar and bar.get("close") is not None:
+        return num(bar["close"])
+    row = pg.execute(
+        """SELECT price_cny FROM supplier_etf_quote_observations
+           WHERE code=%s AND (observed_at AT TIME ZONE 'Asia/Shanghai')::date=%s
+             AND price_cny IS NOT NULL AND price_cny > 0
+           ORDER BY observed_at DESC LIMIT 1""",
+        (etf, day),
+    ).fetchone()
+    return num(row[0]) if row else None
+
+
+def local_price_at(pg, ns, etf, at):
+    """Pure local read-only reference price at or before `at`."""
+    if not etf or not at:
+        return None
+    day_start = datetime.combine(at.date(), time.min, CHINA)
+    row = pg.execute(
+        """SELECT price_cny FROM supplier_etf_quote_observations
+           WHERE code=%s AND observed_at>=%s AND observed_at<=%s
+             AND price_cny IS NOT NULL AND price_cny > 0
+           ORDER BY observed_at DESC LIMIT 1""",
+        (etf, day_start, at),
+    ).fetchone()
+    if row:
+        return num(row[0])
+    qrow = pg.execute(
+        """SELECT quote->>'price_cny' FROM v22_quotes
+           WHERE ns=%s AND etf=%s AND observed_at>=%s AND observed_at<=%s
+             AND (quote->>'price_cny') IS NOT NULL
+             AND ((quote->>'price_cny')::numeric) > 0
+           ORDER BY observed_at DESC LIMIT 1""",
+        (ns, etf, day_start, at),
+    ).fetchone()
+    return num(qrow[0]) if qrow else None
+
+
+def cycle_review(pg, db, ns, state, pos, *, skipped_map=None, breadth_cache=None):
     from tools.monthly_daily import daily_bar, metrics
     etf = pos["etf"]
     fills = sorted(pos["book"]["fills"], key=fill_at)
@@ -360,9 +504,11 @@ def cycle_review(pg, db, ns, state, pos):
         order = order_map.get(f.get("order_id"), {})
         reason = order.get("reason") or order.get("trigger_reason")
         f_at = fill_at(f)
+        book_ref = num(f.get("ask")) if f["action"] == "BUY" else num(f.get("bid"))
+        book_depth = num(f.get("ask_depth_cny")) if f["action"] == "BUY" else num(f.get("bid_depth_cny"))
         fill_rows.append([cycle_id, etf, f["action"], display_time(f_at), display_time(stamp(f.get("data_at"))),
                           num(f["price"]), f["quantity"], num(f["amount"]), num(f.get("fee")) if fee_known else None,
-                          reason, f.get("order_id")])
+                          reason, f.get("order_id"), book_ref, book_depth])
         if f["action"] == "BUY":
             continue
         reasons.append(reason or "原因缺失")
@@ -408,6 +554,20 @@ def cycle_review(pg, db, ns, state, pos):
     peak_price, peak_day = hold_peak(pg, ns, etf, opened, closed, pos.get("peak"))
     max_float_return = ratio(peak_price - buy_avg, buy_avg) if peak_price is not None else None
     hit_be, hit_target = cycle_milestones(pos, buy_avg, peak_price, reasons)
+    rev_id = (pos.get("strategy_revision") or {}).get("id")
+    entry_high = num(entry_quote.get("high_cny"))
+    entry_high_pct = ratio(entry_high - previous, previous) if entry_high is not None and previous else None
+    up_ratio, board_up = market_breadth_at(pg, opened, breadth_cache)
+    raw_risk = pos.get("sys_risk_at_open")
+    risk_state = "RED" if raw_risk is True else "NORMAL" if raw_risk is False else None
+    if skipped_map is not None and cycle_id in skipped_map:
+        live_status = "实盘红灯跳过"
+    elif raw_risk is True:
+        live_status = "红灯(待核实盘)"
+    elif skipped_map is not None and raw_risk is False:
+        live_status = "正常"
+    else:
+        live_status = None
     # For multiple experiments the dedicated batch sheet is authoritative.
     tail = exit_rows[0][8:13] if len(exit_rows) == 1 else [None]*5
     cycle = [cycle_id,etf,regime,display_time(opened),buy_avg,display_time(closed),amount_out/n_out,
@@ -417,7 +577,8 @@ def cycle_review(pg, db, ns, state, pos):
               "已核" if fee_known else "费用待补",("后补日线复算" if ma.get("reconstructed") and ma.get("status")=="READY"
               else ma.get("status") or "缺入场行情"),display_time(stamp(buy.get("data_at"))),
               slot,max_float_return,peak_day.isoformat() if peak_day else None,
-              yn(peak_day == opened.date()) if peak_day else None,yn(hit_be),yn(hit_target)]
+              yn(peak_day == opened.date()) if peak_day else None,yn(hit_be),yn(hit_target),
+              rev_id,entry_high_pct,up_ratio,board_up,risk_state,live_status]
     return cycle,fill_rows,exit_rows
 
 
@@ -438,7 +599,7 @@ def unresolved_cycle(pos):
     for f in (pos.get("book") or {}).get("fills",[]):
         if isinstance(f,dict):
             rows.append([cid,code,f.get("action"),safe_time(f.get("at") or f.get("filled_at")),safe_time(f.get("data_at")),
-                         f.get("price"),f.get("quantity"),f.get("amount"),None,None,f.get("order_id")])
+                         f.get("price"),f.get("quantity"),f.get("amount"),None,None,f.get("order_id"),None,None])
     return fields,rows,[]
 
 
@@ -586,14 +747,155 @@ def group_sectors(details):
     return main,details,summary
 
 
+def _audit_risk_timeline(audit):
+    by_day = defaultdict(list)
+    for item in audit or ():
+        reason = item.get("reason")
+        if reason not in ("SYS_RISK_RED", "SYS_RISK_NORMAL"):
+            continue
+        ts = stamp(item.get("published_at") or item.get("data_at") or item.get("at"))
+        if ts:
+            by_day[ts.date()].append((ts, "RED" if reason == "SYS_RISK_RED" else "NORMAL"))
+    for entries in by_day.values():
+        entries.sort(key=lambda x: x[0])
+    return by_day
+
+
+def _risk_state_at(timeline, ts):
+    state = None
+    for when, label in timeline.get(ts.date(), ()):
+        if when <= ts:
+            state = label
+        else:
+            break
+    return state
+
+
+def guard_review(pg, db, ns, state, first, stop, *, breadth_cache=None):
+    """Entry-gate skips and cancelled BUY orders with local-only T+1/T+3 follow-up."""
+    rows = []
+    risk_timeline = _audit_risk_timeline(state.get("audit"))
+    slot_cache = {}
+    cal_cache = {}
+
+    def slot_for(rid):
+        if not rid or not rid.startswith("octop-"):
+            return None
+        if rid not in slot_cache:
+            r = pg.execute(
+                "SELECT slot FROM round_tasks WHERE ns=%s AND report_id=%s LIMIT 1",
+                (ns, rid),
+            ).fetchone()
+            slot_cache[rid] = r[0] if r and r[0] else None
+        return slot_cache[rid]
+
+    def follow_returns(etf, day, ref_price):
+        if not etf or not ref_price or ref_price <= 0:
+            return None, None
+        if day not in cal_cache:
+            cal_cache[day] = [
+                r[0]
+                for r in pg.execute(
+                    """SELECT DISTINCT cal_date FROM supplier_trade_calendar
+                       WHERE exchange='SSE' AND is_open AND cal_date>%s
+                       ORDER BY cal_date ASC LIMIT 3""",
+                    (day,),
+                ).fetchall()
+            ]
+        days = cal_cache[day]
+        t1 = None
+        if len(days) >= 1:
+            c1 = local_close_on(pg, db, etf, days[0])
+            t1 = ratio(c1 - ref_price, ref_price) if c1 is not None else None
+        t3 = None
+        if len(days) >= 3:
+            c3 = local_close_on(pg, db, etf, days[2])
+            t3 = ratio(c3 - ref_price, ref_price) if c3 is not None else None
+        return t1, t3
+
+    for a in state.get("audit") or ():
+        reason = a.get("reason")
+        if reason not in GUARD_REASONS:
+            continue
+        ts = stamp(a.get("published_at") or a.get("data_at") or a.get("at"))
+        if not ts or not (first <= ts.date() < stop):
+            continue
+        etf = a.get("etf")
+        event = a.get("event") or ""
+        stage = "成交前跳过" if reason == "SKIP_THIN_BOOK" and event.startswith("quotes:") else "报告期跳过"
+        rid = event if event.startswith("octop-") else None
+        slot = slot_for(rid)
+        threshold = num(a.get("max_day_gain")) if reason == "SKIP_CHASE_DAY_GAIN" else (
+            num(a.get("max_day_high_gain")) if reason == "SKIP_CHASE_DAY_HIGH" else None
+        )
+        day_gain = num(a.get("day_gain"))
+        day_high_gain = num(a.get("day_high_gain"))
+        up_ratio = num(a.get("up_ratio"))
+        board_up = num(a.get("board_up_ratio"))
+        if up_ratio is None or board_up is None:
+            b_up, b_board = market_breadth_at(pg, ts, breadth_cache)
+            up_ratio = up_ratio if up_ratio is not None else b_up
+            board_up = board_up if board_up is not None else b_board
+        risk_state = a.get("sys_risk_state") or _risk_state_at(risk_timeline, ts)
+        if risk_state is None and reason == "SKIP_INTRADAY_SYS_RISK":
+            risk_state = "RED"
+        ref_price = num(a.get("last_price")) or local_price_at(pg, ns, etf, ts)
+        t1, t3 = follow_returns(etf, ts.date(), ref_price)
+        rows.append([
+            ts.date().isoformat(), ts.strftime("%H:%M:%S"), slot, etf, a.get("regime"),
+            stage, reason, threshold, day_gain, day_high_gain,
+            up_ratio, board_up, risk_state, ref_price, t1, t3, event,
+        ])
+
+    for o in state.get("orders") or ():
+        if o.get("action") != "BUY" or o.get("state") != "CANCELLED":
+            continue
+        ts = stamp(o.get("closed_at") or o.get("at"))
+        if not ts or not (first <= ts.date() < stop):
+            continue
+        etf = o.get("etf")
+        oid = o.get("id") or ""
+        cg = o.get("chase_guard") or {}
+        reason = o.get("close_reason") or o.get("last_block") or ("CANCEL_CHASE_GUARD" if cg else "CANCELLED_BUY")
+        rid = (o.get("candidate") or {}).get("report_id") or (oid.split(":", 1)[0] if oid.startswith("octop-") else None)
+        slot = slot_for(rid)
+        threshold = num(cg.get("max_day_gain")) if cg.get("max_day_gain") is not None else num(cg.get("max_day_high_gain"))
+        day_gain = num(cg.get("day_gain"))
+        if day_gain is None and cg.get("last_price") is not None and cg.get("prev_close") is not None:
+            prev = num(cg.get("prev_close"))
+            day_gain = ratio(num(cg.get("last_price")) - prev, prev) if prev else None
+        day_high_gain = num(cg.get("day_high_gain"))
+        up_ratio = num(cg.get("up_ratio"))
+        board_up = num(cg.get("board_up_ratio"))
+        if up_ratio is None or board_up is None:
+            b_up, b_board = market_breadth_at(pg, ts, breadth_cache)
+            up_ratio = up_ratio if up_ratio is not None else b_up
+            board_up = board_up if board_up is not None else b_board
+        risk_state = cg.get("sys_risk_state") or _risk_state_at(risk_timeline, ts)
+        ref_price = num(cg.get("last_price")) or local_price_at(pg, ns, etf, ts)
+        t1, t3 = follow_returns(etf, ts.date(), ref_price)
+        rows.append([
+            ts.date().isoformat(), ts.strftime("%H:%M:%S"), slot, etf, cg.get("regime"),
+            "成交前撤单", reason, threshold, day_gain, day_high_gain,
+            up_ratio, board_up, risk_state, ref_price, t1, t3, oid,
+        ])
+
+    rows.sort(key=lambda r: (r[0], r[1], r[3] or ""))
+    return rows
+
+
 CYCLE_HEAD = ["周期 ID","ETF","买入档位","买入时间 · 上海","买入加权价","最终平仓 · 上海","卖出加权价",
     "退出原因（全部批次）","毛收益（元）","毛收益率","费用（元）","净收益（元）","净收益率","买时涨跌",
     "Ask1 ≥ VWAP","买时日线多头","T+0 午后硬止损","卖时日K强","卖后最高","当日收盘","缓冲模拟卖价",
     "缓冲差价率","合格退出批次数","费用状态","入场 MA 状态","入场行情源时",
-    "买入轮次","持仓最高浮盈","最高浮盈日期","最高浮盈在买入当天","触及保本线","触及目标线"]
+    "买入轮次","持仓最高浮盈","最高浮盈日期","最高浮盈在买入当天","触及保本线","触及目标线",
+    "策略版本","买时最高涨幅","入场全市场上涨占比","入场板块上涨占比","开仓红灯状态","实盘跟随状态"]
 EXIT_HEAD = ["周期 ID","ETF","退出原因","触发时间","触发行情源时","实际卖出时间","实际卖价","份额",
              "卖时日K强","卖后最高","当日收盘","缓冲模拟卖价","缓冲差价率","观测到的卖后最高","回放状态","订单 ID"]
-FILL_HEAD = ["周期 ID","ETF","成交动作","成交时间","行情源时","成交价","份额","金额（元）","费用（元）","触发原因","订单 ID"]
+FILL_HEAD = ["周期 ID","ETF","成交动作","成交时间","行情源时","成交价","份额","金额（元）","费用（元）","触发原因","订单 ID",
+             "盘口参考价","盘口深度（元）"]
+GUARD_HEAD = ["日期","时间","轮次","ETF","大盘档位","拦截环节","拦截原因","阈值","当时现价涨幅","当时最高涨幅",
+              "全市场上涨占比","板块上涨占比","红灯状态","拦截参考价","T+1 涨跌幅","T+3 涨跌幅","事件 / 订单 ID"]
 SECTOR_HEAD = ["日期","轮次","周起始日","大类","板块名称","板块代码","模型原判","证据等级","可开仓 READY",
     "最高暴露候选 ETF","暂停状态","已知暴露","近五日观测均额（元）","有效日数","完整五日全天均额（元）",
     "扩池初选 ≥3000万元","最高暴露并列数","执行原因","报告 ID"]
@@ -729,13 +1031,17 @@ def export_month(pg, db, ns, month, output, *, start_day=None):
         raise ValueError("v2.2 account unavailable")
     state=obj(account[0])
     freeze_fee_basis(db,ns,state)
+    skipped_map = live_skipped_cycles(pg, ns)
+    breadth_cache = {}
     cycles, fills, exits = [],[],[]
     for pos in sorted(state.get("closed_cycles",()),key=lambda p:stamp(p["closed_at"])):
         if first<=stamp(pos["closed_at"]).date()<stop:
-            c,f,x=(cycle_review(pg,db,ns,state,pos) if valid_fills(pos) else unresolved_cycle(pos))
+            c,f,x=(cycle_review(pg,db,ns,state,pos,skipped_map=skipped_map,breadth_cache=breadth_cache)
+                   if valid_fills(pos) else unresolved_cycle(pos))
             cycles.append(c)
             fills.extend(f)
             exits.extend(x)
+    guards = guard_review(pg, db, ns, state, first, stop, breadth_cache=breadth_cache)
     main,candidates,grouped,missing=sector_review(pg,db,ns,first,stop)
     checks=[
       ["以损定仓","T+0 午后硬止损 ≥30%，或多次单笔净亏接近 300–380 元并拖累净值","人工评审"],
@@ -756,6 +1062,7 @@ def export_month(pg, db, ns, month, output, *, start_day=None):
       ["VWAP 站稳","两次不同源时、间隔≤30秒且在 VWAP 上方。行情来自订单/成交时已收到的记录。"],
       ["卖后模拟","按实际卖出起观测，峰值含成交所用行情价。回撤≥0.6%或跌破 VWAP 首触，取随后的有效买一（≤30秒）；无触发到15:00取收盘买一。费用状态=已核且周期记录了卖出滑点（slippage_bps）时，模拟卖价=有效买一×(1−滑点率)，与实际成交同口径；缺滑点记录的旧周期不扣滑点。"],
       ["持仓过程","买入轮次取买单关联报告 round_tasks.slot；持仓最高浮盈取买入至最终平仓期间 v22_quotes 逐笔观测价最高点相对买入加权价的涨幅（不含买入前当日高点），最高浮盈日期为首次触及该最高价的上海日期；触及保本线按账本 breakeven_price 激活或最高价达到 cost×(1+arm) 判定；触及目标线按目标减半或最高价达到 cost×(1+target) 判定（含 T+0 当日触及但次日未触发减半的情形）。"],
+      ["入场门禁与事后表现","汇总 audit 中的禁止追高（SKIP_CHASE_DAY_GAIN / SKIP_CHASE_DAY_HIGH）、盘中红灯（SKIP_INTRADAY_SYS_RISK）、震荡非多头（SKIP_NON_BULLISH_DAILY_IN_RANGE）、盘口深度不足（SKIP_THIN_BOOK）及买单撤单。T+1 / T+3 涨跌幅仅从本地已有日线（md_bars）与盘中观测价（supplier_etf_quote_observations）只读计算，不调用 Tushare 补齐；空值反映数据源缺口或后续交易日未到。"],
       ["卖后缺口","相邻源时超过30秒（扣午休）后停止首触判定。卖后观测到全天最高价，或卖后累计日高进一步创新高且取得全天最终最高时，确认卖后最高；其余只展示已观测最高。买一需有足额深度。"],
       ["分批","不同退出订单/不同成交批次逐行保留。多合格批次见明细，不用最终退出覆盖前序减半。"],
       ["满10周期决策","各月按自然月展示。以正式起点起整周期累计满10笔作复核；跨月时合并相邻月的周期ID去重。两周踏空按连续两周跨月核对；周月汇总只含本文件覆盖日期。"],
@@ -763,21 +1070,32 @@ def export_month(pg, db, ns, month, output, *, start_day=None):
       ["成交额","观测均额取当轮冻结值并附有效日数。完整五日全天均额只用报告日前五个已收盘交易日的完整日线成交额（不足五日留空）；≥3000万元为扩池初选（Y/N）。最高暴露并列时，主线行回填并列候选中完整五日均额最高者，其余见候选明细。"],
       ["归档","此文件是自动生成稿。签字或手工备注请另存独立复核副本，随后重跑只更新生成稿。"]]
     scope_label = "历史验数，包含正式观察期前的成交" if observation < START else "正式月报"
+    chase_hits = sum(1 for r in guards if r[6] in CHASE_REASONS or r[6] == "CANCEL_CHASE_GUARD")
+    red_hits = sum(1 for r in guards if r[6] == "SKIP_INTRADAY_SYS_RISK")
+    other_hits = len(guards) - chase_hits - red_hits
+    red_cycles = [r for r in cycles if len(r) > 36 and r[36] == "RED"]
+    red_net = sum(r[11] for r in red_cycles if r[11] is not None) if any(r[11] is not None for r in red_cycles) else None
     summary = [["记账月份",month,scope_label],
                ["观察起点",observation.isoformat(),"周期按上海时区最终平仓日归入对应月份。"],
-               *stats(cycles,exits,missing)]
+               *stats(cycles,exits,missing),
+               ["禁止追高拦截次数", chase_hits, "SKIP_CHASE_DAY_GAIN / SKIP_CHASE_DAY_HIGH / 追高撤单"],
+               ["红灯拦截次数", red_hits, "SKIP_INTRADAY_SYS_RISK"],
+               ["其他门禁拦截次数", other_hits, "非多头 / 盘口深度不足 / 其他买单撤单"],
+               ["红灯开仓周期数（实盘跳过）", len(red_cycles), f"模拟净收益合计：{red_net}" if red_net is not None else "无已核净收益"]]
     notes.extend([
         ["大盘档位","BEAR_DEFENSE 为熊市防守，RANGE_ROTATION 为震荡轮动，BULL_OFFENSE 为牛市进攻。"],
         ["常见退出代码","STOP_LOSS_HIT 为硬止损，AI_FIRST_WEAK_REDUCE 为首次转弱减仓，TIME_EXIT_STAGNANT 为滞涨退出。TARGET_PROFIT_REDUCE 为目标减半，TRAILING_TAKE_PROFIT 为移动止盈，TIME_EXIT_MAX_DAYS 为持有时间上限。"]
     ])
     sheets=[("月度统计",["指标","值","口径 / 覆盖"],summary,set()),
-        ("关闭周期",CYCLE_HEAD,cycles,{9,12,13,21,27}),("成交批次",FILL_HEAD,fills,set()),
+        ("关闭周期",CYCLE_HEAD,cycles,{9,12,13,21,27,33,34,35}),("成交批次",FILL_HEAD,fills,set()),
         ("合格退出",EXIT_HEAD,exits,{12}),("主线踏空明细",SECTOR_HEAD,main,{11}),
         ("踏空候选明细",SECTOR_HEAD,[r for r in candidates if r[9]],{11}),
         ("周月踏空汇总",["范围","周期起点","大类","板块","板块代码","触发次数"],grouped,set()),
-        ("决策与签核",["项目","判据 / 签核项","状态"],checks,set()),("填报口径",["项目","说明"],notes,set())]
+        ("决策与签核",["项目","判据 / 签核项","状态"],checks,set()),("填报口径",["项目","说明"],notes,set()),
+        ("入场门禁拦截明细",GUARD_HEAD,guards,{7,8,9,10,11,14,15})]
     write_xlsx(output,sheets)
-    return dict(month=month,cycles=len(cycles),fills=len(fills),eligible_exits=len(exits),sector_rows=len(main),
+    return dict(month=month,cycles=len(cycles),fills=len(fills),eligible_exits=len(exits),guard_rows=len(guards),
+                sector_rows=len(main),
                 sector_candidate_rows=sum(bool(r[9]) for r in candidates),
                 missing_reports=len(missing),sheets=len(sheets),file=str(output),
                 observation=dict(cycles=[r[0] for r in cycles],verified=[r[0] for r in cycles if r[11] is not None],

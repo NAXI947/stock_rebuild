@@ -4,7 +4,7 @@
 
 - 北京时间 13:00:34 部署生产 OCTOP 守卫。守卫 SHA-256 `55934ad1b4bd`，技能正文 `1f712bd5488c`，仅重建 OCTOP。按板块研判最多 60 次模型请求，每批和全局顺位请求最多尝试 3 次。408、425、429、500、502、503、504 及明确连接超时使用 1、2 秒退避，复用原 360 秒 READY 时限和 170 秒发布预留。其余模型、新闻、ETF 维护策略不变。
 - 批次瞬时故障重试耗尽后，按冻结 `current.ref` 为该批板块补齐 `UNKNOWN`，无当轮事实时用 `NOT_COVERED`，清空 ETF 选择和买入顺位，并记录降级日志。其余成功批次照常合并，后端仍校验全板块覆盖；全局排序请求失败重试耗尽时移除顺位并继续提交完整判断。非瞬时错误、非法响应和板块集合不符继续阻止提交。
-- 入口为[OCTOP守卫](../deploy/octop_native_guard.py)、[配置工具](../tools/configure_octop_native.py)与[研究技能](../skills/a-share-hotspot-scout/SKILL.md)。隔离镜像中的 73 项 OCTOP 测试通过，其中覆盖 503 重试成功及耗尽后的完整 UNKNOWN 提交。守卫已在生产容器导入并读回 60 次预算和 3 次上限。后端配置测试因本机缺少 `psycopg` 未能执行。真实 13:05 生产轮次待验收。
+- 入口为[OCTOP守卫](../deploy/octop_native_guard.py)、[配置工具](../tools/configure_octop_native.py)与[研究技能](../skills/a-share-hotspot-scout/SKILL.md)。隔离镜像中的 73 项 OCTOP 测试通过，其中覆盖 503 重试成功及耗尽后的完整 UNKNOWN 提交。守卫已在生产容器导入并读回 60 次预算和 3 次上限。13:05 真实轮次于北京时间 13:09:36 发布，run_id 为 `5e21c123-7366-4708-ad22-a3d572f83e67`，报告编号为 `octop-d1a6324c21cad528ea7b4ed82420`，15/15 板块决策入库，OCTOP 与 Redis Outbox 均为 SENT，worker round_task 为 PUBLISHED，未出现本轮 499、超时或降级日志。后端容器未挂载仓库测试源，本次未能在该容器执行配置测试。
 
 ## 2026-12-23 · OCTOP 对板块分批并发研判，跨批复核买入顺位
 

@@ -1,5 +1,21 @@
 # 策略与架构变更记录
 
+## 2026-12-23 · 研判对比新增全链路交易限制影响评估（系统架构）
+
+- **阶段**。已于 2026-12-23 收盘后提交推送并发布到执行服务器（只读接口与前端卡片上线，无数据库迁移，模拟账户与实盘跟单保持不变）。
+- **起因**。工作台「研判对比」页此前仅展示「红灯期间入场：模拟买了、实盘没跟的周期」（`GET /api/v2/workspace/red-light-skips`），其余交易限制（红灯早午盘禁买与保护线收紧卖出、大盘档位持仓数量与仓位上限、震荡档日线非多头过滤、禁追高、选基准入与去重冷却、盘口与价格带撤单、转弱确认与 T+1 锁仓、实盘跟单其他门禁）均缺少事后规避风险或丢失利润的量化对比。
+- **变更**。新增只读模块 `modules/strategy_hermes/restriction_impacts.py` 与接口 `GET /api/v2/workspace/restriction-impacts?start=YYYY-MM-DD&end=YYYY-MM-DD`（无数据库迁移、零外部请求，也不改动模拟账户、策略修订或实盘跟单逻辑），在 `web/app.js`「研判对比」页新增「交易限制规则影响：规避风险 vs 丢失利润」卡片与「导出限制影响」CSV 按钮，保留原有红灯实盘未跟专卡。
+  - 覆盖五大类共 21 项规则：`RED_LIGHT`（3 项）、`REGIME_TREND`（6 项）、`SELECTION_ADMISSION`（6 项，含 1 项重叠诊断 `PRIORITY_DEMOTION_UNFILLED`）、`BOOK_EXECUTION`（3 项）、`EXIT_AND_LIVE`（3 项）。
+  - 统一使用 `rule_impact_cny > 0` 表示规则正向贡献（少亏或保住利润），`< 0` 表示负向代价（少赚或扩大回撤）；同规则同日同标的（或同周期）只计首次 `dedup_primary=true`，顶部入场净贡献按 `(交易日, ETF)` 首次去重求和；买单撤单与 `audit` 同时间戳同原因自动去重。
+  - 缺失参考价先按 `(provider='tickflow', code, observed_at)` 走主键索引批量查询 `supplier_etf_quote_observations`，未命中项再用单次范围查询回退 `v22_quotes`。
+- **入口**。`modules/strategy_hermes/restriction_impacts.py`、`modules/strategy_hermes/workspace_web.py`、`web/app.js`（`restrictionImpactsCard`、`exportRestrictionImpacts`）、`web/style.css`、`tests/test_restriction_impacts.py`、`tests/test_backtest_trades_ui.mjs`。
+- **验证**。
+  - 本机：`node --check web/app.js` 通过；全部 6 个前端 `.mjs` 测试文件 `pass 52 / fail 0`。
+  - 调测服务器（`106.53.186.201` 隔离副本，`t.sh` + PostgreSQL）：`test_restriction_impacts`、`test_candidate_outcomes`、`test_qmt_position_sync` 共 `Ran 24 tests in 1.446s OK`。
+  - 执行服务器（`36.134.112.19`，`stock-v4:prod:baseline`，区间 `2026-11-25` 至 `2026-12-23`，只读内存注入核验，未改动运行容器和数据库）：冷运行 `1105.5 ms`、热缓存 `496.8 ms`（其中 `_batch_prices` `16.8 ms`）；21 项规则全部正常返回，19 项有触发，共 271 条事件（非诊断 220 次，已判定 198 次：正向 113 次、负向 75 次、持平 10 次、待行情 22 次），去重净贡献合计 `+6,197.16` 元（入场 `+6,765.60` 元、卖出 `-120.90` 元、实盘 `-447.54` 元）。
+  - 重点规则实测：`LIMIT_RANGE_ROTATION`（46 次/29 去重，避险 32 / 少赚 7，净 `+4,332.46` 元）、`LIMIT_BEAR_DEFENSE`（12 次/8 去重，避险 4 / 少赚 8，净 `-1,949.99` 元）、`CHASE_DAY_HIGH`（17 次/8 去重，避险 13 / 少赚 0，净 `+1,680.61` 元）、`CHASE_DAY_GAIN`（24 次/10 去重，避险 14 / 少赚 9，净 `-391.80` 元）、`SKIP_ACTIVE_OR_SECTOR`（22 次/16 去重，净 `+2,227.71` 元）、`SECTOR_LOWER_RANK`（18 次/16 去重，净 `+1,511.92` 元）、`PRICE_DEVIATION_CANCEL`（2 次，净 `-1,742.88` 元）、`STOP_COOLDOWN_TODAY`（3 次/1 去重，净 `-1,293.46` 元）、`RED_LATE_LIVE_SKIP`（2 次，净 `-318.72` 元）、`RED_OVERLAY_SELL`（5 次，净 `-154.26` 元）、`WEAK_CONFIRMATION_HOLD`（26 次/13 去重，净 `+104.99` 元）。
+- **说明文档**。[研判对比](candidate-validation.md#交易限制规则影响对比规避风险与丢失利润)、[现行策略与系统架构](strategy-and-architecture.md)。
+
 ## 2026-12-23 · CommandCode 轮次预算扩至 60 次并处理瞬时失败
 
 - 北京时间 13:00:34 部署生产 OCTOP 守卫。守卫 SHA-256 `55934ad1b4bd`，技能正文 `1f712bd5488c`，仅重建 OCTOP。按板块研判最多 60 次模型请求，每批和全局顺位请求最多尝试 3 次。408、425、429、500、502、503、504 及明确连接超时使用 1、2 秒退避，复用原 360 秒 READY 时限和 170 秒发布预留。其余模型、新闻、ETF 维护策略不变。

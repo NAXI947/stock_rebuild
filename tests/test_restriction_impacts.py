@@ -1,0 +1,269 @@
+"""Unit and PostgreSQL integration tests for modules.strategy_hermes.restriction_impacts."""
+from datetime import datetime
+from decimal import Decimal
+import json
+import os
+import unittest
+from uuid import uuid4
+
+from modules.strategy_hermes import restriction_impacts as ri
+from modules.strategy_hermes.simulator import CHINA
+
+ENV = os.environ.get("STAGE2_TEST_ENV_FILE")
+DAYS = ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-14",
+        "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22"]
+
+
+def _bar(o, h, l, c):
+    return dict(open=str(o), high=str(h), low=str(l), close=str(c))
+
+
+class PureHelpers(unittest.TestCase):
+    def test_catalog_covers_all_five_categories_and_21_rules(self):
+        self.assertEqual(len(ri.CATALOG), 21)
+        self.assertEqual(len({r["rule_id"] for r in ri.CATALOG}), 21)
+        self.assertEqual({r["category"] for r in ri.CATALOG}, {cid for cid, _ in ri.CATEGORIES})
+        self.assertEqual([r["rule_id"] for r in ri.CATALOG if r["diagnostic"]], ["PRIORITY_DEMOTION_UNFILLED"])
+
+    def test_entry_outcome_signs_and_verdicts(self):
+        days = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17"]
+        stop = ri._entry_outcome("1.000", "2026-12-14", "A", days, {
+            "2026-12-15": {"A": _bar(0.995, 1.000, 0.975, 0.980)},
+        })
+        self.assertEqual((stop["verdict"], stop["touch_first"], stop["eval_return"]),
+                         ("AVOIDED_RISK", "STOP", Decimal("-0.020")))
+        target = ri._entry_outcome("1.000", "2026-12-14", "A", days, {
+            "2026-12-15": {"A": _bar(1.030, 1.040, 1.020, 1.035)},
+        })
+        self.assertEqual((target["verdict"], target["touch_first"], target["eval_return"]),
+                         ("MISSED_PROFIT", "TARGET", Decimal("0.030")))
+        both = ri._entry_outcome("1.000", "2026-12-14", "A", days, {
+            "2026-12-15": {"A": _bar(1.000, 1.030, 0.970, 1.005)},
+        })
+        self.assertEqual((both["verdict"], both["touch_first"], both["eval_return"]),
+                         ("NEUTRAL", "BOTH", Decimal("0.005")))
+        timeout_down = ri._entry_outcome("1.000", "2026-12-14", "A", days, {
+            "2026-12-15": {"A": _bar(1.000, 1.010, 0.990, 0.995)},
+            "2026-12-16": {"A": _bar(0.995, 1.005, 0.988, 0.990)},
+            "2026-12-17": {"A": _bar(0.990, 1.000, 0.985, 0.988)},
+        })
+        self.assertEqual((timeout_down["verdict"], timeout_down["touch_first"], timeout_down["eval_return"]),
+                         ("AVOIDED_RISK", "TIMEOUT", Decimal("-0.012")))
+
+
+@unittest.skipUnless(ENV, "set STAGE2_TEST_ENV_FILE to run PostgreSQL integration")
+class RestrictionImpactsIntegration(unittest.TestCase):
+    def setUp(self):
+        from dataclasses import replace
+        from modules.strategy_hermes.stage2.postgres import PostgresLedger
+        from modules.strategy_hermes.stage2.settings import Settings
+        from daily_bar_fixtures import ProductBars
+        settings = Settings.read(ENV)
+        self.ns = settings.redis_prefix + "ri:" + uuid4().hex
+        self.ledger = PostgresLedger(replace(settings, namespace=self.ns), "FROZEN")
+        self.ledger.migrate()
+        self.bars = ProductBars(self.ledger, self.ns)
+        self.token = "tok-" + uuid4().hex
+        self.batch_id = "ri-obs-" + uuid4().hex
+        self.addCleanup(self.clean)
+
+    def clean(self):
+        with self.ledger._connect() as conn, conn.transaction():
+            for table in ("candidate_outcomes", "candidate_scores", "candidate_rounds",
+                          "v22_accounts", "qmt_live_snapshots", "actual_trades", "round_tasks", "runs"):
+                if conn.execute("SELECT to_regclass(%s)", (table,)).fetchone()[0] is not None:
+                    conn.execute(f"DELETE FROM {table} WHERE ns=%s", (self.ns,))
+            conn.execute("DELETE FROM supplier_etf_quote_observations WHERE batch_id=%s", (self.batch_id,))
+            conn.execute("DELETE FROM supplier_market_batches WHERE batch_id=%s", (self.batch_id,))
+        self.bars.clean()
+
+    def _seed(self):
+        state = dict(
+            version="hermes_signal_cycle_v2_2", capital="50000.00", cash="30000.00",
+            regime="RANGE_ROTATION", parameters={}, last_event_at="2026-12-22T15:00:00+08:00",
+            quotes={"159992.SZ": dict(price_cny="1.050", observed_at="2026-12-22T14:59:00+08:00")},
+            audit=[
+                # Duplicate of the cancelled buy below -> must NOT be double counted.
+                dict(event="quotes:2026-12-16T10:42:02+08:00:512170.SH", etf="512170.SH",
+                     reason="SKIP_THIN_BOOK", published_at="2026-12-16T10:42:02+08:00"),
+                # Same ETF hit twice on the same day by CHASE_DAY_HIGH -> dedup_primary once.
+                dict(event="octop-r1", etf="159819.SZ", reason="SKIP_CHASE_DAY_HIGH", regime="RANGE_ROTATION",
+                     day_high_gain="0.025", max_day_high_gain="0.020", day_gain="0.015",
+                     published_at="2026-12-16T10:38:00+08:00"),
+                dict(event="octop-r2", etf="159819.SZ", reason="SKIP_CHASE_DAY_HIGH", regime="RANGE_ROTATION",
+                     day_high_gain="0.026", max_day_high_gain="0.020", day_gain="0.016",
+                     published_at="2026-12-16T13:08:00+08:00"),
+                # Capacity limits in two different regimes.
+                dict(event="octop-r3", etf="159530.SZ", reason="SKIP_ACCOUNT_LIMIT", regime="BEAR_DEFENSE",
+                     published_at="2026-12-08T10:38:00+08:00"),
+                dict(event="octop-r4", etf="159530.SZ", reason="SKIP_ACCOUNT_LIMIT", regime="RANGE_ROTATION",
+                     published_at="2026-12-16T14:08:00+08:00"),
+                # Weak-confirmation hold & T+1 lock during 159992.SZ cycle.
+                dict(event="octop-r5", etf="159992.SZ", reason="SKIP_WEAK_T0_LOCKED",
+                     published_at="2026-12-16T10:38:00+08:00"),
+                dict(event="octop-r6", etf="159992.SZ", reason="SKIP_WEAK_MORNING_SLOT",
+                     published_at="2026-12-17T09:38:00+08:00"),
+            ],
+            orders=[
+                dict(id="octop-b1:512170.SH:BUY", etf="512170.SH", action="BUY", state="CANCELLED",
+                     at="2026-12-16T10:40:00+08:00", closed_at="2026-12-16T10:42:02+08:00",
+                     close_reason="SKIP_THIN_BOOK", last_block="ASK_DEPTH_TOO_LOW", budget="10000.00",
+                     candidate=dict(report_id="octop-b1", sector="kaipanla:801001", slot="10:35",
+                                    reference_price="1.000")),
+                dict(id="quotes:2026-12-16T13:10:00+08:00:159207.SZ:EXIT", etf="159207.SZ",
+                     action="EXIT", reason="TRAILING_TAKE_PROFIT", state="FILLED",
+                     trigger_lines="OVERLAY", at="2026-12-16T13:10:00+08:00",
+                     closed_at="2026-12-16T13:10:05+08:00", trigger_price="1.200"),
+            ],
+            fills=[
+                dict(order_id="quotes:2026-12-16T13:10:00+08:00:159207.SZ:EXIT", action="EXIT",
+                     etf="159207.SZ", quantity=5000, amount="6000.00", fee="5.00",
+                     at="2026-12-16T13:10:05+08:00"),
+            ],
+            positions={
+                "159992.SZ": dict(
+                    day="2026-12-16", regime="RANGE_ROTATION", sector="kaipanla:801002",
+                    cost="1.000", peak="1.050", stop_loss_price="0.975", lines={},
+                    book=dict(realized="0.00", lots=[dict(remaining=4000, basis="4005.00")], fills=[
+                        dict(order_id="octop-hold:159992.SZ:BUY", action="BUY", quantity=4000,
+                             amount="4000.00", fee="5.00", raw_price="1.000",
+                             at="2026-12-16T09:40:00+08:00"),
+                    ]),
+                ),
+            },
+            closed_cycles=[
+                # Red-light late entry cycle skipped by live follower.
+                dict(etf="159613.SZ", day="2026-12-16", regime="RANGE_ROTATION", sector="kaipanla:801003",
+                     cost="1.000", peak="1.020", stop_loss_price="0.975", lines={},
+                     sys_risk_at_open=True, closed_at="2026-12-17T11:00:00+08:00",
+                     book=dict(realized="200.00", lots=[], fills=[
+                         dict(order_id="octop-red:159613.SZ:BUY", action="BUY", quantity=10000,
+                              amount="10000.00", fee="5.00", raw_price="1.000", at="2026-12-16T14:35:00+08:00"),
+                         dict(order_id="octop-red:159613.SZ:EXIT", action="EXIT", quantity=10000,
+                              amount="10210.00", fee="5.00", raw_price="1.021", at="2026-12-17T11:00:00+08:00"),
+                     ])),
+                # Non-red cycle post 2026-12-07 with no follow_cycles / actual_trades match.
+                dict(etf="515220.SH", day="2026-12-09", regime="RANGE_ROTATION", sector="kaipanla:801004",
+                     cost="1.000", peak="1.010", stop_loss_price="0.975", lines={},
+                     sys_risk_at_open=False, closed_at="2026-12-10T10:00:00+08:00",
+                     book=dict(realized="-150.00", lots=[], fills=[
+                         dict(order_id="octop-nf:515220.SH:BUY", action="BUY", quantity=10000,
+                              amount="10000.00", fee="5.00", raw_price="1.000", at="2026-12-09T10:40:00+08:00"),
+                         dict(order_id="octop-nf:515220.SH:EXIT", action="EXIT", quantity=10000,
+                              amount="9860.00", fee="5.00", raw_price="0.986", at="2026-12-10T10:00:00+08:00"),
+                     ])),
+            ],
+        )
+        with self.ledger._connect() as conn, conn.transaction():
+            conn.execute("""CREATE TABLE IF NOT EXISTS v22_accounts
+                (ns text PRIMARY KEY, config jsonb NOT NULL, body jsonb NOT NULL)""")
+            conn.execute("INSERT INTO v22_accounts(ns,config,body) VALUES(%s,'{}',%s)",
+                         (self.ns, json.dumps(state)))
+            conn.execute("""CREATE TABLE IF NOT EXISTS qmt_live_snapshots
+                (ns text NOT NULL, account_alias text NOT NULL, snapshot_at timestamptz NOT NULL,
+                 reported_at timestamptz NOT NULL, updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                 body jsonb NOT NULL, PRIMARY KEY(ns, account_alias))""")
+            conn.execute("""INSERT INTO qmt_live_snapshots(ns,account_alias,snapshot_at,reported_at,body)
+                VALUES(%s,'hermes-auto','2026-12-22T15:00:00+08:00','2026-12-22T15:00:00+08:00',%s)""",
+                         (self.ns, json.dumps(dict(
+                             skipped_cycles={"v22:159613.SZ:2026-12-16": dict(
+                                 etf="159613.SZ", reason="SKIP_INTRADAY_SYS_RISK",
+                                 skipped_at="2026-12-16T14:35:01+08:00", capital="75000.00")},
+                             follow_cycles={}, strategy_positions=[]))))
+            conn.execute("INSERT INTO runs VALUES (%s,'{}',NULL,'FROZEN') ON CONFLICT DO NOTHING", (self.ns,))
+            conn.execute("""INSERT INTO candidate_rounds(ns,report_id,engine,trade_date,slot,published_at,version,candidates)
+                VALUES
+                  (%s,'octop-r1','AI','2026-12-16','10:35','2026-12-16T10:38:00+08:00','v1',1),
+                  (%s,'octop-r2','AI','2026-12-16','13:05','2026-12-16T13:08:00+08:00','v1',1),
+                  (%s,'octop-u1','AI','2026-12-16','10:35','2026-12-16T10:38:00+08:00','v1',1)""",
+                         (self.ns, self.ns, self.ns))
+            # Candidate rows: one pre-admission unready, one diagnostic demotion.
+            conn.execute("""INSERT INTO candidate_scores(ns,report_id,engine,sector_id,etf,trade_date,slot,
+                    published_at,phase,selected,queued,demotion,reference_price,features)
+                VALUES
+                  (%s,'octop-r1','AI','kaipanla:801001','159819.SZ','2026-12-16','10:35',
+                   '2026-12-16T10:38:00+08:00','NEW',true,true,'PRIORITY_NOT_GIVEN',1.000,'{}'),
+                  (%s,'octop-r2','AI','kaipanla:801001','159819.SZ','2026-12-16','13:05',
+                   '2026-12-16T13:08:00+08:00','NEW',true,true,NULL,1.000,'{}'),
+                  (%s,'octop-u1','AI','kaipanla:801005','516150.SH','2026-12-16','10:35',
+                   '2026-12-16T10:38:00+08:00','NEW',true,false,NULL,1.000,
+                   '{"known_exposure":"0.12","mean_amount_cny":"3000000","execution_eligibility":"BLOCKED"}')""",
+                         (self.ns, self.ns, self.ns))
+            # Indexed TickFlow quote observations for weak-hold block-time lookup.
+            conn.execute("""INSERT INTO supplier_market_batches(batch_id,provider,endpoint,scope,collected_at,row_count,body)
+                VALUES(%s,'tickflow','quotes','{}','2026-12-17T09:37:00+08:00',2,'{}')""", (self.batch_id,))
+            conn.execute("""INSERT INTO supplier_etf_quote_observations(provider,code,observed_at,price_cny,batch_id)
+                VALUES
+                  ('tickflow','159992.SZ','2026-12-16T10:37:00+08:00',1.000,%s),
+                  ('tickflow','159992.SZ','2026-12-17T09:37:00+08:00',1.020,%s)
+                ON CONFLICT DO NOTHING""", (self.batch_id, self.batch_id))
+        # Daily bars: 159819 & 516150 hit STOP (-2%); 512170 hits TARGET (+3% open); 159207 falls post-exit.
+        self.bars.add("2026-12-09", [dict(ts_code="159530.SZ", open=1.02, high=1.03, low=1.01, close=1.025)])
+        self.bars.add("2026-12-17", [
+            dict(ts_code="159819.SZ", open=0.99, high=1.00, low=0.975, close=0.98),
+            dict(ts_code="516150.SH", open=0.99, high=1.00, low=0.975, close=0.98),
+            dict(ts_code="512170.SH", open=1.03, high=1.04, low=1.02, close=1.035),
+            dict(ts_code="159207.SZ", open=1.19, high=1.20, low=1.16, close=1.17),
+            dict(ts_code="159530.SZ", open=1.00, high=1.01, low=0.97, close=0.98),
+        ])
+
+    def test_full_read_model_and_http_routes(self):
+        self._seed()
+        now = datetime(2026, 12, 23, 15, 30, tzinfo=CHINA)
+        res = ri.read(self.ledger, DAYS, "start=2026-12-01&end=2026-12-23", now=now)
+        by_id = {r["rule_id"]: r for r in res["rules"]}
+        self.assertEqual(res["totals"]["catalog_rules"], 21)
+
+        # Cancelled buy order is NOT double-counted with audit row.
+        self.assertEqual(by_id["THIN_BOOK_CANCEL"]["triggers"], 1)
+        self.assertEqual(by_id["THIN_BOOK_CANCEL"]["verdict"], "MISSED_PROFIT")
+        self.assertEqual(by_id["THIN_BOOK_CANCEL"]["net_impact_cny"], "-300.00")
+
+        # Same-day repeated CHASE_DAY_HIGH triggers 2 times, counts once in net_impact_cny.
+        self.assertEqual((by_id["CHASE_DAY_HIGH"]["triggers"], by_id["CHASE_DAY_HIGH"]["unique_targets"]), (2, 1))
+        self.assertEqual(by_id["CHASE_DAY_HIGH"]["net_impact_cny"], "233.33")
+        chase_events = [e for e in res["events"] if e["rule_id"] == "CHASE_DAY_HIGH"]
+        self.assertEqual(sum(1 for e in chase_events if e["dedup_primary"]), 1)
+
+        # Pre-admission unready + diagnostic demotion excluded from totals.
+        self.assertEqual(by_id["PRE_ADMISSION_UNREADY"]["triggers"], 1)
+        self.assertEqual(by_id["PRE_ADMISSION_UNREADY"]["verdict"], "AVOIDED_RISK")
+        self.assertEqual(by_id["PRIORITY_DEMOTION_UNFILLED"]["triggers"], 1)
+        self.assertTrue(by_id["PRIORITY_DEMOTION_UNFILLED"]["diagnostic"])
+        non_diag = [e for e in res["events"] if e["rule_id"] != "PRIORITY_DEMOTION_UNFILLED"]
+        self.assertEqual(res["totals"]["triggers"], len(non_diag))
+
+        # Overlay early exit: sold at 1.200, T+1 close 1.170 -> avoided 150.00 loss.
+        self.assertEqual(by_id["RED_OVERLAY_SELL"]["net_impact_cny"], "150.00")
+        self.assertEqual(by_id["RED_OVERLAY_SELL"]["verdict"], "AVOIDED_RISK")
+
+        # Weak hold & T+1 lock: block prices 1.000 / 1.020 vs current 1.050 -> kept profit on 2000 shares.
+        self.assertEqual(by_id["T0_LOCK_WEAK_HOLD"]["net_impact_cny"], "100.00")
+        self.assertEqual(by_id["WEAK_CONFIRMATION_HOLD"]["net_impact_cny"], "60.00")
+
+        # Live skips: red-light scaled 75000/50000 -> profit 300.00 -> missed -300.00;
+        # non-red unfollowed includes closed 515220.SH (-150 -> +150) and open 159992.SZ (+195 -> -195).
+        self.assertEqual(by_id["RED_LATE_LIVE_SKIP"]["net_impact_cny"], "-300.00")
+        self.assertEqual((by_id["LIVE_LINK_AND_FUSE_SKIP"]["triggers"],
+                          by_id["LIVE_LINK_AND_FUSE_SKIP"]["net_impact_cny"]), (2, "-45.00"))
+
+        # HTTP route checks via WSGI application.
+        from io import BytesIO
+        from modules.strategy_hermes.workspace_web import API, application
+        app = application(self.ledger, self.token, calendar=tuple(DAYS))
+
+        def call(method, path, query="", auth=True):
+            status_box = []
+            env = dict(REQUEST_METHOD=method, PATH_INFO=path, QUERY_STRING=query,
+                       CONTENT_LENGTH="0", **{"wsgi.input": BytesIO(b"")})
+            if auth:
+                env["HTTP_AUTHORIZATION"] = "Bearer " + self.token
+            body = b"".join(app(env, lambda s, h: status_box.append(int(s.split()[0]))))
+            return status_box[0], body
+
+        code, raw = call("GET", API + "/restriction-impacts", "start=2026-12-01&end=2026-12-23")
+        self.assertEqual(code, 200, raw)
+        self.assertEqual(json.loads(raw)["totals"]["catalog_rules"], 21)
+        self.assertEqual(call("GET", API + "/restriction-impacts", "bad=1")[0], 400)
+        self.assertEqual(call("GET", API + "/restriction-impacts", auth=False)[0], 401)
+        self.assertEqual(call("POST", API + "/restriction-impacts")[0], 404)

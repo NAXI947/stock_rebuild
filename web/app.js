@@ -3593,7 +3593,7 @@ async function renderRuntimeStatus() {
 }
 
 // News plan P1-P3: what the AI queue and the shadow rule draft earned over the following sessions.
-const validationUI = {start:"", end:"", series:"top"};
+const validationUI = {start:"", end:"", series:"top", restrictionCat:"ALL", restrictionRule:"", showZeroRules:true, showAllEvents:false};
 const VALIDATION_GROUPS = {Q1:"队列第 1", Q2:"队列第 2", Q3:"队列第 3", "Q4+":"队列第 4 及以后"};
 const NEWS_GROUPS = {HEAT_TOP10:"板块新闻热度前 10", HEAT_OTHER:"有正向热度（10 名以后）", NO_HEAT:"无正向热度",
   NO_SNAPSHOT:"当时还没有已发布的新闻窗口"};
@@ -3770,24 +3770,207 @@ function redLightSkipsCard(skips) {
     node.append(elt("p","没有当日实盘本金的周期只显示模拟结果：实盘跟单服务当时没有记录到这次跳过，或持仓同步还没有上传这项数据。","muted"));
   return node;
 }
+// Full restriction impact view: whether each trading gate avoided a loss or gave up a profit.
+const RESTRICTION_EVENT_LIMIT = 50;
+function restrictionVerdictPill(rule, triggers, decided, verdict) {
+  if (!triggers) return pill("区间未触发", "muted");
+  if (!decided) return pill("待行情验证", "muted");
+  if (verdict === "AVOIDED_RISK") return pill(rule.mechanism === "EXIT_HOLD" ? "净保住利润" : "净规避风险", "ok");
+  if (verdict === "MISSED_PROFIT") return pill(rule.mechanism === "EXIT_HOLD" ? "净扩大回撤" : "净丢失利润", "warn");
+  return pill("影响持平", "info");
+}
+function restrictionEventPill(mechanism, verdict) {
+  if (verdict === "AVOIDED_RISK") return pill(mechanism === "EXIT_HOLD" ? "保住利润" : "规避风险", "ok");
+  if (verdict === "MISSED_PROFIT") return pill(mechanism === "EXIT_HOLD" ? "扩大回撤" : "丢失利润", "warn");
+  if (verdict === "NEUTRAL") return pill("影响持平", "info");
+  return pill("待行情", "muted");
+}
+function restrictionRegimeLabel(regime) {
+  return regimes[regime]?.[0] || regime || "—";
+}
+async function exportRestrictionImpacts(cached) {
+  const data = cached?.events ? cached : await api(apiRoot+"/restriction-impacts"+validationQuery());
+  const ruleNames = Object.fromEntries((data.rules || []).map(r => [r.rule_id, r.name]));
+  const catNames = Object.fromEntries((data.categories || []).map(c => [c.id, c.label]));
+  const names = Object.fromEntries((state.view?.sectors || []).map(s=>["kaipanla:"+s.kaipanla_plate_id,s.sector_name]));
+  const sector = sid => sid ? (names[sid] || String(sid).replace("kaipanla:","")) : "";
+  const suffix = data.range.start+"_"+data.range.end+".csv";
+  const verdictName = e => e.verdict === "AVOIDED_RISK" ? (e.mechanism === "EXIT_HOLD" ? "保住利润" : "规避风险")
+    : e.verdict === "MISSED_PROFIT" ? (e.mechanism === "EXIT_HOLD" ? "扩大回撤" : "丢失利润")
+    : e.verdict === "NEUTRAL" ? "影响持平" : "待行情";
+  csvDownload("限制规则影响_"+suffix, [
+    ["交易日",r=>r.trade_date],["时间",r=>String(r.at).replace("T"," ").replace("+08:00","")],["轮次",r=>r.slot || ""],
+    ["分类",r=>catNames[r.category] || r.category],["规则ID",r=>r.rule_id],["限制规则",r=>ruleNames[r.rule_id] || r.rule_id],
+    ["ETF",r=>r.etf],["名称",r=>r.name || ""],["板块",r=>sector(r.sector_id)],
+    ["大盘档位",r=>restrictionRegimeLabel(r.regime)],["拦截环节",r=>r.stage],["原因码",r=>r.reason],["触发详情",r=>r.detail],
+    ["参考价",r=>r.ref_price],["对比价",r=>r.compare_price],["T+1 涨跌",r=>r.t1_return],["评估期涨跌",r=>r.eval_return],
+    ["触线结果",r=>TOUCH_LABELS[r.touch_first] || r.touch_first || ""],["基准金额（元）",r=>r.budget_or_amount_cny],
+    ["规则净贡献（元）",r=>r.rule_impact_cny],["同日首次计入",r=>r.dedup_primary ? "是" : "否"],["单笔结论",verdictName]],
+    data.events || []);
+}
+function restrictionImpactsCard(impacts) {
+  const node = card("交易限制规则影响：规避风险 vs 丢失利润");
+  if (!impacts) { node.append(elt("p","限制规则影响接口暂不可用。","muted")); return node; }
+  node.append(elt("p","覆盖盘中红灯、大盘档位容量、趋势与禁追高、选基准入与去重、盘口撤单、卖出确认及实盘跟单五大类限制。入场拦截按参考价后续 3 日触线规则（+2.2% / −2.0%）与档位标准单笔预算折算，红灯提前卖出对比 T+1 收盘价，转弱延迟卖出对比周期后续实际出场价；同日同标的多次触发按首次去重计入净贡献（正值表示少亏或保住利润，负值表示少赚或扩大回撤）。","muted"));
+  const t = impacts.totals || {};
+  const strip = elt("div",undefined,"turnover-metrics validation-metrics");
+  const posRate = t.decided ? pct(t.positive_count / t.decided, 100) : "—";
+  for (const [label, value, detail, tone] of [
+    ["启用限制规则", (t.active_rules ?? 0)+" / "+(t.catalog_rules ?? 0)+" 项触发",
+     "区间共触发 "+(t.triggers ?? 0)+" 次 · 已判定 "+(t.decided ?? 0)+" 次", ""],
+    ["正向生效（规避风险 / 保利）", (t.positive_count ?? 0)+" 次", "占已判定 "+posRate, ""],
+    ["负向代价（丢失利润 / 回撤）", (t.negative_count ?? 0)+" 次",
+     "中性/双触 "+(t.neutral_count ?? 0)+" · 待行情 "+(t.pending_count ?? 0), ""],
+    ["去重估算净贡献（元）", fmtSignedDecimal(t.total_net_impact_cny),
+     "入场 "+fmtSignedDecimal(t.entry_net_impact_cny)+" · 卖出 "+fmtSignedDecimal(t.exit_net_impact_cny)+" · 实盘 "+fmtSignedDecimal(t.live_net_impact_cny),
+     toneOf(t.total_net_impact_cny)]]) {
+    const item = elt("div",undefined,"turnover-metric");
+    item.append(elt("span",label,"muted"),elt("strong",value,"numeric "+tone),elt("small",detail,"muted"));
+    strip.append(item);
+  }
+  const bodyWrap = elt("div");
+  const ruleMap = Object.fromEntries((impacts.rules || []).map(r => [r.rule_id, r]));
+  const sectorNames = Object.fromEntries((state.view?.sectors || []).map(s=>["kaipanla:"+s.kaipanla_plate_id,s.sector_name]));
+  const sectorText = sid => sid ? (sectorNames[sid] || String(sid).replace("kaipanla:","")) : "";
+  const signed = (value, text) => elt("span",text,"numeric "+toneOf(value));
+  const paint = () => {
+    const bar = elt("div",undefined,"filter-bar");
+    const tabs = elt("div",undefined,"tabs compact-tabs");
+    tabs.setAttribute("role","group");
+    for (const [id, label] of [["ALL","全部"], ...(impacts.categories || []).map(c => [c.id, c.label])]) {
+      const btn = button(label, () => {
+        validationUI.restrictionCat = id;
+        validationUI.restrictionRule = "";
+        validationUI.showAllEvents = false;
+        paint();
+      });
+      btn.setAttribute("aria-pressed", String(validationUI.restrictionCat === id));
+      tabs.append(btn);
+    }
+    const right = elt("div",undefined,"filter-controls");
+    right.append(button(validationUI.showZeroRules ? "隐藏未触发规则" : "显示全部 "+(t.catalog_rules ?? 21)+" 项规则", () => {
+      validationUI.showZeroRules = !validationUI.showZeroRules;
+      paint();
+    }));
+    if (validationUI.restrictionRule) {
+      right.append(button("查看全部明细", () => {
+        validationUI.restrictionRule = "";
+        validationUI.showAllEvents = false;
+        paint();
+      }));
+    }
+    bar.append(tabs, right);
+
+    const visibleRules = (impacts.rules || []).filter(r =>
+      (validationUI.restrictionCat === "ALL" || r.category === validationUI.restrictionCat)
+      && (validationUI.showZeroRules || r.triggers > 0));
+    const ruleRows = visibleRules.map(r => {
+      const selected = validationUI.restrictionRule === r.rule_id;
+      const ratioText = r.decided ? " · 正向 "+pct(r.positive_rate, 100) : "";
+      const countText = r.mechanism === "EXIT_HOLD"
+        ? "保利 "+r.positive_count+" / 回撤 "+r.negative_count
+        : "避险 "+r.positive_count+" / 少赚 "+r.negative_count;
+      const netNode = r.diagnostic
+        ? cellStack(fmtSignedDecimal(r.net_impact_cny), "不重复计入合计", {mainTone: toneOf(r.net_impact_cny)})
+        : signed(r.net_impact_cny, fmtSignedDecimal(r.net_impact_cny));
+      const detailCell = r.triggers > 0
+        ? button(selected ? "收起" : "查看 ("+r.triggers+")", () => {
+            validationUI.restrictionRule = selected ? "" : r.rule_id;
+            validationUI.showAllEvents = false;
+            paint();
+          })
+        : "—";
+      return [
+        cellStack(elt("strong", r.name), r.condition),
+        r.category_label,
+        r.triggers ? r.triggers+" 次（"+r.unique_targets+"）" : "0 次",
+        cellStack(countText, (r.decided ? "已判定 "+r.decided+" 次"+ratioText : "待行情 "+r.pending_count+" 次")
+          + (r.neutral_count ? " · 持平 "+r.neutral_count : "")),
+        signed(r.mean_t1_return, signedPct(r.mean_t1_return)),
+        signed(r.mean_eval_return, signedPct(r.mean_eval_return)),
+        netNode,
+        restrictionVerdictPill(r, r.triggers, r.decided, r.verdict),
+        detailCell,
+      ];
+    });
+    const ruleTable = table(
+      ["限制规则与触发条件","分类","触发（去重）","正向 vs 负向","T+1 均值","评估期均值","去重净贡献（元）","评估结论","明细"],
+      ruleRows,
+      "当前筛选条件下没有限制规则",
+      (row, index) => {
+        if (visibleRules[index]?.rule_id === validationUI.restrictionRule) row.classList.add("restriction-active-row");
+      }
+    );
+
+    const activeRule = validationUI.restrictionRule ? ruleMap[validationUI.restrictionRule] : null;
+    const filteredEvents = (impacts.events || []).filter(e =>
+      activeRule ? e.rule_id === activeRule.rule_id
+        : (validationUI.restrictionCat === "ALL" || e.category === validationUI.restrictionCat));
+    const shownEvents = validationUI.showAllEvents ? filteredEvents : filteredEvents.slice(0, RESTRICTION_EVENT_LIMIT);
+    const detailHeading = elt("div",undefined,"card-head-row restriction-detail-head");
+    detailHeading.append(
+      elt("h3", activeRule
+        ? "逐笔明细 · "+activeRule.name+"（"+filteredEvents.length+" 条）"
+        : "逐笔限制触发与事后表现明细（"+filteredEvents.length+" 条）")
+    );
+    if (filteredEvents.length > RESTRICTION_EVENT_LIMIT) {
+      detailHeading.append(button(
+        validationUI.showAllEvents ? "收起到前 "+RESTRICTION_EVENT_LIMIT+" 条" : "展开全部 "+filteredEvents.length+" 条",
+        () => { validationUI.showAllEvents = !validationUI.showAllEvents; paint(); }
+      ));
+    }
+    const eventRows = shownEvents.map(e => {
+      const rule = ruleMap[e.rule_id];
+      const evalSub = TOUCH_LABELS[e.touch_first] || (e.compare_price != null ? "对比价 "+decimalText(e.compare_price,3) : null);
+      const impactNode = e.dedup_primary === false
+        ? cellStack(fmtSignedDecimal(e.rule_impact_cny), "同日重复·未累加", {mainTone: toneOf(e.rule_impact_cny)})
+        : cellStack(fmtSignedDecimal(e.rule_impact_cny), e.budget_or_amount_cny != null ? "基准 "+decimalText(e.budget_or_amount_cny)+" 元" : null, {mainTone: toneOf(e.rule_impact_cny)});
+      return [
+        cellStack(String(e.at).slice(5,16).replace("T"," "), e.slot ? e.slot+" 轮" : e.trade_date),
+        cellStack(elt("strong", rule?.name || e.rule_id), e.reason),
+        cellStack(e.etf+(e.name ? " "+e.name : ""), sectorText(e.sector_id)),
+        cellStack(restrictionRegimeLabel(e.regime), e.stage),
+        e.detail,
+        decimalText(e.ref_price, 3),
+        signed(e.t1_return, signedPct(e.t1_return)),
+        cellStack(signed(e.eval_return, signedPct(e.eval_return)), evalSub),
+        impactNode,
+        restrictionEventPill(e.mechanism, e.verdict),
+      ];
+    });
+    const detailTable = table(
+      ["时间 / 轮次","限制规则","ETF / 板块","档位 / 环节","触发详情","参考价","T+1 涨跌","评估涨跌 / 触线","单笔影响（元）","单笔结论"],
+      eventRows,
+      "当前筛选条件下暂无触发记录"
+    );
+    const scopeNote = elt("p","前置板块保留（strength-retention-v1，每轮最多保留 30 个方向）与深度研判名单（最多 10 个板块）属于板块级研究范围筛选，上表覆盖全部落到具体 ETF 或持仓周期的 21 项交易限制。","muted validation-note");
+    bodyWrap.replaceChildren(bar, ruleTable, detailHeading, detailTable, scopeNote);
+  };
+  paint();
+  node.append(strip, bodyWrap);
+  return node;
+}
 async function renderValidation() {
   const suffix = validationQuery();
-  const [data, news, skips] = await Promise.all([api(apiRoot+"/candidate-validation"+suffix),
-    api(apiRoot+"/news-windows"+suffix).catch(() => null), api(apiRoot+"/red-light-skips").catch(() => null)]);
+  const [data, news, skips, impacts] = await Promise.all([api(apiRoot+"/candidate-validation"+suffix),
+    api(apiRoot+"/news-windows"+suffix).catch(() => null), api(apiRoot+"/red-light-skips").catch(() => null),
+    api(apiRoot+"/restriction-impacts"+suffix).catch(() => null)]);
   if (!state.token || state.page!=="validation") return;
   const start = input("date","start",false), end = input("date","end",false);
   start.value = data.range.start; end.value = data.range.end;
   const controls = elt("div",undefined,"actions validation-controls");
   controls.append(start, end, button("查询", async () => {
     validationUI.start = start.value; validationUI.end = end.value; await renderValidation();
-  }, "primary"), button("导出候选明细", () => exportValidation("candidates")), button("导出轮次对照", () => exportValidation("rounds")));
+  }, "primary"), button("导出候选明细", () => exportValidation("candidates")),
+    button("导出轮次对照", () => exportValidation("rounds")),
+    button("导出限制影响", () => exportRestrictionImpacts(impacts)));
   const rule = data.label;
   const note = elt("p","以报告发布时的 ETF 报价为参考价，T+1 起看 "+rule.sessions+" 个交易日：先触达 +"+pct(rule.target,100)+
     " 记止盈，先触达 "+pct(rule.stop,100)+" 记止损。新规则在收盘后用旧规则当轮的同一份冻结数据补算，不参与买卖。标签版本 "+
     data.label_version+"，规则版本 "+(data.rule_params?.version || "")+"。","muted validation-note");
   $("screen").replaceChildren(title("研判对比","旧规则（AI 研判，现行下单）与新规则（规则打分 + 新闻，影子）的收益对比",controls),
     validationMetrics(data), ruleDefinitions(), validationChart(data), engineTable(data), newsCompareTable(news), note,
-    redLightSkipsCard(skips));
+    restrictionImpactsCard(impacts), redLightSkipsCard(skips));
 }
 
 // News plan P2: news window operations, shown on the runtime status page.

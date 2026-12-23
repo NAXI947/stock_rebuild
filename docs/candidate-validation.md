@@ -53,9 +53,53 @@ worker 的维护线程每 5 分钟检查一次，交易日只在 09:00 前和 15
   - 「收益对比」图：按交易日累计 T+1 收盘涨跌（每天取当日各轮候选的平均值），可切换「队列第 1」和「全部入队」，AI 和规则引擎各一条线。累计值只用于比较两种排序，不代表账户收益。
   - 「按队列位置对比」：队列第 1、2、3、4 及以后，两种引擎的已判定数、先止盈率和 T+1 均值。
   - 「按板块新闻热度对比」：仅买入队列。
+  - 「交易限制规则影响：规避风险 vs 丢失利润」：见下文同名小节，按五大类 21 项规则汇总全部入场拦截、撤单、提前卖出、转弱延迟卖出与实盘未跟周期的事后表现和去重净贡献，支持分类筛选、隐藏未触发规则、下钻逐笔明细和 CSV 导出。
   - 「红灯期间入场：模拟买了、实盘没跟的周期」：见下文同名小节，与新旧规则的对比无关，不受页面日期筛选影响。
 - 逐条候选和逐轮对照不在页面展示，用页面上的「导出候选明细」「导出轮次对照」下载 CSV（UTF-8，Excel 可直接打开）。候选明细含两种引擎的全部候选、队列位置、降级原因、新闻分组、参考价、T+1 / 3 日结果和账户状态；轮次对照含每轮两边的第 1 顺位、队列和重合度。
 - 接口：`GET /api/v2/workspace/candidate-validation?start=YYYY-MM-DD&end=YYYY-MM-DD`（页面汇总），`GET /api/v2/workspace/candidate-validation/export?start=&end=`（导出用明细）。默认最近 30 天，最长 400 天。
+
+## 交易限制规则影响对比（规避风险与丢失利润）
+
+「研判对比」页另设「交易限制规则影响：规避风险 vs 丢失利润」卡片，只读已保存账户、候选记录、TickFlow 日线与实时观测报价以及 QMT 持仓快照，零外部请求、无数据库迁移，也不改动模拟或实盘任何下单与风控逻辑。
+
+### 覆盖范围（五大类共 21 项规则）
+
+| 分类 | 规则 ID | 含义 | 评估机制 |
+| --- | --- | --- | --- |
+| 红灯风控 | `RED_EARLY_BLOCK` | 早午盘 `09:35 / 10:35 / 13:05` 红灯禁买与 `14:05` 前亮红灯撤销全部待买（`SKIP_INTRADAY_SYS_RISK`） | `ENTRY_BLOCK` |
+| 红灯风控 | `RED_LATE_LIVE_SKIP` | 尾盘 `14:05 / 14:30` 红灯期间模拟开仓、实盘永久不跟（`sys_risk_at_open=true`） | `LIVE_SKIP` |
+| 红灯风控 | `RED_OVERLAY_SELL` | 红灯期间持仓按自身与低一档中更紧的保本、止盈、回撤线提前卖出（`trigger_lines=OVERLAY`） | `EARLY_EXIT` |
+| 档位与禁追高 | `LIMIT_RANGE_ROTATION` | 震荡档持仓+待买上限 3 只、总仓位 ≤70% 本金（`SKIP_ACCOUNT_LIMIT`） | `ENTRY_BLOCK` |
+| 档位与禁追高 | `LIMIT_BEAR_DEFENSE` | 弱势档持仓+待买上限 2 只、总仓位 ≤40% 本金（`SKIP_ACCOUNT_LIMIT`） | `ENTRY_BLOCK` |
+| 档位与禁追高 | `LIMIT_BULL_OFFENSE` | 强势档持仓+待买上限 5 只、总仓位 ≤90% 本金（`SKIP_ACCOUNT_LIMIT`） | `ENTRY_BLOCK` |
+| 档位与禁追高 | `RANGE_NON_BULLISH_DAILY` | 震荡档要求参考价 > MA20 且 MA20 不下行（`SKIP_NON_BULLISH_DAILY_IN_RANGE`） | `ENTRY_BLOCK` |
+| 档位与禁追高 | `CHASE_DAY_GAIN` | 弱势档当日涨幅 ≥2.5%、震荡档 ≥2.0% 禁追高（`SKIP_CHASE_DAY_GAIN`） | `ENTRY_BLOCK` |
+| 档位与禁追高 | `CHASE_DAY_HIGH` | 震荡档日内最高涨幅曾达 ≥2.0% 禁追高（`SKIP_CHASE_DAY_HIGH`） | `ENTRY_BLOCK` |
+| 选基准入与去重 | `PRE_ADMISSION_UNREADY` | AI 明选 ETF 但因已知暴露 <15%、均额不足 500 万元或准入未就绪未入队列 | `ENTRY_BLOCK` |
+| 选基准入与去重 | `PRIORITY_DEMOTION_UNFILLED` | 顺位一致性降级到队尾且当轮未成交（诊断项，与其他规则样本重叠，不计入顶部合计） | `ENTRY_BLOCK` |
+| 选基准入与去重 | `SECTOR_LOWER_RANK` | 同板块多只候选仅取首选代表 ETF（`SECTOR_LOWER_RANK`） | `ENTRY_BLOCK` |
+| 选基准入与去重 | `SKIP_ACTIVE_OR_SECTOR` | 单标的已有持仓/在途或同板块已占用（`SKIP_ACTIVE`、`SECTOR_OCCUPIED`） | `ENTRY_BLOCK` |
+| 选基准入与去重 | `STOP_COOLDOWN_TODAY` | 硬止损触发当日及清仓当日禁止回购同一 ETF（`SKIP_STOPPED_TODAY`） | `ENTRY_BLOCK` |
+| 选基准入与去重 | `DATA_AND_FEED_SAFETY` | 资料未核验、缺备用波动率、事实不达标、方向不符、报告过旧或行情故障停买 | `ENTRY_BLOCK` |
+| 盘口与价格带 | `PRICE_DEVIATION_CANCEL` | 撮合价超出 `[−0.25×ATR, +0.35×ATR]` 买入价格带撤单（`SKIP_PRICE_DEVIATION`） | `ENTRY_BLOCK` |
+| 盘口与价格带 | `THIN_BOOK_CANCEL` | 卖一深度 <20,000 元、价差 >0.25%、交叉盘、陈旧盘口或停牌重试 3 次撤单（`SKIP_THIN_BOOK`） | `ENTRY_BLOCK` |
+| 盘口与价格带 | `LIMIT_UP_OR_CUTOFF_CANCEL` | 涨停无卖盘、方向撤回、候补被覆盖、预算不足一手或 `14:55` 截止 | `ENTRY_BLOCK` |
+| 持仓卖出与实盘 | `WEAK_CONFIRMATION_HOLD` | `09:35` 首轮不确认转弱、未跌破 VWAP/昨收、行情超时、尾盘修复清零、隔夜走强撤单 | `EXIT_HOLD` |
+| 持仓卖出与实盘 | `T0_LOCK_WEAK_HOLD` | 买入当日 T+1 锁定期出现转弱不计数、当日不可卖（`SKIP_WEAK_T0_LOCKED`） | `EXIT_HOLD` |
+| 持仓卖出与实盘 | `LIVE_LINK_AND_FUSE_SKIP` | 2026-12-07 起非红灯模拟周期因链路、对账、人工锁或保险丝未进入实盘 | `LIVE_SKIP` |
+
+前置板块保留（`strength-retention-v1`，每轮最多保留 30 个方向）与深度研判名单（最多 10 个板块）属于板块级研究范围筛选，上表覆盖所有落到具体 ETF 或持仓周期的 21 项交易限制。
+
+### 统一评估公式与去重口径
+
+所有机制统一使用 `rule_impact_cny > 0` 表示规则带来正向贡献（少亏或保住利润），`< 0` 表示负向代价（少赚或扩大回撤）：
+
+- **`ENTRY_BLOCK`**：以拦截或撤单参考价按 `touch-2.2-2.0-3d` 规则向后观察 3 个已完成交易日。先止盈取 `max(触线日开盘涨跌, +2.2%)`，先止损取 `min(触线日开盘涨跌, −2.0%)`，同日双触取当日收盘涨跌，3 日未触及取第 3 日收盘涨跌；`rule_impact_cny = −(基准预算 × 评估期涨跌)`。成交前撤单使用订单实际预算，报告期跳过使用对应档位标准单笔理论预算（弱势 10,000、震荡 11,666.66、强势 9,000 元）。缺参考价的记录先按 `(provider='tickflow', code, observed_at)` 走主键索引查询 `supplier_etf_quote_observations`，未命中项再用单次范围查询回退 `v22_quotes`。
+- **`LIVE_SKIP`**：复用模拟周期结果与当日实盘本金折算盈亏（`red_light_skips` 口径），有实盘折算盈亏时取实盘值，否则取模拟值；`rule_impact_cny = −盈亏`。
+- **`EARLY_EXIT`**：以实际卖出均价对比卖出日下一交易日收盘价；`rule_impact_cny = (卖出均价 − T+1 收盘价) × 卖出份额`。
+- **`EXIT_HOLD`**：以拦截时刻报价对比该周期此后实际卖出均价（未平仓则取账户最新采样价），按受影响份额折算；`rule_impact_cny = (后续价 − 拦截价) × 受影响份额`。正向在前端标为「净保住利润」，负向标为「净扩大回撤」。
+- **去重**：同一规则内同日同标的（或同周期）只以首次触发标记 `dedup_primary=true` 计入规则净贡献；顶部入场净贡献汇总所有非诊断 `ENTRY_BLOCK` 事件按 `(交易日, ETF)` 首次去重求和。买单撤单与 `audit` 同时间戳同原因行自动去重。
+- **接口**：`GET /api/v2/workspace/restriction-impacts?start=YYYY-MM-DD&end=YYYY-MM-DD`（默认近 30 天，最长 400 天）。实现见 [restriction_impacts.py](../modules/strategy_hermes/restriction_impacts.py)。
 
 ## 红灯期间入场的周期（实盘未跟）
 
@@ -74,6 +118,7 @@ worker 的维护线程每 5 分钟检查一次，交易日只在 09:00 前和 15
 
 ```sh
 python -B -m unittest discover -s tests -p test_candidate_outcomes.py -v
+python -B -m unittest discover -s tests -p test_restriction_impacts.py -v
 ```
 
 ## 新闻热度分组（P2）

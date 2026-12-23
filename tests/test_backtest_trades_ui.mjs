@@ -475,3 +475,76 @@ test("the comparison page lists red-light cycles with the estimate at the live c
   assert.equal(walk(none,n=>n.tagName==="tr").length,0);
   assert.ok(context.redLightSkipsCard(null).textContent.includes("接口暂不可用"));
 });
+
+test("the comparison page summarizes every trading restriction and drills down into its events", async () => {
+  const {context} = createHarness(() => ({}));
+  const impacts = {
+    range: {start: "2026-11-25", end: "2026-12-23"},
+    categories: [
+      {id: "RED_LIGHT", label: "红灯风控"},
+      {id: "REGIME_TREND", label: "档位与禁追高"},
+      {id: "EXIT_AND_LIVE", label: "持仓卖出与实盘"},
+    ],
+    totals: {
+      catalog_rules: 3, active_rules: 2, triggers: 3, decided: 3,
+      positive_count: 2, negative_count: 1, neutral_count: 0, pending_count: 0,
+      entry_net_impact_cny: "233.33", exit_net_impact_cny: "50.00",
+      live_net_impact_cny: "-120.00", total_net_impact_cny: "163.33",
+    },
+    rules: [
+      {rule_id: "CHASE_DAY_HIGH", category: "REGIME_TREND", category_label: "档位与禁追高",
+        name: "震荡档日内最高涨幅禁追高", condition: "最高涨幅 ≥2.0%", mechanism: "ENTRY_BLOCK", diagnostic: false,
+        triggers: 2, unique_targets: 1, decided: 2, positive_count: 2, negative_count: 0, neutral_count: 0, pending_count: 0,
+        positive_rate: "1.0000", mean_t1_return: "-0.028400", mean_eval_return: "-0.020000",
+        net_impact_cny: "233.33", verdict: "AVOIDED_RISK"},
+      {rule_id: "LIMIT_BULL_OFFENSE", category: "REGIME_TREND", category_label: "档位与禁追高",
+        name: "强势档持仓数量与仓位上限", condition: "最多 5 只", mechanism: "ENTRY_BLOCK", diagnostic: false,
+        triggers: 0, unique_targets: 0, decided: 0, positive_count: 0, negative_count: 0, neutral_count: 0, pending_count: 0,
+        positive_rate: null, mean_t1_return: null, mean_eval_return: null, net_impact_cny: "0.00", verdict: null},
+      {rule_id: "WEAK_CONFIRMATION_HOLD", category: "EXIT_AND_LIVE", category_label: "持仓卖出与实盘",
+        name: "AI 转弱卖出的时段与量价确认限制", condition: "09:35 首轮不确认", mechanism: "EXIT_HOLD", diagnostic: false,
+        triggers: 1, unique_targets: 1, decided: 1, positive_count: 1, negative_count: 0, neutral_count: 0, pending_count: 0,
+        positive_rate: "1.0000", mean_t1_return: "0.010000", mean_eval_return: "0.010000",
+        net_impact_cny: "50.00", verdict: "AVOIDED_RISK"},
+    ],
+    events: [
+      {rule_id: "CHASE_DAY_HIGH", category: "REGIME_TREND", mechanism: "ENTRY_BLOCK", trade_date: "2026-12-21",
+        at: "2026-12-21T13:09:32+08:00", slot: "13:05", etf: "159819.SZ", name: "人工智能ETF",
+        sector_id: "kaipanla:801001", regime: "RANGE_ROTATION", stage: "报告期跳过", reason: "SKIP_CHASE_DAY_HIGH",
+        detail: "最高 +2.46% ≥ 上限 +2.00%", ref_price: "1.406", compare_price: null,
+        t1_return: "-0.024182", eval_return: "-0.020000", touch_first: "STOP",
+        budget_or_amount_cny: "11666.66", rule_impact_cny: "233.33", dedup_primary: true, verdict: "AVOIDED_RISK"},
+      {rule_id: "CHASE_DAY_HIGH", category: "REGIME_TREND", mechanism: "ENTRY_BLOCK", trade_date: "2026-12-21",
+        at: "2026-12-21T14:35:00+08:00", slot: "14:30", etf: "159819.SZ", name: "人工智能ETF",
+        sector_id: "kaipanla:801001", regime: "RANGE_ROTATION", stage: "报告期跳过", reason: "SKIP_CHASE_DAY_HIGH",
+        detail: "最高 +2.46% ≥ 上限 +2.00%", ref_price: "1.400", compare_price: null,
+        t1_return: "-0.020000", eval_return: "-0.020000", touch_first: "STOP",
+        budget_or_amount_cny: "11666.66", rule_impact_cny: "233.33", dedup_primary: false, verdict: "AVOIDED_RISK"},
+      {rule_id: "WEAK_CONFIRMATION_HOLD", category: "EXIT_AND_LIVE", mechanism: "EXIT_HOLD", trade_date: "2026-12-22",
+        at: "2026-12-22T09:39:04+08:00", slot: "09:35", etf: "159992.SZ", name: "创新药ETF",
+        sector_id: "kaipanla:801002", regime: "RANGE_ROTATION", stage: "持仓卖出确认", reason: "SKIP_WEAK_MORNING_SLOT",
+        detail: "早盘首轮不确认转弱", ref_price: "0.800", compare_price: "0.808",
+        t1_return: "0.010000", eval_return: "0.010000", touch_first: null,
+        budget_or_amount_cny: "4000.00", rule_impact_cny: "50.00", dedup_primary: true, verdict: "AVOIDED_RISK"},
+    ],
+  };
+  const node = context.restrictionImpactsCard(impacts);
+  for (const text of ["2 / 3 项触发", "+163.33", "净规避风险", "净保住利润", "区间未触发", "同日重复·未累加", "159819.SZ"]) {
+    assert.ok(node.textContent.includes(text), text);
+  }
+  // Toggle hiding zero-trigger rules.
+  await button(node, "隐藏未触发规则").dispatch("click");
+  assert.ok(!node.textContent.includes("强势档持仓数量与仓位上限"));
+  // Filter by category tab.
+  await button(node, "持仓卖出与实盘").dispatch("click");
+  assert.ok(node.textContent.includes("AI 转弱卖出的时段与量价确认限制"));
+  assert.ok(!node.textContent.includes("震荡档日内最高涨幅禁追高"));
+  // Drill down into a specific rule.
+  await button(node, "全部").dispatch("click");
+  await button(node, "查看 (2)").dispatch("click");
+  assert.ok(node.textContent.includes("逐笔明细 · 震荡档日内最高涨幅禁追高（2 条）"));
+  assert.ok(!node.textContent.includes("SKIP_WEAK_MORNING_SLOT"));
+  assert.ok(button(node, "查看全部明细"));
+  // Null fallback.
+  assert.ok(context.restrictionImpactsCard(null).textContent.includes("限制规则影响接口暂不可用"));
+});

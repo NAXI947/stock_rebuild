@@ -358,6 +358,14 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
             return 200, read_validation(ledger, env.get("QUERY_STRING", ""))
         except ValueError:
             raise APIError(400, "INVALID_VALIDATION_QUERY") from None
+    if path == API+"/restriction-impacts":
+        if method != "GET":
+            raise APIError(404, "NOT_FOUND")
+        from . import restriction_impacts
+        try:
+            return 200, restriction_impacts.read(ledger, calendar, env.get("QUERY_STRING", ""))
+        except ValueError:
+            raise APIError(400, "INVALID_VALIDATION_QUERY") from None
     if path == API+"/red-light-skips":
         if method != "GET" or env.get("QUERY_STRING"):
             raise APIError(404, "NOT_FOUND")

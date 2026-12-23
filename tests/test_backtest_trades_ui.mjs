@@ -486,7 +486,7 @@ test("the comparison page summarizes every trading restriction and drills down i
       {id: "EXIT_AND_LIVE", label: "持仓卖出与实盘"},
     ],
     totals: {
-      catalog_rules: 3, active_rules: 2, triggers: 3, decided: 3,
+      catalog_rules: 3, active_rules: 2, triggers: 5, unique_triggers: 3, decided: 3,
       positive_count: 2, negative_count: 1, neutral_count: 0, pending_count: 0,
       entry_net_impact_cny: "233.33", exit_net_impact_cny: "50.00",
       live_net_impact_cny: "-120.00", total_net_impact_cny: "163.33",
@@ -520,6 +520,24 @@ test("the comparison page summarizes every trading restriction and drills down i
         detail: "最高 +2.46% ≥ 上限 +2.00%", ref_price: "1.400", compare_price: null,
         t1_return: "-0.020000", eval_return: "-0.020000", touch_first: "STOP",
         budget_or_amount_cny: "11666.66", rule_impact_cny: "233.33", dedup_primary: false, verdict: "AVOIDED_RISK"},
+      {rule_id: "CHASE_DAY_HIGH", category: "REGIME_TREND", mechanism: "ENTRY_BLOCK", trade_date: "2026-12-22",
+        at: "2026-12-22T10:40:00+08:00", slot: "10:35", etf: "512480.SH", name: "半导体ETF",
+        sector_id: "kaipanla:801003", regime: "RANGE_ROTATION", stage: "成交前撤单", reason: "SKIP_LIMIT_UP",
+        detail: "涨停无卖盘", ref_price: "0.843", compare_price: null, t1_return: "-0.007117", eval_return: null,
+        touch_first: "UNFILLABLE", budget_or_amount_cny: "11666.66", rule_impact_cny: "0.00", dedup_primary: true,
+        verdict: "NEUTRAL"},
+      {rule_id: "CHASE_DAY_HIGH", category: "REGIME_TREND", mechanism: "ENTRY_BLOCK", trade_date: "2026-12-22",
+        at: "2026-12-22T10:50:00+08:00", slot: "10:35", etf: "159980.SZ", name: "有色ETF",
+        sector_id: "kaipanla:801004", regime: "RANGE_ROTATION", stage: "报告期跳过", reason: "SKIP_CHASE_DAY_HIGH",
+        detail: "最高 +2.46% ≥ 上限 +2.00%", ref_price: "1.001", compare_price: "1.005", t1_return: "0.003992",
+        eval_return: "0.003992", touch_first: "SAME_DAY_BOUGHT", budget_or_amount_cny: "10010.00",
+        rule_impact_cny: "-40.00", dedup_primary: true, verdict: "MISSED_PROFIT"},
+      {rule_id: "CHASE_DAY_HIGH", category: "REGIME_TREND", mechanism: "ENTRY_BLOCK", trade_date: "2026-12-22",
+        at: "2026-12-22T11:00:00+08:00", slot: "10:35", etf: "515700.SH", name: "新能车ETF",
+        sector_id: "kaipanla:801005", regime: "RANGE_ROTATION", stage: "报告期跳过", reason: "SKIP_ACCOUNT_LIMIT",
+        detail: "封顶满额对照同期在持 +0.50%（候选 -2.00%）", ref_price: "1.600", compare_price: null,
+        t1_return: "-0.020000", eval_return: "-0.025000", touch_first: "CAPACITY_FULL",
+        budget_or_amount_cny: "9000.00", rule_impact_cny: "225.00", dedup_primary: false, verdict: "AVOIDED_RISK"},
       {rule_id: "WEAK_CONFIRMATION_HOLD", category: "EXIT_AND_LIVE", mechanism: "EXIT_HOLD", trade_date: "2026-12-22",
         at: "2026-12-22T09:39:04+08:00", slot: "09:35", etf: "159992.SZ", name: "创新药ETF",
         sector_id: "kaipanla:801002", regime: "RANGE_ROTATION", stage: "持仓卖出确认", reason: "SKIP_WEAK_MORNING_SLOT",
@@ -529,7 +547,8 @@ test("the comparison page summarizes every trading restriction and drills down i
     ],
   };
   const node = context.restrictionImpactsCard(impacts);
-  for (const text of ["2 / 3 项触发", "+163.33", "净规避风险", "净保住利润", "区间未触发", "同日重复·未累加", "159819.SZ"]) {
+  for (const text of ["2 / 3 项触发", "+163.33", "净规避风险", "净保住利润", "区间未触发", "同日重复·未累加", "159819.SZ",
+                      "去重决策 3 次", "不可成交", "同日已买·计价差", "满额·换仓对照", "满额换仓·未累加"]) {
     assert.ok(node.textContent.includes(text), text);
   }
   // Toggle hiding zero-trigger rules.
@@ -542,7 +561,7 @@ test("the comparison page summarizes every trading restriction and drills down i
   // Drill down into a specific rule.
   await button(node, "全部").dispatch("click");
   await button(node, "查看 (2)").dispatch("click");
-  assert.ok(node.textContent.includes("逐笔明细 · 震荡档日内最高涨幅禁追高（2 条）"));
+  assert.ok(node.textContent.includes("逐笔明细 · 震荡档日内最高涨幅禁追高（5 条）"));
   assert.ok(!node.textContent.includes("SKIP_WEAK_MORNING_SLOT"));
   assert.ok(button(node, "查看全部明细"));
   // Null fallback.

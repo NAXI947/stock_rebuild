@@ -9,12 +9,12 @@ was avoided, or a profit that was kept), ``rule_impact_cny < 0`` is its price (p
 drawdown).
 """
 from collections import Counter, defaultdict
-from datetime import datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 import json
 
-from .account_v22 import CAPS
-from .simulator import CHINA, decimal, moment, money
+from .account_v22 import CAPS, GROSS, execution_rules
+from .simulator import CHINA, affordable, buy, decimal, floor_lot, moment, money, new_book, sell, shares
 from .stage2 import candidate_outcomes as co
 from .stage2 import market_regime
 from .v22_views import cycle_index, project_cycle, read_etf_names, read_live_account
@@ -23,6 +23,13 @@ from . import red_light_skips
 LIVE_START = "2026-12-07"
 STANDARD_CAPITAL = Decimal("50000.00")
 LOT = 100
+EVAL_VERSION = "v22-capacity-shadow-net-3d"
+# v2.2 exit shape used for counterfactual entries: the first touch of the target sells half, the rest
+# is protected by breakeven (+0.6%) and a 1.5% retracement from the peak.
+BREAKEVEN = Decimal("1.006")
+DRAWDOWN = Decimal("0.015")
+# Book states in which no share could have been bought at all.
+UNFILLABLE_BLOCKS = frozenset({"HALTED", "MISSING_BOOK", "CROSSED_BOOK", "STALE_BOOK"})
 
 CATEGORIES = (
     ("RED_LIGHT", "红灯风控"),
@@ -127,6 +134,7 @@ WEAK_AUDIT_RULES = {
 }
 REGIME_RULES = {"RANGE_ROTATION": "LIMIT_RANGE_ROTATION", "BEAR_DEFENSE": "LIMIT_BEAR_DEFENSE",
                 "BULL_OFFENSE": "LIMIT_BULL_OFFENSE"}
+LIMIT_RULES = frozenset(REGIME_RULES.values())
 REASON_TEXT = {
     "SKIP_INTRADAY_SYS_RISK": "盘中红灯，暂停开仓", "SKIP_ACCOUNT_LIMIT": "持仓名额或本金占用上限已满",
     "SKIP_NON_BULLISH_DAILY_IN_RANGE": "震荡档日线趋势未达标", "SKIP_CHASE_DAY_GAIN": "当日涨幅触及上限",
@@ -188,52 +196,60 @@ def _standard_budget(capital, regime):
 
 
 def _batch_prices(conn, ns, items):
-    """Latest saved ETF price at or before each ``(index, etf, at)`` on the same day: ``{index: Decimal}``.
+    """Freshest saved quote at or before each ``(index, etf, at)`` on the same day.
 
-    The TickFlow observation table covers the whole pool all day and is indexed by (provider, code, time),
-    so it answers first. The account's own quotes exist only while a position or order is live; one range
-    read fills what the observations miss.
+    Returns ``{index: dict(price, ask, bid, observed_at)}``. The TickFlow observation table covers the whole
+    pool and is indexed by (provider, code, time); the account's own second-level quotes (``v22_quotes``,
+    primary key ``(ns, event_id, etf)`` with ``quotes:<time>`` event ids) are read in a 15-minute window
+    before ``at``. When both answer, the more recent observation wins and brings its ask and bid.
     """
     groups = defaultdict(list)
     for idx, code, at in items:
         groups[(code, at)].append(idx)
     keys = list(groups)
-    resolved = {}
+    if not keys:
+        return {}
     start_of = lambda at: datetime.combine(at.date(), time.min, CHINA)
-    if keys and _has(conn, "supplier_etf_quote_observations"):
+    ids = list(range(len(keys)))
+    codes = [code for code, _ in keys]
+    ends = [at for _, at in keys]
+    found = {}
+    if _has(conn, "supplier_etf_quote_observations"):
         rows = conn.execute(
-            """SELECT q.k_idx, r.px::text
+            """SELECT q.k_idx, r.observed_at, r.px::text
                FROM unnest(%s::int[], %s::text[], %s::timestamptz[], %s::timestamptz[]) AS q(k_idx, code, s_at, e_at)
-               CROSS JOIN LATERAL (SELECT price_cny AS px FROM supplier_etf_quote_observations
+               CROSS JOIN LATERAL (SELECT observed_at, price_cny AS px FROM supplier_etf_quote_observations
                  WHERE provider='tickflow' AND code=q.code AND observed_at>=q.s_at AND observed_at<=q.e_at
                    AND price_cny IS NOT NULL AND price_cny>0
                  ORDER BY observed_at DESC LIMIT 1) r""",
-            (list(range(len(keys))), [code for code, _ in keys], [start_of(at) for _, at in keys],
-             [at for _, at in keys])).fetchall()
-        for k, px in rows:
+            (ids, codes, [start_of(at) for at in ends], ends)).fetchall()
+        for k, observed, px in rows:
             value = _dec(px)
             if value is not None and value > 0:
-                resolved[k] = value
-    remaining = [(k, code, at) for k, (code, at) in enumerate(keys) if k not in resolved]
-    if remaining and _has(conn, "v22_quotes"):
-        by_code = defaultdict(list)
-        low = min(start_of(at) for _, _, at in remaining)
-        high = max(at for _, _, at in remaining)
-        for code, observed, px in conn.execute(
-                """SELECT etf, observed_at, quote->>'price_cny' FROM v22_quotes
-                   WHERE ns=%s AND etf=ANY(%s) AND observed_at>=%s AND observed_at<=%s
-                     AND (quote->>'price_cny') IS NOT NULL AND ((quote->>'price_cny')::numeric)>0
-                   ORDER BY observed_at""",
-                (ns, sorted({code for _, code, _ in remaining}), low, high)).fetchall():
-            value = _dec(px)
-            if value is not None and value > 0:
-                by_code[code].append((_when(observed), value))
-        for k, code, at in remaining:
-            floor = start_of(at)
-            hit = next((v for obs, v in reversed(by_code.get(code, ())) if floor <= obs <= at), None)
-            if hit is not None:
-                resolved[k] = hit
-    return {idx: value for k, value in resolved.items() for idx in groups[keys[k]]}
+                found[k] = dict(price=value, ask=None, bid=None, observed_at=_when(observed))
+    if _has(conn, "v22_quotes"):
+        stamp = "%Y-%m-%dT%H:%M:%S"
+        first = ["quotes:" + max(start_of(at), at - timedelta(minutes=15)).astimezone(CHINA).strftime(stamp)
+                 for at in ends]
+        last = ["quotes:" + (at + timedelta(seconds=1)).astimezone(CHINA).strftime(stamp) + "~" for at in ends]
+        rows = conn.execute(
+            """SELECT q.k_idx, r.observed_at, r.quote->>'price_cny', r.quote->>'ask1_cny', r.quote->>'bid1_cny'
+               FROM unnest(%s::int[], %s::text[], %s::text[], %s::text[], %s::timestamptz[])
+                    AS q(k_idx, code, w_id, e_id, e_at)
+               CROSS JOIN LATERAL (SELECT observed_at, quote FROM v22_quotes
+                 WHERE ns=%s AND event_id>=q.w_id AND event_id<=q.e_id AND etf=q.code AND observed_at<=q.e_at
+                 ORDER BY event_id DESC LIMIT 1) r""",
+            (ids, codes, first, last, ends, ns)).fetchall()
+        for k, observed, px, ask, bid in rows:
+            value, seen = _dec(px), _when(observed)
+            if value is None or value <= 0:
+                continue
+            prior = found.get(k)
+            if prior is None or seen >= prior["observed_at"]:
+                ask, bid = _dec(ask), _dec(bid)
+                found[k] = dict(price=value, ask=ask if ask and ask > 0 else None,
+                                bid=bid if bid and bid > 0 else None, observed_at=seen)
+    return {idx: quote for k, quote in found.items() for idx in groups[keys[k]]}
 
 
 def _load(conn, ns, start, end, now, day_set):
@@ -262,7 +278,7 @@ def _load(conn, ns, start, end, now, day_set):
     if _has(conn, "candidate_scores"):
         candidates = conn.execute(
             """SELECT report_id, sector_id, etf, trade_date::text, slot, selected, queued, queue_position, demotion,
-                      reference_price::text, features, published_at
+                      reference_price::text, features, published_at, quote_observed_at
                FROM candidate_scores WHERE ns=%s AND engine='AI' AND trade_date BETWEEN %s AND %s""",
             (ns, start, end)).fetchall()
     slots = {}
@@ -283,11 +299,13 @@ def _collect(data, start, end, days, regimes_of):
     state, names = data["state"], data["names"]
     capital = decimal(state["capital"]) if state.get("capital") else STANDARD_CAPITAL
     cand = {}
-    for rid, sid, etf, day, slot, selected, queued, qpos, demotion, ref, features, published in data["candidates"]:
+    for rid, sid, etf, day, slot, selected, queued, qpos, demotion, ref, features, published, quote_at \
+            in data["candidates"]:
         prior = cand.get((rid, etf))
         if prior is None or (queued and not prior["queued"]):
             cand[(rid, etf)] = dict(sector=sid, day=day, slot=slot, selected=selected, queued=queued,
-                                    demotion=demotion, ref=_dec(ref), features=_json(features) or {}, at=published)
+                                    demotion=demotion, ref=_dec(ref), features=_json(features) or {}, at=published,
+                                    quote_at=quote_at)
     in_range = lambda ts: start <= ts.date().isoformat() <= end
     events = []
 
@@ -298,6 +316,8 @@ def _collect(data, start, end, days, regimes_of):
             cancels[(order.get("closed_at"), order.get("etf"), order.get("close_reason"))] += 1
             buy_cancels.append(order)
 
+    seen_event = set()
+
     # Buy orders cancelled before filling carry their own budget and quote evidence.
     for order in buy_cancels:
         reason = order.get("close_reason")
@@ -307,6 +327,10 @@ def _collect(data, start, end, days, regimes_of):
         at = moment(order.get("closed_at") or order["at"])
         if not in_range(at):
             continue
+        key = (reason, at.isoformat(), order["etf"])
+        if key in seen_event:
+            continue
+        seen_event.add(key)
         candidate = order.get("candidate") or {}
         guard = order.get("chase_guard") or {}
         block = order.get("last_block")
@@ -316,11 +340,13 @@ def _collect(data, start, end, days, regimes_of):
         if reason == "SKIP_CHASE_DAY_GAIN" and guard.get("day_gain") is not None:
             detail = f"现价 {_gain(guard['day_gain'])} ≥ 上限 {_gain(guard.get('max_day_gain'))}"
         regime = guard.get("regime") or regimes_of(at.date().isoformat())
+        guard_px = _dec(guard.get("last_price"))
         events.append(_event(
             rule_id, at, order["etf"], stage="成交前撤单", reason=reason, detail=detail, regime=regime,
             slot=candidate.get("slot") or data["slots"].get(candidate.get("report_id")), sector=candidate.get("sector"),
-            ref=_dec(guard.get("last_price")), fallback=_dec(candidate.get("reference_price")),
-            budget=_dec(order.get("budget")), need=None if _dec(guard.get("last_price")) else "ref",
+            ref=guard_px, fallback=_dec(candidate.get("reference_price")),
+            budget=_dec(order.get("budget")), need=None if guard_px else "ask",
+            unfillable=reason == "SKIP_LIMIT_UP" or (reason == "SKIP_THIN_BOOK" and block in UNFILLABLE_BLOCKS),
             mechanism="ENTRY_BLOCK"))
 
     for row in state.get("audit", ()):
@@ -334,6 +360,10 @@ def _collect(data, start, end, days, regimes_of):
         at = moment(row.get("published_at") or row.get("data_at"))
         if not in_range(at):
             continue
+        dedup = (reason, at.isoformat(), etf)
+        if dedup in seen_event:
+            continue
+        seen_event.add(dedup)
         report = row.get("event") if str(row.get("event") or "").startswith("octop-") else None
         info = cand.get((report, etf)) or {}
         day = at.date().isoformat()
@@ -343,7 +373,7 @@ def _collect(data, start, end, days, regimes_of):
         elif reason in WEAK_AUDIT_RULES:
             events.append(_event(WEAK_AUDIT_RULES[reason], at, etf, stage="持仓卖出确认", reason=reason,
                                  detail=REASON_TEXT[reason] + (f"（{row['quote_issue']}）" if row.get("quote_issue") else ""),
-                                 regime=regime, slot=info.get("slot") or data["slots"].get(report), need="block",
+                                 regime=regime, slot=info.get("slot") or data["slots"].get(report), need="bid",
                                  mechanism="EXIT_HOLD"))
             continue
         else:
@@ -357,10 +387,11 @@ def _collect(data, start, end, days, regimes_of):
             detail = f"当日涨幅 {_gain(row['day_gain'])} ≥ 上限 {_gain(row.get('max_day_gain'))}"
         elif reason == "SKIP_ACCOUNT_LIMIT":
             detail = f"{REASON_TEXT[reason]}（{regime}）"
-        ref = info.get("ref") or _dec(row.get("last_price"))
         events.append(_event(rule_id, at, etf, stage="报告期跳过", reason=reason, detail=detail, regime=regime,
-                             slot=info.get("slot") or data["slots"].get(report), sector=info.get("sector"), ref=ref,
-                             need=None if ref else "ref", mechanism="ENTRY_BLOCK"))
+                             slot=info.get("slot") or data["slots"].get(report), sector=info.get("sector"),
+                             ref=None, fallback=info.get("ref") or _dec(row.get("last_price")),
+                             quote_at=_when(info["quote_at"]) if info.get("quote_at") else None, need="ask",
+                             unfillable=reason == "SKIP_LIMIT_UP", mechanism="ENTRY_BLOCK"))
 
     # Every fill the account holds: its own list plus the books of open and closed cycles.
     order_reports = {o["id"]: (o.get("candidate") or {}).get("report_id") or str(o["id"]).partition(":")[0]
@@ -390,18 +421,19 @@ def _collect(data, start, end, days, regimes_of):
         if at is None or not in_range(at):
             continue
         day = at.date().isoformat()
+        quote_at = _when(info["quote_at"]) if info.get("quote_at") else None
         if info["selected"] and not info["queued"]:
             f = info["features"]
             detail = (f"已知暴露 {_gain(f.get('known_exposure'))}，近 5 日均额 "
                       f"{(_dec(f.get('mean_amount_cny')) or Decimal(0)) / 10000:.0f} 万元，资格 {f.get('execution_eligibility')}")
             events.append(_event("PRE_ADMISSION_UNREADY", at, etf, stage="准入前未入队", reason="PRE_ADMISSION_UNREADY",
                                  detail=detail, regime=regimes_of(day), slot=info["slot"], sector=info["sector"],
-                                 ref=info["ref"], need=None if info["ref"] else "ref", mechanism="ENTRY_BLOCK"))
+                                 ref=None, fallback=info["ref"], quote_at=quote_at, need="ask", mechanism="ENTRY_BLOCK"))
         if info["queued"] and info["demotion"] and (report, etf) not in filled:
             events.append(_event("PRIORITY_DEMOTION_UNFILLED", at, etf, stage="顺位降级", reason="PRIORITY_DEMOTION",
                                  detail=f"{REASON_TEXT['PRIORITY_DEMOTION']}：{str(info['demotion']).split(':')[0]}",
-                                 regime=regimes_of(day), slot=info["slot"], sector=info["sector"], ref=info["ref"],
-                                 need=None if info["ref"] else "ref", mechanism="ENTRY_BLOCK"))
+                                 regime=regimes_of(day), slot=info["slot"], sector=info["sector"], ref=None,
+                                 fallback=info["ref"], quote_at=quote_at, need="ask", mechanism="ENTRY_BLOCK"))
 
     # Holdings: who was held when a sell was withheld, and what the position did next.
     cycles = [dict(c, etf=c["etf"]) for c in state.get("closed_cycles", ())]
@@ -410,6 +442,7 @@ def _collect(data, start, end, days, regimes_of):
     def fill_at(fill):
         return moment(fill.get("at") or fill.get("filled_at"))
 
+    order_by_id = {o["id"]: o for o in state.get("orders", ()) if o.get("id")}
     for order in state.get("orders", ()):
         if order.get("action") != "BUY" and order.get("state") == "CANCELLED" \
                 and order.get("close_reason") == "OVERNIGHT_REVIEW_CANCELLED":
@@ -417,7 +450,7 @@ def _collect(data, start, end, days, regimes_of):
             if in_range(at):
                 events.append(_event("WEAK_CONFIRMATION_HOLD", at, order["etf"], stage="持仓卖出确认",
                                      reason="OVERNIGHT_REVIEW_CANCELLED", detail=REASON_TEXT["OVERNIGHT_REVIEW_CANCELLED"],
-                                     regime=regimes_of(at.date().isoformat()), need="block", mechanism="EXIT_HOLD",
+                                     regime=regimes_of(at.date().isoformat()), need="bid", mechanism="EXIT_HOLD",
                                      order_target=order.get("target")))
         if order.get("trigger_lines") == "OVERLAY" and order.get("state") == "FILLED":
             at = moment(order.get("closed_at") or order["at"])
@@ -427,10 +460,21 @@ def _collect(data, start, end, days, regimes_of):
             qty = sum(int(f["quantity"]) for f in fills)
             if qty:
                 sell_px = sum(decimal(f["amount"]) for f in fills) / qty
+                # What the same cycle's own base lines later sold the rest for, when they did.
+                base_compare = None
+                owner = next((c for c in cycles if any(f.get("order_id") == order["id"]
+                                                      for f in (c.get("book") or {}).get("fills", ()))), None)
+                if owner:
+                    later = [f for f in owner["book"]["fills"]
+                             if f.get("action") != "BUY" and f.get("order_id") != order["id"] and fill_at(f) > at
+                             and (order_by_id.get(f.get("order_id")) or {}).get("trigger_lines") == "BASE"]
+                    later_qty = sum(int(f["quantity"]) for f in later)
+                    if later_qty:
+                        base_compare = sum(decimal(f["amount"]) for f in later) / later_qty
                 events.append(_event("RED_OVERLAY_SELL", at, order["etf"], stage="红灯收紧卖出", reason=order.get("reason"),
                                      detail=f"{order.get('reason')} 实际卖出 {qty} 份，均价 {sell_px:.4f}",
                                      regime=regimes_of(at.date().isoformat()), ref=sell_px, qty=qty,
-                                     mechanism="EARLY_EXIT", cycle=order["id"]))
+                                     compare=base_compare, mechanism="EARLY_EXIT", cycle=order["id"]))
 
     for event in events:
         if event["mechanism"] != "EXIT_HOLD":
@@ -494,14 +538,62 @@ def _collect(data, start, end, days, regimes_of):
                              ref=_dec(row["sim"]["price"]), cycle=key, mechanism="LIVE_SKIP", profit=profit,
                              return_pct=_dec(row["sim"]["return_pct"]),
                              amount=_dec(row["live"]["amount"]) or _dec(row["sim"]["entry_cost"])))
+    # An entry refused earlier in the day that the account then made later the same day only costs the price gap.
+    same_day_buys = defaultdict(list)
+    for cyc in cycles:
+        bought = [f for f in (cyc.get("book") or {}).get("fills", ()) if f.get("action") == "BUY"]
+        bought_qty = sum(int(f["quantity"]) for f in bought)
+        if bought_qty:
+            same_day_buys[(cyc.get("day"), cyc["etf"])].append(
+                (fill_at(bought[0]), sum(decimal(f["amount"]) for f in bought) / bought_qty, bought_qty,
+                 f"v22:{cyc['etf']}:{cyc.get('day')}"))
     for event in events:
+        if (event["mechanism"] != "ENTRY_BLOCK" or event.get("unfillable") or RULES[event["rule_id"]]["diagnostic"]
+                or event["rule_id"] == "SKIP_ACTIVE_OR_SECTOR"):
+            continue
+        later = [b for b in same_day_buys.get((event["ts"].date().isoformat(), event["etf"]), ()) if b[0] > event["ts"]]
+        if later:
+            when, price, bought_qty, cycle_id = min(later, key=lambda b: b[0])
+            event["later_buy"] = dict(at=when, price=price, qty=bought_qty, cycle=cycle_id)
+    for seq, event in enumerate(events):
         event.setdefault("mechanism", RULES[event["rule_id"]]["mechanism"])
         event["name"] = names.get(event["etf"])
-    return events, capital
+        event["seq"] = seq
+    real_cycles = []
+    for cyc in cycles:
+        fills = (cyc.get("book") or {}).get("fills", ())
+        bought = [f for f in fills if f.get("action") == "BUY"]
+        q_buy = sum(int(f["quantity"]) for f in bought)
+        if not q_buy:
+            continue
+        b_buy = sum(decimal(f["amount"]) + decimal(f.get("fee") or 0) for f in bought)
+        real_cycles.append(dict(
+            etf=cyc["etf"], sector=cyc.get("sector"), open_at=fill_at(bought[0]),
+            close_at=moment(cyc["closed_at"]) if cyc.get("closed_at") else None,
+            q_buy=q_buy, b_buy=b_buy, cost=_dec(cyc.get("cost")) or b_buy / q_buy,
+            sells=[f for f in fills if f.get("action") != "BUY"]))
+    buy_orders = []
+    for o in state.get("orders", ()):
+        if o.get("action") != "BUY":
+            continue
+        opened = moment(o["at"])
+        closed = moment(o["closed_at"]) if o.get("closed_at") else (None if o.get("state") == "PENDING" else opened)
+        buy_orders.append(dict(
+            etf=o["etf"], sector=(o.get("candidate") or {}).get("sector"),
+            budget=_dec(o.get("budget")) or Decimal(0), open_at=opened, close_at=closed))
+    return events, capital, real_cycles, buy_orders
 
 
-def _entry_outcome(ref, day, etf, days, bars):
+def _entry_outcome(ref, day, etf, days, bars, *, budget=None, exec_rules=None):
+    """What buying ``budget`` at ``ref`` and following the v2.2 exits over the next three sessions returned.
+
+    The first touch of +2.2% sells half, the rest exits at the breakeven line (+0.6%) or a 1.5% retracement
+    from the peak; -2.0% sells everything; a bar covering both lines is ``BOTH`` (daily data cannot order them).
+    Costs come from the account's execution rules.
+    """
     ref = _dec(ref)
+    budget = _dec(budget) or Decimal("10000.00")
+    rules = exec_rules or GROSS
     if ref is None or ref <= 0:
         return dict(status="NO_REF", verdict="PENDING")
     avail = []
@@ -510,31 +602,86 @@ def _entry_outcome(ref, day, etf, days, bars):
             break
         if etf not in bars[later]:
             return dict(status="NO_BAR", verdict="PENDING")
-        avail.append(bars[later][etf])
+        avail.append((later, bars[later][etf]))
     if not avail:
         return dict(status="PENDING", verdict="PENDING")
-    out = co.label(ref, avail)
-    touch = out.get("touch_first")
-    result = dict(status="COMPLETE" if touch else "PARTIAL", touch_first=touch, t1=out.get("r_t1_close"),
-                  eval_return=None)
-    if touch in ("TARGET", "STOP"):
-        bar = avail[out["touch_session"] - 1]
-        opened = Decimal(bar["open"]) / ref - 1
-        result["eval_return"] = max(opened, co.TARGET) if touch == "TARGET" else min(opened, co.STOP)
-    elif touch == "BOTH":
-        result["eval_return"] = Decimal(avail[out["touch_session"] - 1]["close"]) / ref - 1
-    elif touch == "TIMEOUT":
-        result["eval_return"] = out["r_last_close"]
-    value = result["eval_return"]
-    if touch == "STOP" or (touch == "TIMEOUT" and value < 0):
-        result["verdict"] = "AVOIDED_RISK"
-    elif touch == "TARGET" or (touch == "TIMEOUT" and value > 0):
-        result["verdict"] = "MISSED_PROFIT"
-    elif touch in ("BOTH", "TIMEOUT"):
-        result["verdict"] = "NEUTRAL"
-    else:
-        result["verdict"] = "PENDING"
-    return result
+    result = dict(status="COMPLETE", touch_first=None, t1=Decimal(avail[0][1]["close"]) / ref - 1, eval_return=None,
+                  impact=None, amount=budget, verdict="PENDING")
+    quantity = affordable(budget, rules, ref, LOT)
+    if quantity <= 0:
+        return dict(result, touch_first="UNFILLABLE", impact=Decimal("0.00"), verdict="NEUTRAL")
+    book = new_book(rules)
+    book["cash"] = str(budget + Decimal("1000.00"))
+    buy(book, rules, quantity, ref, date.fromisoformat(day), date.fromisoformat(avail[0][0]))
+    up, down, floor_px = ref * (1 + co.TARGET), ref * (1 + co.STOP), ref * BREAKEVEN
+    peak, trail, reduced, touch, last_sell_day = ref, None, False, None, None
+
+    def sell_out(count, price, when):
+        nonlocal last_sell_day
+        if count > 0:
+            sell(book, rules, count, price, date.fromisoformat(when))
+            last_sell_day = when
+
+    for index, (when, raw) in enumerate(avail, 1):
+        o, h, l, c = (Decimal(raw[key]) for key in ("open", "high", "low", "close"))
+        if shares(book) <= 0:
+            break
+        if not reduced:
+            if o <= down:
+                sell_out(shares(book), o, when)
+                touch = "STOP"
+                break
+            if o < up and h >= up and l <= down:
+                return dict(result, status="COMPLETE", touch_first="BOTH", exit_day=when, impact=Decimal("0.00"),
+                            verdict="NEUTRAL")
+            if o >= up or h >= up:
+                touch = "TARGET"
+                sale_px = o if o >= up else up
+                half = floor_lot(Decimal(shares(book)) / 2, LOT)
+                if half <= 0:
+                    sell_out(shares(book), sale_px, when)
+                    break
+                sell_out(half, sale_px, when)
+                reduced = True
+                start = o if o >= up else h
+                trail = max(floor_px, start * (1 - DRAWDOWN))
+                if o >= up and l <= trail:
+                    sell_out(shares(book), trail, when)
+                    break
+                peak = max(peak, h, start)
+                trail = max(floor_px, peak * (1 - DRAWDOWN))
+                if c <= trail:
+                    sell_out(shares(book), trail, when)
+                    break
+            elif l <= down:
+                sell_out(shares(book), down, when)
+                touch = "STOP"
+                break
+        else:
+            if o <= trail:
+                sell_out(shares(book), o, when)
+                break
+            peak = max(peak, o)
+            trail = max(trail, floor_px, peak * (1 - DRAWDOWN))
+            if l <= trail:
+                sell_out(shares(book), trail, when)
+                break
+            peak = max(peak, h)
+            trail = max(trail, floor_px, peak * (1 - DRAWDOWN))
+            if c <= trail:
+                sell_out(shares(book), trail, when)
+                break
+        if shares(book) > 0 and index >= co.SESSIONS:
+            sell_out(shares(book), c, when)
+            touch = touch or "TIMEOUT"
+            break
+    if shares(book) > 0:
+        if not reduced:
+            return dict(result, status="PARTIAL")
+        sell_out(shares(book), Decimal(avail[-1][1]["close"]), avail[-1][0])
+    profit = money(Decimal(book["realized"]))
+    return dict(result, touch_first=touch or "TIMEOUT", exit_day=last_sell_day, eval_return=profit / budget,
+                impact=-profit, verdict=_signed_verdict(-profit))
 
 
 def _signed_verdict(impact):
@@ -543,19 +690,33 @@ def _signed_verdict(impact):
     return "AVOIDED_RISK" if impact > 0 else "MISSED_PROFIT" if impact < 0 else "NEUTRAL"
 
 
-def _evaluate(event, days, bars, capital, regimes_of):
+def _evaluate(event, days, bars, capital, regimes_of, rules=None):
     mech = event["mechanism"]
     day = event["ts"].date().isoformat()
-    out = dict(t1=None, eval_return=None, touch_first=None, impact=None, amount=None, verdict="PENDING", compare=None)
+    rules = rules or GROSS
+    out = dict(t1=None, eval_return=None, touch_first=None, exit_day=None, impact=None, amount=None,
+               verdict="PENDING", compare=None)
     if mech == "ENTRY_BLOCK":
         ref = event["ref"] or event["fallback"]
         event["ref"] = ref
-        res = _entry_outcome(ref, day, event["etf"], days, bars)
         budget = event["budget"] or _standard_budget(capital, event["regime"] or regimes_of(day))
-        out.update(t1=res.get("t1"), eval_return=res.get("eval_return"), touch_first=res.get("touch_first"),
-                   amount=budget, verdict=res["verdict"])
-        if res.get("eval_return") is not None:
-            out["impact"] = -money(budget * res["eval_return"])
+        later_buy = event.get("later_buy")
+        if event.get("unfillable"):
+            later = co.sessions_after(days, day, 1)
+            bar = (bars.get(later[0]) or {}).get(event["etf"]) if later else None
+            t1 = Decimal(bar["close"]) / ref - 1 if bar and ref and ref > 0 else None
+            out.update(t1=t1, touch_first="UNFILLABLE", amount=budget, impact=Decimal("0.00"), verdict="NEUTRAL")
+        elif later_buy and ref and ref > 0:
+            est = ref * (1 + (_dec(getattr(rules, "slippage_bps", None)) or Decimal(0)) / 10000)
+            diff = money((est - later_buy["price"]) * later_buy["qty"])
+            ret = later_buy["price"] / est - 1
+            out.update(t1=ret, eval_return=ret, touch_first="SAME_DAY_BOUGHT", compare=later_buy["price"],
+                       amount=money(est * later_buy["qty"]), impact=diff, verdict=_signed_verdict(diff))
+        else:
+            res = _entry_outcome(ref, day, event["etf"], days, bars, budget=budget, exec_rules=rules)
+            out.update(t1=res.get("t1"), eval_return=res.get("eval_return"), touch_first=res.get("touch_first"),
+                       exit_day=res.get("exit_day"), amount=res.get("amount") or budget,
+                       impact=res.get("impact"), verdict=res["verdict"])
     elif mech == "LIVE_SKIP":
         profit, pct = event["profit"], event["return_pct"]
         out.update(t1=None if pct is None else pct / 100, eval_return=None if pct is None else pct / 100,
@@ -564,13 +725,15 @@ def _evaluate(event, days, bars, capital, regimes_of):
             out["impact"] = -money(profit)
             out["verdict"] = _signed_verdict(out["impact"])
     elif mech == "EARLY_EXIT":
-        later = co.sessions_after(days, day, 1)
-        bar = (bars.get(later[0]) or {}).get(event["etf"]) if later else None
-        if bar and event["ref"]:
-            close = Decimal(bar["close"])
-            out.update(compare=close, t1=close / event["ref"] - 1, eval_return=close / event["ref"] - 1,
+        compare = event.get("compare")
+        if compare is None:
+            later = co.sessions_after(days, day, 1)
+            bar = (bars.get(later[0]) or {}).get(event["etf"]) if later else None
+            compare = Decimal(bar["close"]) if bar else None
+        if compare is not None and event["ref"]:
+            out.update(compare=compare, t1=compare / event["ref"] - 1, eval_return=compare / event["ref"] - 1,
                        amount=money(event["ref"] * event["qty"]),
-                       impact=money((event["ref"] - close) * event["qty"]))
+                       impact=money((event["ref"] - compare) * event["qty"]))
             out["verdict"] = _signed_verdict(out["impact"])
     else:  # EXIT_HOLD
         block, after, qty = event.get("ref"), event.get("compare"), event.get("qty") or 0
@@ -579,6 +742,51 @@ def _evaluate(event, days, bars, capital, regimes_of):
                        amount=money(block * qty), impact=money((after - block) * qty))
             out["verdict"] = _signed_verdict(out["impact"])
     return out
+
+
+def _fill_at(fill):
+    return moment(fill.get("at") or fill.get("filled_at"))
+
+
+def _active_real(real_cycles, at):
+    active = []
+    for pos in real_cycles:
+        if pos["open_at"] <= at and (pos["close_at"] is None or at < pos["close_at"]):
+            sold = sum(int(f["quantity"]) for f in pos["sells"] if _fill_at(f) <= at)
+            rem = pos["q_buy"] - sold
+            if rem > 0:
+                active.append(dict(pos, q_rem=rem, basis_rem=pos["b_buy"] * rem / pos["q_buy"]))
+    return active
+
+
+def _active_pending_buys(buy_orders, at, held_etfs):
+    return [o for o in buy_orders
+            if o["open_at"] <= at and (o["close_at"] is None or at < o["close_at"]) and o["etf"] not in held_etfs]
+
+
+def _held_portfolio_return(active_real, at, end_day, held_quotes, bars):
+    """Value-weighted return of the holdings actually held at ``at`` through ``end_day`` close."""
+    if not active_real or not end_day:
+        return None
+    cutoff = datetime.combine(date.fromisoformat(end_day), time(15, 5), CHINA)
+    start_val, end_val = Decimal(0), Decimal(0)
+    for pos in active_real:
+        px0 = held_quotes.get((pos["etf"], at)) or pos["cost"]
+        sells_win = [f for f in pos["sells"] if at < _fill_at(f) <= cutoff]
+        raw_sold = sum(int(f["quantity"]) for f in sells_win)
+        proceeds = sum((decimal(f["amount"]) - decimal(f.get("fee") or 0) for f in sells_win), Decimal(0))
+        if raw_sold > pos["q_rem"] > 0:
+            proceeds = proceeds * pos["q_rem"] / raw_sold
+        left = pos["q_rem"] - min(pos["q_rem"], raw_sold)
+        mark = Decimal(0)
+        if left > 0:
+            bar = (bars.get(end_day) or {}).get(pos["etf"])
+            if not bar:
+                return None
+            mark = Decimal(bar["close"]) * left
+        start_val += px0 * pos["q_rem"]
+        end_val += proceeds + mark
+    return (end_val / start_val - 1) if start_val > 0 else None
 
 
 def _mean(values):
@@ -603,21 +811,107 @@ def read(ledger, calendar, query="", *, now=None):
                               if before and data["series"] else "RANGE_ROTATION")
             return cache[day]
 
-        events, capital = _collect(data, start, end, days, regimes_of)
+        events, capital, real_cycles, buy_orders = _collect(data, start, end, days, regimes_of)
+        exec_rules = execution_rules(data["state"])
         lookups = [(i, e["etf"], e["ts"]) for i, e in enumerate(events) if e.get("need")]
+        held_keys = {}
+        for event in events:
+            if event["rule_id"] not in LIMIT_RULES:
+                continue
+            at = event["ts"]
+            for pos in _active_real(real_cycles, at):
+                pair = (pos["etf"], at)
+                if pair not in held_keys:
+                    idx = len(events) + len(held_keys)
+                    held_keys[pair] = idx
+                    lookups.append((idx, pos["etf"], at))
         prices = _batch_prices(conn, ledger.ns, lookups)
     for i, event in enumerate(events):
-        if i in prices:
-            event["ref"] = event["ref"] or prices[i]
+        quote = prices.get(i)
+        if not quote or event.get("ref"):
+            continue
+        if event.get("need") == "bid":
+            event["ref"] = quote["bid"] or quote["price"]
+        elif event.get("quote_at") is None or quote["observed_at"] >= event["quote_at"]:
+            event["ref"] = quote["ask"] or quote["price"]
+    held_quotes = {}
+    for pair, idx in held_keys.items():
+        quote = prices.get(idx)
+        if quote:
+            held_quotes[pair] = quote["bid"] or quote["price"]
     closed = set(co.closed_days(days, now))
     needed = sorted({d for e in events for d in co.sessions_after(days, e["ts"].date().isoformat()) if d in closed})
-    bars = co.load_bars(ledger, needed, {e["etf"] for e in events}) if needed else {}
+    codes = {e["etf"] for e in events} | {p["etf"] for p in real_cycles}
+    bars = co.load_bars(ledger, needed, codes) if needed else {}
 
+    max_slots, max_ratio = CAPS["BULL_OFFENSE"]
+    min_room = capital * Decimal("0.10")
+    max_single = capital * Decimal("0.25")
+    bull_unit = money(min(capital * max_ratio / max_slots, max_single))
+    shadow_slots = []
     rows = []
-    for event in sorted(events, key=lambda e: e["ts"]):
-        res = _evaluate(event, days, bars, capital, regimes_of)
-        rule = RULES[event["rule_id"]]
+    for event in sorted(events, key=lambda e: (e["ts"], e["seq"])):
         day = event["ts"].date().isoformat()
+        at = event["ts"]
+        capacity_full = False
+        if event["rule_id"] in LIMIT_RULES:
+            active_real = _active_real(real_cycles, at)
+            real_etfs = {p["etf"] for p in active_real}
+            shadow_slots = [slot for slot in shadow_slots
+                            if (slot["close_at"] is None or slot["close_at"] > at) and slot["etf"] not in real_etfs]
+            same_day = next((slot for slot in shadow_slots if slot["etf"] == event["etf"] and slot["open_day"] == day),
+                            None)
+            if same_day is not None:
+                event["budget"] = same_day["budget"]
+                res = _evaluate(event, days, bars, capital, regimes_of, exec_rules)
+            else:
+                pending = _active_pending_buys(buy_orders, at, real_etfs)
+                used_slots = len(active_real) + len(pending) + len(shadow_slots)
+                used_cap = (sum((p["basis_rem"] for p in active_real), Decimal(0))
+                            + sum((o["budget"] for o in pending), Decimal(0))
+                            + sum((slot["budget"] for slot in shadow_slots), Decimal(0)))
+                room = capital * max_ratio - used_cap
+                cash_left = capital - used_cap
+                occ_etfs = real_etfs | {o["etf"] for o in pending} | {slot["etf"] for slot in shadow_slots}
+                occ_sectors = ({p["sector"] for p in active_real if p.get("sector")}
+                               | {o["sector"] for o in pending if o.get("sector")}
+                               | {slot["sector"] for slot in shadow_slots if slot.get("sector")})
+                fits = (event["rule_id"] != "LIMIT_BULL_OFFENSE" and used_slots < max_slots and room >= min_room
+                        and cash_left > 0 and event["etf"] not in occ_etfs
+                        and (not event["sector_id"] or event["sector_id"] not in occ_sectors))
+                if fits:
+                    alloc = money(min(bull_unit, max_single, room, cash_left))
+                    event["budget"] = alloc
+                    res = _evaluate(event, days, bars, capital, regimes_of, exec_rules)
+                    if res["touch_first"] != "UNFILLABLE":
+                        if event.get("later_buy"):
+                            close_at = event["later_buy"]["at"]
+                        elif res.get("exit_day"):
+                            close_at = datetime.combine(date.fromisoformat(res["exit_day"]), time(15, 0), CHINA)
+                        else:
+                            close_at = None
+                        shadow_slots.append(dict(etf=event["etf"], sector=event["sector_id"], budget=alloc,
+                                                 open_day=day, close_at=close_at))
+                else:
+                    capacity_full = True
+                    event["budget"] = bull_unit
+                    res = _evaluate(event, days, bars, capital, regimes_of, exec_rules)
+                    if not event.get("later_buy") and res["verdict"] != "PENDING":
+                        held_ret = _held_portfolio_return(active_real, at, res.get("exit_day"), held_quotes, bars)
+                        if res["touch_first"] in ("BOTH", "UNFILLABLE"):
+                            event["detail"] += "；封顶满额（候选" + ("同日双触" if res["touch_first"] == "BOTH" else "不可成交") + "）"
+                            res.update(touch_first="CAPACITY_FULL", eval_return=None, impact=Decimal("0.00"),
+                                       verdict="NEUTRAL")
+                        elif held_ret is not None and res["eval_return"] is not None:
+                            cand_ret = res["eval_return"]
+                            excess = cand_ret - held_ret
+                            swap_impact = -money(bull_unit * excess)
+                            event["detail"] += f"；封顶满额对照同期在持 {_gain(held_ret)}（候选 {_gain(cand_ret)}）"
+                            res.update(touch_first="CAPACITY_FULL", eval_return=excess, impact=swap_impact,
+                                       amount=bull_unit, verdict=_signed_verdict(swap_impact))
+        else:
+            res = _evaluate(event, days, bars, capital, regimes_of, exec_rules)
+        rule = RULES[event["rule_id"]]
         rows.append(dict(
             rule_id=event["rule_id"], category=rule["category"], mechanism=event["mechanism"], trade_date=day,
             at=event["ts"].isoformat(), slot=event["slot"], etf=event["etf"], name=event.get("name"),
@@ -626,39 +920,52 @@ def read(ledger, calendar, query="", *, now=None):
             t1_return=_text(res["t1"], Decimal("0.000001")), eval_return=_text(res["eval_return"], Decimal("0.000001")),
             touch_first=res["touch_first"], budget_or_amount_cny=_text(res["amount"]),
             rule_impact_cny=_text(res["impact"]), verdict=res["verdict"], cycle_id=event.get("cycle"),
-            _impact=res["impact"], _t1=res["t1"], _eval=res["eval_return"]))
+            _impact=res["impact"], _t1=res["t1"], _eval=res["eval_return"], _capacity_full=capacity_full))
     # One count per target per day: a rule that fires on the same ETF every round is one decision.
-    seen_rule, seen_entry = set(), set()
+    # Candidates blocked past the 5-slot / 90% ceiling are swap comparisons against actual holdings and never
+    # add to the regime-limit net impact.
+    seen_rule, seen_entry, bull_daily = set(), set(), Counter()
     for row in rows:
         target = row["cycle_id"] or row["etf"]
         key = (row["rule_id"], row["trade_date"], target)
-        row["dedup_primary"] = key not in seen_rule
+        overflow = row["rule_id"] in ("LIMIT_BEAR_DEFENSE", "LIMIT_RANGE_ROTATION") and row["_capacity_full"]
+        if overflow:
+            row["dedup_primary"] = False
+            row["_entry_primary"] = False
+            continue
+        is_primary = key not in seen_rule
         seen_rule.add(key)
+        if row["rule_id"] == "LIMIT_BULL_OFFENSE" and is_primary:
+            if bull_daily[row["trade_date"]] >= max_slots:
+                is_primary = False
+            else:
+                bull_daily[row["trade_date"]] += 1
+        row["dedup_primary"] = is_primary
         entry_key = (row["trade_date"], row["etf"])
         row["_entry_primary"] = (row["mechanism"] == "ENTRY_BLOCK" and not RULES[row["rule_id"]]["diagnostic"]
                                  and entry_key not in seen_entry)
         if row["mechanism"] == "ENTRY_BLOCK" and not RULES[row["rule_id"]]["diagnostic"]:
             seen_entry.add(entry_key)
-
     summary = []
     for rule in CATALOG:
         mine = [r for r in rows if r["rule_id"] == rule["rule_id"]]
         primary = [r for r in mine if r["dedup_primary"]]
-        count = Counter(r["verdict"] for r in mine)
+        count = Counter(r["verdict"] for r in primary)
         decided = count["AVOIDED_RISK"] + count["MISSED_PROFIT"] + count["NEUTRAL"]
-        impact = sum((r["_impact"] for r in primary if r["_impact"] is not None), Decimal(0))
         priced = [r for r in primary if r["_impact"] is not None]
+        impact = sum((r["_impact"] for r in priced), Decimal(0))
         verdict = None if not priced else _signed_verdict(money(impact))
         summary.append(dict(
             rule, triggers=len(mine), unique_targets=len(primary), decided=decided,
             positive_count=count["AVOIDED_RISK"], negative_count=count["MISSED_PROFIT"], neutral_count=count["NEUTRAL"],
             pending_count=count["PENDING"],
             positive_rate=_text(Decimal(count["AVOIDED_RISK"]) / decided, Decimal("0.0001")) if decided else None,
-            mean_t1_return=_mean([r["_t1"] for r in mine]), mean_eval_return=_mean([r["_eval"] for r in mine]),
+            mean_t1_return=_mean([r["_t1"] for r in primary]), mean_eval_return=_mean([r["_eval"] for r in primary]),
             net_impact_cny=_text(money(impact)), verdict=verdict))
 
     counted = [r for r in rows if not RULES[r["rule_id"]]["diagnostic"]]
-    count = Counter(r["verdict"] for r in counted)
+    primary_counted = [r for r in counted if (r["_entry_primary"] if r["mechanism"] == "ENTRY_BLOCK" else r["dedup_primary"])]
+    count = Counter(r["verdict"] for r in primary_counted)
 
     def net(selected):
         return money(sum((r["_impact"] for r in selected if r["_impact"] is not None), Decimal(0)))
@@ -668,14 +975,15 @@ def read(ledger, calendar, query="", *, now=None):
     live = net([r for r in counted if r["dedup_primary"] and r["mechanism"] == "LIVE_SKIP"])
     totals = dict(
         catalog_rules=len(CATALOG), active_rules=sum(1 for s in summary if s["triggers"]), triggers=len(counted),
+        unique_triggers=len(primary_counted),
         decided=count["AVOIDED_RISK"] + count["MISSED_PROFIT"] + count["NEUTRAL"],
         positive_count=count["AVOIDED_RISK"], negative_count=count["MISSED_PROFIT"], neutral_count=count["NEUTRAL"],
         pending_count=count["PENDING"], entry_net_impact_cny=str(entry), exit_net_impact_cny=str(exit_),
         live_net_impact_cny=str(live), total_net_impact_cny=str(entry + exit_ + live))
     for row in rows:
-        for key in ("_impact", "_t1", "_eval", "_entry_primary"):
+        for key in ("_impact", "_t1", "_eval", "_entry_primary", "_capacity_full"):
             row.pop(key)
     rows.sort(key=lambda r: r["at"], reverse=True)
-    return dict(observed_at=now.isoformat(), range=dict(start=start, end=end), label_version=co.LABEL_VERSION,
+    return dict(observed_at=now.isoformat(), range=dict(start=start, end=end), label_version=EVAL_VERSION,
                 sim_capital=str(capital), categories=[dict(id=i, label=l) for i, l in CATEGORIES], totals=totals,
                 rules=summary, events=rows)

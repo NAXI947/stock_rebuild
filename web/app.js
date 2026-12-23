@@ -3634,7 +3634,8 @@ async function exportValidation(kind) {
     ["3日最低",r=>r.r_3d_min],["结果",r=>TOUCH_LABELS[r.touch_first] || (r.status==="NO_BAR"?"缺行情":r.status?"待更多交易日":"待行情")],
     ["账户",r=>r.account_status]], data.candidates);
 }
-const TOUCH_LABELS = {TARGET:"先触达止盈", STOP:"先触达止损", BOTH:"同日双触", TIMEOUT:"3 日未触及"};
+const TOUCH_LABELS = {TARGET:"先触达止盈", STOP:"先触达止损", BOTH:"同日双触", TIMEOUT:"3 日未触及",
+  UNFILLABLE:"不可成交", SAME_DAY_BOUGHT:"同日已买·计价差", CAPACITY_FULL:"满额·换仓对照"};
 function validationRow(label, stats) {
   return [label, stats.samples, stats.decided, pct(stats.target_first,100), pct(stats.stop_first,100),
     pct(stats.t1_up,100), signedPct(stats.mean_t1_close), signedPct(stats.mean_3d_max), signedPct(stats.mean_3d_min)];
@@ -3811,13 +3812,13 @@ async function exportRestrictionImpacts(cached) {
 function restrictionImpactsCard(impacts) {
   const node = card("交易限制规则影响：规避风险 vs 丢失利润");
   if (!impacts) { node.append(elt("p","限制规则影响接口暂不可用。","muted")); return node; }
-  node.append(elt("p","覆盖盘中红灯、大盘档位容量、趋势与禁追高、选基准入与去重、盘口撤单、卖出确认及实盘跟单五大类限制。入场拦截按参考价后续 3 日触线规则（+2.2% / −2.0%）与档位标准单笔预算折算，红灯提前卖出对比 T+1 收盘价，转弱延迟卖出对比周期后续实际出场价；同日同标的多次触发按首次去重计入净贡献（正值表示少亏或保住利润，负值表示少赚或扩大回撤）。","muted"));
+  node.append(elt("p","覆盖盘中红灯、大盘档位容量、趋势与禁追高、选基准入与去重、盘口撤单、卖出确认及实盘跟单五大类限制。入场拦截取决策时刻的最新报价，按 3 日分批止盈止损评估（+2.2% 先卖一半，其余挂 +0.6% 保本与 1.5% 峰值回撤；−2.0% 止损；计入账户佣金与滑点）；同日稍后账户已买入同一标的时只计延迟入场的价差；涨停无卖盘和停牌、陈旧盘口记为不可成交（0 元），同日同时触及止盈止损线无法判先后，记为持平（0 元）。档位持仓与仓位上限按 5 只 / 90% 本金封顶维护只读影子槽位池，仅将受档位压降留空的可用额度计入限仓净贡献，超出封顶容量的候选对比同期在持组合收益（满额换仓对照，不重复累加本金）。红灯提前卖出优先对比同一周期随后按基础线卖出的价格，没有后续基础线成交时对比 T+1 收盘价；转弱延迟卖出对比周期后续实际出场价。次数、均值与净贡献统一按同日同标的首次触发去重统计（正值表示少亏或保住利润，负值表示少赚或扩大回撤）。","muted"));
   const t = impacts.totals || {};
   const strip = elt("div",undefined,"turnover-metrics validation-metrics");
   const posRate = t.decided ? pct(t.positive_count / t.decided, 100) : "—";
   for (const [label, value, detail, tone] of [
     ["启用限制规则", (t.active_rules ?? 0)+" / "+(t.catalog_rules ?? 0)+" 项触发",
-     "区间共触发 "+(t.triggers ?? 0)+" 次 · 已判定 "+(t.decided ?? 0)+" 次", ""],
+     "区间共触发 "+(t.triggers ?? 0)+" 次 · 去重决策 "+(t.unique_triggers ?? t.triggers ?? 0)+" 次（已判定 "+(t.decided ?? 0)+" 次）", ""],
     ["正向生效（规避风险 / 保利）", (t.positive_count ?? 0)+" 次", "占已判定 "+posRate, ""],
     ["负向代价（丢失利润 / 回撤）", (t.negative_count ?? 0)+" 次",
      "中性/双触 "+(t.neutral_count ?? 0)+" · 待行情 "+(t.pending_count ?? 0), ""],
@@ -3922,8 +3923,9 @@ function restrictionImpactsCard(impacts) {
     const eventRows = shownEvents.map(e => {
       const rule = ruleMap[e.rule_id];
       const evalSub = TOUCH_LABELS[e.touch_first] || (e.compare_price != null ? "对比价 "+decimalText(e.compare_price,3) : null);
+      const dedupNote = e.touch_first === "CAPACITY_FULL" ? "满额换仓·未累加" : "同日重复·未累加";
       const impactNode = e.dedup_primary === false
-        ? cellStack(fmtSignedDecimal(e.rule_impact_cny), "同日重复·未累加", {mainTone: toneOf(e.rule_impact_cny)})
+        ? cellStack(fmtSignedDecimal(e.rule_impact_cny), dedupNote, {mainTone: toneOf(e.rule_impact_cny)})
         : cellStack(fmtSignedDecimal(e.rule_impact_cny), e.budget_or_amount_cny != null ? "基准 "+decimalText(e.budget_or_amount_cny)+" 元" : null, {mainTone: toneOf(e.rule_impact_cny)});
       return [
         cellStack(String(e.at).slice(5,16).replace("T"," "), e.slot ? e.slot+" 轮" : e.trade_date),

@@ -28,7 +28,7 @@
 
 ### 2.1 冻结输入与发现顺序
 
-1. OCTOP 在交易日 09:35、10:35、13:05、14:05、14:30 触发。调用 `stock_hermes_prepare` → `stock_hermes_status` → `stock_hermes_submit`，由应用冻结交易日、轮次、映射、快照和证据。计划时刻与报告实际发布时间各自保存。
+1. OCTOP 在交易日 09:35、10:35、13:05、14:05、14:30 触发。调用 `stock_hermes_prepare` → `stock_hermes_status` → `stock_hermes_submit`，由应用冻结交易日、轮次、映射、快照和证据。计划时刻与报告实际发布时间各自保存。轮次总时限 600 秒。READY 后单次研判最多 360 秒，按剩余时间为发布预留 170 秒。当前 CommandCode DeepSeek 模型在这个阶段使用低强度推理，10 至 14 个板块分两批、15 个及以上分三批并发研判。多批有顺位时对提名候选统一排序，按原板块顺序合并后提交，详见 [OCTOP 自动化](octop-native-automation.md#配置与验收)。
 2. 仅用观测时间为当日且不晚于截点、板块 ID 有效且涨跌幅可用的板块发现新方向。依次取涨幅前 4、强度前 4、再按涨幅排序补位，按首次出现去重，最多 8 个新方向。涨幅降序同分按板块 ID，强度降序同分先按涨幅、再按 ID。另合并活动方向和须跟踪方向。ETF 白名单板块（正式 `etf_taxonomy` 中的板块）当轮涨幅强于全市场板块涨幅中位数时也加入，记在 `discovery.etf_strong_added`。
 3. 证据包含市场背景、板块涨跌及与前轮差异、上涨占比与涨幅中位数、成员覆盖、核心股、行情观测时间、催化及其反证。同期可比证据决定加强或减弱。普跌环境下优先看核心权重和广度的变化。单轮普跌仍可保留为减弱，明确主线结束才退潮。缺当轮行情用 `NOT_COVERED`，只有事件先行用 `EVENT_ONLY`，证据不足或冲突用 `UNKNOWN`。
 3a. 方向保留（`strength-retention-v1`，`HERMES_DIRECTION_RETENTION=on`，默认开启）。原生轮次计算完 ETF 事实后只保留以下板块：持仓或待买、当轮新发现、上轮「新增」「加强」、当轮涨幅强于全市场板块涨幅中位数、当轮上涨且有 `READY` ETF。最多 30 个，持仓和待买始终保留，其余按有 `READY` ETF、有 ETF 映射或候选、当轮涨幅依次排序。未入选且当轮有观测的活动方向在本轮报告发布时由程序移出轮动链（`AUTO_RETIRED_NOT_STRONG`，因容量截掉的记 `AUTO_RETIRED_CAPACITY`），与模型「退潮」分开记录；它以后再走强时按「新增」重新进入。没有当轮观测的板块只跳过本轮，不移出；拿不到市场中位数时整轮不筛选。保留原因、移出名单和中位数记在报告 `input_meta.octop.discovery.retention`，回放按报告重建。设为 `off` 时恢复带入全部活动方向。[保留规则](../modules/strategy_hermes/stage2/discovery.py) · [移出轮动链](../modules/strategy_hermes/ledger.py)

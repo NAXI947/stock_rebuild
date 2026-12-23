@@ -29,7 +29,7 @@ MAX_INPUT_LENGTH = 128000
 # Upstream trae-cn/deepseek-v4.1-flash-max allows 64,000 output tokens; the plain flash ID is capped at 16,000.
 MAX_OUTPUT_TOKENS = 32000
 DEFAULT_MODEL_REF = "magpie_tel/trae-cn/deepseek-v4.1-flash-max"
-MODEL_CALLS_PER_ROUND = 20
+MODEL_CALLS_PER_ROUND = 60
 GRAPH_RECURSION_LIMIT = 768
 
 def system_prompt():
@@ -91,6 +91,9 @@ def configure(args):
                 skill_sha256=sha256(skill_body().encode()).hexdigest(),
                 graph_recursion_limit=GRAPH_RECURSION_LIMIT, model_calls_per_round=MODEL_CALLS_PER_ROUND,
                 model_timeout_seconds=240,
+                analysis_timeout_seconds=360, publication_reserve_seconds=170,
+                commandcode_flash=dict(reasoning_effort="low", two_batches_from=10,
+                                       three_batches_from=15, max_concurrent_calls=3),
                 max_input_length=MAX_INPUT_LENGTH, max_tokens=MAX_OUTPUT_TOKENS)
     if args.bundle_file:
         bundle = dict(schema=MARKER, server=SERVER, mcp_url=MCP_URL, skill_sha256=plan["skill_sha256"],

@@ -37,7 +37,7 @@ class NativeMaintenanceGuardTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 result = self.guard.wrap_model_call(self.request([instruction(mode)]), lambda r: r)
                 self.assertEqual({tool.name for tool in result.tools}, MAINTENANCE_TOOLS)
-                self.assertEqual(len(result.tools), 4)
+                self.assertCountEqual([tool.name for tool in result.tools], [self.prepare, self.status])
 
     def test_direct_research_and_generic_tools_cannot_run_in_maintenance(self):
         for name in (*TOOLS, "execute", "read_file", "cronjob_create", "other_stock_etf_maintenance_status"):

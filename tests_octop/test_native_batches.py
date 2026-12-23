@@ -1,0 +1,207 @@
+"""Exercise concurrent READY analysis in the installed OCTOP/LangChain runtime, without network."""
+import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import ModelRequest
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import StructuredTool
+from langchain_openai import ChatOpenAI
+
+from deploy import octop_native_guard as guard
+
+STATUS = f"{guard.SERVER}_stock_hermes_status"
+PROMPT = "执行北京时间 13:05 板块轮动与ETF穿透本轮任务。"
+USAGE = dict(input_tokens=10, output_tokens=5, total_tokens=15)
+
+
+def ready(count):
+    sectors = [dict(sector_id=f"s{i}", etf_options={"products": [dict(etf=f"e{i}")]})
+               for i in range(count)]
+    return dict(slot="13:05", run_id="run", state="READY",
+                expires_at=(datetime.now(timezone.utc) + timedelta(seconds=540)).isoformat(),
+                analysis=dict(sectors=sectors, buy_priority_contract="eligible-entries-v1",
+                              research_sector_ids=["s0", "s3", "s4"]))
+
+
+class BatchingTests(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.model = ChatOpenAI(model=guard.COMMANDCODE_FLASH, api_key="test-only", base_url="http://localhost")
+        self.guard = guard.StockNativeRoundsMiddleware()
+        self.parts = []
+        self.ranking_calls = 0
+        self.response = ready(15)
+        self.submissions = []
+
+    def request(self):
+        last = ToolMessage(content=json.dumps(self.response), name=STATUS, tool_call_id="status")
+        messages = [HumanMessage(content=PROMPT), last]
+        return ModelRequest(model=self.model, system_message=SystemMessage(content="scope"),
+                            messages=messages, state={"messages": messages},
+                            tools=[dict(type="function", function=dict(name=guard.SUBMIT_TOOL, parameters={}))])
+
+    async def draft(self, model, messages, label):
+        if label == "rank":
+            self.ranking_calls += 1
+            self.assertEqual(len(self.parts), 3)
+            return [p[0] for p in reversed(self.parts)], USAGE
+        info = json.loads(messages[-1].content)
+        ids = [s["sector_id"] for s in info["analysis"]["sectors"]]
+        self.assertEqual(set(info["analysis"]["research_sector_ids"]), {"s0", "s3", "s4"} & set(ids))
+        self.parts.append(ids)
+        await asyncio.sleep(0)
+        self.assertEqual(len(self.parts), 3)
+        rows = [dict(sector_id=sid, phase="NEW", evidence_refs=["ref"], etf_choices=[]) for sid in ids]
+        rows[0].update(etf_choices=["e" + ids[0][1:]], buy_priority=1)
+        return dict(run_id="run", decisions=json.dumps(rows)), USAGE
+
+    async def test_native_graph_submits_once_after_global_rank(self):
+        from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+
+        class Model(FakeMessagesListChatModel):
+            model_name: str = guard.COMMANDCODE_FLASH
+
+            def bind_tools(self, tools, **kwargs):
+                return self
+
+        def submit(run_id: str, decisions: str):
+            self.submissions.append((run_id, json.loads(decisions)))
+            return json.dumps(dict(state="PUBLISHED", report_id="report-test", run_id=run_id, slot="13:05"))
+
+        tools = [StructuredTool.from_function(lambda: json.dumps(self.response), name=STATUS, description="Status"),
+                 StructuredTool.from_function(submit, name=guard.SUBMIT_TOOL, description="Submit")]
+        model = Model(responses=[AIMessage(content="", tool_calls=[dict(name=STATUS, id="t", args={})]),
+                                 AIMessage(content="完成")])
+        graph = create_agent(model, tools=tools, middleware=[self.guard], system_prompt="scope")
+        with patch.object(guard, "_stream_draft", self.draft):
+            output = await graph.ainvoke({"messages": [HumanMessage(content=PROMPT)]})
+        self.assertEqual(len(self.submissions), 1)
+        rid, rows = self.submissions[0]
+        self.assertEqual(rid, "run")
+        self.assertEqual([r["sector_id"] for r in rows], [f"s{i}" for i in range(15)])
+        self.assertEqual(self.ranking_calls, 1)
+        ranks = {r["sector_id"]: r["buy_priority"] for r in rows if r.get("buy_priority")}
+        self.assertEqual(ranks, {part[0]: i for i, part in enumerate(reversed(self.parts), 1)})
+        self.assertEqual(guard.current_ai_calls(output), 6)
+        self.assertEqual(output["messages"][3].usage_metadata["total_tokens"], 60)
+
+    async def test_transient_503_retries_one_batch_then_recovers(self):
+        attempts = {0: 0, 1: 0, 2: 0}
+        nominated = []
+        async def flaky(model, messages, label):
+            if label == "rank":
+                return list(reversed(nominated)), USAGE
+            attempts[label] += 1
+            if label == 1 and attempts[label] == 1:
+                error = RuntimeError("temporary provider failure")
+                error.status_code = 503
+                raise error
+            ids = [s["sector_id"] for s in json.loads(messages[-1].content)["analysis"]["sectors"]]
+            nominated.append(ids[0])
+            rows = [dict(sector_id=sid, phase="NEW", evidence_refs=["ref"], etf_choices=["e" + sid[1:]])
+                    for sid in ids]
+            rows[0]["buy_priority"] = 1
+            return dict(run_id="run", decisions=json.dumps(rows)), USAGE
+        with patch.object(guard, "_stream_draft", flaky):
+            result = await self.guard.awrap_model_call(self.request(), lambda _: self.fail("unexpected model"))
+        self.assertEqual(attempts[1], 2)
+        self.assertEqual(result.result[0].additional_kwargs["stock_native_model_calls"], 5)
+        self.assertEqual(len(result.result[0].tool_calls), 1)
+
+    async def test_transient_503_exhaustion_fills_unknown_and_submits_complete_report(self):
+        self.response = ready(12)
+        for sector in self.response["analysis"]["sectors"]:
+            sector["current"] = [dict(ref=f"current:{sector['sector_id']}")]
+        async def flaky(model, messages, label):
+            if label == "rank":
+                self.fail("unranked fallback batch must not request global ranking")
+            if label == 0:
+                error = RuntimeError("temporary provider failure")
+                error.status_code = 503
+                raise error
+            ids = [s["sector_id"] for s in json.loads(messages[-1].content)["analysis"]["sectors"]]
+            return dict(run_id="run", decisions=json.dumps([
+                dict(sector_id=sid, phase="UNKNOWN", evidence_refs=["ref"], etf_choices=[])
+                for sid in ids])), USAGE
+        with patch.object(guard, "_stream_draft", flaky):
+            result = await self.guard.awrap_model_call(self.request(), lambda _: self.fail("unexpected model"))
+        rows = json.loads(result.result[0].tool_calls[0]["args"]["decisions"])
+        self.assertEqual([row["sector_id"] for row in rows], [f"s{i}" for i in range(12)])
+        fallback = [row for row in rows if row["phase"] == "UNKNOWN"]
+        self.assertTrue(fallback)
+        self.assertTrue(all(row["etf_choices"] == [] and row["evidence_refs"] for row in fallback))
+        self.assertEqual(result.result[0].additional_kwargs["stock_native_model_calls"], 4)
+
+    async def test_invalid_ranking_blocks_submission(self):
+        async def duplicate(model, messages, label):
+            if label == "rank":
+                return ["s0", "s0"], USAGE
+            return await self.draft(model, messages, label)
+        with patch.object(guard, "_stream_draft", duplicate):
+            with self.assertRaisesRegex(RuntimeError, "RANK_COVERAGE"):
+                await self.guard.awrap_model_call(self.request(), lambda _: self.fail("unexpected model"))
+
+    async def test_partial_response_cancels_and_joins_siblings(self):
+        cancelled = []
+        async def incomplete(model, messages, label):
+            if label == 0:
+                await asyncio.sleep(0.01)
+                return dict(run_id="run", decisions="[]"), USAGE
+            try:
+                await asyncio.sleep(30)
+            finally:
+                cancelled.append(label)
+        with patch.object(guard, "_stream_draft", incomplete):
+            with self.assertRaisesRegex(RuntimeError, "DRAFT_COVERAGE"):
+                await self.guard.awrap_model_call(self.request(), lambda _: self.fail("unexpected model"))
+        self.assertEqual(sorted(cancelled), [1, 2])
+
+    async def test_no_cross_batch_priority_requires_no_rank_request(self):
+        self.response = ready(12)
+        async def unranked(model, messages, label):
+            self.assertNotEqual(label, "rank")
+            sectors = json.loads(messages[-1].content)["analysis"]["sectors"]
+            rows = [dict(sector_id=s["sector_id"], phase="UNKNOWN", evidence_refs=[], etf_choices=[])
+                    for s in sectors]
+            return dict(run_id="run", decisions=json.dumps(rows)), USAGE
+        with patch.object(guard, "_stream_draft", unranked):
+            result = await self.guard.awrap_model_call(self.request(), lambda _: self.fail("unexpected model"))
+        self.assertEqual(result.result[0].additional_kwargs["stock_native_model_calls"], 2)
+
+    async def test_insufficient_call_budget_rejects_before_dispatch(self):
+        request = self.request()
+        request.state["messages"][1:1] = [AIMessage(content="wait")] * 57
+        with patch.object(guard, "_stream_draft", side_effect=AssertionError("must not start")):
+            with self.assertRaisesRegex(RuntimeError, "MODEL_CALL_BUDGET"):
+                await self.guard.awrap_model_call(request, lambda _: self.fail("unexpected model"))
+
+    async def test_original_deadline_cancels_all_unfinished_drafts(self):
+        stopped = []
+        async def slow(model, messages, label):
+            try:
+                await asyncio.sleep(30)
+            finally:
+                stopped.append(label)
+        with patch.object(guard, "_stream_draft", slow), patch.object(guard, "analysis_timeout", return_value=0.1):
+            with self.assertRaisesRegex(TimeoutError, "STOCK_NATIVE_MODEL_TIMEOUT"):
+                await self.guard.awrap_model_call(self.request(), lambda _: self.fail("unexpected model"))
+        self.assertEqual(sorted(stopped), [0, 1, 2])
+
+    async def test_mismatched_run_id_cannot_submit(self):
+        async def wrong_run(model, messages, label):
+            return dict(run_id="another", decisions="[]"), USAGE
+        with patch.object(guard, "_stream_draft", wrong_run):
+            with self.assertRaisesRegex(RuntimeError, "DRAFT_RUN_MISMATCH"):
+                await self.guard.awrap_model_call(self.request(), lambda _: self.fail("unexpected model"))
+
+    async def test_small_round_and_unrelated_model_stay_on_normal_path(self):
+        async def ordinary(request):
+            return "normal"
+        self.response = ready(9)
+        self.assertEqual(await self.guard.awrap_model_call(self.request(), ordinary), "normal")
+        self.response = ready(15)
+        other = self.request().override(model=self.model.model_copy(update={"model_name": "other"}))
+        self.assertEqual(await self.guard.awrap_model_call(other, ordinary), "normal")

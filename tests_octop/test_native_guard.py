@@ -1,8 +1,10 @@
 """Run with OCTOP's installed LangChain runtime; no model or network requests."""
 import asyncio
+from datetime import datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from deploy.octop_native_guard import MAINTENANCE_TOOLS, MAX_MODEL_CALLS, TOOLS, StockNativeRoundsMiddleware, native_filesystem_middleware
 
@@ -30,7 +32,89 @@ class NativeGuardTests(unittest.TestCase):
         result = self.guard.wrap_model_call(self.request(), lambda r: r)
         self.assertEqual({t.name for t in result.tools}, TOOLS)
         self.assertEqual(len(result.tools), 3)
-        self.assertEqual(MAX_MODEL_CALLS, 20)
+        self.assertEqual(MAX_MODEL_CALLS, 60)
+
+    def test_ready_timeout_uses_original_deadline_and_reserves_publication(self):
+        from deploy.octop_native_guard import analysis_timeout
+        now = datetime(2026, 12, 23, 13, 7, tzinfo=timezone(timedelta(hours=8)))
+        ready = dict(state="READY", slot="13:05", run_id="r",
+                     expires_at=(now + timedelta(seconds=550)).isoformat())
+        messages = [message("human"), message("tool", [{"type": "text", "text": json.dumps(ready)}], self.name)]
+        state = {"messages": messages}
+        self.assertEqual(analysis_timeout(state, "13:05", now=now), 360)
+        self.assertIsNone(analysis_timeout(state, "09:35", now=now))
+        self.assertIsNone(analysis_timeout(state, "news:N2", now=now))
+        self.assertIsNone(analysis_timeout(state, "maintenance:market", now=now))
+        messages.append(message("tool", '{"state":"TOOL_ERROR"}', "stock-v4-rounds_stock_hermes_submit"))
+        self.assertEqual(analysis_timeout(state, "13:05", now=now + timedelta(seconds=80)), 300)
+        with self.assertRaisesRegex(RuntimeError, "ANALYSIS_BUDGET_EXHAUSTED"):
+            analysis_timeout(state, "13:05", now=now + timedelta(seconds=380))
+        for status in ("SUBMITTED", "PUBLISHING", "PUBLISHED", "FAILED"):
+            result = message("tool", json.dumps(dict(ready, state=status)), self.name)
+            self.assertIsNone(analysis_timeout({"messages": messages + [result]}, "13:05", now=now))
+        self.assertIsNone(analysis_timeout({"messages": messages + [message("human")]}, "13:05", now=now))
+        with self.assertRaisesRegex(RuntimeError, "ROUND_NOT_COMMITTED"):
+            self.guard.after_agent(state, None)
+
+    def test_real_async_handler_gets_extended_timeout_only_for_valid_ready(self):
+        from langchain_core.messages import ToolMessage
+        async def handler(request):
+            return "ok"
+        async def capture(coro, timeout):
+            return await coro, timeout
+        for expiry, expected in [
+            ((datetime.now(timezone.utc) + timedelta(seconds=590)).isoformat(), 360),
+            ("invalid", 240), (None, 240), ("2026-12-23T13:15:00", 240),
+        ]:
+            ready = dict(state="READY", slot="13:05", run_id="r", expires_at=expiry)
+            tool = ToolMessage(content=[{"type":"text", "text":json.dumps(ready)}],
+                               name="stock-v4-rounds_stock_hermes_prepare", tool_call_id="t")
+            with patch("deploy.octop_native_guard.asyncio.wait_for", capture):
+                result = asyncio.run(self.guard.awrap_model_call(self.request([message("human"), tool]), handler))
+            self.assertEqual(result, ("ok", expected))
+
+    def test_timeout_cancels_handler_and_reports_slot(self):
+        stopped = []
+        async def blocked(request):
+            try:
+                await asyncio.sleep(10)
+            finally:
+                stopped.append(True)
+        with patch("deploy.octop_native_guard.analysis_timeout", return_value=0.02):
+            with self.assertRaisesRegex(TimeoutError, "STOCK_NATIVE_MODEL_TIMEOUT slot=13:05"):
+                asyncio.run(self.guard.awrap_model_call(self.request(), blocked))
+        self.assertEqual(stopped, [True])
+
+    def test_commandcode_effort_is_bound_only_to_the_ready_call(self):
+        from langchain.agents.middleware import ModelRequest
+        from langchain_core.messages import HumanMessage, ToolMessage
+        from langchain_openai import ChatOpenAI
+        from deploy.octop_native_guard import COMMANDCODE_FLASH
+
+        async def inspect_request(req):
+            return req.model_settings
+
+        def invoke(model_id, status, **settings):
+            model = ChatOpenAI(model=model_id, api_key="test-only", base_url="http://localhost")
+            expiry = (datetime.now(timezone.utc) + timedelta(seconds=480)).isoformat()
+            receipt = dict(state=status, run_id="r", slot="13:05", expires_at=expiry)
+            messages = [HumanMessage(content=INSTRUCTION),
+                        ToolMessage(name=self.name, content=json.dumps(receipt), tool_call_id="t")]
+            req = ModelRequest(model=model, messages=messages, state={"messages": messages},
+                               model_settings=settings)
+            before = dict(settings)
+            bound = asyncio.run(self.guard.awrap_model_call(req, inspect_request))
+            self.assertEqual(req.model_settings, before)
+            self.assertIsNone(model.reasoning_effort)
+            return bound
+
+        self.assertEqual(invoke(COMMANDCODE_FLASH, "READY", max_tokens=32000),
+                         {"reasoning_effort": "low", "max_tokens": 32000})
+        self.assertEqual(invoke(COMMANDCODE_FLASH, "READY", reasoning_effort="medium"),
+                         {"reasoning_effort": "medium"})
+        for status in ("PREPARING", "SUBMITTED", "PUBLISHED"):
+            self.assertEqual(invoke(COMMANDCODE_FLASH, status), {})
+        self.assertEqual(invoke("other-provider/deepseek-v4.1-flash", "READY"), {})
 
     def test_direct_forbidden_calls_never_reach_handler(self):
         for name in ("task", "execute", "read_file", "cronjob_create", "other_stock_hermes_submit", *MAINTENANCE_TOOLS):

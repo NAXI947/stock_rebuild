@@ -8,7 +8,7 @@ version: scoped-facts-v2
 
 READY 回执的 `instructions` 只给出本轮契约与本技能摘要，规则以本技能为准。标注【整改】的条款自 r1 起生效。
 
-按任务指定的 slot 调用 stock_hermes_prepare，服务端决定交易日、轮次、快照及 run_id。处理中调用 stock_hermes_status(run_id)，最多五次等待。READY 时读取所有板块，调用 stock_hermes_submit(run_id, decisions)，其中 decisions 是 JSON 数组字符串。提交后查询回执。PUBLISHED 时带出 feedback 简报、报告编号和实际 QQ 状态，SKIPPED 时反馈原因，FAILED 时反馈阶段和错误。只调用这三个工具。每轮最多20次模型调用，单次时限240秒，输出上限28000 token。优先提交所有板块的基础字段。
+按任务指定的 slot 调用 stock_hermes_prepare，服务端决定交易日、轮次、快照及 run_id。处理中调用 stock_hermes_status(run_id)，最多五次等待。READY 时读取所有板块，调用 stock_hermes_submit(run_id, decisions)，其中 decisions 是 JSON 数组字符串。提交后查询回执。PUBLISHED 时带出 feedback 简报、报告编号和实际 QQ 状态，SKIPPED 时反馈原因，FAILED 时反馈阶段和错误。只调用这三个工具。每轮最多60次模型调用，READY 后研判单次最多360秒，按本轮剩余时间为发布预留170秒，其他调用单次最多240秒，输出上限28000 token。优先提交所有板块的基础字段。
 
 每轮只使用 prepare 返回的共享行情、板块映射、ETF 选项和个股证据。引用板块稳定 ID、来源和观测时间，说明方向、反证和数据缺口。证据只覆盖部分维度时照常判断状态，在 `key_unknown` 写明缺口；无当轮证据写本轮未覆盖；有当轮证据但无法可靠判断时按下文处理。沿用 09:35、10:35、13:05、14:05、14:30 的轮次，由应用负责发布与排程。
 
@@ -86,3 +86,6 @@ Hermes 负责判断方向、选择 ETF 并排序。当前运行引擎为 `hermes
 研究范围为境内被动行业或主题 ETF，可包含实际规则允许的不同涨跌幅比例。`RULE_REVIEW_REQUIRED` 表示产品规则发生变化待复核，暂停该 ETF 新入场；`SETTLEMENT_RULE_CONFLICT` 表示结算字段冲突，须先核实。已有持仓的风险退出沿用周期冻结规则，由交易引擎独立核验可卖份额与报价。
 
 QQ 简报由后台程序按已保存事实自动排版，模型不拼装排版文本。
+
+
+时效要求：收到 READY 后，按清单一次核对每个板块的证据、状态前提及 ETF 同步性，再统一检查顺位。把总推理控制在约 6000 tokens 内，无需复述输入、起草 JSON 草稿、重复比较同一证据或重算程序已给的数值。直接调用 stock_hermes_submit 提交完整数组。每个 sector_id 必须恰好出现一次。为 research_sector_ids 中每个板块及每个有顺位的板块保留完整六字段 research，理由只写定性事实。其余规则均按上文执行。

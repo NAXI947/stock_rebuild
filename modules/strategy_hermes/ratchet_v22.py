@@ -185,6 +185,12 @@ SYS_RISK_DEFAULTS = {
 _SYS_RATIOS = ("a_up_ratio", "a_board_up_ratio", "a_panic_up_ratio", "b_drop", "b_board_drop",
                "b_board_ceiling", "release_a_up_ratio", "release_b_rebound")
 _SYS_CLOCKS = ("sample_from", "a_from", "b_from")
+V225_PREFIX = "v225-"
+_V225_ID = re.compile(r"v225-(20[0-9]{2})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])")
+# OCTOP v2.2.5: v2.2.4 plus one red-light rule for all five rounds. While the intraday light is RED no
+# round opens a position (late_slots is empty), so the account never holds a cycle the live follower skips.
+SYS_RISK_V225_DEFAULTS = dict(SYS_RISK_DEFAULTS, blocked_slots=["09:35", "10:35", "13:05", "14:05", "14:30"],
+                              late_slots=[])
 # Regime one step weaker, used by the read-only RED sell overlay.
 DOWNGRADE = {"BULL_OFFENSE": "RANGE_ROTATION", "RANGE_ROTATION": "BEAR_DEFENSE", "BEAR_DEFENSE": "BEAR_DEFENSE"}
 
@@ -292,27 +298,33 @@ def late_repair_confirmed(quote, at, *, polled_at=None, paused=False, require_vw
     return previous is not None and price >= previous
 
 
+def is_v225(revision):
+    """True for an OCTOP v2.2.5 revision snapshot (account- or order-level)."""
+    return isinstance(revision, dict) and isinstance(revision.get("id"), str) and revision["id"].startswith(V225_PREFIX)
+
+
 def is_v224(revision):
-    """True for an OCTOP v2.2.4 revision snapshot (account- or order-level)."""
-    return isinstance(revision, dict) and isinstance(revision.get("id"), str) and revision["id"].startswith(V224_PREFIX)
+    """True for an OCTOP v2.2.4 or later (v2.2.5 inherits every v2.2.4 rule) revision snapshot."""
+    return (isinstance(revision, dict) and isinstance(revision.get("id"), str)
+            and revision["id"].startswith((V224_PREFIX, V225_PREFIX)))
 
 
 def is_v223(revision):
     """True for an OCTOP v2.2.3 or later (v2.2.4 inherits every v2.2.3 rule) revision snapshot."""
     return (isinstance(revision, dict) and isinstance(revision.get("id"), str)
-            and revision["id"].startswith((V223_PREFIX, V224_PREFIX)))
+            and revision["id"].startswith((V223_PREFIX, V224_PREFIX, V225_PREFIX)))
 
 
 def is_v222(revision):
     """True for an OCTOP v2.2.2 or later (v2.2.3 and v2.2.4 inherit every v2.2.2 rule) revision snapshot."""
     return (isinstance(revision, dict) and isinstance(revision.get("id"), str)
-            and revision["id"].startswith((V222_PREFIX, V223_PREFIX, V224_PREFIX)))
+            and revision["id"].startswith((V222_PREFIX, V223_PREFIX, V224_PREFIX, V225_PREFIX)))
 
 
 def is_v221(revision):
     """True for an OCTOP v2.2.1 or later (every later family inherits the v2.2.1 rules) revision snapshot."""
     return (isinstance(revision, dict) and isinstance(revision.get("id"), str)
-            and revision["id"].startswith((V221_PREFIX, V222_PREFIX, V223_PREFIX, V224_PREFIX)))
+            and revision["id"].startswith((V221_PREFIX, V222_PREFIX, V223_PREFIX, V224_PREFIX, V225_PREFIX)))
 
 
 def _validate_chase_guard(table, defaults=CHASE_GUARD_DEFAULTS):
@@ -436,6 +448,14 @@ def validate_revision(revision):
         if set(revision) != {"id", "fallback_atr", "sys_risk", "weak_policy", "chase_guard"}:
             raise ValueError("v224 revision requires id, fallback_atr, sys_risk, weak_policy and chase_guard")
         _validate_sys_risk(revision["sys_risk"])
+        _validate_weak_policy(revision["weak_policy"])
+        _validate_chase_guard(revision["chase_guard"], CHASE_GUARD_V224_DEFAULTS)
+    elif _V225_ID.fullmatch(revision["id"]):
+        if set(revision) != {"id", "fallback_atr", "sys_risk", "weak_policy", "chase_guard"}:
+            raise ValueError("v225 revision requires id, fallback_atr, sys_risk, weak_policy and chase_guard")
+        _validate_sys_risk(revision["sys_risk"])
+        if revision["sys_risk"]["late_slots"] != []:
+            raise ValueError("v225 revision forbids red-light late_slots")
         _validate_weak_policy(revision["weak_policy"])
         _validate_chase_guard(revision["chase_guard"], CHASE_GUARD_V224_DEFAULTS)
     else:

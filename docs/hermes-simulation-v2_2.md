@@ -4,7 +4,7 @@ worker 只运行模拟账户（`HERMES_EXECUTION_BACKEND` 仅支持 `sim`）。�
 
 `hermes_signal_cycle_v2_2` 把已发布的板块判断、ETF 候选和行情送入一个共享资金账户。正式行情模拟使用 `LiveAccount`，冻结回放使用 `FrozenAccount`，两者共用撮合与风控逻辑，使用各自的账本表。
 
-当前正式配置、详细公式、参数表和调参入口见[实盘策略 v1.2](strategy-and-architecture.md)。本文只保留账户的运行入口、持久化和回放方法。
+当前正式配置、详细公式、参数表和调参入口见[实盘策略 v1.3](strategy-and-architecture.md)。Web 端「回测工作台」与模拟舱视图已退出并合并至「研判对比」与「实盘记账」，本文只保留策略账户后端的运行入口、持久化和回放方法。
 
 ## 同板块开仓限制
 
@@ -18,7 +18,7 @@ worker 只运行模拟账户（`HERMES_EXECUTION_BACKEND` 仅支持 `sim`）。�
 | --- | --- |
 | 策略 | `MODEL_EVALUATION_RULE=v2.2`（也接受全名）、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop` |
 | 正式行情模拟 | 在生产模式启用调度与官方采集，向 worker 提供交易日历、映射、共享快照键、行情供应商配置和 OCTOP transport。由一个 worker 获取同一命名空间的 ETF 采集锁。 |
-| 本金、修订与成本 | 正式账户本金 50,000 元，启用修订 `v224-20261217`。新买单绑定万一费率、每单最低 5 元和单边 1 bp 滑点，旧周期保留原费用规则。`MODEL_COSTS_CONFIG` 为空的账户使用毛额。实盘成交和费用由 [QMT 实盘链路](qmt-live-shm.md)另行记账。 |
+| 本金、修订与成本 | 正式账户本金 50,000 元，目标启用修订 `v225-20261225`（全五轮红灯统一禁买并排除历史 `sys_risk_at_open=true` 未跟仓位占用；存量 `v224-20261217`）。新买单绑定万一费率、每单最低 5 元和单边 1 bp 滑点，旧周期保留原费用规则。`MODEL_COSTS_CONFIG` 为空的账户使用毛额。实盘成交和费用由 [QMT 实盘链路](qmt-live-shm.md)另行记账。 |
 | 冻结账户 | `APP_ENV=test`、`FROZEN` 输入、`stock-v4:test:v22:` 前缀。回放文件显式给出本金、日历和事件，也可在既有测试 worker 中通过 `HERMES_V22_TEST_CONFIG` 指定场景。 |
 
 服务入口为 `python -m modules.strategy_hermes.runtime worker` 和 `python -m modules.strategy_hermes.runtime api`。生产开关与私有配置的装配见[自动化运行手册](../deploy/AUTOMATION.md)。配置校验与正式、冻结账户的接线分别见[设置](../modules/strategy_hermes/stage2/settings.py)和 [v2.2 worker](../modules/strategy_hermes/stage2/v22_worker.py)。

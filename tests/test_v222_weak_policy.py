@@ -177,6 +177,18 @@ class V222LateRepairTests(TestCase):
         self.assertEqual(self.pos(st)["weak_days"], [])
         self.assertEqual(len(self.repairs(st)), 1)
 
+    def test_late_repair_uses_frames_committed_while_the_report_was_publishing(self):
+        self.open_position()
+        self.weak(1, "14:30")
+        good = dict(price="10.15", prev_close="10.00", vwap_price="10.10")
+        self.run_event(_quote_ev(1, day=2, hour="14:04:55", **good))
+        # The 14:05 report was stamped 14:05:00 but committed after the 14:06:10 frame advanced the clocks.
+        self.run_event(_quote_ev(1, day=2, hour="14:06:10", **good))
+        self.run_event(_report_ev(day=2, slot="14:05", states={"1": "HOLD"}, choices=[]))
+        self.assertEqual(self.state["last_event_at"], f"{DAYS[2]}T14:06:10+08:00")
+        self.assertEqual(self.pos()["weak_days"], [])
+        self.assertEqual(len(self.repairs()), 1)
+
     def test_reduced_position_is_not_cut_again_after_late_repair_reset(self):
         self.open_position()
         full = shares(self.pos()["book"])

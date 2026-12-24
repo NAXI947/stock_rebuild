@@ -163,71 +163,24 @@ function sampleOverview(){
   };
 }
 
-test("backtest workbench renders KPI, curve, status tabs, risk defense, modals, and fixes archiveSearch title order",async()=>{
-  const ov=sampleOverview();
-  const {screen,context}=createHarness(url=>{
-    if(url.endsWith("/overview")) return ov;
-    if(url.endsWith("/drafts")) return {drafts:[]};
-    if(url.endsWith("/touch")) return {result:null};
-    return {};
-  });
-  await context.navigate("backtest");
-
-  // Alert banner, single-line status strip, 4 KPI cards, and SVG curve
-  assert.equal(css(screen,"alert-banner").length,1);
-  assert.ok(css(screen,"alert-banner")[0].textContent.includes("单只预算低于一手已忽略"));
-  assert.equal(css(screen,"status-strip").length,1);
-  assert.equal(css(screen,"kpi-card").length,4);
-  assert.ok(screen.textContent.includes("50420.00"));
-  assert.ok(screen.textContent.includes("+770.00"));
-  assert.ok(screen.textContent.includes("+1.54%"));
-  assert.equal(css(screen,"curve-chart").length,1);
-
-  // Switch curve metric to percentage
-  const pctBtn=button(screen,"收益率（%）");
-  await pctBtn.dispatch("click");
-  assert.equal(pctBtn.attributes["aria-pressed"],"true");
-
-  // Default tab shows active cycle only with stop loss & weak day warning
-  const activeTab=button(screen,"当前活动 (1)");
-  assert.equal(activeTab.attributes["aria-pressed"],"true");
-  assert.ok(screen.textContent.includes("止损 0.970"));
-  assert.ok(screen.textContent.includes("转弱1日"));
-
-  // Switch to closed & cancelled tabs
-  await button(screen,"已闭合 (1)").dispatch("click");
-  const mainTableClosed=walk(screen,n=>n.tagName==="tbody")[0];
-  assert.equal(mainTableClosed.children.length,1);
-  assert.ok(mainTableClosed.textContent.includes("512480.SH"));
-
-  await button(screen,"已取消 (1)").dispatch("click");
-  const mainTableCancelled=walk(screen,n=>n.tagName==="tbody")[0];
-  assert.ok(mainTableCancelled.textContent.includes("159805.SZ"));
-  assert.ok(mainTableCancelled.textContent.includes("涨停"));
-
-  // Open detail modal & rules modal
-  await button(screen,"当前活动 (1)").dispatch("click");
-  await button(screen,"详情").dispatch("click");
-  const dialogs=walk(screen,n=>n.tagName==="dialog");
-  assert.equal(dialogs.length,2); // detail + rules
-  assert.equal(dialogs[0].open,true);
-  assert.ok(dialogs[0].textContent.includes("交易链 · 研判到成交"));
-
-  await button(screen,"规则说明").dispatch("click");
-  assert.equal(dialogs[1].open,true);
-  assert.ok(dialogs[1].textContent.includes("资金池与盘口"));
-
-  // Archive search title <h2> comes BEFORE inputs (regression fix check)
-  const archivePanel=walk(screen,n=>n.tagName==="section"&&n.children[0]?.textContent==="历史周期检索")[0];
-  assert.equal(archivePanel.children[0].tagName,"h2");
-  assert.equal(archivePanel.children[1].className.includes("archive-form"),true);
-
-  // Switching to manual mode hides automatic rules banner/dialog
-  await button(screen,"手动组合").dispatch("click");
-  assert.equal(walk(screen,n=>n.className.includes("backtest-rules")).length,0);
+test("index.html and overview remove the retired backtest workbench and simulation cabin",async()=>{
+  const html=readFileSync(new URL("../web/index.html",import.meta.url),"utf8");
+  assert.ok(!html.includes('data-page="backtest"'));
+  assert.ok(!html.includes("回测工作台"));
+  const ov={...sampleOverview(),qmt_summary:{sync_state:"MARKET_CLOSED",snapshot_at:"2026-12-24T15:00:00+08:00",
+    account_alias:"hermes-auto",account_tail:"9072",strategy_asset_base:"75463.26",strategy_market_value:"8442.84",
+    strategy_position_ratio_pct:"11.19",cash_available:"67020.42",cash_ratio_pct:"88.81",
+    qmt_float_profit_cny:"20.00",ledger_realized_pnl_cny:"0.00",total_fees_cny:"5.00",
+    strategy_positions_count:1,non_strategy_positions_count:0,top_positions:[]}};
+  const {screen,context}=createHarness(url=>url.endsWith("/overview")?ov:{});
+  await context.navigate("overview");
+  assert.ok(!screen.textContent.includes("自动持仓与待执行"));
+  assert.ok(!screen.textContent.includes("交易链 · 研判到成交"));
+  assert.ok(screen.textContent.includes("实盘策略持仓"));
+  assert.ok(screen.textContent.includes("实盘账户与持仓摘要"));
 });
 
-test("trades page renders anomaly banner, 4 KPIs, target diff, modal workflows, fill filters, and cross-page jump",async()=>{
+test("trades page renders anomaly banner, 5 KPIs with closed performance, modal workflows, and fill filters",async()=>{
   const ov=sampleOverview();
   const tradesResp={
     fee_rules:{etf_commission_rate:"0.00025",etf_min_fee_cny:"0",transfer_fee_rate:"0",stamp_duty_sell_rate:"0",updated_at:null},
@@ -248,6 +201,11 @@ test("trades page renders anomaly banner, 4 KPIs, target diff, modal workflows, 
       non_strategy_market_value:"2000.00",non_strategy_float_profit_cny:"-35.00",
       qmt_float_profit_cny:"420.00",ledger_realized_pnl_cny:"120.50",total_pnl_cny:"540.50",
       total_fees_cny:"6.50",target_diff_count:1,ledger_diff_count:0,unconfirmed_fee_count:1,
+      closed_performance:{
+        basis:"NET",open_cycles:1,incomplete_count:1,
+        all:{closed:4,wins:3,losses:1,flat:0,win_pct:"75.00",average_profit_cny:"100.00",average_loss_cny:"50.00",payoff_ratio:"2.00",realized_pnl_cny:"250.00"},
+        recent_20d:{closed:2,wins:1,losses:1,flat:0,win_pct:"50.00",average_profit_cny:"80.00",average_loss_cny:"40.00",payoff_ratio:"2.00",realized_pnl_cny:"40.00"},
+      },
     },
     reconciliation:[
       {etf:"515880.SH",name:"通信ETF",target_shares:10000,qmt_shares:5000,qmt_sellable:5000,target_minus_qmt:5000,
@@ -278,16 +236,23 @@ test("trades page renders anomaly banner, 4 KPIs, target diff, modal workflows, 
   assert.ok(!calls.some(c=>c.url.endsWith("/left-right")));
   assert.ok(!screen.textContent.includes("LEFT/RIGHT 盘后参考"));
 
-  // Status strip, anomaly banner, 4 KPIs, target diff, non-strategy profit
+  // Status strip, anomaly banner, 5 KPIs (including closed win rate & payoff ratio), target diff, non-strategy profit
   assert.equal(css(screen,"status-strip").length,1);
   assert.equal(css(screen,"alert-banner").length,1);
   assert.ok(css(screen,"alert-banner")[0].textContent.includes("1 只与跟单目标存在偏差"));
   assert.ok(css(screen,"alert-banner")[0].textContent.includes("1 笔成交待核销费用"));
-  assert.equal(css(screen,"kpi-card").length,4);
+  assert.equal(css(screen,"kpi-card").length,5);
+  assert.ok(screen.textContent.includes("闭合胜率与盈亏比"));
+  assert.ok(screen.textContent.includes("75.00%"));
+  assert.ok(screen.textContent.includes("盈利 3 / 4 闭合周期 · 盈亏比 2.00"));
+  assert.ok(screen.textContent.includes("【闭合胜率与盈亏比】按实盘账本 FIFO 完整闭合周期"));
+  await button(screen,"近20日").dispatch("click");
+  assert.ok(screen.textContent.includes("50.00%"));
   assert.ok(screen.textContent.includes("+540.50"));
   assert.ok(screen.textContent.includes("差 +5000 份"));
   assert.ok(screen.textContent.includes("实盘 14300 / 跟单目标 14300"));
-  assert.ok(screen.textContent.includes("模拟持仓 9400 · 跟单系数 1.5284"));
+  assert.ok(screen.textContent.includes("跟单系数 1.5284"));
+  assert.ok(!screen.textContent.includes("模拟持仓"));
   assert.ok(screen.textContent.includes("实盘 100 / 跟单目标 待核对"));
   assert.ok(!screen.textContent.includes("差 -4900 份"));
   assert.ok(screen.textContent.includes("-35.00"));
@@ -316,12 +281,8 @@ test("trades page renders anomaly banner, 4 KPIs, target diff, modal workflows, 
   assert.equal(named(dialogs[2],"adj_fees_cny").value,"1.25");
   await button(dialogs[2],"取消").dispatch("click");
 
-  // Cross-page P2 link: "回测周期" jumps to backtest and opens matching cycle detail modal
-  await buttons(screen,"回测周期")[0].dispatch("click");
-  assert.equal(vm.runInContext("state.page",context),"backtest");
-  const btDialogs=walk(screen,n=>n.tagName==="dialog");
-  assert.equal(btDialogs[0].open,true);
-  assert.ok(btDialogs[0].textContent.includes("515880.SH"));
+  // Retired "回测周期" jump button must be gone.
+  assert.equal(buttons(screen,"回测周期").length,0);
 });
 
 
@@ -441,7 +402,7 @@ test("a red-light cycle the live account skipped is labelled instead of asking f
   await context.navigate("trades");
   assert.ok(screen.textContent.includes("红灯未跟"));
   assert.ok(screen.textContent.includes("实盘 0 / 跟单目标 不跟（红灯期间入场）"));
-  assert.ok(screen.textContent.includes("模拟持仓 14200 · 跟单系数 —"));
+  assert.ok(!screen.textContent.includes("模拟持仓"));
   assert.ok(screen.textContent.includes("实盘 100 / 跟单目标 待核对"));
   assert.equal(css(screen,"alert-banner").length,0);
 });
@@ -483,15 +444,18 @@ test("the comparison page summarizes every trading restriction and drills down i
     rules: [
       {rule_id: "CHASE_DAY_HIGH", category: "REGIME_TREND", category_label: "档位与禁追高",
         name: "震荡档日内最高涨幅禁追高", condition: "最高涨幅 ≥2.0%", mechanism: "ENTRY_BLOCK", diagnostic: false,
+        live_connected: true, live_status: "LIVE_ACTIVE", live_status_label: "实盘已接入", live_status_note: "现行实盘生效",
         triggers: 2, unique_targets: 1, decided: 2, positive_count: 2, negative_count: 0, neutral_count: 0, pending_count: 0,
         positive_rate: "1.0000", mean_t1_return: "-0.028400", mean_eval_return: "-0.020000",
         net_impact_cny: "233.33", verdict: "AVOIDED_RISK"},
       {rule_id: "LIMIT_BULL_OFFENSE", category: "REGIME_TREND", category_label: "档位与禁追高",
         name: "强势档持仓数量与仓位上限", condition: "最多 5 只", mechanism: "ENTRY_BLOCK", diagnostic: false,
+        live_connected: false, live_status: "NOT_CONNECTED", live_status_label: "尚未接入", live_status_note: "测试标记",
         triggers: 0, unique_targets: 0, decided: 0, positive_count: 0, negative_count: 0, neutral_count: 0, pending_count: 0,
         positive_rate: null, mean_t1_return: null, mean_eval_return: null, net_impact_cny: "0.00", verdict: null},
       {rule_id: "WEAK_CONFIRMATION_HOLD", category: "EXIT_AND_LIVE", category_label: "持仓卖出与实盘",
         name: "AI 转弱卖出的时段与量价确认限制", condition: "09:35 首轮不确认", mechanism: "EXIT_HOLD", diagnostic: false,
+        live_connected: true, live_status: "LIVE_ACTIVE", live_status_label: "实盘已接入", live_status_note: "现行实盘生效",
         triggers: 1, unique_targets: 1, decided: 1, positive_count: 1, negative_count: 0, neutral_count: 0, pending_count: 0,
         positive_rate: "1.0000", mean_t1_return: "0.010000", mean_eval_return: "0.010000",
         net_impact_cny: "50.00", verdict: "AVOIDED_RISK"},
@@ -549,7 +513,8 @@ test("the comparison page summarizes every trading restriction and drills down i
                       "去重决策 3 次", "不可成交", "同日已买·计价差", "满额·换仓对照", "满额换仓·未累加",
                       "实盘本金 75544.55 元 ×1.5109 → 4900 份",
                       "红灯早卖 -10.00", "转弱缓卖 +60.00", "实盘未跟 -120.00",
-                      "各风控机制独立收益", "震荡档日内最高涨幅禁追高 +233.33"]) {
+                      "各风控机制独立收益", "震荡档日内最高涨幅禁追高 +233.33",
+                      "实盘已接入 1 项", "尚未接入 1 项", "测试标记"]) {
     assert.ok(node.textContent.includes(text), text);
   }
   const catCards = css(node, "restriction-cat-card");

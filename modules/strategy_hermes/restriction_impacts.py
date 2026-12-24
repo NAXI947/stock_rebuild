@@ -25,8 +25,10 @@ from . import red_light_skips
 LIVE_START = "2026-12-07"
 STANDARD_CAPITAL = Decimal("50000.00")
 LOT = 100
-EVAL_VERSION = "v22-regime-thresholds-net"
+EVAL_VERSION = "restriction-impact-v5"
 ATR_LAG_DAYS = 2
+# Sessions after max_days that the strong-trend exemption of the time exit can extend a holding by.
+ATR_EXEMPT_DAYS = 2
 # Book states in which no share could have been bought at all.
 UNFILLABLE_BLOCKS = frozenset({"HALTED", "MISSING_BOOK", "CROSSED_BOOK", "STALE_BOOK"})
 
@@ -52,11 +54,11 @@ def _rule(rule_id, category, name, condition, mechanism, diagnostic=False):
 
 
 CATALOG = (
-    _rule("RED_EARLY_BLOCK", "RED_LIGHT", "红灯早午盘禁买与中途撤单",
-          "09:35 / 10:35 / 13:05 红灯期间候选不入队；14:05 前亮红灯撤销全部待买单并清空队列（SKIP_INTRADAY_SYS_RISK）",
+    _rule("RED_EARLY_BLOCK", "RED_LIGHT", "盘中红灯禁买与中途撤单",
+          "红灯期间禁买轮次（v225 起全五轮；v224 及以前为 09:35 / 10:35 / 13:05 三轮）候选不入队，亮红灯撤销待买单并清空队列（SKIP_INTRADAY_SYS_RISK）",
           "ENTRY_BLOCK"),
-    _rule("RED_LATE_LIVE_SKIP", "RED_LIGHT", "红灯尾盘模拟买、实盘永久不跟",
-          "14:05 / 14:30 红灯期间模拟放行开仓并标 sys_risk_at_open，实盘跟单永久跳过该周期", "LIVE_SKIP"),
+    _rule("RED_LATE_LIVE_SKIP", "RED_LIGHT", "红灯尾盘双轨未跟（历史双轨）",
+          "v224 及以前 14:05 / 14:30 红灯期间模拟开仓并标 sys_risk_at_open、实盘跳过；v225 起已合并为全五轮统一禁买", "LIVE_SKIP"),
     _rule("RED_OVERLAY_SELL", "RED_LIGHT", "红灯持仓保护线收紧卖出",
           "红灯期间当日可卖持仓按自身与低一档中更紧的保本、止盈、回撤线提前减仓或清仓（trigger_lines=OVERLAY）",
           "EARLY_EXIT"),
@@ -309,25 +311,132 @@ def _valid_param_table(raw):
 
 
 def _parameters_at(state, param_sets, at):
-    """Return ``(version, normalized_parameters, applied_at_iso)`` effective at ``at``."""
-    day = at.date().isoformat()
-    chosen = None
+    """Return ``(version, normalized_parameters, applied_at_iso)`` in force at ``at``.
+
+    Only versions already applied at ``at`` count. The account's own premarket event time
+    (``parameter_history``) is the application clock; a stored row falls back to its ``applied_at``, then to
+    09:00 of its ``effective_date``. A later edit never reaches back to an earlier event.
+    """
+    history = {h.get("version"): _when(h["applied_at"]) for h in state.get("parameter_history") or ()
+               if isinstance(h, dict) and h.get("applied_at")}
+    chosen, chosen_at = None, None
     for row in param_sets or ():
         if not _valid_param_table(row.get("parameters")):
             continue
-        applied = row.get("applied_at")
-        if applied is not None:
-            if _when(applied) <= at:
-                chosen = row
-        elif row.get("effective_date") and row["effective_date"] <= day:
-            chosen = row
+        applied = history.get(row["version"])
+        if applied is None and row.get("applied_at") is not None:
+            applied = _when(row["applied_at"])
+        if applied is None and row.get("effective_date"):
+            applied = moment(row["effective_date"] + "T09:00:00+08:00")
+        if applied is not None and applied <= at:
+            chosen, chosen_at = row, applied
     if chosen is not None:
-        applied = chosen.get("applied_at")
-        return (chosen["version"], exits.normalize_parameters(chosen["parameters"]),
-                _when(applied).isoformat() if applied is not None else None)
+        return chosen["version"], exits.normalize_parameters(chosen["parameters"]), chosen_at.isoformat()
     if not param_sets and _valid_param_table(state.get("parameters")):
-        return (int(state.get("parameters_version") or 0), exits.normalize_parameters(state["parameters"]), None)
+        if not history or max(history.values()) <= at:
+            return (int(state.get("parameters_version") or 0), exits.normalize_parameters(state["parameters"]), None)
     return 0, exits.PARAMETERS, None
+
+
+def _revision_at(state, at):
+    """The strategy revision the account ran at ``at`` (revision switches are recorded in ``revision_history``)."""
+    current = state.get("strategy_revision") if isinstance(state.get("strategy_revision"), dict) else None
+    history = sorted((h for h in state.get("revision_history") or () if isinstance(h, dict) and h.get("effective_at")),
+                     key=lambda h: moment(h["effective_at"]))
+    if not history:
+        return current
+    known = {}
+
+    def learn(revision):
+        if isinstance(revision, dict) and revision.get("id") and "fallback_atr" in revision:
+            known.setdefault(revision["id"], revision)
+
+    learn(current)
+    for order in state.get("orders", ()):
+        learn(order.get("strategy_revision"))
+    for pos in state.get("positions", {}).values():
+        learn(pos.get("strategy_revision"))
+    for cyc in state.get("closed_cycles", ()):
+        learn(cyc.get("strategy_revision"))
+    if at < moment(history[0]["effective_at"]):
+        wanted = history[0].get("previous")
+    else:
+        wanted = [h for h in history if moment(h["effective_at"]) <= at][-1]["id"]
+    return known.get(wanted) or current
+
+
+def _holding_day_schedule(entry_day, regime, atr_raw, limit_ratio, version, parameters, revision, state, param_sets,
+                          days, regimes_of, horizon):
+    """Exit lines the live account runs on each session after an entry, one premarket at a time.
+
+    The position is repriced with the same ``ratchet_v22`` functions as the account: the closed-session regime
+    of that morning, and a workbench threshold set applied at or before that 09:00. Nothing later than the
+    session itself is read. Returns ``{session: {lines, reset_stop}}`` or ``None`` when the lines cannot be built.
+    """
+    try:
+        pos = exits.open_position("1.000000", entry_day, regime, None if atr_raw is None else str(atr_raw),
+                                  str(limit_ratio), parameters, revision=revision)
+        current, schedule = version, {}
+        for later in co.sessions_after(days, entry_day, horizon):
+            new_version, new_params, _ = _parameters_at(state, param_sets, moment(later + "T09:00:00+08:00"))
+            morning = regimes_of(later)
+            reset = new_version != current
+            if reset:
+                exits.apply_parameters(pos, later, morning, new_params, new_version)
+                current = new_version
+            else:
+                exits.reprice(pos, later, morning, new_params)
+            schedule[later] = dict(lines=dict(pos["lines"]), reset_stop=reset)
+        return schedule or None
+    except (ValueError, KeyError, TypeError, ArithmeticError, InvalidOperation):
+        return None
+
+
+def _event_schedule(event, state, param_sets, days, regimes_of, version, atr_raw, limit_ratio, horizon):
+    if event.get("frozen_lines") or event["mechanism"] != "ENTRY_BLOCK":
+        return None
+    day = event["ts"].date().isoformat()
+    regime = event.get("regime") or regimes_of(day)
+    if regime not in exits.PARAMETERS:
+        regime = "RANGE_ROTATION"
+    revision = event.get("revision") or _revision_at(state, event["ts"])
+    if not isinstance(revision, dict) or "fallback_atr" not in revision:
+        revision = None
+    _, parameters, _ = _parameters_at(state, param_sets, event["ts"])
+    return _holding_day_schedule(day, regime, atr_raw, limit_ratio, version, parameters, revision, state, param_sets,
+                                 days, regimes_of, horizon)
+
+
+def _rule_live_status(rule_id, revision):
+    """Whether a restriction is part of the live trading chain under the account's current revision."""
+    def out(connected, note):
+        return dict(live_connected=connected, live_status="LIVE_ACTIVE" if connected else "NOT_CONNECTED",
+                    live_status_label="实盘已接入" if connected else "尚未接入", live_status_note=note)
+
+    known = isinstance(revision, dict)
+    sys_risk = (revision.get("sys_risk") or {}) if known else {}
+    guard = (revision.get("chase_guard") or {}) if known else {}
+    if rule_id == "PRIORITY_DEMOTION_UNFILLED":
+        return out(False, "仅顺位排尾诊断，未启用硬拦截")
+    if rule_id == "RED_LATE_LIVE_SKIP":
+        if known and exits.is_v221(revision) and sys_risk.get("late_slots"):
+            return out(True, "v224 尾盘双轨未跟")
+        return out(False, "v225 已停用尾盘双轨" if known and exits.is_v225(revision) else "已停用尾盘双轨")
+    if rule_id == "RED_EARLY_BLOCK":
+        if not known or (exits.is_v221(revision) and sys_risk.get("blocked_slots")):
+            return out(True, "v225 全五轮生效" if known and exits.is_v225(revision) else "现行实盘生效")
+        return out(False, "当前修订未启用盘中红灯")
+    if rule_id in ("RED_OVERLAY_SELL", "RANGE_NON_BULLISH_DAILY", "WEAK_CONFIRMATION_HOLD"):
+        return out(not known or exits.is_v221(revision), "现行实盘生效" if not known or exits.is_v221(revision)
+                   else "当前修订未启用")
+    if rule_id == "CHASE_DAY_GAIN":
+        on = not known or (exits.is_v223(revision) and any(v is not None for v in (guard.get("max_day_gain") or {}).values()))
+        return out(on, "现行实盘生效" if on else "当前修订未设涨幅上限")
+    if rule_id == "CHASE_DAY_HIGH":
+        on = not known or (exits.is_v224(revision)
+                           and any(v is not None for v in (guard.get("max_day_high_gain") or {}).values()))
+        return out(on, "现行实盘生效" if on else "当前修订未设日内最高涨幅上限")
+    return out(True, "现行实盘生效")
 
 
 def _measured_atr20(etf, day, days, bars):
@@ -403,7 +512,7 @@ def _resolve_event_thresholds(event, state, param_sets, days, bars, regimes_of):
     atr_raw = _dec(event.get("atr"))
     if atr_raw is None:
         atr_raw = _measured_atr20(event["etf"], day, days, bars)
-    revision = event.get("revision") or state.get("strategy_revision")
+    revision = event.get("revision") or _revision_at(state, event["ts"])
     if not isinstance(revision, dict) or "fallback_atr" not in revision:
         revision = None
     lines = exits.levels(regime, str(atr_raw) if atr_raw is not None else None, str(limit), params, revision=revision)
@@ -710,7 +819,8 @@ def _collect(data, start, end, days, regimes_of):
         fills = (cyc.get("book") or {}).get("fills", ())
         bought = [f for f in fills if f.get("action") == "BUY"]
         q_buy = sum(int(f["quantity"]) for f in bought)
-        if not q_buy:
+        if not q_buy or cyc.get("sys_risk_at_open") is True:
+            # Cycles opened under the red light were never followed live, so they hold no live capacity.
             continue
         b_buy = sum(decimal(f["amount"]) + decimal(f.get("fee") or 0) for f in bought)
         real_cycles.append(dict(
@@ -730,12 +840,17 @@ def _collect(data, start, end, days, regimes_of):
     return events, capital, real_cycles, buy_orders
 
 
-def _entry_outcome(ref, day, etf, days, bars, *, budget=None, exec_rules=None, lines=None, limit_ratio="0.10"):
+def _entry_outcome(ref, day, etf, days, bars, *, budget=None, exec_rules=None, lines=None, limit_ratio="0.10",
+                   day_schedule=None, measured_atr=None):
     """What buying ``budget`` at ``ref`` and following the effective regime's v2.2 exits returned.
 
     Uses ``lines`` (``stop``, ``arm``, ``target``, ``drawdown``, ``high``, ``stagnant_days``,
     ``stagnant_return``, ``max_days``) from ``ratchet_v22.levels``. Same-day dual touches are
     ``BOTH`` (impact 0). Costs come from the account's execution rules.
+
+    ``day_schedule`` (from ``_holding_day_schedule``) replaces the fixed lines by the lines the account runs
+    on each following session. ``measured_atr`` enables the live time-exit exemption: from ``max_days`` on,
+    a close at or above one ATR20 gain keeps the holding for up to ``ATR_EXEMPT_DAYS`` more sessions.
     """
     ref = _dec(ref)
     budget = money(_dec(budget) or Decimal("10000.00"))
@@ -757,7 +872,13 @@ def _entry_outcome(ref, day, etf, days, bars, *, budget=None, exec_rules=None, l
     target_factor = Decimal("1.010") if wide else Decimal("1.006")
 
     avail = []
-    for later in co.sessions_after(days, day, max_days):
+    horizon = max_days
+    if day_schedule:
+        horizon = max(int(s["lines"]["max_days"]) for s in day_schedule.values())
+    if measured_atr is not None:
+        horizon += ATR_EXEMPT_DAYS
+    sessions = co.sessions_after(days, day, horizon)
+    for later in sessions:
         if later not in bars:
             break
         if etf not in bars[later]:
@@ -791,6 +912,19 @@ def _entry_outcome(ref, day, etf, days, bars, *, budget=None, exec_rules=None, l
         o, h, l, c = (Decimal(raw[key]) for key in ("open", "high", "low", "close"))
         if shares(book) <= 0:
             break
+        if day_schedule and when in day_schedule:
+            plan = day_schedule[when]
+            ln = plan["lines"]
+            stop_pct, arm_pct, target_pct = (Decimal(str(ln[key])) for key in ("stop", "arm", "target"))
+            dd_pct, high_pct = Decimal(str(ln["drawdown"])), Decimal(str(ln["high"]))
+            stagnant_days, stagnant_ret = int(ln["stagnant_days"]), Decimal(str(ln["stagnant_return"]))
+            max_days = int(ln["max_days"])
+            up, arm_px, high_px = ref * (1 + target_pct), ref * (1 + arm_pct), ref * (1 + high_pct)
+            fresh_down = ref * (1 - stop_pct)
+            down = fresh_down if plan["reset_stop"] else max(down, fresh_down)
+            if trail is not None:
+                rebuilt = max(armed_floor or Decimal(0), peak * (1 - dd_rate(peak)))
+                trail = rebuilt if plan["reset_stop"] else max(trail, rebuilt)
         if not reduced:
             if armed_floor is not None:
                 if o <= armed_floor:
@@ -885,6 +1019,11 @@ def _entry_outcome(ref, day, etf, days, bars, *, budget=None, exec_rules=None, l
                 break
         if shares(book) > 0:
             if index >= max_days:
+                exempt = measured_atr is not None and (c / ref - 1) >= Decimal(str(measured_atr))
+                if exempt and index < len(sessions):
+                    if index >= len(avail) and not reduced:
+                        return dict(result, status="PARTIAL")
+                    continue
                 sell_out(shares(book), c, when)
                 touch = touch or "TIMEOUT"
                 break
@@ -907,7 +1046,8 @@ def _signed_verdict(impact):
     return "AVOIDED_RISK" if impact > 0 else "MISSED_PROFIT" if impact < 0 else "NEUTRAL"
 
 
-def _evaluate(event, days, bars, capital, regimes_of, rules=None, *, lines=None, limit_ratio="0.10"):
+def _evaluate(event, days, bars, capital, regimes_of, rules=None, *, lines=None, limit_ratio="0.10",
+              day_schedule=None, measured_atr=None):
     mech = event["mechanism"]
     day = event["ts"].date().isoformat()
     rules = rules or GROSS
@@ -931,7 +1071,8 @@ def _evaluate(event, days, bars, capital, regimes_of, rules=None, *, lines=None,
                        amount=money(est * later_buy["qty"]), impact=diff, verdict=_signed_verdict(diff))
         else:
             res = _entry_outcome(ref, day, event["etf"], days, bars, budget=budget, exec_rules=rules,
-                                 lines=lines, limit_ratio=limit_ratio)
+                                 lines=lines, limit_ratio=limit_ratio, day_schedule=day_schedule,
+                                 measured_atr=measured_atr)
             out.update(t1=res.get("t1"), eval_return=res.get("eval_return"), touch_first=res.get("touch_first"),
                        exit_day=res.get("exit_day"), amount=res.get("amount") or budget,
                        impact=res.get("impact"), verdict=res["verdict"])
@@ -1065,7 +1206,8 @@ def read(ledger, calendar, query="", *, now=None):
             param_tables.append(exits.normalize_parameters(row["parameters"]))
     if _valid_param_table(data["state"].get("parameters")):
         param_tables.append(exits.normalize_parameters(data["state"]["parameters"]))
-    max_horizon = max(7, max(int(p[reg][7]) for p in param_tables for reg in exits.PARAMETERS))
+    sched_horizon = max(7, max(int(p[reg][7]) for p in param_tables for reg in exits.PARAMETERS))
+    max_horizon = sched_horizon + ATR_EXEMPT_DAYS
     needed_set = {d for e in events for d in co.sessions_after(days, e["ts"].date().isoformat(), max_horizon) if d in closed}
     for e_day in {e["ts"].date().isoformat() for e in events}:
         prior_days = [d for d in days if d < e_day]
@@ -1088,6 +1230,8 @@ def read(ledger, calendar, query="", *, now=None):
         p_ver, atr_raw, atr_source, eff_atr, lines, limit_ratio = _resolve_event_thresholds(
             event, data["state"], param_sets, days, bars, regimes_of)
         versions_used.add(p_ver)
+        sched = _event_schedule(event, data["state"], param_sets, days, regimes_of, p_ver, atr_raw, limit_ratio,
+                                sched_horizon)
         if event["rule_id"] in LIMIT_RULES:
             active_real = _active_real(real_cycles, at)
             real_etfs = {p["etf"] for p in active_real}
@@ -1097,7 +1241,8 @@ def read(ledger, calendar, query="", *, now=None):
                             None)
             if same_day is not None:
                 event["budget"] = same_day["budget"]
-                res = _evaluate(event, days, bars, capital, regimes_of, exec_rules, lines=lines, limit_ratio=limit_ratio)
+                res = _evaluate(event, days, bars, capital, regimes_of, exec_rules, lines=lines, limit_ratio=limit_ratio,
+                                 day_schedule=sched, measured_atr=atr_raw)
             else:
                 pending = _active_pending_buys(buy_orders, at, real_etfs)
                 used_slots = len(active_real) + len(pending) + len(shadow_slots)
@@ -1116,7 +1261,8 @@ def read(ledger, calendar, query="", *, now=None):
                 if fits:
                     alloc = money(min(bull_unit, max_single, room, cash_left))
                     event["budget"] = alloc
-                    res = _evaluate(event, days, bars, capital, regimes_of, exec_rules, lines=lines, limit_ratio=limit_ratio)
+                    res = _evaluate(event, days, bars, capital, regimes_of, exec_rules, lines=lines, limit_ratio=limit_ratio,
+                                 day_schedule=sched, measured_atr=atr_raw)
                     if res["touch_first"] != "UNFILLABLE":
                         if event.get("later_buy"):
                             close_at = event["later_buy"]["at"]
@@ -1129,7 +1275,8 @@ def read(ledger, calendar, query="", *, now=None):
                 else:
                     capacity_full = True
                     event["budget"] = bull_unit
-                    res = _evaluate(event, days, bars, capital, regimes_of, exec_rules, lines=lines, limit_ratio=limit_ratio)
+                    res = _evaluate(event, days, bars, capital, regimes_of, exec_rules, lines=lines, limit_ratio=limit_ratio,
+                                 day_schedule=sched, measured_atr=atr_raw)
                     if not event.get("later_buy") and res["verdict"] != "PENDING":
                         held_ret = _held_portfolio_return(active_real, at, res.get("exit_day"), held_quotes, bars)
                         if res["touch_first"] in ("BOTH", "UNFILLABLE"):
@@ -1144,7 +1291,8 @@ def read(ledger, calendar, query="", *, now=None):
                             res.update(touch_first="CAPACITY_FULL", eval_return=excess, impact=swap_impact,
                                        amount=bull_unit, verdict=_signed_verdict(swap_impact))
         else:
-            res = _evaluate(event, days, bars, capital, regimes_of, exec_rules, lines=lines, limit_ratio=limit_ratio)
+            res = _evaluate(event, days, bars, capital, regimes_of, exec_rules, lines=lines, limit_ratio=limit_ratio,
+                                 day_schedule=sched, measured_atr=atr_raw)
         rule = RULES[event["rule_id"]]
         rows.append(dict(
             rule_id=event["rule_id"], category=rule["category"], mechanism=event["mechanism"], trade_date=day,
@@ -1183,6 +1331,7 @@ def read(ledger, calendar, query="", *, now=None):
         if row["mechanism"] == "ENTRY_BLOCK" and not RULES[row["rule_id"]]["diagnostic"]:
             seen_entry.add(entry_key)
     summary = []
+    live_revision = data["state"].get("strategy_revision") if isinstance(data["state"].get("strategy_revision"), dict) else None
     for rule in CATALOG:
         mine = [r for r in rows if r["rule_id"] == rule["rule_id"]]
         primary = [r for r in mine if r["dedup_primary"]]
@@ -1197,7 +1346,7 @@ def read(ledger, calendar, query="", *, now=None):
             pending_count=count["PENDING"],
             positive_rate=_text(Decimal(count["AVOIDED_RISK"]) / decided, Decimal("0.0001")) if decided else None,
             mean_t1_return=_mean([r["_t1"] for r in primary]), mean_eval_return=_mean([r["_eval"] for r in primary]),
-            net_impact_cny=_text(money(impact)), verdict=verdict))
+            net_impact_cny=_text(money(impact)), verdict=verdict, **_rule_live_status(rule["rule_id"], live_revision)))
 
     counted = [r for r in rows if not RULES[r["rule_id"]]["diagnostic"]]
     primary_counted = [r for r in counted if (r["_entry_primary"] if r["mechanism"] == "ENTRY_BLOCK" else r["dedup_primary"])]
@@ -1220,6 +1369,8 @@ def read(ledger, calendar, query="", *, now=None):
         out = dict(
             id=bucket_id, label=label,
             catalog_rules=len(bucket_rules),
+            live_connected_rules=sum(1 for s in bucket_rules if s["live_connected"]),
+            not_connected_rules=sum(1 for s in bucket_rules if not s["live_connected"]),
             active_rules=sum(1 for s in bucket_rules if s["triggers"]),
             triggers=triggers_count, unique_triggers=len(primary_rows), decided=b_decided,
             positive_count=bc["AVOIDED_RISK"], negative_count=bc["MISSED_PROFIT"],
@@ -1261,6 +1412,8 @@ def read(ledger, calendar, query="", *, now=None):
 
     totals = dict(
         catalog_rules=len(CATALOG), active_rules=sum(1 for s in summary if s["triggers"]), triggers=len(counted),
+        live_connected_rules=sum(1 for s in summary if s["live_connected"]),
+        not_connected_rules=sum(1 for s in summary if not s["live_connected"]),
         unique_triggers=len(primary_counted),
         decided=count["AVOIDED_RISK"] + count["MISSED_PROFIT"] + count["NEUTRAL"],
         positive_count=count["AVOIDED_RISK"], negative_count=count["MISSED_PROFIT"], neutral_count=count["NEUTRAL"],

@@ -6,6 +6,7 @@ stores (``etf_statistics``); this module issues no provider request. Labels foll
 lines and carry ``LABEL_VERSION`` so a later parameter change starts a new label set instead of
 rewriting history.
 """
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 import json
@@ -286,18 +287,46 @@ ACCOUNT_SQL = """
 SELECT
   (SELECT jsonb_agg(jsonb_build_object('id', o->>'id', 'state', o->>'state'))
      FROM jsonb_array_elements(body->'orders') o WHERE o->>'action' = 'BUY'),
-  (SELECT jsonb_agg(f->>'order_id')
+  (SELECT jsonb_agg(jsonb_build_object('order_id', f->>'order_id', 'day', v->>'day', 'red', v->'sys_risk_at_open'))
      FROM jsonb_each(body->'positions') p(k, v), jsonb_array_elements(v#>'{book,fills}') f WHERE f->>'action' = 'BUY'),
-  (SELECT jsonb_agg(f->>'order_id')
+  (SELECT jsonb_agg(jsonb_build_object('order_id', f->>'order_id', 'day', c->>'day', 'red', c->'sys_risk_at_open'))
      FROM jsonb_array_elements(body->'closed_cycles') c, jsonb_array_elements(c#>'{book,fills}') f WHERE f->>'action' = 'BUY'),
   (SELECT jsonb_agg(jsonb_build_object('event', a->>'event', 'etf', a->>'etf', 'reason', a->>'reason'))
      FROM jsonb_array_elements(body->'audit') a WHERE a->>'etf' IS NOT NULL)
 FROM v22_accounts WHERE ns = %s
 """
 
+# The live follower started on this day; earlier cycles have no live counterpart to compare with.
+LIVE_START = "2026-12-07"
+
+
+def _live_context(conn, ns):
+    """Live follow facts of the namespace, or None when no QMT sync has been stored for it."""
+    skipped, followed, held, buy_days, seen = {}, set(), set(), defaultdict(set), False
+    if conn.execute("SELECT to_regclass('qmt_live_snapshots')").fetchone()[0] is not None:
+        row = conn.execute("SELECT body FROM qmt_live_snapshots WHERE ns=%s ORDER BY snapshot_at DESC LIMIT 1",
+                           (ns,)).fetchone()
+        if row:
+            seen = True
+            body = _json(row[0]) or {}
+            skipped = body.get("skipped_cycles") if isinstance(body.get("skipped_cycles"), dict) else {}
+            followed = set(body.get("follow_cycles") if isinstance(body.get("follow_cycles"), dict) else ())
+            held = {p.get("symbol") for p in body.get("strategy_positions") or () if isinstance(p, dict)}
+    if conn.execute("SELECT to_regclass('actual_trades')").fetchone()[0] is not None:
+        for (raw,) in conn.execute("SELECT body FROM actual_trades WHERE ns=%s", (ns,)).fetchall():
+            body = _json(raw) or {}
+            if body.get("side") == "BUY":
+                seen = True
+                buy_days[body.get("etf")].add(str(body.get("executed_at") or "")[:10])
+    return dict(skipped=skipped, followed=followed, held=held, buy_days=buy_days) if seen else None
+
 
 def account_status(conn, ns):
-    """Map (report_id, etf) to FILLED, an order state, or the account's skip reason for that report."""
+    """Map (report_id, etf) to the live outcome: FILLED, an order state, or the reason the entry did not happen.
+
+    A filled simulated cycle counts as FILLED only when the live account followed it: cycles opened under the
+    red light and cycles the follower skipped are reported with their skip reason instead.
+    """
     # The live v2.2 account creates its table on initialisation; environments without one have no status.
     if conn.execute("SELECT to_regclass('v22_accounts')").fetchone()[0] is None:
         return {}
@@ -305,16 +334,29 @@ def account_status(conn, ns):
     if not row:
         return {}
     orders, held, closed, audit = (_json(value) or [] for value in row)
+    live = _live_context(conn, ns)
     status = {}
     for item in audit or []:
         status.setdefault((item.get("event"), item.get("etf")), item.get("reason"))
     for item in orders or []:
         report, _, rest = (item.get("id") or "").partition(":")
         status[(report, rest.rpartition(":")[0])] = item.get("state")
-    for order_id in [*(held or []), *(closed or [])]:
-        report, _, rest = (order_id or "").partition(":")
-        if rest.endswith(":BUY"):
-            status[(report, rest.rpartition(":")[0])] = "FILLED"
+    for item in [*(held or []), *(closed or [])]:
+        report, _, rest = (item.get("order_id") or "").partition(":")
+        if not rest.endswith(":BUY"):
+            continue
+        etf, day = rest.rpartition(":")[0], item.get("day") or ""
+        key = f"v22:{etf}:{day}"
+        if item.get("red") is True:
+            outcome = "SKIP_INTRADAY_SYS_RISK"
+        elif live is not None and key in live["skipped"]:
+            outcome = (live["skipped"][key] or {}).get("reason") or "LIVE_SKIPPED"
+        elif live is not None and day >= LIVE_START:
+            outcome = ("FILLED" if key in live["followed"] or etf in live["held"] or day in live["buy_days"].get(etf, ())
+                       else "LIVE_NOT_FOLLOWED")
+        else:
+            outcome = "FILLED"
+        status[(report, etf)] = outcome
     return status
 
 
@@ -481,9 +523,11 @@ def daily_series(rows):
 def summary(ledger, start, end, *, limit=200, engine=ENGINE):
     with ledger._connect() as conn:
         raw = conn.execute(SUMMARY_SQL, (LABEL_VERSION, ledger.ns, engine, start, end)).fetchall()
+        live = account_status(conn, ledger.ns) if engine == ENGINE else {}
     rows = []
     for values in raw:
         row = dict(zip(FIELDS, values))
+        row["account_status"] = live.get((row["report_id"], row["etf"]), row["account_status"])
         for key in ("reference_price", "r_t1_open", "r_t1_close", "r_3d_max", "r_3d_min", "r_last_close"):
             row[key] = None if row[key] is None else str(row[key])
         rows.append(row)
@@ -542,12 +586,15 @@ def export_validation(ledger, query, *, today=None):
     start, end = _dates(_range(query), today)
     candidates = []
     with ledger._connect() as conn:
+        live = account_status(conn, ledger.ns)
         for engine in (ENGINE, rule_engine.ENGINE):
             sql = COMPARE_SQL + " ORDER BY s.published_at, s.queue_position NULLS LAST, s.sector_id, s.etf"
             for values in conn.execute(sql, (LABEL_VERSION, ledger.ns, engine, start, end)).fetchall():
                 row = dict(zip(FIELDS + ("window_name", "heat_rank", "heat_pos"), values))
                 row = {key: (str(value) if isinstance(value, Decimal) else value) for key, value in row.items()}
                 row.update(engine=engine, news_group=news_group(row))
+                if engine == ENGINE:
+                    row["account_status"] = live.get((row["report_id"], row["etf"]), row["account_status"])
                 candidates.append(row)
     rounds = rule_engine.agreement(ledger, start, end, limit=100000)["recent"]
     return dict(range=dict(start=start, end=end), label_version=LABEL_VERSION, candidates=candidates, rounds=rounds)

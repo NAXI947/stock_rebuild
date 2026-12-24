@@ -570,3 +570,31 @@ class QmtPositionSyncIntegrationTests(unittest.TestCase):
         self.assertEqual(ov["ledger_realized_pnl_cny"], "-0.26")
         stale = qmt_position_sync.read_sync_summary(self.ledger, DAYS, moment("2026-12-03T10:00:00+08:00"))
         self.assertEqual(stale["sync_state"], "LIVE_STALE")
+
+    def test_closed_performance_counts_fifo_round_trips_and_excludes_open(self):
+        # Two closed cycles on the same ETF (1 win + 1 loss) plus one open position and one incomplete ETF.
+        fills = [
+            dict(request_id="cp-buy-1-001", etf="515880.SH", side="BUY", executed_at="2026-12-01T10:00:00+08:00",
+                 price_cny="1.000", quantity=1000, fees_cny="1.00"),
+            dict(request_id="cp-sell-1-01", etf="515880.SH", side="SELL", executed_at="2026-12-02T10:00:00+08:00",
+                 price_cny="1.100", quantity=1000, fees_cny="1.00"),   # +98.00
+            dict(request_id="cp-buy-2-001", etf="515880.SH", side="BUY", executed_at="2026-12-02T14:00:00+08:00",
+                 price_cny="1.000", quantity=1000, fees_cny="1.00"),
+            dict(request_id="cp-sell-2-01", etf="515880.SH", side="SELL", executed_at="2026-12-03T10:00:00+08:00",
+                 price_cny="0.950", quantity=1000, fees_cny="1.00"),   # -52.00
+            dict(request_id="cp-open-0001", etf="512480.SH", side="BUY", executed_at="2026-12-03T10:05:00+08:00",
+                 price_cny="1.000", quantity=500, fees_cny="0.50"),    # still open
+            dict(request_id="cp-inc-00001", etf="159805.SZ", side="SELL", executed_at="2026-12-03T10:10:00+08:00",
+                 price_cny="1.000", quantity=100, fees_cny="0.50"),    # missing prior buy
+        ]
+        for row in fills:
+            self.assertEqual(self.request("POST", API + "/trades", row)[0], 201)
+        from modules.strategy_hermes import actual_trades
+        view = actual_trades.read(self.ledger, ("2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"),
+                                  moment("2026-12-03T15:00:00+08:00"))
+        cp = view["summary"]["closed_performance"]
+        self.assertEqual((cp["basis"], cp["open_cycles"], cp["incomplete_count"]), ("NET", 1, 1))
+        self.assertEqual(cp["all"], dict(
+            closed=2, wins=1, losses=1, flat=0, win_pct="50.00",
+            average_profit_cny="98.00", average_loss_cny="52.00", payoff_ratio="1.88", realized_pnl_cny="46.00"))
+        self.assertEqual(cp["recent_20d"], cp["all"])

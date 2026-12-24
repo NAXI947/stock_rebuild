@@ -15,7 +15,7 @@
 - `RECORDED`：报告发布时程序已经记录的降级（`priority-demotion-v1` 之后）。
 - `SHADOW`：对更早的报告，用同一套规则离线回放得出的结果，只用于比较，不影响历史。
 
-**账户状态**取自模拟账户：成交记 `FILLED`；有订单记订单状态；被跳过记跳过原因，例如 `SKIP_ACCOUNT_LIMIT`。
+**账户状态（对齐实盘执行）**综合 `v22_accounts`、`qmt_live_snapshots` 和 `actual_trades` 判定：实盘已跟单或 `actual_trades` 有当日买入记 `FILLED`；红灯期间开出（`sys_risk_at_open=true`）记 `SKIP_INTRADAY_SYS_RISK`；跟单快照明确跳过记其原因；`2026-12-07` 起存在实盘同步且未跟单的周期记 `LIVE_NOT_FOLLOWED`；未成交订单记订单状态或跳过原因（例如 `SKIP_ACCOUNT_LIMIT`）。查询汇总与导出时实时叠加最新实盘执行状态。
 
 ## 标签口径（`touch-2.2-2.0-3d`）
 
@@ -45,7 +45,7 @@ worker 的维护线程每 5 分钟检查一次，交易日只在 09:00 前和 15
 ## 查看
 
 - 页面统一用「旧规则 / 新规则」称呼两种排序：
-  - **旧规则（现行下单）**：OCTOP AI 专家逐板块研判后给顺位，只用行情、板块成分和 ETF 资料，不读新闻。账户按它买入。
+  - **旧规则（AI 研判，实盘现行）**：OCTOP AI 专家逐板块研判后给顺位，只用行情、板块成分和 ETF 资料，不读新闻。实盘按它执行（受盘中风控与档位仓位约束）。
   - **新规则（影子）**：程序按 `rule-engine-v1` 公式打分排序，用同一份冻结数据加板块新闻热度（新闻分占 20%）。12-07 起有新闻数据，此前新闻分为 0。不下单，只对照。
   - 「新闻热度是否有用」表只看旧规则的买入队列，按买入时该板块的新闻热度分组比较结果，用来判断新规则里的新闻分是否有效。
 - 工作台「研判对比」页只放收益对比：
@@ -65,8 +65,8 @@ worker 的维护线程每 5 分钟检查一次，交易日只在 09:00 前和 15
 
 | 分类 | 规则 ID | 含义 | 评估机制 |
 | --- | --- | --- | --- |
-| 红灯风控 | `RED_EARLY_BLOCK` | 早午盘 `09:35 / 10:35 / 13:05` 红灯禁买与 `14:05` 前亮红灯撤销全部待买（`SKIP_INTRADAY_SYS_RISK`） | `ENTRY_BLOCK` |
-| 红灯风控 | `RED_LATE_LIVE_SKIP` | 尾盘 `14:05 / 14:30` 红灯期间模拟开仓、实盘永久不跟（`sys_risk_at_open=true`） | `LIVE_SKIP` |
+| 红灯风控 | `RED_EARLY_BLOCK` | 盘中红灯禁买与撤单（`v225` 起全五轮；`v224` 及以前早午盘三轮，`SKIP_INTRADAY_SYS_RISK`） | `ENTRY_BLOCK` |
+| 红灯风控 | `RED_LATE_LIVE_SKIP` | `v224` 及以前尾盘红灯双轨未跟（`sys_risk_at_open=true`）；`v225` 起已停用双轨 | `LIVE_SKIP` |
 | 红灯风控 | `RED_OVERLAY_SELL` | 红灯期间持仓按自身与低一档中更紧的保本、止盈、回撤线提前卖出（`trigger_lines=OVERLAY`） | `EARLY_EXIT` |
 | 档位与禁追高 | `LIMIT_RANGE_ROTATION` | 震荡档持仓+待买上限 3 只、总仓位 ≤70% 本金（`SKIP_ACCOUNT_LIMIT`） | `ENTRY_BLOCK` |
 | 档位与禁追高 | `LIMIT_BEAR_DEFENSE` | 弱势档持仓+待买上限 2 只、总仓位 ≤40% 本金（`SKIP_ACCOUNT_LIMIT`） | `ENTRY_BLOCK` |
@@ -93,9 +93,9 @@ worker 的维护线程每 5 分钟检查一次，交易日只在 09:00 前和 15
 
 所有机制统一使用 `rule_impact_cny > 0` 表示规则带来正向贡献（少亏或保住利润），`< 0` 表示负向代价（少赚或扩大回撤）：
 
-- **`ENTRY_BLOCK`**（评估版本 `v22-regime-thresholds-net`）：
+- **`ENTRY_BLOCK`**（评估版本 `restriction-impact-v5`）：
   - **买入价**：取决策时刻（拦截、撤单或报告发布的那一刻）之前最新的保存报价，用卖一价，没有卖一时用最新价。来源是 TickFlow 全池观测和账户自己的秒级报价（`v22_quotes`），两者同时命中时取观测时间更近的一条。报告期跳过的记录，查到的报价不早于候选冻结报价时才采用，否则沿用候选的冻结参考价。成交前撤单若订单已留存撤单时的价格（追高校验的 `last_price`）则直接使用。
-  - **持有与退出**：以该买入价、订单预算（报告期跳过取档位标准单笔预算：弱势 10,000、震荡 11,666.67、强势 9,000 元）按 100 份取整买入，按事件发生时账户生效的三档止盈止损门限版本（`exit_parameter_sets`，12-09 前取默认三档参数）、大盘档位与标的 20 日 ATR（优先候选自带实测值，其次本地已加载日线回算，缺失按策略修订备用值/档位下限），复用 `ratchet_v22.levels` 计算当笔 `stop / arm / target / drawdown / stagnant_days / stagnant_return / max_days`，再在 T+1 起的最大持有期内逐日推演：先触及目标线卖一半（跳空高开按开盘价），余下一半由保本缓冲（`+0.6%`；20% 涨跌幅 ETF 为 `+1.0%`）和峰值回撤线（过 `high` 后按 `0.75×drawdown` 收紧）保护；先触及止损线全部卖出；未减半期间触及 `arm` 激活保本线（`+0.5%` / 20% ETF `+1.0%`），回撤跌破保本平仓记 `BREAKEVEN`；达到滞涨天数且收益低于阈值记 `STAGNANT`；同一根日线同时覆盖止盈/止损（或已激活保本）无法判先后记同日双触（`BOTH`，影响 0 元）；到期仍持有的按 `max_days` 收盘价卖出。买卖两侧使用账户当前的佣金、最低佣金和滑点规则。`rule_impact_cny = −(推演的已实现净盈亏)`，未走完持有期且未触发全平的记待行情。页面顶部同步展示当前交易底座（门限版本与三档参数表），明细与导出 CSV 附当笔门限版本、ATR 来源与具体门限线。
+  - **因果持仓推演（零未来函数）**：`restriction_impacts` 通过 `_parameters_at`、`revision_history`（`_revision_at`）及 `_holding_day_schedule` 严格按事件发生时刻及后续各持仓日 09:00 盘前**已生效**的三档门限版本（`exit_parameter_sets` / `parameter_history`）、入场前已收盘 20 日 ATR 与前收盘大盘档位逐日调用 `ratchet_v22.reprice` / `apply_parameters`，绝不把后续门限修改回溯到更早事件。同时同步硬止损、保本止盈、目标减半、移动止盈、滞涨退出、持有上限（含实测 ATR 强势豁免延展最多 2 日）及账户佣金滑点。容量影子槽位池排除 `sys_risk_at_open=true` 的历史未跟仓位。每条规则及五大机制卡片按当前策略修订动态标注 `live_connected`（`实盘已接入` / `尚未接入`）。
   - **不可成交**：涨停无卖盘（`SKIP_LIMIT_UP`）以及停牌、缺盘口、交叉盘、陈旧盘口（`SKIP_THIN_BOOK` 的 `HALTED`、`MISSING_BOOK`、`CROSSED_BOOK`、`STALE_BOOK`）没有可买的份额，记 `UNFILLABLE`，影响记 0 元。
   - **同日补买**：被拦截的 ETF 在当天稍后已由账户实际买入，只计买价差：`(拦截时卖一价 × (1 + 滑点) − 实际买入均价) × 实际买入份额`，标记 `SAME_DAY_BOUGHT`。
   - **档位容量上限（受限影子槽位池 + 满额换仓对照）**：对 `LIMIT_BEAR_DEFENSE`、`LIMIT_RANGE_ROTATION`、`LIMIT_BULL_OFFENSE` 按 5 只 / 90% 本金封顶（单只上限 `min(90%×本金/5, 25%×本金)`、剩余空间 ≥10% 本金）维护只读影子槽位池。每次触发先释放已到期或已被真实账户接管的影子槽位，再按原始顺位检查剩余槽位、空间、标的和板块占用：只有真正塞得进封顶容量的候选才按实际可用额度分配影子预算并计入 `LIMIT_BEAR_DEFENSE` / `LIMIT_RANGE_ROTATION` 的 `dedup_primary` 净贡献（同日稍后真实补买时按买价差结算并释放槽位）。超出封顶容量或槽位已满的后续候选（含 `LIMIT_BULL_OFFENSE` 满仓）标 `CAPACITY_FULL`，评估收益率改为 `候选 3 日净收益率 − 同期真实在持组合资金加权净收益率`，`LIMIT_BEAR_DEFENSE` / `LIMIT_RANGE_ROTATION` 的满额换仓对照置 `dedup_primary=false`，不重复累加本金；`LIMIT_BULL_OFFENSE` 每日最多计入 5 只封顶换仓对照。

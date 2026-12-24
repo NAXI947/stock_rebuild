@@ -131,7 +131,8 @@ def render(receipt, evidence):
     display = "退潮" if phase == "RETREAT" else observation
     facts = evidence["facts"]
     lines = fact_lines(facts)
-    warnings = [*facts["quality"], *review, *selection_review]
+    # IOPV does not take part in sector research; legacy inputs may still carry the flag.
+    warnings = [*(flag for flag in facts["quality"] if flag != "IOPV_MISSING"), *review, *selection_review]
     selected = decision.get("core_stock_codes", [])
     permitted = {row["code"]: row for row in evidence.get("stock_evidence", [])}
     if (not isinstance(selected, list) or len(selected) > MAX_PER_SECTOR

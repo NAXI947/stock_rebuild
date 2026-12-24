@@ -168,6 +168,46 @@ class CandidatePipeline(unittest.TestCase):
         final = {row["etf"]: row for row in co.summary(self.store, "2031-03-01", "2031-03-31")["rows"]}
         self.assertEqual((final["A"]["status"], final["A"]["touch_first"]), ("COMPLETE", "TIMEOUT"))
 
+    def test_account_status_aligns_with_live_execution_and_red_light_skips(self):
+        self.seed_round(report_id="octop-live", day="2026-12-16", slot="10:35")
+        account = dict(
+            orders=[
+                dict(id="octop-live:A:BUY", state="FILLED", action="BUY"),
+                dict(id="octop-red:R:BUY", state="FILLED", action="BUY"),
+                dict(id="octop-nf:N:BUY", state="FILLED", action="BUY"),
+            ],
+            positions={
+                "R": dict(day="2026-12-16", sys_risk_at_open=True,
+                          book=dict(fills=[dict(order_id="octop-red:R:BUY", action="BUY")])),
+                "N": dict(day="2026-12-16", sys_risk_at_open=False,
+                          book=dict(fills=[dict(order_id="octop-nf:N:BUY", action="BUY")])),
+            },
+            closed_cycles=[
+                dict(day="2026-12-16", sys_risk_at_open=False,
+                     book=dict(fills=[dict(order_id="octop-live:A:BUY", action="BUY")])),
+            ],
+            audit=[],
+        )
+        with self.store._connect() as conn, conn.transaction():
+            conn.execute("UPDATE v22_accounts SET body=%s WHERE ns=%s", (json.dumps(account), self.ns))
+            conn.execute("""CREATE TABLE IF NOT EXISTS qmt_live_snapshots
+                (ns text NOT NULL, account_alias text NOT NULL, snapshot_at timestamptz NOT NULL,
+                 reported_at timestamptz NOT NULL, updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+                 body jsonb NOT NULL, PRIMARY KEY(ns, account_alias))""")
+            conn.execute("""INSERT INTO qmt_live_snapshots(ns,account_alias,snapshot_at,reported_at,body)
+                VALUES(%s,'hermes-auto','2026-12-16T15:00:00+08:00','2026-12-16T15:00:00+08:00',%s)""",
+                         (self.ns, json.dumps(dict(follow_cycles={"v22:A:2026-12-16": {}},
+                                                   skipped_cycles={}, strategy_positions=[]))))
+            status = co.account_status(conn, self.ns)
+        self.assertEqual(status[("octop-live", "A")], "FILLED")
+        self.assertEqual(status[("octop-red", "R")], "SKIP_INTRADAY_SYS_RISK")
+        self.assertEqual(status[("octop-nf", "N")], "LIVE_NOT_FOLLOWED")
+        co.project(self.store)
+        res = co.summary(self.store, "2026-12-01", "2026-12-31")
+        row_a = next(r for r in res["rows"] if r["etf"] == "A")
+        self.assertEqual(row_a["account_status"], "FILLED")
+        self.assertEqual(res["by_account"]["FILLED"]["samples"], 1)
+
     def test_product_without_a_row_on_a_stored_session_has_no_bar_until_it_arrives(self):
         self.seed_round()
         co.project(self.store)

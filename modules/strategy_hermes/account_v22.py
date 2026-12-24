@@ -183,11 +183,14 @@ def allocate(state, event):
     cap = decimal(state["capital"])
     limit, ratio = CAPS[state["regime"]]
     pending = [o for o in state["orders"] if o["action"] == "BUY" and o["state"] == "PENDING"]
-    occupied = {p["sector"] for p in state["positions"].values()}
+    # v225: cycles opened under the red light before the switch are never followed live, so they hold no live slot.
+    exclude_red = exits.is_v225(state.get("strategy_revision"))
+    counted = [p for p in state["positions"].values() if not (exclude_red and p.get("sys_risk_at_open") is True)]
+    occupied = {p["sector"] for p in counted}
     occupied.update(o["candidate"]["sector"] for o in pending)
     reserved = sum(decimal(o["budget"]) for o in pending)
-    used = sum(decimal(lot["basis"]) for p in state["positions"].values() for lot in p["book"]["lots"])
-    count = len(state["positions"]) + len(pending)
+    used = sum(decimal(lot["basis"]) for p in counted for lot in p["book"]["lots"])
+    count = len(counted) + len(pending)
     while state["queue"]:
         candidate = state["queue"][0]
         code = candidate["etf"]
@@ -302,6 +305,15 @@ def allows_reentry(state, event, row, signal, calendar):
                 and close < moment(signal["data_as_of"]) <= moment(event["data_at"]) <= moment(event["at"]))
 
 
+def _report_quote_clock(state, at):
+    """Clock for report-time quote checks: market frames committed while the report was being published count."""
+    report_at = moment(at)
+    last = moment(state["last_event_at"]) if state.get("last_event_at") else None
+    if last is not None and last.date() == report_at.date() and last > report_at:
+        return state["last_event_at"]
+    return at
+
+
 def weak_v221(state, event, code, pos, day):
     """v221 AI WEAK: T+0 lock and the 09:35 round never count; other rounds need a price check.
 
@@ -324,7 +336,8 @@ def weak_v221(state, event, code, pos, day):
         return
     q = state["quotes"].get(code)
     diagnostics = {}
-    blocked = exits.weak_confirmation(q, event["at"], polled_at=pos.get("quote_polled_at"),
+    blocked = exits.weak_confirmation(q, _report_quote_clock(state, event["at"]),
+                                      polled_at=pos.get("quote_polled_at"),
                                       paused=bool(state["paused"]), diagnostics=diagnostics)
     if blocked:
         record(state, event, blocked, code, **diagnostics)
@@ -379,7 +392,8 @@ def report(state, event, calendar=None):
                 if (pos["weak_days"] and not signal.get("duplicate_evidence")
                         and event["slot"] in policy["late_repair_slots"]
                         and exits.late_repair_confirmed(
-                            state["quotes"].get(code), event["at"], polled_at=pos.get("quote_polled_at"),
+                            state["quotes"].get(code), _report_quote_clock(state, event["at"]),
+                            polled_at=pos.get("quote_polled_at"),
                             paused=bool(state["paused"]),
                             require_vwap_and_prev_close=policy["repair_requires_vwap_and_prev_close"])):
                     pos["weak_days"] = []  # v222: a confirmed late repair clears earlier weak days
@@ -533,6 +547,13 @@ def buy_quote(state, event, o, q, calendar, dispatch=None):
         return
     if o.get("checked") and moment(event["at"]) < moment(o["checked"]) + timedelta(seconds=5):
         return
+    if v221_account(state) and red(state, event["at"]):
+        # The light may have turned RED after the order was queued: refuse the fill outside the late slots.
+        late = (((o.get("strategy_revision") or state.get("strategy_revision") or {}).get("sys_risk")) or {}).get(
+            "late_slots", ())
+        if c.get("slot") not in late:
+            cancel(state, event, o, "SKIP_INTRADAY_SYS_RISK")
+            return
     price = decimal(q["price_cny"])
     basis = (
         decimal(c["atr"]) if c.get("atr") is not None else decimal(state["parameters"][state["regime"]][0][1])

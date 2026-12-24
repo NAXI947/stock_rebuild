@@ -1,6 +1,6 @@
 """Idempotent actual-trade recording, fee rules, fee confirmation, and FIFO views."""
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, localcontext
 import json
 import re
@@ -343,6 +343,23 @@ def _enrich_fill(fill):
     return item
 
 
+def closed_performance_bucket(cycles):
+    """Win rate and payoff ratio of live round trips (position 0 -> open -> 0), net of fees."""
+    pnl = [c["_pnl"] for c in cycles]
+    wins = [x for x in pnl if x > 0]
+    losses = [abs(x) for x in pnl if x < 0]
+    avg_win = money(sum(wins, Decimal("0")) / len(wins)) if wins else None
+    avg_loss = money(sum(losses, Decimal("0")) / len(losses)) if losses else None
+    return dict(
+        closed=len(cycles), wins=len(wins), losses=len(losses), flat=len(pnl) - len(wins) - len(losses),
+        win_pct=str((Decimal(len(wins)) * 100 / len(cycles)).quantize(Decimal("0.01"))) if cycles else None,
+        average_profit_cny=str(avg_win) if avg_win is not None else None,
+        average_loss_cny=str(avg_loss) if avg_loss is not None else None,
+        payoff_ratio=str((avg_win / avg_loss).quantize(Decimal("0.01"))) if avg_win is not None and avg_loss else None,
+        realized_pnl_cny=str(money(sum(pnl, Decimal("0.00")))),
+    )
+
+
 def read(ledger, days, now):
     fee_rules = read_fee_rules(ledger)
     with ledger._connect() as conn:
@@ -363,6 +380,7 @@ def read(ledger, days, now):
     buy_stats = defaultdict(lambda: [0, Decimal("0.00")])
     sell_stats = defaultdict(lambda: [0, Decimal("0.00")])
     all_codes = set()
+    active_cycle, closed_cycles = {}, []
 
     with localcontext(PRECISION):
         for fill in fills:
@@ -386,16 +404,19 @@ def read(ledger, days, now):
             day = moment(fill["executed_at"]).date()
             if quantity is None:
                 incomplete.add(code)
+                active_cycle.pop(code, None)
                 issues[code] = ("MISSING_QUANTITY", "存在未填份额的成交记录，无法计算持仓")
                 continue
             if not calendar or day not in calendar.days:
                 incomplete.add(code)
+                active_cycle.pop(code, None)
                 issues[code] = ("NON_TRADING_DAY", f"成交日期 {day.isoformat()} 不在当前日历内")
                 continue
             if fill["side"] == "BUY":
                 unlock = calendar.next(day)
                 if unlock is None:
                     incomplete.add(code)
+                    active_cycle.pop(code, None)
                     issues[code] = ("CALENDAR_END", f"买入日期 {day.isoformat()} 后缺少下一交易日历")
                     continue
                 fees = fill["fees_cny"]
@@ -405,6 +426,13 @@ def read(ledger, days, now):
                     else None
                 )
                 lots[code].append([unlock, quantity, basis])
+                cyc = active_cycle.setdefault(code, dict(opened_at=fill["executed_at"], entry_cost=Decimal("0.00"),
+                                                         fees=Decimal("0.00"), realized=Decimal("0.00"), known=True))
+                if basis is None or fees is None:
+                    cyc["known"] = False
+                else:
+                    cyc["entry_cost"] += basis
+                    cyc["fees"] += decimal(fees)
             else:
                 orig_qty = quantity
                 eligible = [lot for lot in lots[code] if lot[0] <= day and lot[1]]
@@ -412,6 +440,7 @@ def read(ledger, days, now):
                 if elig_qty < orig_qty:
                     total_qty = sum(lot[1] for lot in lots[code] if lot[1])
                     incomplete.add(code)
+                    active_cycle.pop(code, None)
                     if total_qty < orig_qty:
                         missing_qty = orig_qty - total_qty
                         issues[code] = (
@@ -449,6 +478,21 @@ def read(ledger, days, now):
                     realized_by_etf[code] += money(sell_proceeds - sold_basis)
                 else:
                     realized_known[code] = False
+                cyc = active_cycle.get(code)
+                if cyc is not None:
+                    if sold_basis_known and fill["fees_cny"] is not None:
+                        cyc["realized"] += money(sell_proceeds - sold_basis)
+                        cyc["fees"] += decimal(fill["fees_cny"])
+                    else:
+                        cyc["known"] = False
+                    if not sum(lot[1] for lot in lots[code]):
+                        active_cycle.pop(code)
+                        if cyc["known"]:
+                            closed_cycles.append(dict(
+                                etf=code, opened_at=cyc["opened_at"], closed_at=fill["executed_at"],
+                                close_date=day.isoformat(), entry_cost_cny=str(money(cyc["entry_cost"])),
+                                total_fees_cny=str(money(cyc["fees"])), realized_pnl_cny=str(money(cyc["realized"])),
+                                _pnl=money(cyc["realized"])))
 
         positions = []
         closed_summary = []
@@ -525,6 +569,18 @@ def read(ledger, days, now):
             incomplete_count=len(incomplete),
             unconfirmed_fee_count=unconfirmed_fee_count,
             closed_etfs_count=len(closed_summary),
+        )
+        if calendar:
+            recent_days = {d.isoformat() for d in [d for d in calendar.days if d <= now.date()][-20:]}
+        else:
+            recent_days = {c["close_date"] for c in closed_cycles
+                           if (now.date() - date.fromisoformat(c["close_date"])).days <= 28}
+        summary["closed_performance"] = dict(
+            basis="NET",
+            open_cycles=sum(1 for p in positions if p.get("quantity")),
+            incomplete_count=len(incomplete),
+            all=closed_performance_bucket(closed_cycles),
+            recent_20d=closed_performance_bucket([c for c in closed_cycles if c["close_date"] in recent_days]),
         )
     return dict(
         fills=list(reversed(fills)),

@@ -146,6 +146,23 @@ class ScopedFacts(unittest.TestCase):
         self.assertEqual(result["research"], item["research"])
         self.assertEqual(result["judgment_review"], [])
 
+    def test_iopv_is_not_a_research_warning(self):
+        # IOPV does not take part in sector research: a legacy frozen input flagging it still renders complete.
+        evidence = context()
+        evidence["facts"]["quality"] = ["IOPV_MISSING"]
+        report = rendered(decision(evidence, research=research()), evidence)["report"]
+        self.assertEqual((report["status"], report["warnings"]), ("READY", []))
+        self.assertEqual(report["sectors"][0]["evidence_status"], "VERIFIED")
+        # Other quality flags still limit the evidence.
+        evidence["facts"]["quality"] = ["IOPV_MISSING", "STOCK_QUOTES_MISSING"]
+        report = rendered(decision(evidence, research=research()), evidence)["report"]
+        self.assertEqual((report["status"], report["warnings"]), ("PARTIAL", ["STOCK_QUOTES_MISSING"]))
+
+    def test_uncollected_iopv_adds_no_quality_flag_to_sector_evidence(self):
+        import inspect
+        from modules.strategy_hermes.stage2 import octop_analyst
+        self.assertNotIn("IOPV_MISSING", inspect.getsource(octop_analyst))
+
     def test_one_bad_sector_preserves_other_sector_and_raw_model_decisions(self):
         bank, chip = context(), context(CHIP, "芯片")
         chip["prior_active"] = False

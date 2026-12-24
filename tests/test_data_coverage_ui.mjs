@@ -180,62 +180,6 @@ test("partially saved assessments show archived rows instead of a complete-looki
   assert.equal(css(screen,"coverage-record__state--partial").length,1);
 });
 
-test("v2.2 workbench renders stored exit, valuation and fill facts",()=>{
-  const nodes=new Map();
-  const document={createElement(tag){return new Element(tag,this);},
-    createTextNode(text){const node=this.createElement("#text");node.textContent=text;return node;},
-    getElementById(id){if(!nodes.has(id))nodes.set(id,this.createElement("div"));return nodes.get(id);},
-    querySelectorAll(){return [];}};
-  const context=vm.createContext({window:{},document,Node:Element,Intl,Date,URLSearchParams});
-  vm.runInContext(readFileSync(new URL("../web/app.js",import.meta.url),"utf8"),context);
-  const root=document.createElement("section"), rule={version:"hermes_signal_cycle_v2_2"};
-  const executed="2026-11-25T14:06:42.397602+08:00", sampled="2026-11-25T14:56:36+08:00";
-  const cycle={id:"v22:159253.SZ:2026-11-25",etf:"159253.SZ",status:"OPEN",rule,
-    opened_at:executed,position_duration_seconds:3018,elapsed_trade_days:0,valuation_price_at:sampled,
-    valuation:{basis:"GROSS",shares:9000,price_cny:"1.102",realized:"0.00",unrealized:"27.00",return_pct:"0.2730"},
-    exit_view:{regime:"BEAR_DEFENSE",stop_loss_price:"1.077020",atr_missing:true,max_days:3},
-    orders:[{id:"report-entry",action:"BUY",status:"FILLED",trigger_reason:"REPORT_ENTRY",budget:"10000.00",requested_at:executed}],
-    book:{fills:[{action:"BUY",order_id:"report-entry",filled_at:executed,raw_price:"1.099",price:"1.099",quantity:9000}],
-      lots:[{bought_on:"2026-11-25",sellable_from:"2026-11-26",remaining:9000}]}};
-  context.renderAutomaticBacktests(root,{cycles:[cycle],evaluation:{entered:1,closed:0,basis:"GROSS"},v22_account:{capital:"50000.00"}});
-  for(const value of ["1.077020","ATR20 缺失","27.00","0.27%","2026-11-25 14:06:42","2026-11-25 14:56:36","2026-11-26","研判入场","10000.00"]) {
-    assert.ok(root.textContent.includes(value),value);
-  }
-  assert.ok(!root.textContent.includes("无价格退出"));
-  const ruleText=context.backtestRulesNotice(rule).textContent;
-  assert.ok(ruleText.includes("盘前重算"));
-  assert.ok(ruleText.includes("资金池与盘口"));
-});
-
-test("trading chain keeps the entry signal and marks cancelled buys as not filled",()=>{
-  const nodes=new Map();
-  const document={createElement(tag){return new Element(tag,this);},
-    createTextNode(text){const node=this.createElement("#text");node.textContent=text;return node;},
-    getElementById(id){if(!nodes.has(id))nodes.set(id,this.createElement("div"));return nodes.get(id);},
-    querySelectorAll(){return [];}};
-  const context=vm.createContext({window:{},document,Node:Element,Intl,Date,URLSearchParams});
-  vm.runInContext(readFileSync(new URL("../web/app.js",import.meta.url),"utf8"),context);
-  const open={id:"open",etf:"510001.SH",primary_sector:"kaipanla:1",status:"OPEN",last_decision:"WEAK",
-    opened_at:"2026-11-25T09:35:00+08:00",valuation:{shares:500,return_pct:"0.01"},
-    orders:[
-      {id:"entry",action:"BUY",status:"FILLED",requested_at:"2026-11-25T09:35:00+08:00",evidence:{label:"新增"}},
-      {id:"reduce",action:"REDUCE",status:"PENDING",trigger_reason:"TARGET_REDUCE",requested_at:"2026-11-25T14:06:00+08:00"},
-    ],
-    book:{fills:[{action:"BUY",quantity:1000,price:"10.00"}]},pending_reason:"WAIT_T1"};
-  const cancelled={id:"cancelled",etf:"159001.SZ",primary_sector:"kaipanla:1",status:"CANCELLED",last_decision:"UP",
-    opened_at:"2026-11-24T09:35:00+08:00",valuation:{shares:0},orders:[{id:"cancelled-order",action:"BUY",status:"CANCELLED",
-      requested_at:"2026-11-24T09:35:00+08:00",close_reason:"BOOK_EMPTY"}],book:{fills:[]},pending_reason:"BOOK_EMPTY"};
-  const panel=context.tradingChainCard({cycles:[cancelled,open],round_sectors:[{id:"kaipanla:1",name:"半导体"}],
-    rotation:{"kaipanla:1":{name:"半导体",label:"减弱"}}});
-  const rows=css(panel,"chain-row");
-  assert.equal(rows.length,2);
-  assert.ok(rows[0].children[0].textContent.includes("新增"));
-  assert.ok(!rows[0].children[0].textContent.includes("减弱"));
-  assert.ok(rows[1].textContent.includes("未成交 · 已取消"));
-  assert.ok(!rows[1].textContent.includes("等待成交"));
-});
-
-
 test("live accounting overview and trades view round QMT display numbers to 2 decimal places",async()=>{
   const nodes=new Map();
   const document={createElement(tag){return new Element(tag,this);},
@@ -281,7 +225,7 @@ test("live accounting overview and trades view round QMT display numbers to 2 de
   assert.equal(commInput.value,"0.00025");
 });
 
-test("login, backtest navigation, and initial WS snapshot deduplicate /overview requests",async()=>{
+test("login, overview reuse, and initial WS snapshot deduplicate /overview requests",async()=>{
   const nodes=new Map();
   const makeNode=(tag,id)=>{
     const el=new Element(tag,document);
@@ -343,19 +287,12 @@ test("login, backtest navigation, and initial WS snapshot deduplicate /overview 
   sockets[0].emit("message",{data:JSON.stringify({type:"snapshot",cursor:"10-0",reset:false})});
   assert.equal(scheduled.length,0);
 
-  // Navigating to backtest right after login reuses fresh state.view.
-  await context.navigate("backtest");
-  assert.equal(overviewCalls,1);
-
-  // Switching to manual and back to auto does not re-fetch /overview.
-  await button(nodes.get("screen"),"手动组合").dispatch("click");
-  assert.equal(overviewCalls,1);
-  assert.equal(draftsCalls,1);
-  await button(nodes.get("screen"),"自动周期").dispatch("click");
+  // Navigating back to overview reuses fresh state.view without re-fetching.
+  await context.navigate("overview",{reuseView:true});
   assert.equal(overviewCalls,1);
 
   // Explicit reload button refreshes /overview once.
-  await button(nodes.get("screen"),"刷新账本").dispatch("click");
+  await button(nodes.get("screen"),"刷新").dispatch("click");
   assert.equal(overviewCalls,2);
 
   // An actual update or reset=true snapshot triggers refreshFromStream on overview.

@@ -630,11 +630,16 @@ button.turnover-amount:hover { background: transparent; color: var(--brand-dark)
 .restriction-cat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px }
 .restriction-cat-value { font-size: 20px; line-height: 1.25; letter-spacing: -.02em }
 .restriction-cat-rules { font-size: 11px; line-height: 1.45; overflow-wrap: anywhere }
+.restriction-cat-status { gap: 6px; margin-top: 2px }
+.restriction-cat-group { font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; color: var(--muted) }
+.restriction-cat-group strong { color: var(--ink); font-weight: 600 }
+.restriction-cat-group.is-pending strong { color: #8a5700 }
+.trades-kpi-note { margin: -4px 0 12px; font-size: 12px; line-height: 1.55 }
 @media (max-width: 600px) {
   .restriction-cat-grid { grid-template-columns: 1fr }
 }
 
-/* 回测工作台与实盘记账紧凑布局与语义系统 */
+/* 实盘记账紧凑布局与语义系统 */
 .status-strip {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
   padding: 9px 14px; margin-bottom: 12px;
@@ -659,7 +664,7 @@ button.turnover-amount:hover { background: transparent; color: var(--brand-dark)
 .alert-banner-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0 }
 .alert-banner-actions { display: flex; flex-wrap: wrap; gap: 6px }
 
-.kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px }
+.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 12px; margin-bottom: 12px }
 .shell-main .kpi-card {
   display: flex; flex-direction: column; justify-content: space-between; gap: 6px;
   padding: 13px 14px; margin-bottom: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--paper);

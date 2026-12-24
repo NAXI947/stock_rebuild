@@ -782,6 +782,34 @@ class V221Engine(TestCase):
         self.run_event(r)
         return self.s["audit"][-1]["reason"] if self.s["audit"] else None
 
+    def test_weak_confirms_against_frames_committed_while_the_report_was_publishing(self):
+        # Report stamped 14:09:11, committed after 14:10:40 frames moved observed_at/quote_polled_at past it.
+        pos = self.opened()
+        self.vq(1, "14:04:30", "9.95")
+        self.run_event(event("snapshot", 1, "14:10:40", quotes={self.code: dict(
+            price_cny="9.95", observed_at=DAYS[1] + "T14:10:39+08:00", tradeable=True, pre_close_cny="10",
+            low_cny="9.8", high_cny="10.3", volume_shares="1000000", amount_cny="10050000")}))
+        self.assertEqual(pos["quote_polled_at"], DAYS[1] + "T14:10:40+08:00")
+        r = self.report(day=1, hour="14:09:11", slot="14:05")
+        r.update(choices=[], sectors={"1": dict(state="WEAK")}, data_at=DAYS[1] + "T14:05:13+08:00")
+        self.run_event(r)
+        self.assertEqual(self.s["last_event_at"], DAYS[1] + "T14:10:40+08:00")
+        self.assertEqual((pos["weak_days"], self.order()["reason"]), ([DAYS[1]], "AI_FIRST_WEAK_REDUCE"))
+        self.assertFalse([a for a in self.s["audit"] if a["reason"] == "SKIP_WEAK_QUOTE_UNAVAILABLE"])
+
+    def test_weak_report_clock_still_rejects_a_poll_older_than_120_trading_seconds(self):
+        pos = self.opened()
+        self.run_event(event("snapshot", 1, "14:07:00", quotes={self.code: dict(
+            price_cny="9.95", observed_at=DAYS[1] + "T14:06:58+08:00", tradeable=True, pre_close_cny="10",
+            low_cny="9.8", high_cny="10.3", volume_shares="1000000", amount_cny="10050000")}))
+        self.run_event(event("feed", 1, "14:10:40", threshold=6, success=True))
+        r = self.report(day=1, hour="14:09:11", slot="14:05")
+        r.update(choices=[], sectors={"1": dict(state="WEAK")})
+        self.run_event(r)
+        self.assertEqual(self.s["audit"][-1]["reason"], "SKIP_WEAK_QUOTE_UNAVAILABLE")
+        self.assertEqual(self.s["audit"][-1]["quote_issue"], "STALE")
+        self.assertEqual((pos["weak_days"], self.order()), ([], None))
+
     def test_weak_on_the_buy_day_is_not_counted(self):
         pos = self.opened()
         self.vq(0, "14:04:30", "9.95")
@@ -883,7 +911,8 @@ class V221Engine(TestCase):
                 self.assertEqual(got, expected)
         self.s = engine.account("50000", strategy_revision=V221)
         self.opened()
-        self.vq(1, "10:36:00", "9.95")                                          # observed after the report
+        self.vq(1, "10:34:30", "9.95")
+        self.s["quotes"][self.code]["observed_at"] = DAYS[1] + "T10:36:00+08:00"   # stamped after every account event
         self.assertEqual(self.weak(1, "10:35:00", "10:35"), "SKIP_WEAK_QUOTE_UNAVAILABLE")
         stored = self.s["quotes"].pop(self.code)
         self.assertEqual(self.weak(1, "13:05:00", "13:05"), "SKIP_WEAK_QUOTE_UNAVAILABLE")

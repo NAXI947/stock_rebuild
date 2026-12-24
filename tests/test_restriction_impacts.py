@@ -469,3 +469,50 @@ class RestrictionImpactsIntegration(unittest.TestCase):
         rule = next(r for r in res["rules"] if r["rule_id"] == "LIMIT_RANGE_ROTATION")
         self.assertEqual((rule["triggers"], rule["unique_targets"], rule["net_impact_cny"]), (2, 1, "225.00"))
         self.assertEqual(res["totals"]["entry_net_impact_cny"], "225.00")
+
+    def test_causal_thresholds_and_live_connected_badges(self):
+        from copy import deepcopy
+        from modules.strategy_hermes import ratchet_v22 as exits
+        from test_v224_chase_high import V224
+        from test_v225_unified_red import V225
+        # Future threshold version v2 applied on 2026-12-18 must NOT leak backward to a 2026-12-16 event.
+        v1 = deepcopy(exits.PARAMETERS)
+        v2 = deepcopy(exits.PARAMETERS)
+        v2["RANGE_ROTATION"] = (("0.9", "0.050", "0.080"), *v2["RANGE_ROTATION"][1:])
+        param_sets = [
+            dict(version=1, status="SUPERSEDED", parameters=v1, effective_date="2026-12-09",
+                 applied_at=datetime(2026, 12, 9, 9, 0, tzinfo=CHINA)),
+            dict(version=2, status="APPLIED", parameters=v2, effective_date="2026-12-18",
+                 applied_at=datetime(2026, 12, 18, 9, 0, tzinfo=CHINA)),
+        ]
+        state = dict(parameters=v2, parameters_version=2, parameter_history=[
+            dict(version=1, applied_at="2026-12-09T09:00:00+08:00"),
+            dict(version=2, applied_at="2026-12-18T09:00:00+08:00"),
+        ], strategy_revision=deepcopy(V225), revision_history=[
+            dict(id=V225["id"], previous=V224["id"], effective_at="2026-12-25T09:00:00+08:00"),
+        ], orders=[dict(strategy_revision=deepcopy(V224))])
+        ver_16, _, _ = ri._parameters_at(state, param_sets, datetime(2026, 12, 16, 10, 35, tzinfo=CHINA))
+        ver_18, _, _ = ri._parameters_at(state, param_sets, datetime(2026, 12, 18, 9, 5, tzinfo=CHINA))
+        self.assertEqual((ver_16, ver_18), (1, 2))
+        self.assertEqual(ri._revision_at(state, datetime(2026, 12, 24, 14, 5, tzinfo=CHINA))["id"], V224["id"])
+        self.assertEqual(ri._revision_at(state, datetime(2026, 12, 25, 9, 5, tzinfo=CHINA))["id"], V225["id"])
+        # Under v225, RED_LATE_LIVE_SKIP and PRIORITY_DEMOTION_UNFILLED are NOT_CONNECTED; RED_EARLY_BLOCK is live.
+        self.assertFalse(ri._rule_live_status("RED_LATE_LIVE_SKIP", V225)["live_connected"])
+        self.assertTrue(ri._rule_live_status("RED_LATE_LIVE_SKIP", V224)["live_connected"])
+        self.assertFalse(ri._rule_live_status("PRIORITY_DEMOTION_UNFILLED", V225)["live_connected"])
+        self.assertTrue(ri._rule_live_status("RED_EARLY_BLOCK", V225)["live_connected"])
+        self.assertIn("v225", ri._rule_live_status("RED_EARLY_BLOCK", V225)["live_status_note"])
+        # Holding-day schedule applies v2 causally on 2026-12-18 without touching 2026-12-17.
+        days = ["2026-12-16", "2026-12-17", "2026-12-18"]
+        sched = ri._holding_day_schedule("2026-12-16", "RANGE_ROTATION", None, "0.10", 1, v1, V224,
+                                         state, param_sets, days, lambda _: "RANGE_ROTATION", 3)
+        expected_v1 = exits.levels("RANGE_ROTATION", None, "0.10", v1, revision=V224)["stop"]
+        expected_v2 = exits.levels("RANGE_ROTATION", None, "0.10", v2, revision=V224)["stop"]
+        self.assertEqual((Decimal(sched["2026-12-17"]["lines"]["stop"]), sched["2026-12-17"]["reset_stop"]),
+                         (Decimal(expected_v1), False))
+        self.assertEqual((Decimal(sched["2026-12-18"]["lines"]["stop"]), sched["2026-12-18"]["reset_stop"]),
+                         (Decimal(expected_v2), True))
+        # Empty parameter history must not leak latest state.parameters backward when history exists.
+        self.assertEqual(ri._parameters_at(dict(parameters=v2, parameters_version=2,
+                                                parameter_history=[dict(version=2, applied_at="2026-12-18T09:00:00+08:00")]),
+                                           [], datetime(2026, 12, 16, 10, 0, tzinfo=CHINA))[0], 0)

@@ -1,5 +1,18 @@
 # 策略与架构变更记录
 
+## 2026-12-24 · 实盘 v1.3：`v225` 全五轮红灯统一禁买、立即对齐实盘容量、退出 Web 模拟舱与回测工作台、实盘闭合胜率与因果风控评估
+
+- **阶段**。2026-12-24 收盘后完成调测全量门禁验证并推送 `main` 发布至执行服务器 `36.134.112.19`，生产 `MODEL_STRATEGY_REVISION_CONFIG` 切至 `v225-20261225`（worker 待切换启动，下一交易日 `09:00` 盘前生效）。无数据库迁移。
+- **起因**。`12-24 14:30` 弱势防御档 2 个名额被历史尾盘红灯未跟周期（`510880.SH`，`sys_risk_at_open=true`）和实盘持仓（`515230.SH`）占满，导致实盘理论有空位却被 `SKIP_ACCOUNT_LIMIT` 拦下；同时 Web 端仍展示「回测工作台」与模拟舱，且风控收益需要严格因果同步「止盈止损门限」并标注实盘接入状态。
+- **变更**：
+  1. **`v225-*` 统一红灯禁买与立即释放容量（`ratchet_v22.py`、`account_v22.py`）**：新增 `V225_PREFIX`、`SYS_RISK_V225_DEFAULTS`（全五轮 `blocked_slots`、`late_slots=[]`）、`is_v225` 并强制校验 `late_slots == []`；`buy_quote()` 增加成交前红灯撤单（`SKIP_INTRADAY_SYS_RISK`）；`allocate()` 在 `v225-*` 下排除 `sys_risk_at_open=true` 历史未跟仓位对名额、资金占比和板块的占用（`SKIP_ACTIVE` 仍防同代码重复开仓）。
+  2. **退出 Web 模拟舱并删除「回测工作台」（`web/index.html`、`web/app.js`、`web/style.css`、`web/etf-mapping.js`、`web/exit-thresholds.js`）**：删除左侧「回测工作台」导航及 `renderBacktests` / `renderAutomaticBacktests` / 手动组合编辑 / `tradingChainCard` / `jumpToBacktestEtf` 等前端代码（共移除 `app.js` 中 1,296 行）；清理「轮动与机会」「报告详情」「实盘记账」「ETF 映射」「止盈止损门限」中的模拟舱文案与「回测周期」按钮。后端 `manual_api.py` / `workspace_archive.py` 路由保留供现有测试与内部跟单协议兼容；替代方案为「研判对比」与「实盘记账」。
+  3. **实盘记账新增「闭合胜率与盈亏比」（`actual_trades.py`、`qmt_position_sync.py`、`web/app.js`）**：按实盘 FIFO 完整闭合周期（0→持仓→0 且买卖成本与费用完备）净收益计算 `closed_performance`（`all` 与 `recent_20d`），页面顶部展示第 5 张 KPI 卡片与计算口径说明。
+  4. **研判对比旧规则对齐实盘（`candidate_outcomes.py`、`web/app.js`）**：`account_status` 叠加 `qmt_live_snapshots` 与 `actual_trades`，将 `sys_risk_at_open=true` 标为 `SKIP_INTRADAY_SYS_RISK`、未跟单标为 `LIVE_NOT_FOLLOWED`，仅实盘成交记 `FILLED`；查询汇总与导出实时叠加最新状态。
+  5. **风控收益因果同步与实盘接入标记（`restriction_impacts.py`、`web/app.js`）**：评估版本升至 `restriction-impact-v5`。`_parameters_at`、`_revision_at` 与 `_holding_day_schedule` 严格按事件时刻及各持仓日 09:00 盘前已生效版本、入场前 20 日 ATR 与前收盘档位逐日调用 `ratchet_v22.reprice` / `apply_parameters` 并支持实测 ATR 强势豁免（零未来函数）；容量影子槽位池排除 `sys_risk_at_open=true` 旧仓位；各规则与五大「各风控机制独立收益」卡片按当前修订动态标记「实盘已接入」与「尚未接入」（如 `v225` 下 `RED_LATE_LIVE_SKIP`、`PRIORITY_DEMOTION_UNFILLED` 为尚未接入）。
+- **测试与文档**：新增 `tests/test_v225_unified_red.py`；更新 `tests/test_qmt_position_sync.py`、`tests/test_candidate_outcomes.py`、`tests/test_restriction_impacts.py`、`tests/test_backtest_trades_ui.mjs`、`tests/test_data_coverage_ui.mjs`、`tests/test_left_right_ui.mjs`（删除 3 项已弃用回测工作台/交易链前端测试）；同步更新 `CLAUDE.md`、[现行策略与系统架构](strategy-and-architecture.md)、[研判对比](candidate-validation.md)、[v2.2 模拟账户](hermes-simulation-v2_2.md)、[QMT 实盘链路](qmt-live-shm.md)。
+- **验证**：调测服务器 `106.53.186.201` 执行 `SRC=/opt/workspace/stock-v4-fix-20261224 /opt/workspace/ci-rig/ci.sh fix-v225-20261224`：`test_migration_upgrade.py` `OK`、`unittest discover -s tests -q` `Ran 1422 tests in 382.967s / OK (skipped=11)`、`tools.etf_v32_acceptance` `OK`、前端 Node 22 `node --check` 零错误且 `node --test` `pass 48 / fail 0`（本机 Node `node --test tests/*.mjs` 同样 `pass 48 / fail 0`）。
+
 ## 2026-12-24 · 统一线上工作台与离线月报的三档止盈止损门限计算底座（系统架构）
 
 - **阶段**。已完成代码修改、本机/调测机测试与离线月报独立容器（`stock-v4-monthly-review`）重导；因当前处于盘中交易时段，未重启 `stock-v4-backend` / `stock-v4-worker` / `stock-v4-web`，待盘后按标准 `deploy/release.sh` 流程切换镜像。无数据库迁移，线上/模拟交易执行引擎逻辑未改动。
@@ -10,6 +23,14 @@
   - **研判对比页去重与分机制收益**：移除底部重复的「红灯期间入场：模拟买了、实盘没跟的周期」独立卡片（`web/app.js` 的 `redLightSkipsCard` 与前端 `/red-light-skips` 请求）；保留后端 `red_light_skips.py` 与只读接口供内部折算及诊断，并在 `restriction_impacts.py` 的 `LIVE_SKIP`（`RED_LATE_LIVE_SKIP`）事件详情中补全模拟份额/盈亏及当日实盘本金折算系数与份额。`restriction-impacts` 接口新增五大风控机制独立净收益（`categories`）与四大作用环节净收益（`mechanisms`、`totals.early_exit_net_impact_cny` / `exit_hold_net_impact_cny`），工作台增加 5 张可点击筛选的风控机制收益卡片并午休窗口部署上线。
 - **入口**。`modules/strategy_hermes/restriction_impacts.py`、`web/app.js`、`tools/monthly_book.py`、`tests/test_restriction_impacts.py`、`tests/test_monthly_book.py`、`tests/test_backtest_trades_ui.mjs`。
 - **说明文档**。[研判对比](candidate-validation.md#统一评估公式与去重口径)、[月度复盘](monthly-review.md)。
+
+## 2026-12-24 · 移除研判 IOPV 缺失告警并修复模拟账户转弱确认发布期时序竞态
+
+- **起因与线上依据（执行服务器只读核对）**：(1) TickFlow 实时行情不含 IOPV 且 `ENABLE_FINDESK_IOPV=false`，`OctopAnalyst.prepare()` 每轮向全部板块注入 `IOPV_MISSING`，经 `octop_decision.render()` 写入 `report.warnings`，12-24 五轮报告 `raw.warnings` 均含该项、全部板块 `evidence_status=PARTIAL`，QQ 头部标「数据不全」。(2) `native_rounds.py` 领取已提交研判时生成 `report.at`（14:05 轮 `octop-3c2d231213b2eb27aa004e29074d` 为 14:09:11，10:35 轮 `octop-dc338c6617144406b0f5e026ad06` 为 10:42:14），穿透校验后约 14:10:43 才持锁更新 `v22_accounts`；期间 5 秒行情帧已把持仓 `510880.SH` 的 `observed_at`、`quote_polled_at` 推进到报告时刻之后，`account_v22` 仍以 `report.at` 校验，误记 `SKIP_WEAK_QUOTE_UNAVAILABLE`（`OBSERVED_TIME`），该轮转弱未被确认。
+- **变更**：(1) 移除 `IOPV_MISSING` 的注入，`render()` 汇总告警时忽略该标记，历史冻结输入的哈希与回放不变。(2) `account_v22._report_quote_clock(state, at)`：同日 `state.last_event_at` 晚于 `report.at` 时以前者作行情时效基准，用于 `weak_v221` 与 v222 尾盘修复 `late_repair_confirmed`。只读账户已持久的事件时钟，不读监控线程内存态，事件流回放结果一致；基准不晚于报告时与旧行为相同，跨日、未来、不可交易及超过 120 交易秒的轮询仍被拒绝。
+- **影响范围**：研判报告不再因 IOPV 标 `PARTIAL`（仍因 `UNKNOWN` 板块、个股报价缺失等标 `PARTIAL`）；模拟账户转弱确认与尾盘修复在发布准备期内有同日行情入账时按账户时钟判定。已有订单、持仓、历史回放保持原样。无数据库迁移，回退上一镜像即恢复旧行为。
+- **入口与文档**：`modules/strategy_hermes/stage2/octop_analyst.py`、`modules/strategy_hermes/stage2/octop_decision.py`、`modules/strategy_hermes/account_v22.py`；测试 `tests/test_research_facts.py`、`tests/test_engine_v22.py`、`tests/test_v222_weak_policy.py`；说明 [CLAUDE.md](../CLAUDE.md)、[现行策略与系统架构](strategy-and-architecture.md)（6.8、供应商行）。
+- **验证**：调测服务器 `106.53.186.201` 隔离检出 `/opt/workspace/stock-v4-fix-20261224`（基线 `530b83b`）：真实 `2026-12-24 14:05` `510880.SH` 时序回放（`snapshot` `14:10:40.429082+08:00` 先于 `report.at` `14:09:11.111829+08:00` 入账）产出 `weak_days=["2026-12-24"]`、`AI_FIRST_WEAK_REDUCE`（`REDUCE` 1400 份）、无 `OBSERVED_TIME` / `SKIP_WEAK_QUOTE_UNAVAILABLE`；仅含 `IOPV_MISSING` 的报告渲染为 `status=READY`、`evidence_status=VERIFIED`、QQ 时钟 `报告 14:09:11 · 行情 14:05:13`（无「数据不全」）。`SRC=/opt/workspace/stock-v4-fix-20261224 /opt/workspace/ci-rig/ci.sh fix-20261224`：`test_migration_upgrade.py` `OK`、`unittest discover -s tests -q` `Ran 1413 tests in 410.920s / OK (skipped=11)`、`tools.etf_v32_acceptance` `OK`、前端 `node --check` 零错误且 `node --test` `pass 51 / fail 0`。待收盘后按指令推送 `main` 并发布至执行服务器 `36.134.112.19`。
 
 ## 2026-12-23 · 修正交易限制影响评估的价格时点、退出口径与容量影子池（系统架构）
 

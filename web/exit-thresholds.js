@@ -51,7 +51,7 @@
       return regime+" · "+(FIELD_NAMES[parts.slice(1).join(".")]||FIELD_NAMES[parts[1]]||parts.slice(1).join("."));})() : "";
     const text={PARAMETER_FORMAT:"数值格式不对",PARAMETER_OUT_OF_RANGE:"超出允许范围",PARAMETER_CAP_BELOW_FLOOR:"上限低于下限",
       PARAMETER_SHAPE:"参数结构不完整",PARAMETER_REGIMES:"需要三个档位的完整参数",REASON_REQUIRED:"请填写修改原因（200 字以内）",
-      NO_CHANGE:"与当前生效值相同，无需提交",NOT_SCHEDULED:"该版本已不在待生效状态",ACCOUNT_NOT_INITIALIZED:"模拟账户尚未初始化",
+      NO_CHANGE:"与当前生效值相同，无需提交",NOT_SCHEDULED:"该版本已不在待生效状态",ACCOUNT_NOT_INITIALIZED:"策略账户尚未初始化",
       TRADING_CALENDAR_EXHAUSTED:"交易日历缺少后续交易日"}[code];
     return text ? (where ? where+"："+text : text) : String(message||"请求失败");
   }
@@ -175,7 +175,7 @@
       if (!live()) return;
       const header=el("header",undefined,"admin-page__header"),intro=el("div"),actions=el("div",undefined,"admin-page__actions");
       intro.append(el("p","EXIT THRESHOLDS","admin-page__eyebrow"),el("h1","止盈止损门限"),
-        el("p","作用于实盘当前跟随的模拟账户 "+data.account+"。实盘不单独计算止盈止损，按模拟账户的卖出跟随。"));
+        el("p","作用于当前实盘策略账户 "+data.account+" 的三档止盈止损门限（提交后于生效交易日 09:00 盘前切换，同步驱动实盘卖出与研判对比风控收益评估）。"));
       actions.append(
         button("恢复为当前生效值",()=>{draft=clone(data.active.parameters);previewed=null;paint();}),
         button("填入代码默认值",()=>{draft=clone(data.defaults);previewed=null;paint();}),
@@ -190,7 +190,7 @@
       const next=await api(base);
       if (!live()) return;
       data=next;
-      if (!data.available) { root.replaceChildren(el("h1","止盈止损门限"),el("p","模拟账户尚未初始化。","admin-empty")); return; }
+      if (!data.available) { root.replaceChildren(el("h1","止盈止损门限"),el("p","策略账户尚未初始化。","admin-empty")); return; }
       draft=clone(data.scheduled ? data.scheduled.parameters : data.active.parameters);
       previewed=null;
       paint();

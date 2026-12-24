@@ -278,8 +278,6 @@ class OctopAnalyst:
             name = row.get("sector_name") or mapped.get(sid, {}).get("sector_name") or sid
             quality = self.market.body.get("quality") or {} if self.market else {}
             flags = []
-            if quality.get("iopv") in ("NOT_COLLECTED", "UNAVAILABLE", "CONFIG_UNAVAILABLE", "EMPTY_SCOPE"):
-                flags.append("IOPV_MISSING")
             if quality.get("stock_quotes") == "NOT_COLLECTED":
                 flags.append("STOCK_QUOTES_MISSING")
             stocks = for_sector(self.market, sid, request["round_slot"], self.cutoff) if current else []

@@ -596,6 +596,7 @@ def read_sync_view(ledger, calendar, now, *, account_alias=None, ttl_seconds=60,
         incomplete_count=actual_summary.get("incomplete_count", 0),
         unconfirmed_fee_count=actual_summary.get("unconfirmed_fee_count", 0),
         closed_etfs_count=actual_summary.get("closed_etfs_count", 0),
+        closed_performance=actual_summary.get("closed_performance"),
         target_diff_count=sum(1 for r in reconciliation if r["status"] == "TARGET_DIFF"),
         ledger_diff_count=sum(1 for r in reconciliation if r["status"] == "LEDGER_DIFF"),
     )

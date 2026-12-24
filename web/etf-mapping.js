@@ -25,7 +25,7 @@
   };
   const QMT_LABELS = {
     ALIGNED: "白名单一致",
-    ACTIVE_NOT_IN_QMT: "模拟活跃但不在 QMT 白名单",
+    ACTIVE_NOT_IN_QMT: "策略活跃但不在 QMT 白名单",
     NON_STRATEGY_OVERLAP: "QMT 划为非策略但属可开仓池",
     QMT_NOT_ADMITTED: "在 QMT 白名单但策略未准入",
     QMT_NOT_ENTRY_READY: "在 QMT 白名单但未达可开仓",
@@ -289,7 +289,7 @@
           return [item.code, item.name, item.index_code, item.index_name, item.top_sector, item.reject_reason]
             .some(v => String(v || "").toLowerCase().includes(needle));
         });
-        columns = ["ETF / 名称", "白名单层级", "跟踪指数", "权重 / 板块暴露", "近5日均额", "QMT / 模拟状态"];
+        columns = ["ETF / 名称", "白名单层级", "跟踪指数", "权重 / 板块暴露", "近5日均额", "QMT / 策略状态"];
       } else {
         rows = data.tables.qmt_comparison.filter(item => {
           if (ui.onlyManual && !item.needs_manual) return false;
@@ -297,7 +297,7 @@
           if (!needle) return true;
           return [item.code, item.name, item.note, item.sim_state].some(v => String(v || "").toLowerCase().includes(needle));
         });
-        columns = ["ETF / 名称", "QMT allowed_etfs", "策略白名单", "模拟盘状态", "QMT 账户持仓", "核对结论"];
+        columns = ["ETF / 名称", "QMT allowed_etfs", "策略白名单", "策略周期状态", "QMT 账户持仓", "核对结论"];
       }
 
       const total = rows.length;
@@ -367,7 +367,7 @@
           const syncCell = el("div");
           syncCell.append(
             el("span", r.in_qmt_allowed ? "QMT 白名单内" : "不在 QMT 白名单", "admin-table__primary"),
-            el("span", r.in_sim_active ? "模拟盘活跃" : "模拟盘未持仓", "admin-table__secondary")
+            el("span", r.in_sim_active ? "策略活跃" : "策略未持仓", "admin-table__secondary")
           );
           return [etfCell, tierCell, idxCell, expCell, turnText, syncCell];
         }

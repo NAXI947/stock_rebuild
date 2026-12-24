@@ -1,12 +1,12 @@
-# 板块穿透 ETF 实盘策略 v1.2（现行策略与系统架构）
+# 板块穿透 ETF 实盘策略 v1.3（现行策略与系统架构）
 
-**实盘 v1.2** 在 v1.1 的禁追高（5.1、5.3）上增加震荡档的日内最高涨幅上限：策略修订 `v224-20261217`，止盈止损门限版本 1，数据库迁移仍为 `0030`。镜像提交号、发布时间和修订的实际生效时刻见[变更记录](strategy-architecture-changelog.md)。本文只描述现行实现，历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。策略规则变化时更新本文版本号并在变更记录登记；只在工作台调整门限数值时由系统按版本记录。
+**实盘 v1.3** 在 v1.2 的基础上收敛尾盘红灯双轨制：策略修订 `v225-20261225` 将全五轮（`09:35 / 10:35 / 13:05 / 14:05 / 14:30`）统一纳入盘中红灯禁买（`late_slots=[]`），成交前再核验红灯，并在 `allocate()` 中排除切换前 `sys_risk_at_open=true` 的历史未跟仓位占用；同时在工作台移除「回测工作台」和模拟舱展示，「研判对比」旧规则对齐实盘并同步三档止盈止损门限（因果无未来函数），「实盘记账」新增 FIFO 闭合胜率与盈亏比。止盈止损门限版本仍为 1，数据库迁移仍为 `0030`。镜像提交号、发布时间和修订的实际生效时刻见[变更记录](strategy-architecture-changelog.md)。本文只描述现行实现，历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。策略规则变化时更新本文版本号并在变更记录登记；只在工作台调整门限数值时由系统按版本记录。
 
 ## 1. 版本与口径
 
 | 项目 | 现行值或行为 |
 | --- | --- |
-| 实盘策略版本 | **v1.2**：策略修订 `v224-20261217`（切换后的首个交易日 09:00 盘前生效），止盈止损门限版本 1（2026-12-09 生效）。v1.1 为 `v223-20261216`（2026-12-16 09:00 盘前生效），v1.0 为 `v222-20261214`（2026-12-14 09:00 盘前生效）。开仓订单绑定当时的修订、费用规则和来源证据，持仓按绑定的修订退出。 |
+| 实盘策略版本 | **v1.3**：策略修订 `v225-20261225`（切换后的首个交易日 09:00 盘前生效），止盈止损门限版本 1（2026-12-09 生效）。v1.2 为 `v224-20261217`，v1.1 为 `v223-20261216`，v1.0 为 `v222-20261214`。开仓订单绑定当时的修订、费用规则和来源证据，持仓按绑定的修订退出。 |
 | 模拟账户 | `stock-v4:prod:baseline`，`MODEL_EVALUATION_RULE=hermes_signal_cycle_v2_2`，参考本金 `C=50,000.00` 元，多个 ETF 共用一个现金账本。准入、档位、预算和止盈止损都在这里计算。 |
 | 实盘 | `hermes-live-follow` 以 `full_auto` 跟随 2026-12-07 09:00 之后开仓的模拟周期，按资金比例换算份额下单，不另算止盈止损，见第 7 节。QMT 下单模型 `HSHM-2.0.4`。 |
 | 市场与 ETF | `REGIME_MODE=DUAL`，`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`。五轮使用 OCTOP，研判事实协议 `scoped-facts-v2`。 |
@@ -385,7 +385,7 @@ held_days = 买入日之后到当日（含）的交易日数
 1. 买入当日（全部份额下一交易日才可卖）的 `WEAK` 不计，记 `SKIP_WEAK_T0_LOCKED`。
 2. 09:35 轮的 `WEAK` 不计，记 `SKIP_WEAK_MORNING_SLOT`；09:35 轮的 `UP` 也不清零。计数和清零从 10:35 轮起生效，转弱卖单只由 10:35、13:05、14:05、14:30 四轮驱动。
 3. 其余轮次的 `WEAK` 只有在会新增当日转弱日或会生成卖单时才检查报价：
-   - 报价有效：成交时刻为报告当日且不晚于报告，可交易，价格为正，账户未暂停；最近一次成功行情轮询（`quote_polled_at`）在报告当日、不晚于报告、距报告不超过 120 个交易秒（午休剔除）。不满足记 `SKIP_WEAK_QUOTE_UNAVAILABLE`。
+   - 报价有效：以 `check_at = max(report.at, state.last_event_at)`（同一交易日）为核验基准，报告发布准备期间已先入账的同日 5 秒行情帧计入基准，回放同一事件流结果一致；成交时刻为报告当日且不晚于 `check_at`，可交易，价格为正，账户未暂停；最近一次成功行情轮询（`quote_polled_at`）在报告当日、不晚于 `check_at`、距 `check_at` 不超过 120 个交易秒（午休剔除）。不满足记 `SKIP_WEAK_QUOTE_UNAVAILABLE`。
    - 现价低于 VWAP 才通过，否则记 `SKIP_WEAK_ABOVE_VWAP`。VWAP 无效时改用昨收（`prev_close`，再缺用 `pre_close_cny`）：现价低于昨收通过，否则记 `SKIP_WEAK_ABOVE_PREV_CLOSE`；昨收也缺记 `SKIP_WEAK_QUOTE_UNAVAILABLE`。
    - 被拦截的轮次不清除已有转弱日。同日后续轮次仍为 `WEAK` 且跌破 VWAP 时补记当日，并按上表减仓或清仓。
 
@@ -427,7 +427,7 @@ board_up_ratio = 涨跌幅 > 0 的板块数 / 涨跌幅已知的板块数       
 | 锁定与解除 | 点亮后至少 15 个交易分钟；A 解除 `up_ratio>35%`，B 解除 `up_ratio ≥ 点亮以来最低值+10pp`，AB 两者都满足；单条件点亮后另一条件成立升级为 AB，保留首次 `lit_at` |
 | 解除后重锚 B | 每次 `RED→NORMAL`：`peak_up_ratio` 重置为解除样本的 `up_ratio` 再滚动取新高；板块回落窗口起点取 `max(当前−30 交易分钟, 最近一次解除时刻)`，不回溯进上一轮红灯 |
 | 数据健康 | 最新 018 或 041 样本超过 150 个交易秒，或 `涨+跌家数<4000` → `DATA_STALE_SILENT`（视同未亮灯）；连续 15 个交易分钟发一次低频告警 |
-| 轮次 | 早午盘 `09:35/10:35/13:05` 禁买，尾盘 `14:05/14:30` 放行；实盘快照过期阈值 180 秒 |
+| 轮次 | `v225-*` 起全五轮 `09:35/10:35/13:05/14:05/14:30` 红灯统一禁买（`late_slots=[]`），成交前 `buy_quote` 再核验红灯；`allocate()` 排除历史 `sys_risk_at_open=true` 未跟仓位对名额/资金/板块的占用。`v224-*` 及以前为早午盘禁买、尾盘放行（实盘永久跳过）。实盘快照过期阈值 180 秒 |
 
 **对买入的影响。** 点亮时刻早于 14:05：撤销全部待买单并清空队列（`SKIP_INTRADAY_SYS_RISK`）。点亮时刻在 14:05 及以后：只撤早午盘轮次或缺轮次标签的待买单，尾盘单保留并标记 `fast_exit`。红灯期间早午盘轮次的候选不入队，尾盘轮次照常入队并标记 `fast_exit`。成交时 `fast_exit = 候选标记 或 当前为 RED`，`sys_risk_at_open` 同值并随 `snap:hermes:cycle_positions` 发布。解除不恢复已撤订单。带该标记的买入，QQ 成交通知末尾写「红灯期间入场，实盘不跟」；实盘跟单永久跳过这些周期，逐笔结果与按实盘本金的折算见[研判对比](candidate-validation.md#红灯期间入场的周期实盘未跟)，包括红灯早午盘禁买与保护线收紧卖出在内的全链路限制影响见[交易限制规则影响对比](candidate-validation.md#交易限制规则影响对比规避风险与丢失利润)。
 
@@ -504,13 +504,14 @@ p = max(peak, 现价)
 
 ### 6.14 策略修订的切换与历史差异
 
-修订结构为 `{id, fallback_atr, sys_risk, weak_policy, chase_guard}`，`v223-*` 的 `chase_guard` 只有 `max_day_gain`，`v224-*` 为 `max_day_gain` 加 `max_day_high_gain`；参数变更需新建修订。部署环境的 `MODEL_STRATEGY_REVISION_CONFIG` 改为新修订后，worker 以待切换启动，在下一交易日 09:00 盘前事件之前、没有待买单时写入 `strategy_revision` 账户事件，同一事务更新 `v22_accounts` 的修订并追加 `revision_history`。修订号按文本比较，只允许切到更新的修订：`v224-*` 新于 `v223-*`、`v222-*`、`v221-*`，同一系列内日期更晚者为新；不能回退或同号切换。账户切到新系列后，不认识该系列的旧镜像无法读取账户，回退镜像前须先确认修订仍是旧镜像支持的系列。
+修订结构为 `{id, fallback_atr, sys_risk, weak_policy, chase_guard}`，`v223-*` 的 `chase_guard` 只有 `max_day_gain`，`v224-*` 和 `v225-*` 为 `max_day_gain` 加 `max_day_high_gain`；`v225-*` 强制 `sys_risk.late_slots == []`。参数变更需新建修订。部署环境的 `MODEL_STRATEGY_REVISION_CONFIG` 改为新修订后，worker 以待切换启动，在下一交易日 09:00 盘前事件之前、没有待买单时写入 `strategy_revision` 账户事件，同一事务更新 `v22_accounts` 的修订并追加 `revision_history`。修订号按文本比较，只允许切到更新的修订：`v225-*` 新于 `v224-*`、`v223-*`、`v222-*`、`v221-*`，同一系列内日期更晚者为新；不能回退或同号切换。账户切到新系列后，不认识该系列的旧镜像无法读取账户，回退镜像前须先确认修订仍是旧镜像支持的系列。
 
 账户级规则（入场过滤、红灯买入端、`fast_exit` 标记）看账户当前修订，持仓级规则（退出）看持仓开仓时绑定的修订：
 
 | 持仓绑定的修订 | 与本文的差异 |
 | --- | --- |
-| `v224-*` | 无，适用本文全部规则。 |
+| `v225-*` | 无，适用本文全部规则。 |
+| `v224-*` | 退出规则与 `v225-*` 相同；红灯买入端仍放行尾盘两轮（`sys_risk_at_open=true`）。 |
 | `v223-*`、`v222-*` | 退出规则与 `v224-*` 相同。禁追高是账户级入场规则，看账户当前修订和买单绑定的修订，对已有持仓没有影响。 |
 | `v221-*` | 没有尾盘修复清零（6.8）。 |
 | `v22-freeze-20261127` | 没有日线多头过滤、红灯、转弱量价确认和 `fast_exit`；减半成交后不重建移动线，隔夜撤销减半单时清空移动线。已无持仓，只用于历史回放（固定事件流逐字段比对）。 |
@@ -567,7 +568,7 @@ flowchart LR
 | 实盘链路 | 独立于容器运行。`hermes-live-follow` 读 Redis 中的模拟周期，按实盘资金换算份额，经 SFTP 向 Windows 发指令与撤单；Windows `pending_relay` 转发指令并附带 `HERMES_POS` 的柜台 `sysid` 经共享内存交给 `HSHM-2.0.4` 执行（2026-12-12 待发布）。模拟投影附交易日历，跟单冻结交收日、校验回执并持久补发撤单。PC 仅按已有撤单及健康委托帧间隔 20 交易秒最多补撤两次。模拟 `WAIT_EXIT` 等待、`CLOSE_ALL` 实时快照价阶梯追单与解冻等待（`WAIT_UNFREEZE`）、券商端手工撤单自动锁定（`MANUAL_INTERVENTION`）及外部平仓同步（`EXTERNAL_SELL_SYNC`）均在 `live_follow` 本地账本闭环。`hermes-qmt-position-sync` 把 QMT 持仓快照写入 `qmt_live_snapshots`，并把当日及最近 7 日收盘快照中的策略成交幂等写入 `actual_trades`，「实盘记账」页按 ETF 和周期匹配同步服务从 SQLite 只读提取的冻结系数，用模拟剩余份额换算跟单目标，再与 QMT 持仓、实盘账本核对。系数缺失时显示待核对。「策略持仓」复用相同周期匹配。`v22_views` 提供策略成本、门限和行情时间，`qmt_position_sync` 将退出基础线随对账行只读返回，Web 展示止损、保本、首次止盈、移动止盈和采样价差。详见[展示口径](qmt-live-shm.md#实盘记账中的策略退出指标)。开盘核对未通过或需解除人工锁定时，控制台「一键对账」经 SFTP 请求独立服务 `hermes-live-follow-rebase` 核对并重建当日基准。见 [QMT 实盘链路](qmt-live-shm.md)。 |
 | Outbox / Redis / QQ | Redis 投影由专门子进程消费已提交 Outbox，多次投递按幂等键及版本处理，保留投递/积压状态。QQ 通过受控 OCTOP 桥接投递，重试使用原通知。模拟账户的成交、撤单与候补转待买通知由 `v22_execution_notices.py` 在账户事务内生成并写入 Outbox。全市场行情读取和长维护任务与前台查询容量分离。 |
 | 盘中风险红灯 | worker 内独立线程 `intraday-breadth`（[intraday_breadth](../modules/strategy_hermes/stage2/intraday_breadth.py)，经 `runtime.py` 注册，官方采集开启时运行）。交易日 09:25–11:31、12:59–15:01 每分钟采开盘啦 018 一次、041 全部分页，存 `supplier_market_batches`（`scope.purpose=intraday-breadth / intraday-boards`，含 `trade_date/minute`），请求经 `RequestLog`（`intraday-breadth:<日>:<HHMM>`、`intraday-boards:<日>:<HHMM>`，来源 `kaipanla:018:intraday`、`kaipanla:041:intraday`）。不写研判轮次快照；全景、新闻板块榜、LEFT/RIGHT 与热门板块读取均排除这两类批次，`MacroRefresh` 的 900 秒 018 不变。09:25–15:01 每分钟（含午休）由已存样本重算状态，写 `snapshot_state(dataset=intraday-risk)` 与 Outbox，Redis 子进程写 `<redis_prefix>snap:hermes:intraday_risk`；状态变化时写 `sys_risk` 账户事件。重启后由已存样本得到同样状态。「大盘全景」显示该快照。 |
-| 供应商 | TickFlow 提供 ETF 行情、盘口、ETF 日线与除权因子，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供 ETF 目录、成分权重、规模和个股盘后资料，Findesk 补 IOPV。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。共享传输默认请求 gzip 并在解压后按同一 4 MiB 上限校验；TickFlow 5 秒 ETF 行情与盘口由唯一 worker 复用一条空闲不超过 20 秒的连接，每次调用仍是一次物理请求，失败即丢弃连接、不隐式重试。 |
+| 供应商 | TickFlow 提供 ETF 行情、盘口、ETF 日线与除权因子，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供 ETF 目录、成分权重、规模和个股盘后资料，Findesk 可选补 IOPV（不参与板块研判，不计入报告缺失告警）。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。共享传输默认请求 gzip 并在解压后按同一 4 MiB 上限校验；TickFlow 5 秒 ETF 行情与盘口由唯一 worker 复用一条空闲不超过 20 秒的连接，每次调用仍是一次物理请求，失败即丢弃连接、不隐式重试。 |
 | 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0030`（`0030` 为 `supplier_market_batches(provider,endpoint,collected_at)` 索引）。 |
 
 一次轮次按 `round_tasks` 的日期、slot 和 `report_id` 定位，查报告中的映射版本、快照 ID、事实截点和候选，沿同 ID 的账户事件和接续订单核对盘口时钟、成交、FIFO 与等待原因。Redis 与 QQ 回执通过 `outbox.event_key` 及投影修订复核。事件同 ID 同摘要可重试，冲突要回滚。实体状态以 PostgreSQL 为准，Redis 补投读取已经提交的回执。[调度](octop-native-automation.md) · [写入事务](../modules/strategy_hermes/stage2/postgres.py) · [账本与重放](../modules/strategy_hermes/stage2/v22_replay.py) · [Outbox](../modules/strategy_hermes/stage2/outbox.py) · [Compose](../deploy/docker-compose.prod.yml)

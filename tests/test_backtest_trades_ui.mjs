@@ -463,14 +463,21 @@ test("the comparison page summarizes every trading restriction and drills down i
     },
     range: {start: "2026-11-25", end: "2026-12-23"},
     categories: [
-      {id: "RED_LIGHT", label: "红灯风控"},
-      {id: "REGIME_TREND", label: "档位与禁追高"},
-      {id: "EXIT_AND_LIVE", label: "持仓卖出与实盘"},
+      {id: "RED_LIGHT", label: "红灯风控", catalog_rules: 3, active_rules: 1, triggers: 1, unique_triggers: 1,
+        decided: 1, positive_count: 1, negative_count: 0, neutral_count: 0, pending_count: 0,
+        positive_rate: "1.0000", net_impact_cny: "131.63", attributed_net_impact_cny: "131.63", verdict: "AVOIDED_RISK"},
+      {id: "REGIME_TREND", label: "档位与禁追高", catalog_rules: 2, active_rules: 1, triggers: 2, unique_triggers: 1,
+        decided: 2, positive_count: 2, negative_count: 0, neutral_count: 0, pending_count: 0,
+        positive_rate: "1.0000", net_impact_cny: "233.33", attributed_net_impact_cny: "233.33", verdict: "AVOIDED_RISK"},
+      {id: "EXIT_AND_LIVE", label: "持仓卖出与实盘", catalog_rules: 1, active_rules: 1, triggers: 1, unique_triggers: 1,
+        decided: 1, positive_count: 1, negative_count: 0, neutral_count: 0, pending_count: 0,
+        positive_rate: "1.0000", net_impact_cny: "50.00", attributed_net_impact_cny: "50.00", verdict: "AVOIDED_RISK"},
     ],
     totals: {
       catalog_rules: 3, active_rules: 2, triggers: 5, unique_triggers: 3, decided: 3,
       positive_count: 2, negative_count: 1, neutral_count: 0, pending_count: 0,
-      entry_net_impact_cny: "233.33", exit_net_impact_cny: "50.00",
+      entry_net_impact_cny: "233.33", early_exit_net_impact_cny: "-10.00",
+      exit_hold_net_impact_cny: "60.00", exit_net_impact_cny: "50.00",
       live_net_impact_cny: "-120.00", total_net_impact_cny: "163.33",
     },
     rules: [
@@ -540,16 +547,26 @@ test("the comparison page summarizes every trading restriction and drills down i
   for (const text of ["当前交易底座 · 门限 v1 · 策略 v224-20261217", "v0 / v1",
                       "2 / 3 项触发", "+163.33", "净规避风险", "净保住利润", "区间未触发", "同日重复·未累加", "159819.SZ",
                       "去重决策 3 次", "不可成交", "同日已买·计价差", "满额·换仓对照", "满额换仓·未累加",
-                      "实盘本金 75544.55 元 ×1.5109 → 4900 份"]) {
+                      "实盘本金 75544.55 元 ×1.5109 → 4900 份",
+                      "红灯早卖 -10.00", "转弱缓卖 +60.00", "实盘未跟 -120.00",
+                      "各风控机制独立收益", "震荡档日内最高涨幅禁追高 +233.33"]) {
     assert.ok(node.textContent.includes(text), text);
   }
+  const catCards = css(node, "restriction-cat-card");
+  assert.equal(catCards.length, 3);
+  const ruleTableText = () => walk(node, n => n.tagName === "table")[1].textContent;
+  await catCards[1].dispatch("click");
+  assert.ok(ruleTableText().includes("震荡档日内最高涨幅禁追高"));
+  assert.ok(!ruleTableText().includes("AI 转弱卖出的时段与量价确认限制"));
+  await css(node, "restriction-cat-card")[1].dispatch("click");
+  assert.ok(ruleTableText().includes("AI 转弱卖出的时段与量价确认限制"));
   // Toggle hiding zero-trigger rules.
   await button(node, "隐藏未触发规则").dispatch("click");
-  assert.ok(!node.textContent.includes("强势档持仓数量与仓位上限"));
+  assert.ok(!ruleTableText().includes("强势档持仓数量与仓位上限"));
   // Filter by category tab.
   await button(node, "持仓卖出与实盘").dispatch("click");
-  assert.ok(node.textContent.includes("AI 转弱卖出的时段与量价确认限制"));
-  assert.ok(!node.textContent.includes("震荡档日内最高涨幅禁追高"));
+  assert.ok(ruleTableText().includes("AI 转弱卖出的时段与量价确认限制"));
+  assert.ok(!ruleTableText().includes("震荡档日内最高涨幅禁追高"));
   // Drill down into a specific rule.
   await button(node, "全部").dispatch("click");
   await button(node, "查看 (2)").dispatch("click");

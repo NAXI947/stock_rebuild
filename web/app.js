@@ -3827,7 +3827,9 @@ function restrictionImpactsCard(impacts) {
     ["负向代价（丢失利润 / 回撤）", (t.negative_count ?? 0)+" 次",
      "中性/双触 "+(t.neutral_count ?? 0)+" · 待行情 "+(t.pending_count ?? 0), ""],
     ["去重估算净贡献（元）", fmtSignedDecimal(t.total_net_impact_cny),
-     "入场 "+fmtSignedDecimal(t.entry_net_impact_cny)+" · 卖出 "+fmtSignedDecimal(t.exit_net_impact_cny)+" · 实盘 "+fmtSignedDecimal(t.live_net_impact_cny),
+     t.early_exit_net_impact_cny != null
+       ? "入场 "+fmtSignedDecimal(t.entry_net_impact_cny)+" · 红灯早卖 "+fmtSignedDecimal(t.early_exit_net_impact_cny)+" · 转弱缓卖 "+fmtSignedDecimal(t.exit_hold_net_impact_cny)+" · 实盘未跟 "+fmtSignedDecimal(t.live_net_impact_cny)
+       : "入场 "+fmtSignedDecimal(t.entry_net_impact_cny)+" · 卖出 "+fmtSignedDecimal(t.exit_net_impact_cny)+" · 实盘 "+fmtSignedDecimal(t.live_net_impact_cny),
      toneOf(t.total_net_impact_cny)]]) {
     const item = elt("div",undefined,"turnover-metric");
     item.append(elt("span",label,"muted"),elt("strong",value,"numeric "+tone),elt("small",detail,"muted"));
@@ -3839,6 +3841,61 @@ function restrictionImpactsCard(impacts) {
   const sectorText = sid => sid ? (sectorNames[sid] || String(sid).replace("kaipanla:","")) : "";
   const signed = (value, text) => elt("span",text,"numeric "+toneOf(value));
   const paint = () => {
+    const catSection = elt("div",undefined,"restriction-cat-section");
+    catSection.append(elt("p","各风控机制独立收益（点击卡片筛选，再次点击恢复全部）","muted restriction-cat-title"));
+    const catGrid = elt("div",undefined,"restriction-cat-grid");
+    for (const cat of (impacts.categories || [])) {
+      const catRulesAll = (impacts.rules || []).filter(r => r.category === cat.id);
+      const catRulesNonDiag = catRulesAll.filter(r => !r.diagnostic);
+      const catNet = cat.net_impact_cny != null
+        ? cat.net_impact_cny
+        : catRulesNonDiag.reduce((s, r) => s + Number(r.net_impact_cny || 0), 0).toFixed(2);
+      const activeRules = cat.active_rules ?? catRulesAll.filter(r => r.triggers > 0).length;
+      const catalogRules = cat.catalog_rules ?? catRulesAll.length;
+      const pos = cat.positive_count ?? catRulesNonDiag.reduce((s, r) => s + (r.positive_count || 0), 0);
+      const neg = cat.negative_count ?? catRulesNonDiag.reduce((s, r) => s + (r.negative_count || 0), 0);
+      const decided = cat.decided ?? catRulesNonDiag.reduce((s, r) => s + (r.decided || 0), 0);
+      const triggers = cat.triggers ?? catRulesNonDiag.reduce((s, r) => s + (r.triggers || 0), 0);
+      const verdict = cat.verdict !== undefined
+        ? cat.verdict
+        : (decided ? (Number(catNet) > 0 ? "AVOIDED_RISK" : Number(catNet) < 0 ? "MISSED_PROFIT" : "NEUTRAL") : null);
+      const allHold = catRulesNonDiag.length > 0 && catRulesNonDiag.every(r => r.mechanism === "EXIT_HOLD");
+      const verdictNode = restrictionVerdictPill({mechanism: allHold ? "EXIT_HOLD" : "ENTRY_BLOCK"}, triggers, decided, verdict);
+      const cardEl = elt("div",undefined,"restriction-cat-card"+(validationUI.restrictionCat === cat.id ? " restriction-cat-active" : ""));
+      cardEl.setAttribute("role","button");
+      cardEl.setAttribute("tabindex","0");
+      cardEl.setAttribute("aria-pressed", String(validationUI.restrictionCat === cat.id));
+      const toggleCat = () => {
+        validationUI.restrictionCat = validationUI.restrictionCat === cat.id ? "ALL" : cat.id;
+        validationUI.restrictionRule = "";
+        validationUI.showAllEvents = false;
+        paint();
+      };
+      cardEl.addEventListener("click", toggleCat);
+      cardEl.addEventListener("keydown", ev => {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggleCat(); }
+      });
+      const head = elt("div",undefined,"restriction-cat-head");
+      head.append(elt("strong", cat.label), verdictNode);
+      const val = elt("strong", fmtSignedDecimal(catNet)+" 元", "restriction-cat-value numeric "+toneOf(catNet));
+      const meta = elt("small",
+        activeRules+"/"+catalogRules+" 项触发 · 正 "+pos+" / 负 "+neg+(decided ? "（"+pct(pos / decided, 100)+"）" : ""),
+        "muted");
+      const triggered = catRulesNonDiag
+        .filter(r => r.triggers > 0)
+        .sort((a, b) => Math.abs(Number(b.net_impact_cny || 0)) - Math.abs(Number(a.net_impact_cny || 0)));
+      let subText = triggered.length
+        ? triggered.map(r => r.name+" "+fmtSignedDecimal(r.net_impact_cny)).join(" · ")
+        : "区间未触发";
+      if (cat.attributed_net_impact_cny != null && cat.attributed_net_impact_cny !== cat.net_impact_cny) {
+        subText += "（跨类去重计入总账 "+fmtSignedDecimal(cat.attributed_net_impact_cny)+"）";
+      }
+      const sub = elt("small", subText, "muted restriction-cat-rules");
+      cardEl.append(head, val, meta, sub);
+      catGrid.append(cardEl);
+    }
+    catSection.append(catGrid);
+
     const bar = elt("div",undefined,"filter-bar");
     const tabs = elt("div",undefined,"tabs compact-tabs");
     tabs.setAttribute("role","group");
@@ -3954,7 +4011,7 @@ function restrictionImpactsCard(impacts) {
       "当前筛选条件下暂无触发记录"
     );
     const scopeNote = elt("p","前置板块保留（strength-retention-v1，每轮最多保留 30 个方向）与深度研判名单（最多 10 个板块）属于板块级研究范围筛选，上表覆盖全部落到具体 ETF 或持仓周期的 21 项交易限制。","muted validation-note");
-    bodyWrap.replaceChildren(bar, ruleTable, detailHeading, detailTable, scopeNote);
+    bodyWrap.replaceChildren(catSection, bar, ruleTable, detailHeading, detailTable, scopeNote);
   };
   paint();
   node.append(strip, bodyWrap);

@@ -38,6 +38,12 @@ CATEGORIES = (
     ("EXIT_AND_LIVE", "持仓卖出与实盘"),
 )
 CATEGORY_LABELS = dict(CATEGORIES)
+MECHANISMS = (
+    ("ENTRY_BLOCK", "入场拦截与撤单"),
+    ("EARLY_EXIT", "红灯保护线早卖"),
+    ("EXIT_HOLD", "转弱确认与T+1缓卖"),
+    ("LIVE_SKIP", "实盘门禁未跟单"),
+)
 
 
 def _rule(rule_id, category, name, condition, mechanism, diagnostic=False):
@@ -1201,15 +1207,67 @@ def read(ledger, calendar, query="", *, now=None):
         return money(sum((r["_impact"] for r in selected if r["_impact"] is not None), Decimal(0)))
 
     entry = net([r for r in counted if r["_entry_primary"]])
-    exit_ = net([r for r in counted if r["dedup_primary"] and r["mechanism"] in ("EARLY_EXIT", "EXIT_HOLD")])
+    early_exit = net([r for r in counted if r["dedup_primary"] and r["mechanism"] == "EARLY_EXIT"])
+    exit_hold = net([r for r in counted if r["dedup_primary"] and r["mechanism"] == "EXIT_HOLD"])
+    exit_ = early_exit + exit_hold
     live = net([r for r in counted if r["dedup_primary"] and r["mechanism"] == "LIVE_SKIP"])
+
+    def _bucket(bucket_id, label, bucket_rules, triggers_count, primary_rows, *, global_rows=None):
+        bc = Counter(r["verdict"] for r in primary_rows)
+        b_decided = bc["AVOIDED_RISK"] + bc["MISSED_PROFIT"] + bc["NEUTRAL"]
+        b_priced = [r for r in primary_rows if r["_impact"] is not None]
+        b_net = net(b_priced)
+        out = dict(
+            id=bucket_id, label=label,
+            catalog_rules=len(bucket_rules),
+            active_rules=sum(1 for s in bucket_rules if s["triggers"]),
+            triggers=triggers_count, unique_triggers=len(primary_rows), decided=b_decided,
+            positive_count=bc["AVOIDED_RISK"], negative_count=bc["MISSED_PROFIT"],
+            neutral_count=bc["NEUTRAL"], pending_count=bc["PENDING"],
+            positive_rate=_text(Decimal(bc["AVOIDED_RISK"]) / b_decided, Decimal("0.0001")) if b_decided else None,
+            net_impact_cny=str(b_net),
+            verdict=None if not b_priced else _signed_verdict(b_net),
+        )
+        if global_rows is not None:
+            out["attributed_net_impact_cny"] = str(net(global_rows))
+        return out
+
+    categories_out = []
+    for cat_id, cat_label in CATEGORIES:
+        cat_rules = [s for s in summary if s["category"] == cat_id]
+        cat_counted = [r for r in counted if r["category"] == cat_id]
+        seen_cat_entry = set()
+        cat_primary = []
+        for r in cat_counted:
+            if r["mechanism"] == "ENTRY_BLOCK":
+                if not r["dedup_primary"]:
+                    continue
+                ek = (r["trade_date"], r["etf"])
+                if ek in seen_cat_entry:
+                    continue
+                seen_cat_entry.add(ek)
+                cat_primary.append(r)
+            elif r["dedup_primary"]:
+                cat_primary.append(r)
+        cat_global = [r for r in cat_counted if (r["_entry_primary"] if r["mechanism"] == "ENTRY_BLOCK" else r["dedup_primary"])]
+        categories_out.append(_bucket(cat_id, cat_label, cat_rules, len(cat_counted), cat_primary, global_rows=cat_global))
+
+    mechanisms_out = []
+    for mech_id, mech_label in MECHANISMS:
+        mech_rules = [s for s in summary if s["mechanism"] == mech_id and not s["diagnostic"]]
+        mech_counted = [r for r in counted if r["mechanism"] == mech_id]
+        mech_primary = [r for r in primary_counted if r["mechanism"] == mech_id]
+        mechanisms_out.append(_bucket(mech_id, mech_label, mech_rules, len(mech_counted), mech_primary))
+
     totals = dict(
         catalog_rules=len(CATALOG), active_rules=sum(1 for s in summary if s["triggers"]), triggers=len(counted),
         unique_triggers=len(primary_counted),
         decided=count["AVOIDED_RISK"] + count["MISSED_PROFIT"] + count["NEUTRAL"],
         positive_count=count["AVOIDED_RISK"], negative_count=count["MISSED_PROFIT"], neutral_count=count["NEUTRAL"],
-        pending_count=count["PENDING"], entry_net_impact_cny=str(entry), exit_net_impact_cny=str(exit_),
-        live_net_impact_cny=str(live), total_net_impact_cny=str(entry + exit_ + live))
+        pending_count=count["PENDING"], entry_net_impact_cny=str(entry),
+        early_exit_net_impact_cny=str(early_exit), exit_hold_net_impact_cny=str(exit_hold),
+        exit_net_impact_cny=str(exit_), live_net_impact_cny=str(live),
+        total_net_impact_cny=str(entry + exit_ + live))
     for row in rows:
         for key in ("_impact", "_t1", "_eval", "_entry_primary", "_capacity_full"):
             row.pop(key)
@@ -1217,5 +1275,5 @@ def read(ledger, calendar, query="", *, now=None):
     thresholds = _threshold_snapshot(data["state"], param_sets, versions_used, now)
     return dict(observed_at=now.isoformat(), range=dict(start=start, end=end), label_version=EVAL_VERSION,
                 sim_capital=str(capital), thresholds=thresholds,
-                categories=[dict(id=i, label=l) for i, l in CATEGORIES], totals=totals,
+                categories=categories_out, mechanisms=mechanisms_out, totals=totals,
                 rules=summary, events=rows)

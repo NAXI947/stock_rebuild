@@ -345,6 +345,23 @@ class RestrictionImpactsIntegration(unittest.TestCase):
             self.assertEqual(rule["decided"] + rule["pending_count"], rule["unique_targets"])
         self.assertEqual(res["totals"]["unique_triggers"], res["totals"]["decided"] + res["totals"]["pending_count"])
         self.assertEqual(res["label_version"], ri.EVAL_VERSION)
+        self.assertEqual(len(res["categories"]), 5)
+        self.assertEqual(
+            sum(Decimal(c["attributed_net_impact_cny"]) for c in res["categories"]),
+            Decimal(res["totals"]["total_net_impact_cny"]),
+        )
+        for cat in res["categories"]:
+            self.assertIn("net_impact_cny", cat)
+            self.assertIn("verdict", cat)
+        self.assertEqual(len(res["mechanisms"]), 4)
+        self.assertEqual(
+            sum(Decimal(m["net_impact_cny"]) for m in res["mechanisms"]),
+            Decimal(res["totals"]["total_net_impact_cny"]),
+        )
+        self.assertEqual(
+            Decimal(res["totals"]["early_exit_net_impact_cny"]) + Decimal(res["totals"]["exit_hold_net_impact_cny"]),
+            Decimal(res["totals"]["exit_net_impact_cny"]),
+        )
 
         # Weak hold & T+1 lock: block prices 1.000 / 1.020 vs current 1.050 -> kept profit on 2000 shares.
         self.assertEqual(by_id["T0_LOCK_WEAK_HOLD"]["net_impact_cny"], "100.00")

@@ -103,7 +103,7 @@ worker 的维护线程每 5 分钟检查一次，交易日只在 09:00 前和 15
 - **`EARLY_EXIT`**：卖出均价对比同一周期随后按基础线（`trigger_lines=BASE`）卖出剩余份额的成交均价，没有后续基础线成交时对比卖出日下一交易日收盘价；`rule_impact_cny = (卖出均价 − 对比价) × 卖出份额`。同一周期的两笔红灯卖出各自对应自己卖出的那一半份额。
 - **`EXIT_HOLD`**：以拦截时刻报价对比该周期此后实际卖出均价（未平仓则取账户最新采样价），按受影响份额折算；`rule_impact_cny = (后续价 − 拦截价) × 受影响份额`。正向在前端标为「净保住利润」，负向标为「净扩大回撤」。
 - **去重**：同一规则内同日同标的（或同周期）只以首次触发标记 `dedup_primary=true`。每条规则的触发次数列显示总次数与去重决策数；正向、负向、持平、待行情的次数，T+1 均值、评估期均值，规则净贡献与结论全部基于同一批去重决策。顶部合计的判定次数同样取去重决策，入场净贡献按 `(交易日, ETF)` 首次去重求和。买单撤单与 `audit` 同时间戳同原因行自动去重，同一份报告经多个板块重复写入的审计行只算一次。
-- **接口**：`GET /api/v2/workspace/restriction-impacts?start=YYYY-MM-DD&end=YYYY-MM-DD`（默认近 30 天，最长 400 天）。实现见 [restriction_impacts.py](../modules/strategy_hermes/restriction_impacts.py)。
+- **接口**：`GET /api/v2/workspace/restriction-impacts?start=YYYY-MM-DD&end=YYYY-MM-DD`（默认近 30 天，最长 400 天）。顶层 `categories` 返回五大风控机制各自的去重净收益、正负次数、正向率与跨类归因总账贡献；`mechanisms` 返回四大作用环节（入场拦截、红灯早卖、转弱缓卖、实盘未跟）的独立净贡献；`totals` 保留 `exit_net_impact_cny` 并拆出 `early_exit_net_impact_cny` 与 `exit_hold_net_impact_cny`。工作台卡片同步展示 5 张可点击筛选的风控机制收益卡片。实现见 [restriction_impacts.py](../modules/strategy_hermes/restriction_impacts.py)。
 
 ## 红灯期间入场的周期（实盘未跟）
 

@@ -617,6 +617,22 @@ button.turnover-amount:hover { background: transparent; color: var(--brand-dark)
 .validation-controls input[type="date"] { width: auto; min-width: 150px }
 .restriction-active-row > td { background: var(--brand-light) }
 .restriction-detail-head { margin-top: 16px }
+.restriction-cat-section { margin: 4px 0 16px }
+.restriction-cat-title { margin: 0 0 8px; font-size: 12px }
+.restriction-cat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px }
+.restriction-cat-card {
+  display: grid; align-content: start; gap: 6px; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--background);
+  cursor: pointer; transition: border-color .15s ease, background .15s ease; min-width: 0;
+}
+.restriction-cat-card:hover { border-color: var(--brand) }
+.restriction-cat-active { border-color: var(--brand); background: var(--brand-light) }
+.restriction-cat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px }
+.restriction-cat-value { font-size: 20px; line-height: 1.25; letter-spacing: -.02em }
+.restriction-cat-rules { font-size: 11px; line-height: 1.45; overflow-wrap: anywhere }
+@media (max-width: 600px) {
+  .restriction-cat-grid { grid-template-columns: 1fr }
+}
 
 /* 回测工作台与实盘记账紧凑布局与语义系统 */
 .status-strip {

@@ -661,6 +661,16 @@ def _collect(data, start, end, days, regimes_of):
         profit = _dec(row["live"]["profit"]) if row["live"].get("profit") is not None else _dec(row["sim"]["profit"])
         detail = ("红灯期间入场，实盘永久跳过" if red else "实盘链路未跟单")
         detail += "；" + ("已平仓" if row["status"] == "CLOSED" else "持有中，按最新采样价浮动盈亏")
+        sim_shares = row["sim"].get("shares")
+        sim_p = _dec(row["sim"].get("profit"))
+        sim_part = (f"模拟 {sim_shares} 份" + (f"（{sim_p:+.2f} 元）" if sim_p is not None else "")) if sim_shares else None
+        if row["live"].get("shares") is not None:
+            live_cap = _dec(row["live"].get("capital"))
+            live_ratio = _dec(row["live"].get("ratio"))
+            live_part = f"实盘本金 {live_cap:.2f} 元 ×{live_ratio:.4f} → {row['live']['shares']} 份"
+            detail += f"；{sim_part}，{live_part}" if sim_part else f"；{live_part}"
+        elif sim_part:
+            detail += f"；{sim_part}（无当日实盘本金，按模拟计）"
         events.append(_event(rule_id, opened_at, code, stage="实盘未跟", reason="SKIP_INTRADAY_SYS_RISK" if red else "LIVE_NOT_FOLLOWED",
                              detail=detail, regime=position.get("regime"), sector=position.get("sector"),
                              ref=_dec(row["sim"]["price"]), cycle=key, mechanism="LIVE_SKIP", profit=profit,

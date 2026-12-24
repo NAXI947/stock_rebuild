@@ -7,6 +7,7 @@
 - **变更**。
   - **线上 WEB（`modules/strategy_hermes/restriction_impacts.py`、`web/app.js`）**：评估版本升级为 `v22-regime-thresholds-net`。从 `exit_parameter_sets` 读取事件当时生效的三档门限版本，结合大盘档位、标的 `ATR20`（候选自带或本地已加载日线回算，缺失按策略修订备用值/档位下限）与涨跌幅限制调用 `ratchet_v22.levels` 算出当笔 `stop / arm / target / drawdown / high / stagnant_days / stagnant_return / max_days`，在 T+1 起的最大持有期内模拟（新增 `BREAKEVEN`、`STAGNANT` 触线标签）。接口顶层返回 `thresholds`（当前版本、区间涉及版本及三档参数表），逐笔返回 `parameters_version`、`atr20`、`atr_source`、`effective_atr`、`threshold_lines`。工作台顶部新增「当前交易底座 · 三档止盈止损门限」面板，明细与 CSV 同步展示当笔门限。
   - **离线 EXCEL（`tools/monthly_book.py`）**：`关闭周期` 表末追加 8 列冻结门限底座（共 50 列）；`入场门禁拦截明细` 保留原始 `T+1 / T+3 涨跌幅` 供调参，表末追加 9 列当档门限与同口径模拟收益率/触线结果（共 30 列）。纯本地只读，严禁调用 Tushare 补齐。
+  - **研判对比页去重**：移除底部重复的「红灯期间入场：模拟买了、实盘没跟的周期」独立卡片（`web/app.js` 的 `redLightSkipsCard` 与前端 `/red-light-skips` 请求）；保留后端 `red_light_skips.py` 与只读接口供内部折算及诊断，并在 `restriction_impacts.py` 的 `LIVE_SKIP`（`RED_LATE_LIVE_SKIP`）事件详情中补全模拟份额/盈亏及当日实盘本金折算系数与份额。
 - **入口**。`modules/strategy_hermes/restriction_impacts.py`、`web/app.js`、`tools/monthly_book.py`、`tests/test_restriction_impacts.py`、`tests/test_monthly_book.py`、`tests/test_backtest_trades_ui.mjs`。
 - **说明文档**。[研判对比](candidate-validation.md#统一评估公式与去重口径)、[月度复盘](monthly-review.md)。
 

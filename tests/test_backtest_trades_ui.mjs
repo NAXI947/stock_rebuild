@@ -446,36 +446,6 @@ test("a red-light cycle the live account skipped is labelled instead of asking f
   assert.equal(css(screen,"alert-banner").length,0);
 });
 
-test("the comparison page lists red-light cycles with the estimate at the live capital",()=>{
-  const {context}=createHarness(()=>({}));
-  const skips={totals:{cycles:2,closed:1,open:1,closed_wins:1,sim_profit:"95.40",live_estimated:1,
-      live_amount:"17483.80",live_profit:"143.77"},
-    cycles:[
-      {cycle_id:"v22:159613.SZ:2026-12-16",etf:"159613.SZ",name:"信息安全ETF",status:"CLOSED",
-        opened_at:"2026-12-16T14:38:47.120000+08:00",
-        sim:{shares:14200,price:"0.817",entry_cost:"11607.56",profit:"95.40",return_pct:"0.8219"},
-        live:{capital:"75411.10",ratio:"1.508222",shares:21400,amount:"17483.80",profit:"143.77"},
-        skip:{reason:"SKIP_INTRADAY_SYS_RISK",skipped_at:"2026-12-16T14:38:48+08:00"}},
-      {cycle_id:"v22:512480.SH:2026-12-10",etf:"512480.SH",name:null,status:"OPEN",opened_at:"2026-12-10T14:33:10+08:00",
-        sim:{shares:7200,price:"0.808",entry_cost:"5822.60",profit:"-12.30",return_pct:"-0.2112"},
-        live:{capital:null,ratio:null,shares:null,amount:null,profit:null},skip:null}]};
-  const node=context.redLightSkipsCard(skips);
-  for (const part of ["2 个","已平仓 1 个 · 未平仓 1 个","+95.40","已平仓中盈利 1 个","+143.77","1 个有当日实盘本金 · 估算买入 17483.80 元",
-      "没有当日实盘本金的周期只显示模拟结果"]) assert.ok(node.textContent.includes(part),part);
-  const [head,first,second]=walk(node,n=>n.tagName==="tr");
-  assert.equal(head.cells.length,12);
-  assert.deepEqual(first.cells.map(c=>c.textContent),["12-16 14:38","159613.SZ 信息安全ETF","已平仓","14200","0.817","+95.40","+0.82%",
-    "75411.10","1.5082","21400","17483.80","+143.77"]);
-  assert.deepEqual(second.cells.map(c=>c.textContent),["12-10 14:33","512480.SH","持有中","7200","0.808","-12.30","-0.21%",
-    "—","—","—","—","—"]);
-  assert.ok(first.cells[5].children[0].className.includes("up"));
-  assert.ok(second.cells[5].children[0].className.includes("down"));
-  const none=context.redLightSkipsCard({totals:{cycles:0},cycles:[]});
-  assert.ok(none.textContent.includes("还没有红灯期间入场的周期"));
-  assert.equal(walk(none,n=>n.tagName==="tr").length,0);
-  assert.ok(context.redLightSkipsCard(null).textContent.includes("接口暂不可用"));
-});
-
 test("the comparison page summarizes every trading restriction and drills down into its events", async () => {
   const {context} = createHarness(() => ({}));
   const impacts = {
@@ -556,12 +526,21 @@ test("the comparison page summarizes every trading restriction and drills down i
         detail: "早盘首轮不确认转弱", ref_price: "0.800", compare_price: "0.808",
         t1_return: "0.010000", eval_return: "0.010000", touch_first: null,
         budget_or_amount_cny: "4000.00", rule_impact_cny: "50.00", dedup_primary: true, verdict: "AVOIDED_RISK"},
+      {rule_id: "RED_LATE_LIVE_SKIP", category: "RED_LIGHT", mechanism: "LIVE_SKIP", trade_date: "2026-12-23",
+        at: "2026-12-23T14:34:45+08:00", slot: null, etf: "510880.SH", name: "红利ETF",
+        sector_id: "kaipanla:801733", regime: "BEAR_DEFENSE", stage: "实盘未跟", reason: "SKIP_INTRADAY_SYS_RISK",
+        detail: "红灯期间入场，实盘永久跳过；持有中，按最新采样价浮动盈亏；模拟 3300 份（-88.65 元），实盘本金 75544.55 元 ×1.5109 → 4900 份",
+        ref_price: "3.484", compare_price: null, t1_return: "-0.007706", eval_return: "-0.007706",
+        touch_first: null, budget_or_amount_cny: "17071.60", rule_impact_cny: "131.63", dedup_primary: true,
+        verdict: "AVOIDED_RISK"},
     ],
   };
+  assert.equal(typeof context.redLightSkipsCard, "undefined");
   const node = context.restrictionImpactsCard(impacts);
   for (const text of ["当前交易底座 · 门限 v1 · 策略 v224-20261217", "v0 / v1",
                       "2 / 3 项触发", "+163.33", "净规避风险", "净保住利润", "区间未触发", "同日重复·未累加", "159819.SZ",
-                      "去重决策 3 次", "不可成交", "同日已买·计价差", "满额·换仓对照", "满额换仓·未累加"]) {
+                      "去重决策 3 次", "不可成交", "同日已买·计价差", "满额·换仓对照", "满额换仓·未累加",
+                      "实盘本金 75544.55 元 ×1.5109 → 4900 份"]) {
     assert.ok(node.textContent.includes(text), text);
   }
   // Toggle hiding zero-trigger rules.

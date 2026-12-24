@@ -353,6 +353,10 @@ class RestrictionImpactsIntegration(unittest.TestCase):
         # Live skips: red-light scaled 75000/50000 -> profit 300.00 -> missed -300.00;
         # non-red unfollowed includes closed 515220.SH (-150 -> +150) and open 159992.SZ (+195 -> -195).
         self.assertEqual(by_id["RED_LATE_LIVE_SKIP"]["net_impact_cny"], "-300.00")
+        red_event = next(e for e in res["events"] if e["rule_id"] == "RED_LATE_LIVE_SKIP")
+        self.assertIn("模拟", red_event["detail"])
+        self.assertIn("份", red_event["detail"])
+        self.assertIn("实盘本金", red_event["detail"])
         self.assertEqual((by_id["LIVE_LINK_AND_FUSE_SKIP"]["triggers"],
                           by_id["LIVE_LINK_AND_FUSE_SKIP"]["net_impact_cny"]), (2, "-45.00"))
 

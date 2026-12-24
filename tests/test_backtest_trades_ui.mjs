@@ -479,6 +479,18 @@ test("the comparison page lists red-light cycles with the estimate at the live c
 test("the comparison page summarizes every trading restriction and drills down into its events", async () => {
   const {context} = createHarness(() => ({}));
   const impacts = {
+    label_version: "v22-regime-thresholds-net",
+    thresholds: {
+      active_version: 1,
+      strategy_revision_id: "v224-20261217",
+      versions_used: [0, 1],
+      regimes: {
+        BEAR_DEFENSE: {stop:["0.8","0.02","0.038"], arm:["0.45","0.013","0.022"], target:["0.6","0.018","0.028"],
+          drawdown:["0.35","0.009","0.016"], high:"0.035", stagnant_days:2, stagnant_return:"0.01", max_days:3},
+        RANGE_ROTATION: {stop:["0.9","0.025","0.045"], arm:["0.5","0.015","0.026"], target:["0.7","0.021","0.034"],
+          drawdown:["0.4","0.011","0.019"], high:"0.045", stagnant_days:3, stagnant_return:"0.01", max_days:5},
+      },
+    },
     range: {start: "2026-11-25", end: "2026-12-23"},
     categories: [
       {id: "RED_LIGHT", label: "红灯风控"},
@@ -547,7 +559,8 @@ test("the comparison page summarizes every trading restriction and drills down i
     ],
   };
   const node = context.restrictionImpactsCard(impacts);
-  for (const text of ["2 / 3 项触发", "+163.33", "净规避风险", "净保住利润", "区间未触发", "同日重复·未累加", "159819.SZ",
+  for (const text of ["当前交易底座 · 门限 v1 · 策略 v224-20261217", "v0 / v1",
+                      "2 / 3 项触发", "+163.33", "净规避风险", "净保住利润", "区间未触发", "同日重复·未累加", "159819.SZ",
                       "去重决策 3 次", "不可成交", "同日已买·计价差", "满额·换仓对照", "满额换仓·未累加"]) {
     assert.ok(node.textContent.includes(text), text);
   }

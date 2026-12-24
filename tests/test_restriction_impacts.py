@@ -26,8 +26,12 @@ class PureHelpers(unittest.TestCase):
         self.assertEqual([r["rule_id"] for r in ri.CATALOG if r["diagnostic"]], ["PRIORITY_DEMOTION_UNFILLED"])
 
     def test_entry_outcome_follows_half_reduce_exits(self):
+        from modules.strategy_hermes import ratchet_v22 as exits
         days = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17"]
-        run = lambda bars, **kw: ri._entry_outcome("1.000", "2026-12-14", "A", days, bars, budget="10000", **kw)
+        lines = dict(stop="0.020", arm="0.018", target="0.022", drawdown="0.015",
+                     high="0.06", stagnant_days=3, stagnant_return="0.010", max_days=3)
+        run = lambda bars, **kw: ri._entry_outcome("1.000", "2026-12-14", "A", days, bars,
+                                                   budget="10000", lines=kw.pop("lines", lines), **kw)
         stop = run({"2026-12-15": {"A": _bar(0.995, 1.000, 0.975, 0.980)}})
         self.assertEqual((stop["verdict"], stop["touch_first"], stop["eval_return"], stop["impact"]),
                          ("AVOIDED_RISK", "STOP", Decimal("-0.02"), Decimal("200.00")))
@@ -51,14 +55,33 @@ class PureHelpers(unittest.TestCase):
                          ("AVOIDED_RISK", "TIMEOUT", Decimal("-0.012")))
         partial = run({"2026-12-15": {"A": _bar(1.000, 1.010, 0.990, 0.995)}})
         self.assertEqual((partial["verdict"], partial["status"]), ("PENDING", "PARTIAL"))
+        # Armed breakeven exits at +0.5% on pullback; stagnant exits at day 2 close when return < threshold.
+        be = run({"2026-12-15": {"A": _bar(1.000, 1.019, 1.002, 1.003)}})
+        self.assertEqual((be["touch_first"], be["eval_return"], be["impact"]),
+                         ("BREAKEVEN", Decimal("0.005"), Decimal("-50.00")))
+        stag_lines = dict(lines, stagnant_days=2, stagnant_return="0.010", max_days=5)
+        stag = run({
+            "2026-12-15": {"A": _bar(1.000, 1.010, 0.995, 1.004)},
+            "2026-12-16": {"A": _bar(1.004, 1.008, 0.998, 1.002)},
+        }, lines=stag_lines)
+        self.assertEqual((stag["touch_first"], stag["eval_return"], stag["impact"]),
+                         ("STAGNANT", Decimal("0.002"), Decimal("-20.00")))
+        # Regime thresholds differ: a -2.2% dip stops out BEAR (-2.0%) but not BULL (-2.5%).
+        bear = exits.levels("BEAR_DEFENSE", None, "0.10", exits.PARAMETERS)
+        bull = exits.levels("BULL_OFFENSE", None, "0.10", exits.PARAMETERS)
+        dip = {"2026-12-15": {"A": _bar(0.998, 1.000, 0.978, 0.990)}}
+        self.assertEqual(run(dip, lines=bear)["touch_first"], "STOP")
+        self.assertEqual(run(dip, lines=bull)["status"], "PARTIAL")
 
     def test_entry_outcome_charges_account_costs(self):
         from modules.strategy_hermes.simulator import ExecutionRules
         net = ExecutionRules(version="v", fee_rate="0.0001", minimum_fee="5.00", slippage_bps="1")
         days = ["2026-12-14", "2026-12-15"]
         bars = {"2026-12-15": {"A": _bar(0.995, 1.000, 0.975, 0.980)}}
-        gross = ri._entry_outcome("1.000", "2026-12-14", "A", days, bars, budget="10000")
-        cost = ri._entry_outcome("1.000", "2026-12-14", "A", days, bars, budget="10000", exec_rules=net)
+        lines = dict(stop="0.020", arm="0.018", target="0.022", drawdown="0.015",
+                     high="0.06", stagnant_days=3, stagnant_return="0.010", max_days=3)
+        gross = ri._entry_outcome("1.000", "2026-12-14", "A", days, bars, budget="10000", lines=lines)
+        cost = ri._entry_outcome("1.000", "2026-12-14", "A", days, bars, budget="10000", exec_rules=net, lines=lines)
         self.assertGreater(cost["impact"], gross["impact"])
         self.assertLess(cost["eval_return"], gross["eval_return"])
 
@@ -259,11 +282,11 @@ class RestrictionImpactsIntegration(unittest.TestCase):
                 VALUES (%s,'159980.SZ','quotes:2026-12-16T10:49:55+08:00:159980.SZ','2026-12-16T10:49:55+08:00',%s)""",
                          (self.ns, json.dumps(dict(price_cny="1.000", ask1_cny="1.001", bid1_cny="0.999",
                                                    observed_at="2026-12-16T10:49:55+08:00"))))
-        # Daily bars: 159819 & 516150 hit STOP (-2%); 512170 hits TARGET (+3% open); 159207 falls post-exit.
+        # Daily bars: 159819 & 516150 hit STOP (-2.5% range floor); 512170 hits TARGET (+3% open); 159207 falls post-exit.
         self.bars.add("2026-12-09", [dict(ts_code="159530.SZ", open=1.02, high=1.03, low=1.01, close=1.025)])
         self.bars.add("2026-12-17", [
-            dict(ts_code="159819.SZ", open=0.99, high=1.00, low=0.975, close=0.98),
-            dict(ts_code="516150.SH", open=0.99, high=1.00, low=0.975, close=0.98),
+            dict(ts_code="159819.SZ", open=0.99, high=1.00, low=0.970, close=0.975),
+            dict(ts_code="516150.SH", open=0.99, high=1.00, low=0.970, close=0.975),
             dict(ts_code="512170.SH", open=1.03, high=1.04, low=1.02, close=1.035),
             dict(ts_code="159207.SZ", open=1.19, high=1.20, low=1.16, close=1.17),
             dict(ts_code="159530.SZ", open=1.00, high=1.01, low=0.97, close=0.98),
@@ -275,18 +298,21 @@ class RestrictionImpactsIntegration(unittest.TestCase):
         res = ri.read(self.ledger, DAYS, "start=2026-12-01&end=2026-12-23", now=now)
         by_id = {r["rule_id"]: r for r in res["rules"]}
         self.assertEqual(res["totals"]["catalog_rules"], 21)
+        self.assertIn("thresholds", res)
+        self.assertEqual(set(res["thresholds"]["regimes"]), {"BEAR_DEFENSE", "RANGE_ROTATION", "BULL_OFFENSE"})
 
         # Cancelled buy order is NOT double-counted with audit row.
         self.assertEqual(by_id["THIN_BOOK_CANCEL"]["triggers"], 1)
         self.assertEqual(by_id["THIN_BOOK_CANCEL"]["verdict"], "MISSED_PROFIT")
         self.assertEqual(by_id["THIN_BOOK_CANCEL"]["net_impact_cny"], "-325.00")
 
-        # Same-day repeated CHASE_DAY_HIGH triggers 2 times, counts once in net_impact_cny.
+        # Same-day repeated CHASE_DAY_HIGH triggers 2 times, counts once in net_impact_cny (RANGE floor stop = -2.5%).
         self.assertEqual((by_id["CHASE_DAY_HIGH"]["triggers"], by_id["CHASE_DAY_HIGH"]["unique_targets"]), (2, 1))
-        self.assertEqual(by_id["CHASE_DAY_HIGH"]["net_impact_cny"], "232.00")
+        self.assertEqual(by_id["CHASE_DAY_HIGH"]["net_impact_cny"], "290.00")
         self.assertEqual((by_id["CHASE_DAY_HIGH"]["positive_count"], by_id["CHASE_DAY_HIGH"]["decided"]), (1, 1))
         chase_events = [e for e in res["events"] if e["rule_id"] == "CHASE_DAY_HIGH"]
         self.assertEqual(sum(1 for e in chase_events if e["dedup_primary"]), 1)
+        self.assertEqual(chase_events[0]["threshold_lines"]["stop"], "0.025")
 
         # Pre-admission unready + diagnostic demotion excluded from totals.
         self.assertEqual(by_id["PRE_ADMISSION_UNREADY"]["triggers"], 1)
@@ -401,24 +427,24 @@ class RestrictionImpactsIntegration(unittest.TestCase):
                   ('tickflow','510002.SH','2026-12-15T10:37:00+08:00',1.000,%s),
                   ('tickflow','510003.SH','2026-12-15T10:37:00+08:00',1.000,%s)
                 ON CONFLICT DO NOTHING""", (self.batch_id, self.batch_id, self.batch_id))
-        # On 2026-12-16: all 3 holdings rise +1.0%; C1 and C2 both hit STOP (-2.0%).
+        # On 2026-12-16: all 3 holdings rise +1.0%; C1 and C2 both hit STOP (-2.5% range floor).
         self.bars.add("2026-12-16", [
             dict(ts_code="510001.SH", open=1.00, high=1.01, low=1.00, close=1.01),
             dict(ts_code="510002.SH", open=1.00, high=1.01, low=1.00, close=1.01),
             dict(ts_code="510003.SH", open=1.00, high=1.01, low=1.00, close=1.01),
-            dict(ts_code="510010.SH", open=0.99, high=1.00, low=0.975, close=0.98),
-            dict(ts_code="510020.SH", open=0.99, high=1.00, low=0.975, close=0.98),
+            dict(ts_code="510010.SH", open=0.99, high=1.00, low=0.970, close=0.975),
+            dict(ts_code="510020.SH", open=0.99, high=1.00, low=0.970, close=0.975),
         ])
         now = datetime(2026, 12, 23, 15, 30, tzinfo=CHINA)
         res = ri.read(self.ledger, DAYS, "start=2026-12-01&end=2026-12-23", now=now)
         by_etf = {e["etf"]: e for e in res["events"] if e["rule_id"] == "LIMIT_RANGE_ROTATION"}
         c1, c2 = by_etf["510010.SH"], by_etf["510020.SH"]
-        # C1 takes 9,000 shadow slot (avoids 2% loss = +180.00).
+        # C1 takes 9,000 shadow slot (avoids 2.5% loss = +225.00).
         self.assertEqual((c1["dedup_primary"], c1["budget_or_amount_cny"], c1["rule_impact_cny"]),
-                         (True, "9000.00", "180.00"))
-        # C2 overflows ceiling -> excess return is -2% - (+1%) = -3%, swap impact +270.00, not summed.
+                         (True, "9000.00", "225.00"))
+        # C2 overflows ceiling -> excess return is -2.5% - (+1%) = -3.5%, swap impact +315.00, not summed.
         self.assertEqual((c2["dedup_primary"], c2["touch_first"], c2["eval_return"], c2["rule_impact_cny"]),
-                         (False, "CAPACITY_FULL", "-0.030000", "270.00"))
+                         (False, "CAPACITY_FULL", "-0.035000", "315.00"))
         rule = next(r for r in res["rules"] if r["rule_id"] == "LIMIT_RANGE_ROTATION")
-        self.assertEqual((rule["triggers"], rule["unique_targets"], rule["net_impact_cny"]), (2, 1, "180.00"))
-        self.assertEqual(res["totals"]["entry_net_impact_cny"], "180.00")
+        self.assertEqual((rule["triggers"], rule["unique_targets"], rule["net_impact_cny"]), (2, 1, "225.00"))
+        self.assertEqual(res["totals"]["entry_net_impact_cny"], "225.00")

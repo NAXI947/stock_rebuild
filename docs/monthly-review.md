@@ -37,7 +37,7 @@ scp telestock:/opt/1panel/apps/local/stock-system/monthly-review/data/months/202
 
 ## 口径标注
 
-- 自 2026-12-09 起门限为 `exit_parameter_sets` 版本 1，月表以 `closed_cycles[].parameters_version` 区分，标注 `v2.2.1-param` 口径。
+- 自 2026-12-09 起门限为 `exit_parameter_sets` 版本 1，月表以 `closed_cycles[].parameters_version` 区分，标注 `v2.2.1-param` 口径。2026-12-24 起 `关闭周期` 表末追加 8 列门限底座字段（`门限版本`、`ATR来源`、`生效ATR`、`当笔止损线`、`当笔保本线`、`当笔目标线`、`当笔回撤线`、`最大持有天数`，总计 50 列）；`入场门禁拦截明细` 在保留原始 `T+1 / T+3 涨跌幅` 与收盘广度的基础上追加 9 列（总计 30 列），包含当档门限线及与线上工作台同口径（`v22-regime-thresholds-net`）的「按门限模拟收益率」「门限触及结果」，仅读本地已有 `md_bars` 与 `supplier_market_batches` 日线，不调用 Tushare 补齐。
 - 日线多头列（`metrics(period=20)`）与线上 OCTOP v2.2.1 震荡档入场过滤调用同一纯函数 [daily_trend](../modules/strategy_hermes/stage2/daily_trend.py)：`MA20_prev=(C1+…+C20)/20`、`MA20_now=(C2+…+C20+P)/20`，多头为 `P>MA20_now 且 MA20_now−MA20_prev≥0`；一致性由 [测试](../tests/test_monthly_daily.py) 固定。月报读本地复盘库日线（缺 T-1 时用次日报价昨收 `NEXT_SESSION_PRE_CLOSE`），线上读 `etf_statistics_daily`，仅缺 T-1 时用研判冻结报价的 `pre_close_cny`；两边日线来源不同时以各自记录为准。
 - 大类映射在 `tools/sector_families.json`，2026-12-08 补登：稀土永磁 `kaipanla:801016` → 有色/黄金，大飞机 `kaipanla:801358` 与燃气轮机 `kaipanla:801880` → 军工/商业航天，卫生护理 `kaipanla:801956` → 医药/创新药。2026-12-08 23:00 起采集器使用版本目录 `releases/3c75806-v221` 与 worker 镜像 `f7401546`（新版 `tools/monthly_daily.py` 从 worker 镜像导入 `daily_trend`，须用含 `84fb162` 及以后的 worker 镜像启动）。
 

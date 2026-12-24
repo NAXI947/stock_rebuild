@@ -1,5 +1,15 @@
 # 策略与架构变更记录
 
+## 2026-12-24 · 统一线上工作台与离线月报的三档止盈止损门限计算底座（系统架构）
+
+- **阶段**。已完成代码修改、本机/调测机测试与离线月报独立容器（`stock-v4-monthly-review`）重导；因当前处于盘中交易时段，未重启 `stock-v4-backend` / `stock-v4-worker` / `stock-v4-web`，待盘后按标准 `deploy/release.sh` 流程切换镜像。无数据库迁移，线上/模拟交易执行引擎逻辑未改动。
+- **起因**。线上工作台「交易限制规则影响」此前写死固定常数（`+2.2% / −2.0% / 3日`）评估反事实收益，未读取工作台已生效的三档门限表（`exit_parameter_sets`）与标的 `ATR20`；离线 Excel 缺少每笔交易的门限底座列与同口径门限模拟列。
+- **变更**。
+  - **线上 WEB（`modules/strategy_hermes/restriction_impacts.py`、`web/app.js`）**：评估版本升级为 `v22-regime-thresholds-net`。从 `exit_parameter_sets` 读取事件当时生效的三档门限版本，结合大盘档位、标的 `ATR20`（候选自带或本地已加载日线回算，缺失按策略修订备用值/档位下限）与涨跌幅限制调用 `ratchet_v22.levels` 算出当笔 `stop / arm / target / drawdown / high / stagnant_days / stagnant_return / max_days`，在 T+1 起的最大持有期内模拟（新增 `BREAKEVEN`、`STAGNANT` 触线标签）。接口顶层返回 `thresholds`（当前版本、区间涉及版本及三档参数表），逐笔返回 `parameters_version`、`atr20`、`atr_source`、`effective_atr`、`threshold_lines`。工作台顶部新增「当前交易底座 · 三档止盈止损门限」面板，明细与 CSV 同步展示当笔门限。
+  - **离线 EXCEL（`tools/monthly_book.py`）**：`关闭周期` 表末追加 8 列冻结门限底座（共 50 列）；`入场门禁拦截明细` 保留原始 `T+1 / T+3 涨跌幅` 供调参，表末追加 9 列当档门限与同口径模拟收益率/触线结果（共 30 列）。纯本地只读，严禁调用 Tushare 补齐。
+- **入口**。`modules/strategy_hermes/restriction_impacts.py`、`web/app.js`、`tools/monthly_book.py`、`tests/test_restriction_impacts.py`、`tests/test_monthly_book.py`、`tests/test_backtest_trades_ui.mjs`。
+- **说明文档**。[研判对比](candidate-validation.md#统一评估公式与去重口径)、[月度复盘](monthly-review.md)。
+
 ## 2026-12-23 · 修正交易限制影响评估的价格时点、退出口径与容量影子池（系统架构）
 
 - **阶段**。2026-12-23 收盘后完成本机、调测服务器及执行服务器只读核验，随即提交推送并发布到执行服务器（只改只读评估模块与前端卡片，无数据库迁移，模拟账户、策略修订和实盘跟单保持不变）。

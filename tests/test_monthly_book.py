@@ -27,7 +27,7 @@ class PG:
     def __init__(self,state):
         self.state=state
 
-    def execute(self,sql,params):
+    def execute(self,sql,params=None):
         if "SELECT body FROM v22_accounts" in sql:
             return Rows([(self.state,)])
         if "FROM v22_quotes" in sql:
@@ -198,7 +198,7 @@ class MonthlyBookTest(unittest.TestCase):
         pos["lines"]={"arm":"0.02","target":"0.028"}
         state={"orders":orders,"closed_cycles":[pos]}
         class RichPG(PG):
-            def execute(self,sql,params):
+            def execute(self,sql,params=None):
                 if "FROM round_tasks" in sql and "report_id=%s" in sql:
                     return Rows([("10:35",)])
                 if "FROM v22_quotes" in sql and "ORDER BY (quote->>'price_cny')::numeric DESC" in sql:
@@ -206,7 +206,7 @@ class MonthlyBookTest(unittest.TestCase):
                 return super().execute(sql,params)
         book.freeze_fee_basis(self.db,"ns",state)
         c,_,_=book.cycle_review(RichPG(state),self.db,"ns",state,pos)
-        self.assertEqual(len(c),42)
+        self.assertEqual(len(c),50)
         self.assertEqual(c[26],"10:35")
         self.assertEqual(c[27],Decimal("0.035"))
         self.assertEqual(c[28],"2026-11-26")
@@ -223,7 +223,7 @@ class MonthlyBookTest(unittest.TestCase):
                 sheet=ET.fromstring(z.read("xl/worksheets/sheet2.xml"))
                 ns={"s":"http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
                 self.assertEqual(sheet.find(".//s:c[@r='AB2']",ns).get("s"),"2")
-                self.assertEqual(sheet.find(".//s:c[@r='AQ2']",ns),None)
+                self.assertEqual(sheet.find(".//s:c[@r='AY2']",ns),None)
                 self.assertEqual(sheet.find(".//s:c[@r='AF2']//s:t",ns).text,"Y")
 
         # Next-day peak and neither breakeven nor target touched
@@ -236,7 +236,7 @@ class MonthlyBookTest(unittest.TestCase):
         pos2["lines"]={"arm":"0.02","target":"0.028"}
         state2={"orders":orders2,"closed_cycles":[pos2]}
         class NextDayPG(PG):
-            def execute(self,sql,params):
+            def execute(self,sql,params=None):
                 if "FROM round_tasks" in sql and "report_id=%s" in sql:
                     return Rows([("14:30",)])
                 if "FROM v22_quotes" in sql and "ORDER BY (quote->>'price_cny')::numeric DESC" in sql:
@@ -272,7 +272,7 @@ class MonthlyBookTest(unittest.TestCase):
         ]
         state={"orders":orders,"closed_cycles":[pos],"audit":audit}
         class GatePG(PG):
-            def execute(self,sql,params):
+            def execute(self,sql,params=None):
                 if "FROM qmt_live_snapshots" in sql:
                     return Rows([({"skipped_cycles":{cid:{"reason":"SKIP_INTRADAY_SYS_RISK"}}},)])
                 if "FROM round_tasks" in sql and "report_id=%s" in sql:
@@ -313,17 +313,23 @@ class MonthlyBookTest(unittest.TestCase):
         guards=book.guard_review(GatePG(state),self.db,"ns",state,date(2026,12,1),date(2027,1,1),
                                  breadth_cache={},eod_cache={},next_day_cache={},now=after_close)
         self.assertEqual(len(guards),3)
-        self.assertEqual(len(guards[0]),21)
+        self.assertEqual(len(guards[0]),30)
         by_reason={r[6]:r for r in guards}
         self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][10],Decimal("0.60"))
         self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][14],Decimal("0.05"))
         self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][15],Decimal("0.10"))
         self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][17],Decimal("0.48"))
         self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][19],Decimal("0.31"))
+        self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][21],"v0")
+        self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][24],Decimal("0.025"))
+        self.assertEqual(by_reason["SKIP_CHASE_DAY_GAIN"][27],5)
         self.assertEqual(by_reason["SKIP_INTRADAY_SYS_RISK"][12],"RED")
         self.assertIsNone(by_reason["SKIP_INTRADAY_SYS_RISK"][14])
         self.assertEqual(by_reason["SKIP_CHASE_DAY_HIGH"][5],"成交前撤单")
         self.assertEqual(by_reason["SKIP_CHASE_DAY_HIGH"][8],Decimal("0.02"))
+        # Threshold columns on closed cycle (42..49)
+        self.assertEqual(c[42],"v0")
+        self.assertEqual(len(c),50)
         # Unclosed session (11:00 < 15:00) must never populate close price or EOD breadth
         self.assertIsNone(book.local_close_on(GatePG(state),self.db,"159613.SZ",date(2026,12,21),now=mid_day))
         self.assertEqual(book.eod_breadth_on(GatePG(state),date(2026,12,21),now=mid_day),(None,None))
@@ -338,6 +344,27 @@ class MonthlyBookTest(unittest.TestCase):
                 labels=[el.text for el in s1.findall(".//s:c/s:is/s:t",ns)]
                 self.assertIn("禁止追高拦截次数",labels)
                 self.assertIn("红灯开仓周期数（实盘跳过）",labels)
+
+    def test_guard_range_budget_rounding_and_missing_regime_uses_range(self):
+        audit=[
+            {"etf":"159613.SZ","event":"octop-r1","reason":"SKIP_NON_BULLISH_DAILY_IN_RANGE",
+             "published_at":"2026-12-16T09:38:00+08:00","last_price":"1.00"},
+        ]
+        state={"capital":"50000.00","regime":"BEAR_DEFENSE","orders":[],"closed_cycles":[],"audit":audit}
+        self.db.execute("INSERT INTO md_bars VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        ("159613.SZ","2026-12-17","test","test","2026-12-17T15:00:00+08:00","1.00","1.01","0.99","1.00","1000000"))
+        class RangePG(PG):
+            def execute(self,sql,params=None):
+                if "FROM supplier_trade_calendar" in sql:
+                    return Rows([(date(2026,12,17),)])
+                return super().execute(sql,params)
+        after_close=datetime(2026,12,21,15,5,tzinfo=book.CHINA)
+        guards=book.guard_review(RangePG(state),self.db,"ns",state,date(2026,12,1),date(2027,1,1),
+                                 breadth_cache={},eod_cache={},next_day_cache={},now=after_close)
+        self.assertEqual(len(guards),1)
+        self.assertEqual(guards[0][24],Decimal("0.025"))
+        self.assertEqual(guards[0][27],5)
+        self.assertEqual(guards[0][29],"PARTIAL")
 
     def test_one_invalid_closed_cycle_keeps_fill_evidence_and_other_rows(self):
         good,og=makepos(1)

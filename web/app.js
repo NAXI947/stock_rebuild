@@ -3634,7 +3634,8 @@ async function exportValidation(kind) {
     ["3日最低",r=>r.r_3d_min],["结果",r=>TOUCH_LABELS[r.touch_first] || (r.status==="NO_BAR"?"缺行情":r.status?"待更多交易日":"待行情")],
     ["账户",r=>r.account_status]], data.candidates);
 }
-const TOUCH_LABELS = {TARGET:"先触达止盈", STOP:"先触达止损", BOTH:"同日双触", TIMEOUT:"3 日未触及",
+const TOUCH_LABELS = {TARGET:"先触达止盈", STOP:"先触达止损", BOTH:"同日双触", TIMEOUT:"持仓期满未触及",
+  BREAKEVEN:"触保本平仓", STAGNANT:"滞涨退出",
   UNFILLABLE:"不可成交", SAME_DAY_BOUGHT:"同日已买·计价差", CAPACITY_FULL:"满额·换仓对照"};
 function validationRow(label, stats) {
   return [label, stats.samples, stats.decided, pct(stats.target_first,100), pct(stats.stop_first,100),
@@ -3806,13 +3807,48 @@ async function exportRestrictionImpacts(cached) {
     ["大盘档位",r=>restrictionRegimeLabel(r.regime)],["拦截环节",r=>r.stage],["原因码",r=>r.reason],["触发详情",r=>r.detail],
     ["参考价",r=>r.ref_price],["对比价",r=>r.compare_price],["T+1 涨跌",r=>r.t1_return],["评估期涨跌",r=>r.eval_return],
     ["触线结果",r=>TOUCH_LABELS[r.touch_first] || r.touch_first || ""],["基准金额（元）",r=>r.budget_or_amount_cny],
-    ["规则净贡献（元）",r=>r.rule_impact_cny],["同日首次计入",r=>r.dedup_primary ? "是" : "否"],["单笔结论",verdictName]],
+    ["规则净贡献（元）",r=>r.rule_impact_cny],["门限版本",r=>r.parameters_version != null ? "v"+r.parameters_version : ""],
+    ["ATR来源",r=>r.atr_source || ""],["生效ATR",r=>r.effective_atr || ""],
+    ["当笔止损线",r=>r.threshold_lines?.stop || ""],["当笔保本线",r=>r.threshold_lines?.arm || ""],
+    ["当笔目标线",r=>r.threshold_lines?.target || ""],["当笔回撤线",r=>r.threshold_lines?.drawdown || ""],
+    ["最大天数",r=>r.threshold_lines?.max_days ?? ""],
+    ["同日首次计入",r=>r.dedup_primary ? "是" : "否"],["单笔结论",verdictName]],
     data.events || []);
+}
+function thresholdBasisPanel(thresholds) {
+  if (!thresholds || !thresholds.regimes) return null;
+  const wrap = elt("div",undefined,"validation-thresholds-basis");
+  const verLabel = "门限 v"+(thresholds.active_version ?? 0);
+  const revLabel = thresholds.strategy_revision_id ? " · 策略 "+thresholds.strategy_revision_id : "";
+  const used = thresholds.versions_used || [];
+  const multiNote = used.length > 1 ? "（区间涉及门限 "+used.map(v => "v"+v).join(" / ")+"，各笔按当时生效版本计算）" : "";
+  wrap.append(elt("p","当前交易底座 · "+verLabel+revLabel+multiNote,"muted validation-note"));
+  const fmtRange = (arr, sign="") => arr ? (sign+(Number(arr[1])*100).toFixed(2)+"%–"+(Number(arr[2])*100).toFixed(2)+"%（"+arr[0]+"×ATR）") : "—";
+  const order = ["BEAR_DEFENSE", "RANGE_ROTATION", "BULL_OFFENSE"];
+  wrap.append(table(
+    ["大盘档位","硬止损","保本触发","目标减半","峰值回撤","滞涨退出","最大持有"],
+    order.filter(k => thresholds.regimes[k]).map(k => {
+      const r = thresholds.regimes[k];
+      return [
+        restrictionRegimeLabel(k),
+        fmtRange(r.stop, "−"),
+        fmtRange(r.arm, "+"),
+        fmtRange(r.target, "+"),
+        fmtRange(r.drawdown, "−"),
+        r.stagnant_days+" 日 <+"+(Number(r.stagnant_return)*100).toFixed(1)+"%",
+        r.max_days+" 日",
+      ];
+    }),
+    "暂无门限配置"
+  ));
+  return wrap;
 }
 function restrictionImpactsCard(impacts) {
   const node = card("交易限制规则影响：规避风险 vs 丢失利润");
   if (!impacts) { node.append(elt("p","限制规则影响接口暂不可用。","muted")); return node; }
-  node.append(elt("p","覆盖盘中红灯、大盘档位容量、趋势与禁追高、选基准入与去重、盘口撤单、卖出确认及实盘跟单五大类限制。入场拦截取决策时刻的最新报价，按 3 日分批止盈止损评估（+2.2% 先卖一半，其余挂 +0.6% 保本与 1.5% 峰值回撤；−2.0% 止损；计入账户佣金与滑点）；同日稍后账户已买入同一标的时只计延迟入场的价差；涨停无卖盘和停牌、陈旧盘口记为不可成交（0 元），同日同时触及止盈止损线无法判先后，记为持平（0 元）。档位持仓与仓位上限按 5 只 / 90% 本金封顶维护只读影子槽位池，仅将受档位压降留空的可用额度计入限仓净贡献，超出封顶容量的候选对比同期在持组合收益（满额换仓对照，不重复累加本金）。红灯提前卖出优先对比同一周期随后按基础线卖出的价格，没有后续基础线成交时对比 T+1 收盘价；转弱延迟卖出对比周期后续实际出场价。次数、均值与净贡献统一按同日同标的首次触发去重统计（正值表示少亏或保住利润，负值表示少赚或扩大回撤）。","muted"));
+  node.append(elt("p","覆盖盘中红灯、大盘档位容量、趋势与禁追高、选基准入与去重、盘口撤单、卖出确认及实盘跟单五大类限制。入场拦截取决策时刻的最新报价，按事件当时生效的三档止盈止损门限版本与标的 20 日 ATR（缺失按策略修订备用值/档位下限）在 T+1 起的最大持有期内模拟（含止损、保本、目标减半、峰值回撤、滞涨退出及账户佣金与滑点）；同日稍后账户已买入同一标的时只计延迟入场的价差；涨停无卖盘和停牌、陈旧盘口记为不可成交（0 元），同日同时触及止盈止损线无法判先后，记为持平（0 元）。档位持仓与仓位上限按 5 只 / 90% 本金封顶维护只读影子槽位池，仅将受档位压降留空的可用额度计入限仓净贡献，超出封顶容量的候选对比同期在持组合收益（满额换仓对照，不重复累加本金）。红灯提前卖出优先对比同一周期随后按基础线卖出的价格，没有后续基础线成交时对比 T+1 收盘价；转弱延迟卖出对比周期后续实际出场价。次数、均值与净贡献统一按同日同标的首次触发去重统计（正值表示少亏或保住利润，负值表示少赚或扩大回撤）。","muted"));
+  const basisPanel = thresholdBasisPanel(impacts.thresholds);
+  if (basisPanel) node.append(basisPanel);
   const t = impacts.totals || {};
   const strip = elt("div",undefined,"turnover-metrics validation-metrics");
   const posRate = t.decided ? pct(t.positive_count / t.decided, 100) : "—";
@@ -3922,7 +3958,11 @@ function restrictionImpactsCard(impacts) {
     }
     const eventRows = shownEvents.map(e => {
       const rule = ruleMap[e.rule_id];
-      const evalSub = TOUCH_LABELS[e.touch_first] || (e.compare_price != null ? "对比价 "+decimalText(e.compare_price,3) : null);
+      const baseEvalSub = TOUCH_LABELS[e.touch_first] || (e.compare_price != null ? "对比价 "+decimalText(e.compare_price,3) : null);
+      const tl = e.threshold_lines;
+      const lineSub = tl ? "止损−"+(Number(tl.stop)*100).toFixed(2)+"%/目标+"+(Number(tl.target)*100).toFixed(2)+"%/"+tl.max_days+"日" : null;
+      const evalSub = [baseEvalSub, lineSub].filter(Boolean).join(" · ") || null;
+      const stageSub = e.parameters_version != null ? e.stage+" · 门限v"+e.parameters_version : e.stage;
       const dedupNote = e.touch_first === "CAPACITY_FULL" ? "满额换仓·未累加" : "同日重复·未累加";
       const impactNode = e.dedup_primary === false
         ? cellStack(fmtSignedDecimal(e.rule_impact_cny), dedupNote, {mainTone: toneOf(e.rule_impact_cny)})
@@ -3931,7 +3971,7 @@ function restrictionImpactsCard(impacts) {
         cellStack(String(e.at).slice(5,16).replace("T"," "), e.slot ? e.slot+" 轮" : e.trade_date),
         cellStack(elt("strong", rule?.name || e.rule_id), e.reason),
         cellStack(e.etf+(e.name ? " "+e.name : ""), sectorText(e.sector_id)),
-        cellStack(restrictionRegimeLabel(e.regime), e.stage),
+        cellStack(restrictionRegimeLabel(e.regime), stageSub),
         e.detail,
         decimalText(e.ref_price, 3),
         signed(e.t1_return, signedPct(e.t1_return)),

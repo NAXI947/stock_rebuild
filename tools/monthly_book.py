@@ -536,6 +536,316 @@ def local_price_at(pg, ns, etf, at):
     return num(qrow[0]) if qrow else None
 
 
+def _load_param_sets(pg, ns):
+    """Read-only historical exit_parameter_sets (gracefully empty on minimal test mocks)."""
+    try:
+        rows = pg.execute(
+            """SELECT version, status, parameters, effective_date::text, applied_at
+               FROM exit_parameter_sets WHERE ns=%s AND status IN ('APPLIED', 'SUPERSEDED')
+               ORDER BY version ASC""",
+            (ns,),
+        ).fetchall()
+    except Exception:
+        return []
+    out = []
+    for row in rows:
+        version, status, params, eff_day, applied_at = row
+        out.append(dict(version=int(version), status=status, parameters=obj(params),
+                        effective_date=eff_day, applied_at=applied_at))
+    return out
+
+
+def _effective_parameters(state, param_sets, at):
+    from modules.strategy_hermes import ratchet_v22 as exits
+    day = at.date().isoformat()
+    chosen = None
+    for row in param_sets or ():
+        raw = row.get("parameters")
+        if not (isinstance(raw, dict) and set(raw) == set(exits.PARAMETERS)):
+            continue
+        applied = row.get("applied_at")
+        if applied is not None:
+            if stamp(applied) <= at:
+                chosen = row
+        elif row.get("effective_date") and row["effective_date"] <= day:
+            chosen = row
+    if chosen is not None:
+        return chosen["version"], exits.normalize_parameters(chosen["parameters"])
+    raw_state = state.get("parameters")
+    if not param_sets and isinstance(raw_state, dict) and set(raw_state) == set(exits.PARAMETERS):
+        return int(state.get("parameters_version") or 0), exits.normalize_parameters(raw_state)
+    return 0, exits.PARAMETERS
+
+
+def _load_local_ohlc(pg, db, etf, days, *, cache=None, now=None):
+    """Pure local read-only OHLC bars ``{day: {open, high, low, close, pre_close}}``. Never calls Tushare."""
+    from tools.monthly_daily import daily_bar
+    valid_days = [d for d in days if _is_closed(d, now)]
+    if not valid_days:
+        return {}
+    result = {}
+    missing = []
+    for d in valid_days:
+        key = (etf, d)
+        if cache is not None and key in cache:
+            if cache[key]:
+                result[d] = cache[key]
+            continue
+        bar = daily_bar(db, etf, d)
+        if bar and all(num(bar.get(k)) is not None for k in ("open", "high", "low", "close")):
+            item = dict(open=num(bar["open"]), high=num(bar["high"]), low=num(bar["low"]),
+                        close=num(bar["close"]), pre_close=None)
+            if cache is not None:
+                cache[key] = item
+            result[d] = item
+        else:
+            missing.append(d)
+    if missing:
+        day_set = {d.isoformat() for d in missing}
+        try:
+            rows = pg.execute(
+                """SELECT body FROM supplier_market_batches
+                   WHERE provider='tickflow' AND endpoint='etf_statistics_daily'
+                     AND scope->>'ts_code'=%s
+                   ORDER BY collected_at DESC, batch_id DESC LIMIT 3""",
+                (etf,),
+            ).fetchall()
+        except Exception:
+            rows = []
+        found = {}
+        for (raw_body,) in rows:
+            body = obj(raw_body) or {}
+            for row in body.get("rows") or ():
+                td = row.get("trade_date")
+                if td not in day_set or td in found or row.get("code") != etf:
+                    continue
+                o, h, l, c = (num(row.get(k)) for k in ("open_cny", "high_cny", "low_cny", "close_cny"))
+                if None in (o, h, l, c) or not (0 < l <= min(o, c) <= max(o, c) <= h):
+                    continue
+                found[td] = dict(open=o, high=h, low=l, close=c, pre_close=num(row.get("pre_close_cny")))
+        for d in missing:
+            item = found.get(d.isoformat())
+            if cache is not None:
+                cache[(etf, d)] = item
+            if item:
+                result[d] = item
+    return result
+
+
+def _local_atr20(pg, db, etf, day, cal_days, *, cache=None, now=None):
+    prior = [d for d in cal_days if d < day]
+    if len(prior) < 20:
+        return None
+    need = prior[-(20 + 2):]
+    bars = _load_local_ohlc(pg, db, etf, need, cache=cache, now=now)
+    for lag in (0, 1):
+        end = len(prior) - lag
+        if end < 20:
+            continue
+        window = prior[end - 20:end]
+        total, ok = D(0), True
+        for i, d in enumerate(window):
+            b = bars.get(d)
+            if not b:
+                ok = False
+                break
+            base = b.get("pre_close")
+            if base is None or base <= 0:
+                prev_idx = len(prior) - lag - 20 + i - 1
+                if prev_idx >= 0:
+                    prev_b = bars.get(prior[prev_idx])
+                    base = prev_b["close"] if prev_b else None
+            if base is None or base <= 0 or b["low"] <= 0 or b["high"] < b["low"]:
+                ok = False
+                break
+            total += max(b["high"] - b["low"], abs(b["high"] - base), abs(b["low"] - base)) / base
+        if ok:
+            return (total / 20).quantize(D("0.000001"))
+    return None
+
+
+def _simulate_threshold_exit(ref, day, future_days, bars, lines, exec_rules, *, limit_ratio="0.10", budget=D("10000.00")):
+    """Same exit simulation as modules.strategy_hermes.restriction_impacts._entry_outcome."""
+    from modules.strategy_hermes.simulator import affordable, buy, floor_lot, money, new_book, sell, shares
+    if ref is None or ref <= 0 or not future_days:
+        return None, None
+    budget = money(budget)
+    max_days = int(lines["max_days"])
+    avail = []
+    for d in future_days[:max_days]:
+        if d not in bars:
+            break
+        avail.append((d, bars[d]))
+    if not avail:
+        return None, None
+    qty = affordable(budget, exec_rules, ref, 100)
+    if qty <= 0:
+        return D(0), "UNFILLABLE"
+    book = new_book(exec_rules)
+    book["cash"] = str(money(budget + D("1000.00")))
+    buy(book, exec_rules, qty, ref, day, avail[0][0])
+    stop_pct, arm_pct = D(str(lines["stop"])), D(str(lines["arm"]))
+    target_pct, dd_pct = D(str(lines["target"])), D(str(lines["drawdown"]))
+    high_pct = D(str(lines["high"]))
+    stagnant_days, stagnant_ret = int(lines["stagnant_days"]), D(str(lines["stagnant_return"]))
+    wide = num(limit_ratio) == D("0.20")
+    arm_factor = D("1.010") if wide else D("1.005")
+    target_factor = D("1.010") if wide else D("1.006")
+    up, down = ref * (1 + target_pct), ref * (1 - stop_pct)
+    arm_px, high_px = ref * (1 + arm_pct), ref * (1 + high_pct)
+    peak, trail, armed_floor = ref, None, None
+    reduced, touch = False, None
+
+    def dd_rate(cur_peak):
+        return dd_pct * D("0.75") if cur_peak >= high_px else dd_pct
+
+    for index, (when, raw) in enumerate(avail, 1):
+        o, h, l, c = raw["open"], raw["high"], raw["low"], raw["close"]
+        if shares(book) <= 0:
+            break
+        if not reduced:
+            if armed_floor is not None:
+                if o <= armed_floor:
+                    sell(book, exec_rules, shares(book), o, when)
+                    touch = "BREAKEVEN"
+                    break
+                if o < up and h >= up and l <= armed_floor:
+                    return D(0), "BOTH"
+                if o >= up or h >= up:
+                    touch = "TARGET"
+                    sale_px = o if o >= up else up
+                    half = floor_lot(D(shares(book)) / 2, 100)
+                    if half <= 0:
+                        sell(book, exec_rules, shares(book), sale_px, when)
+                        break
+                    sell(book, exec_rules, half, sale_px, when)
+                    reduced = True
+                    armed_floor = max(armed_floor, ref * target_factor)
+                    start = o if o >= up else h
+                    peak = max(peak, start)
+                    trail = max(armed_floor, peak * (1 - dd_rate(peak)))
+                    if o >= up and l <= trail:
+                        sell(book, exec_rules, shares(book), trail, when)
+                        break
+                    peak = max(peak, h)
+                    trail = max(trail, armed_floor, peak * (1 - dd_rate(peak)))
+                    if c <= trail:
+                        sell(book, exec_rules, shares(book), trail, when)
+                        break
+                elif l <= armed_floor:
+                    sell(book, exec_rules, shares(book), armed_floor, when)
+                    touch = "BREAKEVEN"
+                    break
+                else:
+                    peak = max(peak, h)
+            else:
+                if o <= down:
+                    sell(book, exec_rules, shares(book), o, when)
+                    touch = "STOP"
+                    break
+                if o < up and h >= up and l <= down:
+                    return D(0), "BOTH"
+                if o >= up or h >= up:
+                    touch = "TARGET"
+                    sale_px = o if o >= up else up
+                    half = floor_lot(D(shares(book)) / 2, 100)
+                    if half <= 0:
+                        sell(book, exec_rules, shares(book), sale_px, when)
+                        break
+                    sell(book, exec_rules, half, sale_px, when)
+                    reduced = True
+                    armed_floor = ref * target_factor
+                    start = o if o >= up else h
+                    peak = max(peak, start)
+                    trail = max(armed_floor, peak * (1 - dd_rate(peak)))
+                    if o >= up and l <= trail:
+                        sell(book, exec_rules, shares(book), trail, when)
+                        break
+                    peak = max(peak, h)
+                    trail = max(trail, armed_floor, peak * (1 - dd_rate(peak)))
+                    if c <= trail:
+                        sell(book, exec_rules, shares(book), trail, when)
+                        break
+                elif l <= down:
+                    sell(book, exec_rules, shares(book), down, when)
+                    touch = "STOP"
+                    break
+                elif o >= arm_px or h >= arm_px:
+                    armed_floor = ref * arm_factor
+                    peak = max(peak, h)
+                    if (o >= arm_px and l <= armed_floor) or c <= armed_floor:
+                        sell(book, exec_rules, shares(book), armed_floor, when)
+                        touch = "BREAKEVEN"
+                        break
+                else:
+                    peak = max(peak, h)
+        else:
+            if o <= trail:
+                sell(book, exec_rules, shares(book), o, when)
+                break
+            peak = max(peak, o)
+            trail = max(trail, armed_floor, peak * (1 - dd_rate(peak)))
+            if l <= trail:
+                sell(book, exec_rules, shares(book), trail, when)
+                break
+            peak = max(peak, h)
+            trail = max(trail, armed_floor, peak * (1 - dd_rate(peak)))
+            if c <= trail:
+                sell(book, exec_rules, shares(book), trail, when)
+                break
+        if shares(book) > 0:
+            if index >= max_days:
+                sell(book, exec_rules, shares(book), c, when)
+                touch = touch or "TIMEOUT"
+                break
+            if not reduced and index >= stagnant_days and (c / ref - 1) < stagnant_ret:
+                sell(book, exec_rules, shares(book), c, when)
+                touch = "STAGNANT"
+                break
+    if shares(book) > 0:
+        if not reduced:
+            return None, "PARTIAL"
+        sell(book, exec_rules, shares(book), avail[-1][1]["close"], avail[-1][0])
+    profit = money(D(book["realized"]))
+    return profit / budget, touch or "TIMEOUT"
+
+
+def _same_day_real_buys(state):
+    by_key = defaultdict(list)
+    for cyc in state.get("closed_cycles") or ():
+        bought = [f for f in (cyc.get("book") or {}).get("fills", ()) if f.get("action") == "BUY"]
+        qty = sum(int(f["quantity"]) for f in bought)
+        if qty:
+            avg = sum(num(f["amount"]) for f in bought) / qty
+            by_key[(cyc.get("day"), cyc.get("etf"))].append((fill_at(bought[0]), avg))
+    for code, pos in (state.get("positions") or {}).items():
+        bought = [f for f in (pos.get("book") or {}).get("fills", ()) if f.get("action") == "BUY"]
+        qty = sum(int(f["quantity"]) for f in bought)
+        if qty:
+            avg = sum(num(f["amount"]) for f in bought) / qty
+            by_key[(pos.get("day"), code)].append((fill_at(bought[0]), avg))
+    return by_key
+
+
+def _entry_lines_of(pos):
+    daily = pos.get("daily") or ()
+    first_before = daily[0].get("before") if daily and isinstance(daily[0], dict) else None
+    lines = first_before if isinstance(first_before, dict) and "stop" in first_before else (pos.get("lines") or {})
+    p_ver = pos.get("parameters_version")
+    atr_src = lines.get("atr_source") or ("MEASURED" if pos.get("atr") is not None else "FLOOR")
+    eff_atr = num(lines.get("effective_atr")) if lines.get("effective_atr") is not None else num(pos.get("atr"))
+    return [
+        f"v{p_ver}" if p_ver is not None else "v0",
+        atr_src,
+        eff_atr,
+        num(lines.get("stop")),
+        num(lines.get("arm")),
+        num(lines.get("target")),
+        num(lines.get("drawdown")),
+        int(lines["max_days"]) if lines.get("max_days") is not None else None,
+    ]
+
+
 def cycle_review(pg, db, ns, state, pos, *, skipped_map=None, breadth_cache=None, eod_cache=None, next_day_cache=None, now=None):
     from tools.monthly_daily import daily_bar, metrics
     etf = pos["etf"]
@@ -659,7 +969,7 @@ def cycle_review(pg, db, ns, state, pos, *, skipped_map=None, breadth_cache=None
               slot,max_float_return,peak_day.isoformat() if peak_day else None,
               yn(peak_day == opened.date()) if peak_day else None,yn(hit_be),yn(hit_target),
               rev_id,entry_high_pct,up_ratio,board_up,risk_state,live_status,
-              t0_up,t0_board,t1_up,t1_board]
+              t0_up,t0_board,t1_up,t1_board,*_entry_lines_of(pos)]
     return cycle,fill_rows,exit_rows
 
 
@@ -852,12 +1162,49 @@ def _risk_state_at(timeline, ts):
     return state
 
 
-def guard_review(pg, db, ns, state, first, stop, *, breadth_cache=None, eod_cache=None, next_day_cache=None, now=None):
-    """Entry-gate skips and cancelled BUY orders with local-only T+1/T+3 follow-up."""
+def guard_review(pg, db, ns, state, first, stop, *, breadth_cache=None, eod_cache=None, next_day_cache=None,
+                 param_sets=None, now=None):
+    """Entry-gate skips and cancelled BUY orders with local-only T+1/T+3 and threshold simulation."""
+    from modules.strategy_hermes import account_v22, ratchet_v22 as exits
+    from modules.strategy_hermes.simulator import money
+    from modules.strategy_hermes.stage2 import market_regime
+    from modules.strategy_hermes.stage2.product_admission import price_limit_ratio
     rows = []
     risk_timeline = _audit_risk_timeline(state.get("audit"))
     slot_cache = {}
     cal_cache = {}
+    ohlc_cache = {}
+    param_sets = _load_param_sets(pg, ns) if param_sets is None else param_sets
+    exec_rules = account_v22.execution_rules(state)
+    same_day_buys = _same_day_real_buys(state)
+    day_regime_hint = {}
+    for a in state.get("audit") or ():
+        if a.get("regime") in exits.PARAMETERS:
+            ts0 = stamp(a.get("published_at") or a.get("data_at") or a.get("at"))
+            if ts0:
+                day_regime_hint.setdefault(ts0.date(), a["regime"])
+    try:
+        all_cal = [r[0] for r in pg.execute(
+            "SELECT DISTINCT cal_date FROM supplier_trade_calendar WHERE exchange='SSE' AND is_open ORDER BY cal_date ASC"
+        ).fetchall()]
+    except Exception:
+        all_cal = []
+    try:
+        regime_series = market_regime.stored_series(pg)
+    except Exception:
+        regime_series = {}
+    regime_cache = {}
+
+    def regime_on(day_date):
+        if day_date not in regime_cache:
+            prior = [d for d in all_cal if d < day_date]
+            if prior and regime_series:
+                regime_cache[day_date] = market_regime.classify(
+                    regime_series, prior[-1].isoformat(), "DUAL"
+                )["market_regime"]
+            else:
+                regime_cache[day_date] = day_regime_hint.get(day_date) or "RANGE_ROTATION"
+        return regime_cache[day_date]
 
     def slot_for(rid):
         if not rid or not rid.startswith("octop-"):
@@ -894,6 +1241,46 @@ def guard_review(pg, db, ns, state, first, stop, *, breadth_cache=None, eod_cach
             t3 = ratio(c3 - ref_price, ref_price) if c3 is not None else None
         return t1, t3
 
+    def threshold_sim(etf, ts, regime, ref_price, reason, cand_atr=None, cand_limit=None, rev=None):
+        if regime in exits.PARAMETERS:
+            eff_regime = regime
+        elif reason == "SKIP_NON_BULLISH_DAILY_IN_RANGE":
+            eff_regime = "RANGE_ROTATION"
+        else:
+            eff_regime = regime_on(ts.date())
+        p_ver, params = _effective_parameters(state, param_sets, ts)
+        limit = str(cand_limit) if cand_limit else price_limit_ratio(etf)[0]
+        atr_val = num(cand_atr)
+        if atr_val is None and all_cal:
+            atr_val = _local_atr20(pg, db, etf, ts.date(), all_cal, cache=ohlc_cache, now=now)
+        revision = rev if isinstance(rev, dict) and "fallback_atr" in rev else (
+            state.get("strategy_revision") if isinstance(state.get("strategy_revision"), dict) and "fallback_atr" in state.get("strategy_revision") else None
+        )
+        lines = exits.levels(eff_regime, str(atr_val) if atr_val is not None else None, limit, params, revision=revision)
+        atr_src = lines.get("atr_source") or ("MEASURED" if atr_val is not None else "FLOOR")
+        eff_atr = num(lines.get("effective_atr"))
+        sim_ret, touch = None, None
+        if reason == "SKIP_LIMIT_UP":
+            touch = "UNFILLABLE"
+        else:
+            later = [b for b in same_day_buys.get((ts.date().isoformat(), etf), ()) if b[0] > ts]
+            if later and ref_price and ref_price > 0:
+                _, buy_px = min(later, key=lambda b: b[0])
+                slip = num(getattr(exec_rules, "slippage_bps", None)) or D(0)
+                est = ref_price * (1 + slip / 10000)
+                sim_ret = buy_px / est - 1 if est > 0 else None
+                touch = "SAME_DAY_BOUGHT"
+            elif ref_price and ref_price > 0 and all_cal:
+                future = [d for d in all_cal if d > ts.date()][:int(lines["max_days"])]
+                bars = _load_local_ohlc(pg, db, etf, future, cache=ohlc_cache, now=now)
+                budget = account_v22.CAPS.get(eff_regime, account_v22.CAPS["RANGE_ROTATION"])
+                cap = num(state.get("capital")) or D("50000.00")
+                unit = money(min(cap * budget[1] / budget[0], cap * D("0.25")))
+                sim_ret, touch = _simulate_threshold_exit(ref_price, ts.date(), future, bars, lines, exec_rules,
+                                                          limit_ratio=limit, budget=unit)
+        return [f"v{p_ver}", atr_src, eff_atr, num(lines["stop"]), num(lines["arm"]),
+                num(lines["target"]), int(lines["max_days"]), sim_ret, touch]
+
     for a in state.get("audit") or ():
         reason = a.get("reason")
         if reason not in GUARD_REASONS:
@@ -923,11 +1310,12 @@ def guard_review(pg, db, ns, state, first, stop, *, breadth_cache=None, eod_cach
         t0_up, t0_board = eod_breadth_on(pg, ts.date(), eod_cache, now=now)
         t1_day = next_trade_day(pg, ts.date(), next_day_cache)
         t1_up, t1_board = eod_breadth_on(pg, t1_day, eod_cache, now=now)
+        tail = threshold_sim(etf, ts, a.get("regime"), ref_price, reason)
         rows.append([
             ts.date().isoformat(), ts.strftime("%H:%M:%S"), slot, etf, a.get("regime"),
             stage, reason, threshold, day_gain, day_high_gain,
             up_ratio, board_up, risk_state, ref_price, t1, t3, event,
-            t0_up, t0_board, t1_up, t1_board,
+            t0_up, t0_board, t1_up, t1_board, *tail,
         ])
 
     for o in state.get("orders") or ():
@@ -939,8 +1327,9 @@ def guard_review(pg, db, ns, state, first, stop, *, breadth_cache=None, eod_cach
         etf = o.get("etf")
         oid = o.get("id") or ""
         cg = o.get("chase_guard") or {}
+        cand = o.get("candidate") or {}
         reason = o.get("close_reason") or o.get("last_block") or ("CANCEL_CHASE_GUARD" if cg else "CANCELLED_BUY")
-        rid = (o.get("candidate") or {}).get("report_id") or (oid.split(":", 1)[0] if oid.startswith("octop-") else None)
+        rid = cand.get("report_id") or (oid.split(":", 1)[0] if oid.startswith("octop-") else None)
         slot = slot_for(rid)
         threshold = num(cg.get("max_day_gain")) if cg.get("max_day_gain") is not None else num(cg.get("max_day_high_gain"))
         day_gain = num(cg.get("day_gain"))
@@ -957,11 +1346,14 @@ def guard_review(pg, db, ns, state, first, stop, *, breadth_cache=None, eod_cach
         t0_up, t0_board = eod_breadth_on(pg, ts.date(), eod_cache, now=now)
         t1_day = next_trade_day(pg, ts.date(), next_day_cache)
         t1_up, t1_board = eod_breadth_on(pg, t1_day, eod_cache, now=now)
+        tail = threshold_sim(etf, ts, cg.get("regime"), ref_price, reason,
+                             cand_atr=cand.get("atr"), cand_limit=cand.get("limit_ratio"),
+                             rev=o.get("strategy_revision"))
         rows.append([
             ts.date().isoformat(), ts.strftime("%H:%M:%S"), slot, etf, cg.get("regime"),
             "成交前撤单", reason, threshold, day_gain, day_high_gain,
             up_ratio, board_up, risk_state, ref_price, t1, t3, oid,
-            t0_up, t0_board, t1_up, t1_board,
+            t0_up, t0_board, t1_up, t1_board, *tail,
         ])
 
     rows.sort(key=lambda r: (r[0], r[1], r[3] or ""))
@@ -974,14 +1366,16 @@ CYCLE_HEAD = ["周期 ID","ETF","买入档位","买入时间 · 上海","买入�
     "缓冲差价率","合格退出批次数","费用状态","入场 MA 状态","入场行情源时",
     "买入轮次","持仓最高浮盈","最高浮盈日期","最高浮盈在买入当天","触及保本线","触及目标线",
     "策略版本","买时最高涨幅","入场全市场上涨占比","入场板块上涨占比","开仓红灯状态","实盘跟随状态",
-    "当日收盘全市场上涨占比","当日收盘板块上涨占比","T+1 收盘全市场上涨占比","T+1 收盘板块上涨占比"]
+    "当日收盘全市场上涨占比","当日收盘板块上涨占比","T+1 收盘全市场上涨占比","T+1 收盘板块上涨占比",
+    "门限版本","ATR来源","生效ATR","当笔止损线","当笔保本线","当笔目标线","当笔回撤线","最大持有天数"]
 EXIT_HEAD = ["周期 ID","ETF","退出原因","触发时间","触发行情源时","实际卖出时间","实际卖价","份额",
              "卖时日K强","卖后最高","当日收盘","缓冲模拟卖价","缓冲差价率","观测到的卖后最高","回放状态","订单 ID"]
 FILL_HEAD = ["周期 ID","ETF","成交动作","成交时间","行情源时","成交价","份额","金额（元）","费用（元）","触发原因","订单 ID",
              "盘口参考价","盘口深度（元）"]
 GUARD_HEAD = ["日期","时间","轮次","ETF","大盘档位","拦截环节","拦截原因","阈值","当时现价涨幅","当时最高涨幅",
               "全市场上涨占比","板块上涨占比","红灯状态","拦截参考价","T+1 涨跌幅","T+3 涨跌幅","事件 / 订单 ID",
-              "当日收盘全市场上涨占比","当日收盘板块上涨占比","T+1 收盘全市场上涨占比","T+1 收盘板块上涨占比"]
+              "当日收盘全市场上涨占比","当日收盘板块上涨占比","T+1 收盘全市场上涨占比","T+1 收盘板块上涨占比",
+              "门限版本","ATR来源","生效ATR","当档止损线","当档保本线","当档目标线","最大持有天数","按门限模拟收益率","门限触及结果"]
 SECTOR_HEAD = ["日期","轮次","周起始日","大类","板块名称","板块代码","模型原判","证据等级","可开仓 READY",
     "最高暴露候选 ETF","暂停状态","已知暴露","近五日观测均额（元）","有效日数","完整五日全天均额（元）",
     "扩池初选 ≥3000万元","最高暴露并列数","执行原因","报告 ID"]
@@ -1129,7 +1523,7 @@ def export_month(pg, db, ns, month, output, *, start_day=None):
             fills.extend(f)
             exits.extend(x)
     guards = guard_review(pg, db, ns, state, first, stop, breadth_cache=breadth_cache,
-                          eod_cache=eod_cache, next_day_cache=next_day_cache)
+                          eod_cache=eod_cache, next_day_cache=next_day_cache, param_sets=_load_param_sets(pg, ns))
     main,candidates,grouped,missing=sector_review(pg,db,ns,first,stop)
     checks=[
       ["以损定仓","T+0 午后硬止损 ≥30%，或多次单笔净亏接近 300–380 元并拖累净值","人工评审"],
@@ -1150,7 +1544,8 @@ def export_month(pg, db, ns, month, output, *, start_day=None):
       ["VWAP 站稳","两次不同源时、间隔≤30秒且在 VWAP 上方。行情来自订单/成交时已收到的记录。"],
       ["卖后模拟","按实际卖出起观测，峰值含成交所用行情价。回撤≥0.6%或跌破 VWAP 首触，取随后的有效买一（≤30秒）；无触发到15:00取收盘买一。费用状态=已核且周期记录了卖出滑点（slippage_bps）时，模拟卖价=有效买一×(1−滑点率)，与实际成交同口径；缺滑点记录的旧周期不扣滑点。"],
       ["持仓过程","买入轮次取买单关联报告 round_tasks.slot；持仓最高浮盈取买入至最终平仓期间 v22_quotes 逐笔观测价最高点相对买入加权价的涨幅（不含买入前当日高点），最高浮盈日期为首次触及该最高价的上海日期；触及保本线按账本 breakeven_price 激活或最高价达到 cost×(1+arm) 判定；触及目标线按目标减半或最高价达到 cost×(1+target) 判定（含 T+0 当日触及但次日未触发减半的情形）。"],
-      ["入场门禁与事后表现","汇总 audit 中的禁止追高（SKIP_CHASE_DAY_GAIN / SKIP_CHASE_DAY_HIGH）、盘中红灯（SKIP_INTRADAY_SYS_RISK）、震荡非多头（SKIP_NON_BULLISH_DAILY_IN_RANGE）、盘口深度不足（SKIP_THIN_BOOK）及买单撤单。判定时刻全市场/板块上涨占比优先取 collected_at ≤ 判定时刻的实时快照（无未来数据），仅在本地库缺失时回退 audit 自带值。表末「当日收盘」与「T+1 收盘」广度仅取 14:55–15:05 已收盘窗口，用于回测预判准确性；T+1 / T+3 涨跌幅仅从本地已有日线（md_bars）与盘中观测价（supplier_etf_quote_observations）只读计算，不调用 Tushare 补齐；未收盘或缺失均留空。"],
+      ["入场门禁与事后表现","汇总 audit 中的禁止追高（SKIP_CHASE_DAY_GAIN / SKIP_CHASE_DAY_HIGH）、盘中红灯（SKIP_INTRADAY_SYS_RISK）、震荡非多头（SKIP_NON_BULLISH_DAILY_IN_RANGE）、盘口深度不足（SKIP_THIN_BOOK）及买单撤单。判定时刻全市场/板块上涨占比优先取 collected_at ≤ 判定时刻的实时快照（无未来数据），仅在本地库缺失时回退 audit 自带值。表末「当日收盘」与「T+1 收盘」广度仅取 14:55–15:05 已收盘窗口，用于回测预判准确性；原始 T+1 / T+3 涨跌幅保留未裁剪走势供调门限使用。「按门限模拟收益率」与「门限触及结果」按与线上工作台相同的三档止盈止损门限版本、ATR20、T+1 规则及账户佣金滑点模拟（仅读取本地已有 md_bars 与 supplier_market_batches 日线，不调用 Tushare 补齐；未收盘或缺失均留空）。"],
+      ["门限底座","关闭周期表末追加门限版本、ATR来源、生效ATR、当笔止损线、当笔保本线、当笔目标线、当笔回撤线、最大持有天数，取自周期入场时已冻结的参数快照，用于复盘三档门限松紧。"],
       ["卖后缺口","相邻源时超过30秒（扣午休）后停止首触判定。卖后观测到全天最高价，或卖后累计日高进一步创新高且取得全天最终最高时，确认卖后最高；其余只展示已观测最高。买一需有足额深度。"],
       ["分批","不同退出订单/不同成交批次逐行保留。多合格批次见明细，不用最终退出覆盖前序减半。"],
       ["满10周期决策","各月按自然月展示。以正式起点起整周期累计满10笔作复核；跨月时合并相邻月的周期ID去重。两周踏空按连续两周跨月核对；周月汇总只含本文件覆盖日期。"],
@@ -1175,12 +1570,12 @@ def export_month(pg, db, ns, month, output, *, start_day=None):
         ["常见退出代码","STOP_LOSS_HIT 为硬止损，AI_FIRST_WEAK_REDUCE 为首次转弱减仓，TIME_EXIT_STAGNANT 为滞涨退出。TARGET_PROFIT_REDUCE 为目标减半，TRAILING_TAKE_PROFIT 为移动止盈，TIME_EXIT_MAX_DAYS 为持有时间上限。"]
     ])
     sheets=[("月度统计",["指标","值","口径 / 覆盖"],summary,set()),
-        ("关闭周期",CYCLE_HEAD,cycles,{9,12,13,21,27,33,34,35,38,39,40,41}),("成交批次",FILL_HEAD,fills,set()),
+        ("关闭周期",CYCLE_HEAD,cycles,{9,12,13,21,27,33,34,35,38,39,40,41,44,45,46,47,48}),("成交批次",FILL_HEAD,fills,set()),
         ("合格退出",EXIT_HEAD,exits,{12}),("主线踏空明细",SECTOR_HEAD,main,{11}),
         ("踏空候选明细",SECTOR_HEAD,[r for r in candidates if r[9]],{11}),
         ("周月踏空汇总",["范围","周期起点","大类","板块","板块代码","触发次数"],grouped,set()),
         ("决策与签核",["项目","判据 / 签核项","状态"],checks,set()),("填报口径",["项目","说明"],notes,set()),
-        ("入场门禁拦截明细",GUARD_HEAD,guards,{7,8,9,10,11,14,15,17,18,19,20})]
+        ("入场门禁拦截明细",GUARD_HEAD,guards,{7,8,9,10,11,14,15,17,18,19,20,23,24,25,26,28})]
     write_xlsx(output,sheets)
     return dict(month=month,cycles=len(cycles),fills=len(fills),eligible_exits=len(exits),guard_rows=len(guards),
                 sector_rows=len(main),

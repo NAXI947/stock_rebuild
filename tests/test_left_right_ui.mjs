@@ -422,6 +422,45 @@ test("five-round card lays sectors against rounds with entry, streaks, exit and 
   assert.equal(css(card(),"slot").length,0);
 });
 
+test("matrix cells are ochre intensity heat tiles with solid phase chips and paper-backed change",()=>{
+  const {card}=openOverview(overview());
+  const tiles=card().querySelectorAll('[data-testid="heat-tile"]');
+  assert.ok(tiles.length);
+  // 热力只用赭石同色系深浅编码相位强度：加强 > 维持 > 减弱。
+  const alpha=t=>parseFloat(/rgba\(122,78,34,([\d.]+)\)/.exec(t.style.background)[1]);
+  const byKind=k=>tiles.filter(t=>t.dataset.kind===k);
+  assert.ok(byKind("strengthen").length&&byKind("maintain").length&&byKind("weaken").length);
+  assert.ok(alpha(byKind("strengthen")[0])>alpha(byKind("maintain")[0])&&alpha(byKind("maintain")[0])>alpha(byKind("weaken")[0]));
+  assert.ok(tiles.every(t=>/^rgba\(122,78,34,/.test(t.style.background)),"热力不得混入红绿底");
+  // 每砖首子为实底白字相位印章（与活动方向/弹层同一组件），保留 ×N 与涨跌幅。
+  assert.ok(tiles.every(t=>t.children[0].className.startsWith("rm-chip rm-")));
+  assert.ok(tiles.every(t=>t.children[0].dataset.testid==="round-chip"));
+  const changed=tiles.filter(t=>t.querySelector('[data-testid="heat-change"]'));
+  assert.ok(changed.length);
+  assert.ok(changed.every(t=>t.querySelector('[data-testid="heat-change"]').parent.className.includes("heat-foot")),"涨跌幅落纸底小条保证红绿对比");
+  assert.ok(card().querySelector('[data-testid="heat-legend"]'));
+  assert.ok(card().textContent.includes("赭石深浅＝相位强度")&&card().textContent.includes("红绿细条＝涨跌幅度"));
+});
+
+test("phase chip solid backgrounds keep white text at WCAG >=4.5:1 across the three surfaces",()=>{
+  const cssText=readFileSync(new URL("../web/style.css",import.meta.url),"utf8");
+  const grab=(scope,name)=>{
+    const block=(scope==="overview"?cssText.split("body.page-overview {")[1]:cssText.split(":root {")[1]).split("}")[0];
+    return new RegExp(name+":\\s*(#[0-9a-f]{6})").exec(block)[1];
+  };
+  const lum=hex=>{const c=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(v=>v<=.03928?v/12.92:((v+.055)/1.055)**2.4);return .2126*c[0]+.7152*c[1]+.0722*c[2];};
+  const contrast=(a,b)=>{const [hi,lo]=[lum(a),lum(b)].sort((p,q)=>q-p);return (hi+.05)/(lo+.05);};
+  const palette={strengthen:grab("overview","--up"),weaken:grab("overview","--down"),
+    new:grab("root","--phase-new"),maintain:grab("root","--slate"),retreat:grab("root","--plum")};
+  for (const [kind,hex] of Object.entries(palette))
+    assert.ok(contrast(hex,"#ffffff")>=4.5,kind+" 实底白字对比应 ≥4.5:1，实际 "+contrast(hex,"#ffffff").toFixed(2));
+  // 印章以 CSS 变量绑定实底白字，矩阵/活动方向/弹层共用同一 rm-chip 组件。
+  assert.ok(cssText.includes(".rm-strengthen { --chip: var(--up); --chip-ink: #fff }"));
+  assert.ok(cssText.includes(".rm-weaken { --chip: var(--down); --chip-ink: #fff }"));
+  assert.ok(cssText.includes(".rm-new { --chip: var(--phase-new); --chip-ink: #fff }"));
+  assert.ok(cssText.includes(".rm-maintain { --chip: var(--slate); --chip-ink: #fff }"));
+});
+
 test("active directions are grouped by phase with sector names and the longest streak first",()=>{
   const member=(phase,streak,label,name)=>({phase,streak,label,name,member:true,report_id:"report-"+phase+streak});
   const {root}=openOverview(overview({rotation:{
@@ -430,14 +469,22 @@ test("active directions are grouped by phase with sector names and the longest s
     "kaipanla:15":member("WEAKEN",3,"减弱×3",null)}}));
   const groups=css(root,"dir-groups")[0].children, lines={};
   for (let i=0;i<groups.length;i+=2) lines[groups[i].textContent]=groups[i+1].children.map(item=>item.textContent);
-  assert.deepEqual(lines,{"加强0":["无"],"新增1":["丁新增"],"维持1":["丙维持×2"],"减弱3":["乙减弱×5","kaipanla:15减弱×3","甲减弱"]});
+  // 成员为热力砖：板块名 + ×连续次数（>1 才标），相位词由组头实底印章统一表达。
+  assert.deepEqual(lines,{"加强0":["无"],"新增1":["丁"],"维持1":["丙×2"],"减弱3":["乙×5","kaipanla:15×3","甲"]});
   assert.deepEqual(groups.filter((_,i)=>i%2===0).map(head=>head.className),
     ["rm-chip rm-strengthen","rm-chip rm-new","rm-chip rm-maintain","rm-chip rm-weaken"]);
   const [named,unnamed]=groups[7].children;
-  assert.equal(named.className,"dir-item dir-weaken dir-run");
-  assert.equal(groups[7].children[2].className,"dir-item dir-weaken");
+  assert.equal(named.className,"dir-heat dir-weaken");
+  assert.equal(groups[7].children[2].className,"dir-heat dir-weaken");
   assert.equal(named.title,"kaipanla:12\n最近一次变动的报告 report-WEAKEN5");
   assert.match(unnamed.title,/^未取得板块名称/);
+  // 热力砖锚定 data-testid：连续次数越长赭石越深（同色系深浅），且与组头相位一致。
+  const heats=root.querySelectorAll('[data-testid="dir-heat"]');
+  assert.equal(heats.length,5);
+  assert.deepEqual(heats.map(h=>h.dataset.streak),["0","2","5","3","1"]);
+  assert.ok(heats.every(h=>h.dataset.phase==="weaken"||h.dataset.phase==="maintain"||h.dataset.phase==="new"));
+  const alpha=h=>parseFloat(/rgba\(122,78,34,([\d.]+)\)/.exec(h.style.background)[1]);
+  assert.ok(alpha(named)>alpha(unnamed)&&alpha(unnamed)>alpha(groups[7].children[2]),"连续次数越长热力越深");
   assert.equal(css(openOverview(overview()).root,"dir-groups").length,0);
   assert.ok(openOverview(overview()).root.textContent.includes("当前暂无已确认的活动方向"));
 });
@@ -579,16 +626,31 @@ test("overview follows the four-layer layout: conclusion + KPIs, main table, fol
   assert.equal(etid("overview-alerts"),null);
 });
 
-test("sparkline draws a trajectory with dots and a final accent point, or a muted note when sparse",()=>{
+test("sparkline plots per-round values downward when fading, with red/green callouts under each point",()=>{
   const {context}=harness(()=>({}));
-  const chart=context.sparkline([{label:"09:35",value:0},{label:"10:35",value:0.01},{label:"13:05",value:0.02}],{startLabel:"09:35",endLabel:"13:05"});
-  assert.equal(walk(chart,node=>node.tagName==="polyline").length,1);
+  const chart=context.sparkline([{label:"09:35",value:0.0315},{label:"10:35",value:0.0105},{label:"13:05",value:0.0102},
+    {label:"14:05",value:0.006},{label:"14:30",value:0.0058}]);
+  assert.ok(chart.querySelector('[data-testid="spark-line"]'));
+  const dots=chart.querySelectorAll('[data-testid="spark-point"]');
+  assert.equal(dots.length,5);
   assert.equal(css(chart,"spark-end").length,1);
-  assert.equal(css(chart,"spark-dots")[0].children.length,2);
-  assert.ok(chart.textContent.includes("09:35")&&chart.textContent.includes("13:05"));
+  const tops=dots.map(dot=>parseFloat(dot.style.top));
+  assert.ok(tops.every((top,i)=>!i||top>tops[i-1]),"涨幅一路递减时轨迹应一路向下");
+  const values=chart.querySelectorAll('[data-testid="spark-value"]');
+  assert.deepEqual(values.map(v=>v.textContent),["+3.15%","+1.05%","+1.02%","+0.60%","+0.58%"]);
+  assert.ok(values.every(v=>v.className.includes("up")));
+  assert.deepEqual(dots.map(dot=>dot.dataset.label),["09:35","10:35","13:05","14:05","14:30"]);
+  assert.ok(chart.textContent.includes("09:35")&&chart.textContent.includes("14:30"));
+  // 自检：收盘下跌的板块，末点必须在起点下方，且末点标注绿色。
+  const down=context.sparkline([{label:"09:35",value:0.021},{label:"14:30",value:-0.012}]);
+  const downDots=down.querySelectorAll('[data-testid="spark-point"]');
+  assert.ok(parseFloat(downDots[1].style.top)>parseFloat(downDots[0].style.top));
+  const downValues=down.querySelectorAll('[data-testid="spark-value"]');
+  assert.equal(downValues[1].textContent,"-1.20%");
+  assert.ok(downValues[1].className.includes("down"));
   const sparse=context.sparkline([{label:"09:35",value:0}],{});
   assert.ok(sparse.textContent.includes("暂无足够轨迹数据"));
-  assert.equal(walk(sparse,node=>node.tagName==="polyline").length,0);
+  assert.equal(sparse.querySelectorAll('[data-testid="spark-line"]').length,0);
 });
 
 test("status is a colored short word with a dot, separate from gray caliber text",()=>{
@@ -615,6 +677,34 @@ test("overview tables render status as colored words and money with thousands se
   assert.ok(qmt.textContent.includes("386,420"));
 });
 
+test("live account KPI row keeps four compact cards with A-share pnl coloring and neutral fees",()=>{
+  const {root}=openOverview(overview({qmt_summary:{snapshot_at:"2026-12-25T15:14:13+08:00",account_alias:"hermes-auto",account_tail:"9072",
+    strategy_asset_base:"75231.20",strategy_market_value:"14490.00",strategy_position_ratio_pct:"19.26",
+    cash_available:"60740.20",cash_ratio_pct:"80.74",qmt_float_profit_cny:"-378.00",ledger_realized_pnl_cny:"-1357.95",
+    total_fees_cny:"158.62",top_positions:[]}}));
+  const strip=root.querySelector('[data-testid="qmt-kpis"]');
+  assert.ok(strip,"实盘摘要应有 KPI 行");
+  assert.equal(strip.children.length,4);
+  assert.ok(root.querySelector('[data-testid="qmt-kpi-base"]').textContent.includes("75,231.20"));
+  const pos=root.querySelector('[data-testid="qmt-kpi-position"]');
+  assert.ok(pos.textContent.includes("14,490.00")&&pos.textContent.includes("19.26%"));
+  assert.ok(root.querySelector('[data-testid="qmt-kpi-cash"]').textContent.includes("60,740.20"));
+  // 第四卡三值各自成 span：负数绿、正数红、费用保持默认墨色。
+  const triple=css(root.querySelector('[data-testid="qmt-kpi-pnl"]'),"qmt-kpi-value")[0];
+  assert.equal(triple.children.length,5);
+  assert.equal(triple.children[0].textContent,"-378.00");
+  assert.ok(triple.children[0].className.includes("down"));
+  assert.equal(triple.children[2].textContent,"-1,357.95");
+  assert.ok(triple.children[2].className.includes("down"));
+  assert.equal(triple.children[4].textContent,"158.62");
+  assert.ok(!triple.children[4].className.includes("up")&&!triple.children[4].className.includes("down"));
+  const gain=openOverview(overview({qmt_summary:{snapshot_at:"2026-12-25T15:14:13+08:00",qmt_float_profit_cny:"12.5",
+    ledger_realized_pnl_cny:"0",total_fees_cny:"1"}}));
+  const gainTriple=css(gain.root.querySelector('[data-testid="qmt-kpi-pnl"]'),"qmt-kpi-value")[0];
+  assert.ok(gainTriple.children[0].className.includes("up"),"正浮盈应红色");
+  assert.ok(!gainTriple.children[2].className.includes("up")&&!gainTriple.children[2].className.includes("down"),"零已实现不着涨跌色");
+});
+
 test("sector detail modal shows the trajectory and round evidence, then drills into the saved report",async()=>{
   const view=overview();
   const reportRow={id:"report-14:05",at:"2026-11-20T14:05:40+08:00",status:"PARTIAL",round_slot:"14:05",
@@ -626,6 +716,15 @@ test("sector detail modal shows the trajectory and round evidence, then drills i
   const modal=page.context.openSectorModal({name:sector.name,rounds:sector.rounds},view);
   assert.equal(modal.dialog.open,true);
   assert.ok(css(modal.body,"spark-wrap").length,"弹层应含 1.5 日轨迹 sparkline");
+  // 轨迹与表格同源：取每轮时点涨跌幅，而非累计值（累计会把递减涨幅画成上扬线）。
+  assert.deepEqual(modal.body.querySelectorAll('[data-testid="spark-value"]').map(v=>v.textContent),
+    ["-1.23%","-1.23%","+0.40%"]);
+  // 方向一轨迹：折线 + 区间带（当日活动板块 min–max），图下注明离散度参照、非个券不确定度。
+  assert.ok(modal.body.querySelector('[data-testid="spark-band"]'),"弹层轨迹应含区间带");
+  assert.ok(modal.body.querySelector('[data-testid="spark-zero"]'),"跨零轴应画零线");
+  assert.ok(modal.body.querySelector('[data-testid="spark-band-cap"]').textContent.includes("离散度参照，非个券不确定度"));
+  // 弹层相位列与矩阵/活动方向同一枚实底白字印章。
+  assert.ok(modal.body.querySelectorAll('[data-testid="round-chip"]').length>=4);
   assert.ok(modal.body.textContent.includes("研判证据"));
   const drill=modal.body.querySelector('[data-testid="sector-report-open"]');
   assert.ok(drill,"应有查看完整报告入口");

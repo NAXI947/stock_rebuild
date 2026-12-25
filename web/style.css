@@ -1,5 +1,5 @@
 :root {
-  /* 主色改为藏青/深板岩；红绿(--up/--down)只留给 A 股涨跌语义 */
+  /* 主色改为藏青/深板岩；红绿(--up/--down)用于 A 股涨跌语义及加强/减弱相位 */
   --brand: #1e3a5f; --brand-dark: #16293f; --brand-light: #e8eef5;
   --ink: #172b36; --muted: #526572; --paper: #fff; --background: #f4f7f8;
   --line: #dce5e9; --up: #b42318; --down: #087443; --warm: #8a5700;
@@ -7,11 +7,13 @@
   --sans: "Inter", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
   --mono: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace;
   --card: 12px; --control: 8px;
-  /* 纸感研报（方向 A）点缀色：赭石/墨/板岩/琥珀/梅紫；红绿(--up/--down)仅留给涨跌与盈亏。 */
+  /* 纸感研报（方向 A）点缀色：赭石/墨/板岩/琥珀/梅紫；红绿(--up/--down)用于涨跌、盈亏与加强/减弱相位。 */
   --accent: #9c5b21; --accent-deep: #7a4e22; --accent-soft: #f3e7d3; --accent-line: #dcc4a0;
   --slate: #5c5344; --slate-soft: #efe8da; --paper-deep: #f3ecdd;
   --amber: #8a5700; --amber-soft: #f6ecd6; --amber-line: #e0cfa0;
   --plum: #8e3b62; --plum-soft: #f6e9ef; --plum-line: #e3c2d3;
+  /* 新增相位蓝：与红(加强)/绿(减弱)/板岩(维持)四相一眼可分 */
+  --phase-new: #2f6fdb;
   --quiet: #9a8f7c; --line-soft: #e6ddcc;
   --display: "Songti SC", "STSong", "SimSun", "Source Han Serif SC", "Noto Serif CJK SC", Georgia, "Times New Roman", serif;
 }
@@ -215,35 +217,40 @@ progress { width: 100%; height: 12px; accent-color: var(--brand) }
 .round-matrix thead th > .muted { font-weight: 400; line-height: 32px }
 .round-matrix th:first-child { position: sticky; left: 0; z-index: 1; width: 104px; padding-left: 0; background: var(--paper); color: var(--ink); font-size: 13px; text-align: left; white-space: normal; overflow-wrap: anywhere }
 .round-matrix tbody tr:hover > * { background: var(--background) }
-.rm-cell { display: grid; justify-items: center; gap: 2px }
-/* 方角印章块相位：墨色加强 / 赭石新增 / 板岩维持 / 琥珀减弱 / 梅紫退潮；红绿不用于相位。 */
+/* 方角印章块相位：实底白字（加强红 / 减弱绿 / 新增蓝 / 维持板岩 / 退潮梅紫），白字对比均 ≥4.5:1。
+   沿用态在实底上改白色虚线描边；无相位的「沿用」纸底灰字虚线框。矩阵/活动方向/弹层共用。 */
 .rm-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 23px; padding: 1px 9px; border: 1px solid transparent; border-radius: 2px; font-size: 11.5px; font-weight: 600; line-height: 1.5; white-space: nowrap; letter-spacing: .02em }
 .rm-count { font-family: var(--display); font-size: 11px; font-weight: 700; opacity: .8 }
 .rm-change { font-family: var(--mono); font-size: 10.5px; line-height: 1.4; white-space: nowrap }
-.rm-new { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-deep) }
-.rm-strengthen { border-color: var(--ink); background: var(--ink); color: var(--paper) }
-.rm-maintain { border-color: var(--line); background: var(--slate-soft); color: var(--slate) }
-.rm-weaken { border-color: var(--amber-line); background: var(--amber-soft); color: var(--amber) }
-.rm-retreat { border-color: var(--plum-line); background: var(--plum-soft); color: var(--plum); text-decoration: line-through; text-decoration-color: rgba(142,59,98,.45) }
-.rm-held { background: transparent; border: 1px dashed var(--accent-line); color: var(--muted) }
-.rm-carried { border-style: dashed; border-color: var(--accent-line); background: transparent }
+.rm-new { --chip: var(--phase-new); --chip-ink: #fff }
+.rm-strengthen { --chip: var(--up); --chip-ink: #fff }
+.rm-maintain { --chip: var(--slate); --chip-ink: #fff }
+.rm-weaken { --chip: var(--down); --chip-ink: #fff }
+.rm-new, .rm-strengthen, .rm-maintain, .rm-weaken { background: var(--chip); border-color: var(--chip); color: var(--chip-ink) }
+.rm-retreat { background: var(--plum); border-color: var(--plum); color: #fff; text-decoration: line-through; text-decoration-color: rgba(255,255,255,.6) }
+.rm-carried { border-style: dashed; border-color: rgba(255,255,255,.75) }
+.rm-held { background: var(--paper); border: 1px dashed var(--accent-line); color: var(--muted) }
 .rm-idle, .rm-wait { color: var(--quiet); font-weight: 400 }
+/* 方向一强度热力砖：赭石同色系深浅＝相位强度；相位印章实底白字压砖；涨跌幅落纸底小条保证红绿对比。 */
+.rm-cell { display: grid; justify-items: center; gap: 2px }
+.heat-tile { position: relative; display: grid; justify-items: center; gap: 3px; min-height: 46px; padding: 5px 4px 4px; border-radius: 2px; border: 1px solid var(--line-soft) }
+.heat-tile .rm-chip { min-height: 20px; padding: 0 7px; font-size: 11px }
+.heat-tile .rm-count { font-size: 10px }
+.heat-foot { display: grid; justify-items: center; gap: 2px; width: 100%; padding: 1px 4px 3px; background: var(--paper); border-radius: 2px }
+.heat-tile .h-bar { position: relative; width: 100%; height: 3px; border-radius: 2px; background: var(--line-soft); overflow: hidden }
+.heat-tile .h-bar i { position: absolute; top: 0; bottom: 0; display: block }
+.heat-legend { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; color: var(--quiet); font-size: 11px }
+.heat-ramp { display: inline-flex; width: 64px; height: 9px; border-radius: 2px; overflow: hidden; border: 1px solid var(--line-soft) }
+.heat-ramp i { flex: 1 }
 .rm-wait { display: inline-flex; align-items: center; min-height: 23px; padding: 1px 9px; border: 1px dotted var(--line); border-radius: 2px; font-size: 10.5px }
 .rm-idle-row th:first-child { color: var(--quiet); font-weight: 400 }
 .dir-groups { display: grid; grid-template-columns: max-content 1fr; align-items: start; gap: 10px 12px; margin: 0 }
 .dir-groups dt { justify-self: start; margin-top: 2px }
 .dir-groups dd { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; margin: 0 }
-.dir-item { display: inline-flex; align-items: baseline; gap: 6px; min-height: 28px; padding: 3px 8px; border: 1px solid var(--line-soft); border-radius: 2px; background: var(--paper-deep); font-size: 12px; line-height: 1.5 }
+/* 活动方向成员＝热力砖：赭石深浅＝连续次数强度；墨字压砖（最深赭石下对比仍 ≥4.5:1），相位词由组头印章表达。 */
+.dir-heat { display: inline-flex; align-items: baseline; gap: 6px; min-height: 28px; padding: 3px 9px; border: 1px solid var(--line-soft); border-radius: 2px; font-size: 12px; line-height: 1.5; color: var(--ink) }
 .dir-name { color: var(--ink); font-weight: 600; overflow-wrap: anywhere }
-.dir-state { font-size: 11px; font-weight: 600; white-space: nowrap; color: var(--quiet) }
-.dir-strengthen .dir-state { color: var(--ink) }
-.dir-new .dir-state { color: var(--accent-deep) }
-.dir-maintain .dir-state { color: var(--slate) }
-.dir-weaken .dir-state { color: var(--amber) }
-.dir-held .dir-state { color: var(--muted) }
-.dir-strengthen.dir-run { border-color: var(--line); background: var(--slate-soft) }
-.dir-maintain.dir-run { border-color: var(--line); background: var(--slate-soft) }
-.dir-weaken.dir-run { border-color: var(--amber-line); background: var(--amber-soft) }
+.dir-heat .rm-count { color: var(--ink); opacity: .8 }
 @container rounds (max-width: 560px) {
   .round-matrix { min-width: 0 }
   .round-matrix th, .round-matrix td { padding-inline: 1px }
@@ -251,6 +258,8 @@ progress { width: 100%; height: 12px; accent-color: var(--brand) }
   .rm-chip { padding: 1px 5px }
   .rm-new, .rm-retreat { gap: 2px; padding-inline: 3px }
   .rm-change { font-size: 10px; letter-spacing: -0.2px }
+  .heat-tile { padding: 3px 2px 2px; min-height: 40px }
+  .heat-foot { padding: 1px 2px 2px }
 }
 .slot { display: grid; gap: 4px; border-bottom: 1px solid var(--line); padding: 9px 0 }
 .slot:last-child { border-bottom: 0 }
@@ -804,7 +813,7 @@ button.turnover-amount:hover { background: transparent; color: var(--brand-dark)
 .modal-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 4px }
 
 /* ============ 纸感研报（方向 A）：仅作用于「轮动与机会」页 ============ */
-/* 暖纸底 / 赭石点缀 / 衬线标题 / 细线分栏 / 方角印章；红绿只用于涨跌与盈亏。 */
+/* 暖纸底 / 赭石点缀 / 衬线标题 / 细线分栏 / 方角印章；红绿用于涨跌、盈亏与加强/减弱相位。 */
 body.page-overview {
   --brand: #23201a; --brand-dark: #7a4e22; --brand-light: #f3e7d3;
   --paper: #faf6ee; --background: #ece3d2; --ink: #23201a; --muted: #6b6252; --line: #d8cdb8;
@@ -871,14 +880,25 @@ body.page-overview .rm-idle-row .sector-name { color: var(--quiet); font-weight:
 .state-pending { color: var(--amber) } .state-pending i { background: var(--amber); box-shadow: 0 0 0 3px rgba(192,138,46,.15) }
 .state-abnormal { color: var(--plum) } .state-abnormal i { background: var(--plum); box-shadow: 0 0 0 3px rgba(142,59,98,.14) }
 .state-off { color: var(--quiet); font-weight: 500 } .state-off i { border: 1.5px solid #c9bda6; background: transparent }
-/* 1.5 日轨迹 sparkline */
+/* 1.5 日轨迹（方向一）：折线按每轮真实涨跌幅绘制；区间带＝当日活动板块各轮 min–max（离散度参照）；
+   圆点与标注用 HTML 绝对定位，不随 SVG 横向拉伸变形；标注落在独立底部 lane，虚线引导对齐，绝不压线。 */
 .spark-wrap { display: flex; flex-direction: column; gap: 5px }
-.spark-wrap svg.spark { width: 100%; height: 52px; display: block; color: var(--accent) }
+.spark-chart { position: relative; height: 118px; margin-inline: 26px }
+.spark-wrap svg.spark { position: absolute; inset: 0; width: 100%; height: 100%; display: block; color: var(--accent) }
 .spark-line { stroke: var(--accent-deep); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
-.spark-dots circle { fill: var(--paper); stroke: var(--accent-deep); stroke-width: 1.6 }
-.spark-end { fill: var(--accent) }
-.spark-area { color: var(--accent) }
-.spark-labels { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 9.5px; color: var(--quiet) }
+.spark-leader { stroke: var(--quiet); stroke-width: 1; stroke-dasharray: 2 3; opacity: .55 }
+.spark-band { fill: rgba(156,91,33,.12); stroke: rgba(156,91,33,.34); stroke-width: 1; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke }
+.spark-zero { stroke: var(--quiet); stroke-width: 1; stroke-dasharray: 2 3; opacity: .6; vector-effect: non-scaling-stroke }
+.spark-cap { font-size: 10.5px; color: var(--quiet); margin-top: 6px; line-height: 1.6 }
+.spark-bandkey { display: inline-flex; align-items: center; gap: 5px }
+.spark-bandkey i { width: 14px; height: 8px; background: rgba(156,91,33,.18); border: 1px dashed rgba(156,91,33,.5); border-radius: 1px }
+.spark-dot { position: absolute; width: 9px; height: 9px; border: 2px solid var(--accent-deep); border-radius: 50%; background: var(--paper); transform: translate(-50%,-50%) }
+.spark-dot.spark-end { width: 11px; height: 11px; background: var(--accent) }
+.spark-callout { position: absolute; transform: translateX(-50%); display: grid; justify-items: center; gap: 1px; white-space: nowrap }
+.spark-value { font: 600 11px/1.4 var(--mono); font-variant-numeric: tabular-nums; color: var(--ink) }
+.spark-value.up { color: var(--up) }
+.spark-value.down { color: var(--down) }
+.spark-time { font-family: var(--mono); font-size: 9.5px; color: var(--quiet) }
 .spark-block { display: grid; gap: 8px; margin-bottom: 12px }
 .spark-block h3 { font-family: var(--display); font-size: 13px; font-weight: 700; letter-spacing: .1em; color: var(--slate) }
 .sector-report { display: grid; gap: 12px; margin-top: 12px }
@@ -886,6 +906,21 @@ body.page-overview .rm-idle-row .sector-name { color: var(--quiet); font-weight:
 body.page-overview .qmt-positions td:first-child { white-space: nowrap; min-width: 88px }
 body.page-overview .qmt-positions td.numeric, body.page-overview .qmt-positions .numeric { min-width: 84px }
 body.page-overview .qmt-positions td:last-child { min-width: 96px }
+/* 实盘摘要 KPI：紧凑四卡、单行不溢出；盈亏红涨绿跌，费用保持墨色。第四卡加宽容纳三值。 */
+.qmt-kpis { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.5fr); gap: 12px; margin: 4px 0 14px }
+.qmt-kpi { display: grid; gap: 4px; align-content: start; min-width: 0; padding: 10px 14px 11px; border: 1px solid var(--line-soft); border-radius: 2px; background: color-mix(in srgb, var(--paper) 70%, #fff) }
+.qmt-kpi-label { font-size: 11px; font-weight: 600; letter-spacing: .08em; color: var(--muted) }
+.qmt-kpi-value { font: 650 16px/1.35 var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); white-space: nowrap }
+.qmt-kpi-value .up { color: var(--up) }
+.qmt-kpi-value .down { color: var(--down) }
+.qmt-kpi-pct { margin-left: 6px; font-size: 12px; font-weight: 500; color: var(--muted) }
+.qmt-kpi-triple { display: flex; align-items: baseline; gap: 6px; font-size: 14px }
+.qmt-kpi-sep { color: var(--quiet); font-weight: 400 }
+@media (max-width: 1200px) {
+  .qmt-kpis { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .qmt-kpi-triple { font-size: 15px }
+}
+@media (max-width: 640px) { .qmt-kpis { grid-template-columns: minmax(0,1fr) } }
 body.page-overview .timeline-table td:nth-child(-n+2) { white-space: nowrap; min-width: 84px }
 body.page-overview .timeline-table td:last-child { min-width: 170px }
 /* 长标识截断 + 复制 */

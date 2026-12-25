@@ -408,23 +408,50 @@ function roundCellNote(name, slot, cell, shape) {
   }
   return lines.join("\n");
 }
-function roundChip(name, slot, cell) {
-  const shape=roundCell(cell);
-  if (!shape) return elt("span","·","rm-wait");
-  // 相位用颜色 + 短词表达，不再叠加冗余符号；沿用态以虚线边框区分。
+// 方向一强度热力：赭石同色系深浅编码相位强度（加强最深→退潮最浅），红绿只留给涨跌幅。
+const CONVICTION={strengthen:1,new:.6,maintain:.38,weaken:.2,retreat:.1,held:.38};
+const MAXABS=.025; // 涨跌幅度条统一标尺
+const heatBg=score=>"rgba(122,78,34,"+(0.07+score*0.62).toFixed(3)+")";
+// 相位印章：实底白字（加强红/减弱绿/新增蓝/维持板岩/退潮梅紫），矩阵、活动方向、弹层共用。
+function phaseChip(shape) {
   const chip=elt("span",undefined,"rm-chip rm-"+shape.kind+(shape.carried ? " rm-carried" : ""));
   chip.dataset.testid="round-chip";
   chip.dataset.kind=shape.kind;
   if (shape.carried) chip.dataset.carried="true";
   chip.append(elt("span",shape.mark[1]));
   if (shape.count) chip.append(elt("span","×"+shape.count,"rm-count numeric"));
-  const box=elt("div",undefined,"rm-cell");
-  box.title=roundCellNote(name,slot,cell,shape);
-  box.append(chip);
+  return chip;
+}
+function roundChip(name, slot, cell) {
+  const shape=roundCell(cell);
+  if (!shape) return elt("span","·","rm-wait");
+  const note=roundCellNote(name,slot,cell,shape);
+  // 不在活动方向内：灰字短词，不铺热力。
+  if (shape.kind==="idle") { const box=elt("div",undefined,"rm-cell"); box.title=note; box.append(phaseChip(shape)); return box; }
+  const score=CONVICTION[shape.kind] ?? .38;
+  const tile=elt("div",undefined,"heat-tile");
+  tile.dataset.testid="heat-tile";
+  tile.dataset.kind=shape.kind;
+  tile.dataset.score=String(score);
+  tile.style.background=heatBg(score);
+  tile.title=note;
+  tile.append(phaseChip(shape));
   const change=cell.covered && cell.change!=null && cell.change!=="" ? Number(cell.change) : NaN;
-  if (Number.isFinite(change) && shape.kind!=="idle")
-    box.append(elt("span",(change>0 ? "+" : "")+(change*100).toFixed(2)+"%","rm-change numeric "+(change>0 ? "up" : change<0 ? "down" : "")));
-  return box;
+  if (Number.isFinite(change)) {
+    // 涨跌幅落在纸底小条上，保证红绿字对比；细条编码幅度，不压赭石深底。
+    const foot=elt("span",undefined,"heat-foot");
+    const value=elt("span",(change>0 ? "+" : "")+(change*100).toFixed(2)+"%","rm-change numeric "+(change>0 ? "up" : change<0 ? "down" : ""));
+    value.dataset.testid="heat-change";
+    const bar=elt("span",undefined,"h-bar"), fill=elt("i");
+    const w=Math.min(Math.abs(change)/MAXABS,1)*50;
+    fill.style.width=w+"%";
+    if (change>=0) { fill.style.left="50%"; fill.style.background="var(--up)"; }
+    else { fill.style.left=(50-w)+"%"; fill.style.background="var(--down)"; }
+    bar.append(fill);
+    foot.append(value,bar);
+    tile.append(foot);
+  }
+  return tile;
 }
 // The active directions, one line per phase with the longest streak first.
 function rotationGroups(rotation) {
@@ -440,8 +467,15 @@ function rotationGroups(rotation) {
     head.dataset.phase=kind;
     head.append(elt("span",word),elt("span",members.length,"rm-count numeric"));
     for (const row of members) {
-      const item=elt("span",undefined,"dir-item dir-"+kind+(row.streak>1 ? " dir-run" : ""));
-      item.append(elt("span",row.name || row.id,"dir-name"),elt("span",row.label || word,"dir-state"));
+      // 活动方向成员＝热力砖：赭石深浅编码连续次数强度；相位词由组头印章统一表达。
+      const streak=row.streak || 0, score=Math.min(streak/4,1);
+      const item=elt("span",undefined,"dir-heat dir-"+kind);
+      item.dataset.testid="dir-heat";
+      item.dataset.phase=kind;
+      item.dataset.streak=String(streak);
+      item.style.background=heatBg(score*.8);
+      item.append(elt("span",row.name || row.id,"dir-name"));
+      if (streak>1) item.append(elt("span","×"+streak,"rm-count numeric"));
       item.title=[row.name ? row.id : "未取得板块名称",row.report_id ? "最近一次变动的报告 "+row.report_id : ""].filter(Boolean).join("\n");
       body.append(item);
     }
@@ -450,65 +484,113 @@ function rotationGroups(rotation) {
   }
   return list;
 }
-// 1.5 日轨迹 sparkline：赭石细线 + 方点，末点按状态成色，对齐纸感研报的图形语言。
-let sparkSeq = 0;
-function sparkline(points, {startLabel = "", endLabel = "", tone = "accent"} = {}) {
+// 1.5 日轨迹（方向一）：赭石折线按每轮真实涨跌幅绘制（值越高越靠上），圆点清晰不拉伸；
+// 区间带＝当日活动板块各轮 min–max（离散度参照，非个券不确定度）；每个轮次点下方独立标注区
+// 标出该时点涨跌幅（红涨绿跌），虚线引导对齐，不压线。
+function sparkline(points, {tone = "accent", band = null} = {}) {
   const wrap = elt("div", undefined, "spark-wrap");
   const finite = points.filter(point => Number.isFinite(point.value));
   if (finite.length < 2) {
     wrap.append(elt("p", "暂无足够轨迹数据", "muted"));
     return wrap;
   }
-  const W = 240, H = 52, pad = 8;
+  const W = 240, H = 118, padX = 10, top = 10, bottom = 74, lane = 88;
+  const bandOf = label => {
+    const b = band?.[label];
+    return b && Number.isFinite(b.min) && Number.isFinite(b.max) ? b : null;
+  };
   const values = finite.map(point => point.value);
-  const min = Math.min(...values), max = Math.max(...values), span = (max - min) || 1;
-  const x = index => pad + (W - 2 * pad) * (index / (finite.length - 1));
-  const y = value => H - pad - ((value - min) / span) * (H - 2 * pad);
+  const all = [...values];
+  finite.forEach(point => { const b = bandOf(point.label); if (b) all.push(b.min, b.max); });
+  let min = Math.min(...all), max = Math.max(...all), span = (max - min) || 1;
+  min -= span * .08; max += span * .08; span = max - min;
+  const x = index => padX + (W - 2 * padX) * (index / (finite.length - 1));
+  const y = value => bottom - ((value - min) / span) * (bottom - top);
   const coords = finite.map((point, index) => [x(index), y(point.value)]);
+  const chart = elt("div", undefined, "spark-chart");
   const svg = svgElt("svg", {viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", "aria-hidden": "true", class: "spark"});
   svg.dataset.tone = tone;
-  const gradId = "spark-fill-" + (++sparkSeq);
-  const defs = svgElt("defs"), grad = svgElt("linearGradient", {id: gradId, x1: 0, y1: 0, x2: 0, y2: 1});
-  grad.append(svgElt("stop", {offset: 0, "stop-color": "currentColor", "stop-opacity": .2}),
-    svgElt("stop", {offset: 1, "stop-color": "currentColor", "stop-opacity": 0}));
-  defs.append(grad);
-  const area = coords.map(([cx, cy]) => cx + " " + cy).join(" L");
-  svg.append(defs,
-    svgElt("path", {d: `M${area} L${coords.at(-1)[0]} ${H - 2} L${coords[0][0]} ${H - 2} Z`, fill: `url(#${gradId})`, class: "spark-area"}),
-    svgElt("polyline", {points: coords.map(([cx, cy]) => cx + "," + cy).join(" "), fill: "none", class: "spark-line"}));
-  const dots = svgElt("g", {class: "spark-dots"});
-  coords.slice(0, -1).forEach(([cx, cy]) => dots.append(svgElt("circle", {cx, cy, r: 2.6})));
-  svg.append(dots, svgElt("circle", {cx: coords.at(-1)[0], cy: coords.at(-1)[1], r: 3.4, class: "spark-end"}));
-  wrap.append(svg);
-  const labels = elt("span", undefined, "spark-labels");
-  labels.append(elt("span", startLabel), elt("span", endLabel));
-  wrap.append(labels);
+  // 区间带：上沿各轮 max、下沿各轮 min，闭合成带；仅统计有 band 的轮次。
+  const up = [], lo = [];
+  finite.forEach((point, index) => {
+    const b = bandOf(point.label);
+    if (b) { up.push(x(index) + " " + y(b.max)); lo.push(x(index) + " " + y(b.min)); }
+  });
+  if (up.length > 1) {
+    const bandPath = svgElt("path", {d: "M" + up.join(" L") + " L" + lo.reverse().join(" L") + " Z", class: "spark-band"});
+    bandPath.dataset.testid = "spark-band";
+    svg.append(bandPath);
+  }
+  if (min < 0 && max > 0) {
+    const zero = svgElt("line", {x1: padX, y1: y(0), x2: W - padX, y2: y(0), class: "spark-zero"});
+    zero.dataset.testid = "spark-zero";
+    svg.append(zero);
+  }
+  const line = svgElt("polyline", {points: coords.map(([cx, cy]) => cx + "," + cy).join(" "), fill: "none", class: "spark-line", "vector-effect": "non-scaling-stroke"});
+  line.dataset.testid = "spark-line";
+  svg.append(line);
+  coords.forEach(([cx, cy]) => svg.append(svgElt("line", {x1: cx, y1: cy + 5, x2: cx, y2: lane - 3, class: "spark-leader", "vector-effect": "non-scaling-stroke"})));
+  chart.append(svg);
+  finite.forEach((point, index) => {
+    const [cx, cy] = coords[index];
+    const left = (cx / W * 100) + "%";
+    const dot = elt("span", undefined, "spark-dot" + (index === finite.length - 1 ? " spark-end" : ""));
+    dot.dataset.testid = "spark-point";
+    dot.dataset.label = point.label;
+    dot.dataset.value = String(point.value);
+    dot.style.left = left;
+    dot.style.top = cy + "px";
+    chart.append(dot);
+    const callout = elt("span", undefined, "spark-callout");
+    callout.style.left = left;
+    callout.style.top = lane + "px";
+    const value = elt("span", (point.value > 0 ? "+" : "") + (point.value * 100).toFixed(2) + "%",
+      "spark-value numeric " + (point.value > 0 ? "up" : point.value < 0 ? "down" : ""));
+    value.dataset.testid = "spark-value";
+    callout.append(value, elt("span", point.label, "spark-time"));
+    chart.append(callout);
+  });
+  wrap.append(chart);
+  if (up.length > 1) {
+    const cap = elt("p", undefined, "spark-cap");
+    cap.dataset.testid = "spark-band-cap";
+    const key = elt("span", undefined, "spark-bandkey");
+    key.append(elt("i"), elt("span", "区间带＝当日活动板块各轮涨跌幅 min–max（离散度参照，非个券不确定度）"));
+    cap.append(key);
+    wrap.append(cap);
+  }
   return wrap;
 }
 // 第三层弹层：板块的今日轨迹、逐轮研判证据，并可下钻到该轮完整报告。
 function openSectorModal(sector, view) {
   const slots = view.slots || [];
   const modal = makeModal(sector.name + " · 轮动明细", "今日五轮 · 板块涨跌轨迹与研判摘要");
-  let cumulative = 0;
+  // 轨迹取每轮时点的真实涨跌幅（与表格同源），不做累计，避免递减涨幅画成上扬线。
   const points = [];
   for (const slot of slots) {
     const cell = sector.rounds?.[slot];
     const change = cell?.covered && cell.change != null && cell.change !== "" ? Number(cell.change) : NaN;
-    if (Number.isFinite(change)) {
-      cumulative += change;
-      points.push({label: slot, value: cumulative});
-    }
+    if (Number.isFinite(change)) points.push({label: slot, value: change});
+  }
+  // 区间带来源：当日活动板块各轮涨跌幅 min–max（离散度参照）。
+  const band = {};
+  for (const slot of slots) {
+    const vals = (view.round_sectors || [])
+      .map(s => s.rounds?.[slot])
+      .filter(c => c && c.active && c.covered && c.change != null && c.change !== "" && Number.isFinite(Number(c.change)))
+      .map(c => Number(c.change));
+    if (vals.length) band[slot] = {min: Math.min(...vals), max: Math.max(...vals)};
   }
   const sparkBlock = elt("section", undefined, "spark-block");
-  sparkBlock.append(elt("h3", "1.5 日轨迹"),
-    sparkline(points, {startLabel: points[0]?.label || "", endLabel: points.at(-1)?.label || ""}));
+  sparkBlock.append(elt("h3", "1.5 日轨迹"), sparkline(points, {band}));
   const rows = slots.map(slot => {
     const cell = sector.rounds?.[slot];
-    if (!cell) return [slot, "待报告", "—"];
+    if (!cell) return [slot, elt("span", "待报告", "muted"), "—"];
     const shape = roundCell(cell);
-    const word = shape ? shape.mark[1] + (shape.count ? "×" + shape.count : "") : "待报告";
+    // 相位词与矩阵/活动方向同一枚实底白字印章。
+    const phaseNode = shape.kind === "idle" ? elt("span", "不在活动方向", "muted") : phaseChip(shape);
     const evidence = (cell.reasons || []).join("；") || (cell.covered ? "状态沿用上一轮证据" : "本轮报告未覆盖该板块");
-    return [slot, word, evidence];
+    return [slot, phaseNode, evidence];
   });
   const reportPanel = elt("div", undefined, "sector-report");
   const latest = (view.reports || [])[0];
@@ -557,6 +639,17 @@ function roundMatrix(view, day, repaint) {
   carriedChip.append(elt("span","状态沿用"));
   carried.append(carriedChip);
   legend.append(carried,elt("li","×N 连续次数","rm-key"));
+  // 方向一图例：赭石深浅＝相位强度；红绿细条＝涨跌幅度。
+  const heatKey=elt("li",undefined,"heat-legend");
+  heatKey.dataset.testid="heat-legend";
+  const ramp=elt("span",undefined,"heat-ramp");
+  [.1,.3,.5,.7,.9].forEach(a=>{const i=elt("i");i.style.background="rgba(122,78,34,"+a+")";ramp.append(i);});
+  heatKey.append(ramp,elt("span","赭石深浅＝相位强度"));
+  const barKey=elt("li",undefined,"heat-legend");
+  const sw=elt("i");
+  sw.style.cssText="width:14px;height:4px;border-radius:2px;background:linear-gradient(90deg,var(--down),var(--up))";
+  barKey.append(sw,elt("span","红绿细条＝涨跌幅度"));
+  legend.append(heatKey,barKey);
   const toggle=(label,key)=>{
     const node=button(label,()=>{roundsUI[key]=!roundsUI[key];repaint();});
     node.setAttribute("aria-pressed",String(roundsUI[key]));
@@ -763,12 +856,34 @@ function qmtOverviewCard(qs) {
     box.append(empty("暂无 QMT 实盘快照"));
     return box;
   }
-  box.append(metrics([
-    ["策略可用基数（元）",fmt.num(qs.strategy_asset_base)],
-    ["策略持仓 / 仓位%",qs.strategy_market_value!=null && qs.strategy_market_value!==""?(fmt.num(qs.strategy_market_value)+(qs.strategy_position_ratio_pct!=null?"（"+pct(qs.strategy_position_ratio_pct)+"）":"")):"—"],
-    ["可用资金 / 占比",qs.cash_available!=null && qs.cash_available!==""?(fmt.num(qs.cash_available)+(qs.cash_ratio_pct!=null?"（"+pct(qs.cash_ratio_pct)+"）":"")):"—"],
-    ["实盘浮盈 / 已实现 / 费用（元）",[fmt.num(qs.qmt_float_profit_cny),fmt.num(qs.ledger_realized_pnl_cny),fmt.num(qs.total_fees_cny)].join(" / ")],
-  ]));
+  // 紧凑四卡 KPI：单值 16px、三值卡 14px 加宽列，单行不溢出；盈亏按 A 股红涨绿跌，费用保持墨色。
+  const kpis=elt("div",undefined,"qmt-kpis");
+  kpis.dataset.testid="qmt-kpis";
+  const kpi=(testid,label,valueNode)=>{
+    const block=elt("section",undefined,"qmt-kpi");
+    block.dataset.testid=testid;
+    block.append(elt("span",label,"qmt-kpi-label"),valueNode);
+    return block;
+  };
+  const withPct=(value,ratio)=>{
+    const node=elt("strong",undefined,"qmt-kpi-value numeric");
+    node.append(fmt.num(value));
+    if (value!=null && value!=="" && ratio!=null) node.append(elt("span","（"+pct(ratio)+"）","qmt-kpi-pct"));
+    return node;
+  };
+  const triple=elt("strong",undefined,"qmt-kpi-value qmt-kpi-triple numeric");
+  triple.append(
+    elt("span",fmt.num(qs.qmt_float_profit_cny),pnlTone(qs.qmt_float_profit_cny)),
+    elt("span","/","qmt-kpi-sep"),
+    elt("span",fmt.num(qs.ledger_realized_pnl_cny),pnlTone(qs.ledger_realized_pnl_cny)),
+    elt("span","/","qmt-kpi-sep"),
+    elt("span",fmt.num(qs.total_fees_cny)));
+  kpis.append(
+    kpi("qmt-kpi-base","策略可用基数（元）",elt("strong",fmt.num(qs.strategy_asset_base),"qmt-kpi-value numeric")),
+    kpi("qmt-kpi-position","策略持仓 / 仓位%",withPct(qs.strategy_market_value,qs.strategy_position_ratio_pct)),
+    kpi("qmt-kpi-cash","可用资金 / 占比",withPct(qs.cash_available,qs.cash_ratio_pct)),
+    kpi("qmt-kpi-pnl","实盘浮盈 / 已实现 / 费用（元）",triple));
+  box.append(kpis);
   if (qs.top_positions?.length) {
     const reconLabels={MATCHED:"一致",TARGET_UNKNOWN:"目标待核对",RED_LIGHT_SKIPPED:"红灯未跟",TARGET_DIFF:"目标偏差",LEDGER_DIFF:"账本偏差",T1_LOCKED:"暂无可卖",NO_SNAPSHOT:"无快照"};
     const reconTones={MATCHED:"ready",TARGET_UNKNOWN:"pending",RED_LIGHT_SKIPPED:"off",TARGET_DIFF:"abnormal",LEDGER_DIFF:"abnormal",T1_LOCKED:"pending",NO_SNAPSHOT:"off"};

@@ -43,7 +43,7 @@ const labels = {up:"上涨",down:"下跌",flat:"持平",unknown:"未知"};
 const $ = id => document.getElementById(id);
 const display = x => x ?? "—";
 const statusName = s => statuses[s] || display(s);
-const time = x => x ? String(x).replace("T"," ").replace("+08:00","") : "—";
+const time = x => x ? String(x).replace("T"," ").replace(/\.\d+/,"").replace("+08:00","") : "—";
 const pct = (x, scale = 1) => x === null || x === undefined || x === "" || !Number.isFinite(Number(x)) ? "—" : (Number(x)*scale).toFixed(2)+"%";
 const decimalText = (x, digits = 2) => x === null || x === undefined || x === "" || !Number.isFinite(Number(x)) ? "—" : Number(x).toFixed(digits);
 const pnlTone = x => x === null || x === undefined || x === "" || !Number.isFinite(Number(x)) || Number(x) === 0 ? "" : Number(x) > 0 ? "up" : "down";
@@ -57,6 +57,49 @@ const fmtSignedPct = (x, scale = 1) => {
   const n = Number(x) * scale;
   return (n > 0 ? "+" : "") + n.toFixed(2) + "%";
 };
+// 轻量统一格式化：千分位、去微秒、日期归一。样板页与新代码优先复用，避免各处自造格式。
+const fmt = {
+  num(x, digits = 2){
+    if (x === null || x === undefined || x === "" || !Number.isFinite(Number(x))) return "—";
+    return Number(x).toLocaleString("zh-CN",{minimumFractionDigits:digits,maximumFractionDigits:digits});
+  },
+  int(x){
+    if (x === null || x === undefined || x === "" || !Number.isFinite(Number(x))) return "—";
+    return Math.round(Number(x)).toLocaleString("zh-CN");
+  },
+  date(x){ return x ? String(x).slice(0,10) : "—"; },
+  time,
+};
+// 长报告/哈希标识截断展示，完整值留在 title，可一键复制。
+function shortId(value){
+  const s = String(value ?? "");
+  return s.length <= 14 ? s : s.slice(0,8) + "…" + s.slice(-4);
+}
+function idNode(value){
+  const s = String(value ?? "");
+  if (!s) return elt("span","—","muted");
+  const wrap = elt("span",undefined,"id-chip");
+  const label = elt("span",shortId(s),"numeric id-text");
+  label.title = s;
+  wrap.append(label);
+  if (s.length > 14){
+    const copy = elt("button","复制","id-copy");
+    copy.type = "button";
+    copy.title = "复制完整标识";
+    copy.addEventListener("click",()=>action(async()=>{
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(s);
+      note("已复制完整标识");
+    }));
+    wrap.append(copy);
+  }
+  return wrap;
+}
+// 状态用颜色 + 短词：就绪/待核验/异常/中性各自成色，不与灰字口径混排。
+function statusDot(word, tone = "off") {
+  const node = elt("span", undefined, "state state-" + tone);
+  node.append(elt("i"), elt("span", word));
+  return node;
+}
 function pill(text, tone = "muted") {
   return elt("span", text, "pill pill-" + tone);
 }
@@ -222,17 +265,28 @@ function chinaInput() {
   return new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Shanghai",dateStyle:"short",timeStyle:"short"})
     .format(new Date()).replace(" ","T");
 }
-function note(text="", bad=false) {
-  const box=$("message"); box.textContent=text; box.hidden=!text; box.classList.toggle("error",bad);
+function note(text="", bad=false, retry) {
+  const box=$("message"); box.textContent=text;
+  if (text && bad && retry) box.append(button("重试",()=>action(retry),"retry-btn"));
+  box.hidden=!text; box.classList.toggle("error",bad);
 }
 async function action(fn) {
-  try { await fn(); } catch (error) { note(error.message || "请求失败",true); }
+  try { await fn(); } catch (error) { note(error.message || "请求失败",true,fn); }
+}
+// 路由切换时取消过期请求；浏览器有 AbortController 时启用，测试桩缺失时自动降级。
+const AbortCtor = typeof AbortController === "function" ? AbortController : null;
+let requestController = AbortCtor ? new AbortCtor() : null;
+function resetRequests(){
+  requestController?.abort();
+  requestController = AbortCtor ? new AbortCtor() : null;
 }
 async function api(path, method="GET", body) {
   const headers = {Authorization:"Bearer "+state.token};
   if (body !== undefined) headers["Content-Type"]="application/json";
-  const response=await fetch(path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:"no-store"});
-  const data=await response.json();
+  const response=await fetch(path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:"no-store",signal:requestController?.signal});
+  let data;
+  try { data=await response.json(); }
+  catch { throw new Error("服务返回了无法解析的响应，请稍后重试"); }
   if (!response.ok) {
     const errors={AUTH_REQUIRED:"访问令牌无效",QUEUE_FULL:"回测队列已满",FILL_REQUEST_CONFLICT:"此请求编号对应另一笔成交",
       INVALID_REQUEST:"请核对字段、时间与数值格式",WORKSPACE_UNAVAILABLE:"调测数据库暂不可用",
@@ -275,12 +329,16 @@ async function refresh() {
 }
 async function navigate(page, {reuseView = false} = {}) {
   if (!state.token) return;
-  stopPoll(); note();
+  stopPoll(); note(); resetRequests();
+  window.scrollTo?.(0,0);
+  $("screen").replaceChildren();
   if (page!=="market") panoramaUI.reload=null;
   clearTimeout(sectorEtfUI.timer);sectorEtfUI.request++;sectorEtfUI.reload=null;
   clearTimeout(lrUI.timer);clearTimeout(hotUI.timer);lrUI.request++;hotUI.request++;hotUI.reload=null;
   document.querySelector(".lr-dialog[open]")?.close();
   state.page=page;
+  // 「轮动与机会」独占纸感研报视觉；离开即恢复其余页面的默认外观。
+  document.body?.classList.toggle("page-overview",page==="overview");
   for (const node of document.querySelectorAll("[data-page]")) {
     if (node.dataset.page===page) node.setAttribute("aria-current","page"); else node.removeAttribute("aria-current");
   }
@@ -353,11 +411,12 @@ function roundCellNote(name, slot, cell, shape) {
 function roundChip(name, slot, cell) {
   const shape=roundCell(cell);
   if (!shape) return elt("span","·","rm-wait");
+  // 相位用颜色 + 短词表达，不再叠加冗余符号；沿用态以虚线边框区分。
   const chip=elt("span",undefined,"rm-chip rm-"+shape.kind+(shape.carried ? " rm-carried" : ""));
-  if (shape.carried) chip.append(elt("span","=","rm-sign"));
-  if (shape.mark[0]) chip.append(elt("span",shape.mark[0],"rm-sign"));
-  // Narrow cards drop the word of a counted phase and keep its sign and count.
-  chip.append(elt("span",shape.mark[1],["strengthen","maintain","weaken"].includes(shape.kind) ? "rm-word" : undefined));
+  chip.dataset.testid="round-chip";
+  chip.dataset.kind=shape.kind;
+  if (shape.carried) chip.dataset.carried="true";
+  chip.append(elt("span",shape.mark[1]));
   if (shape.count) chip.append(elt("span","×"+shape.count,"rm-count numeric"));
   const box=elt("div",undefined,"rm-cell");
   box.title=roundCellNote(name,slot,cell,shape);
@@ -374,10 +433,11 @@ function rotationGroups(rotation) {
   const order=["STRENGTHEN","NEW","MAINTAIN","WEAKEN"], list=elt("dl",undefined,"dir-groups");
   for (const phase of [...order,...new Set(rows.map(row=>row.phase).filter(phase=>!order.includes(phase)))]) {
     const members=rows.filter(row=>row.phase===phase).sort((a,b)=>(b.streak||0)-(a.streak||0)),
-          [sign,word]=roundMarks[phase] || ["",statusName(phase)],
+          word=(roundMarks[phase] || [])[1] || statusName(phase),
           kind=order.includes(phase) ? phase.toLowerCase() : "held",
           head=elt("dt",undefined,"rm-chip rm-"+kind), body=elt("dd");
-    if (sign) head.append(elt("span",sign,"rm-sign"));
+    head.dataset.testid="dir-group";
+    head.dataset.phase=kind;
     head.append(elt("span",word),elt("span",members.length,"rm-count numeric"));
     for (const row of members) {
       const item=elt("span",undefined,"dir-item dir-"+kind+(row.streak>1 ? " dir-run" : ""));
@@ -390,6 +450,88 @@ function rotationGroups(rotation) {
   }
   return list;
 }
+// 1.5 日轨迹 sparkline：赭石细线 + 方点，末点按状态成色，对齐纸感研报的图形语言。
+let sparkSeq = 0;
+function sparkline(points, {startLabel = "", endLabel = "", tone = "accent"} = {}) {
+  const wrap = elt("div", undefined, "spark-wrap");
+  const finite = points.filter(point => Number.isFinite(point.value));
+  if (finite.length < 2) {
+    wrap.append(elt("p", "暂无足够轨迹数据", "muted"));
+    return wrap;
+  }
+  const W = 240, H = 52, pad = 8;
+  const values = finite.map(point => point.value);
+  const min = Math.min(...values), max = Math.max(...values), span = (max - min) || 1;
+  const x = index => pad + (W - 2 * pad) * (index / (finite.length - 1));
+  const y = value => H - pad - ((value - min) / span) * (H - 2 * pad);
+  const coords = finite.map((point, index) => [x(index), y(point.value)]);
+  const svg = svgElt("svg", {viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", "aria-hidden": "true", class: "spark"});
+  svg.dataset.tone = tone;
+  const gradId = "spark-fill-" + (++sparkSeq);
+  const defs = svgElt("defs"), grad = svgElt("linearGradient", {id: gradId, x1: 0, y1: 0, x2: 0, y2: 1});
+  grad.append(svgElt("stop", {offset: 0, "stop-color": "currentColor", "stop-opacity": .2}),
+    svgElt("stop", {offset: 1, "stop-color": "currentColor", "stop-opacity": 0}));
+  defs.append(grad);
+  const area = coords.map(([cx, cy]) => cx + " " + cy).join(" L");
+  svg.append(defs,
+    svgElt("path", {d: `M${area} L${coords.at(-1)[0]} ${H - 2} L${coords[0][0]} ${H - 2} Z`, fill: `url(#${gradId})`, class: "spark-area"}),
+    svgElt("polyline", {points: coords.map(([cx, cy]) => cx + "," + cy).join(" "), fill: "none", class: "spark-line"}));
+  const dots = svgElt("g", {class: "spark-dots"});
+  coords.slice(0, -1).forEach(([cx, cy]) => dots.append(svgElt("circle", {cx, cy, r: 2.6})));
+  svg.append(dots, svgElt("circle", {cx: coords.at(-1)[0], cy: coords.at(-1)[1], r: 3.4, class: "spark-end"}));
+  wrap.append(svg);
+  const labels = elt("span", undefined, "spark-labels");
+  labels.append(elt("span", startLabel), elt("span", endLabel));
+  wrap.append(labels);
+  return wrap;
+}
+// 第三层弹层：板块的今日轨迹、逐轮研判证据，并可下钻到该轮完整报告。
+function openSectorModal(sector, view) {
+  const slots = view.slots || [];
+  const modal = makeModal(sector.name + " · 轮动明细", "今日五轮 · 板块涨跌轨迹与研判摘要");
+  let cumulative = 0;
+  const points = [];
+  for (const slot of slots) {
+    const cell = sector.rounds?.[slot];
+    const change = cell?.covered && cell.change != null && cell.change !== "" ? Number(cell.change) : NaN;
+    if (Number.isFinite(change)) {
+      cumulative += change;
+      points.push({label: slot, value: cumulative});
+    }
+  }
+  const sparkBlock = elt("section", undefined, "spark-block");
+  sparkBlock.append(elt("h3", "1.5 日轨迹"),
+    sparkline(points, {startLabel: points[0]?.label || "", endLabel: points.at(-1)?.label || ""}));
+  const rows = slots.map(slot => {
+    const cell = sector.rounds?.[slot];
+    if (!cell) return [slot, "待报告", "—"];
+    const shape = roundCell(cell);
+    const word = shape ? shape.mark[1] + (shape.count ? "×" + shape.count : "") : "待报告";
+    const evidence = (cell.reasons || []).join("；") || (cell.covered ? "状态沿用上一轮证据" : "本轮报告未覆盖该板块");
+    return [slot, word, evidence];
+  });
+  const reportPanel = elt("div", undefined, "sector-report");
+  const latest = (view.reports || [])[0];
+  modal.body.append(sparkBlock, table(["轮次", "相位", "研判证据"], rows, "暂无轮次数据"), reportPanel);
+  if (latest) {
+    const drill = button("查看完整报告 · " + latest.slot, async () => {
+      drill.disabled = true;
+      try {
+        const row = await api(apiRoot + "/report?id=" + encodeURIComponent(latest.id));
+        reportDetail(reportPanel, row, () => {});
+        drill.hidden = true;
+      } catch (error) {
+        drill.disabled = false;
+        throw error;
+      }
+    }, "primary");
+    drill.dataset.testid = "sector-report-open";
+    modal.body.append(drill);
+  }
+  $("screen").append(modal.dialog);
+  openDialog(modal.dialog);
+  return modal;
+}
 // Rows are sectors, columns the five rounds; sectors that were never active today stay folded away.
 function roundMatrix(view, day, repaint) {
   const slots=view.slots || [], order=["STRENGTHEN","NEW","MAINTAIN","WEAKEN"];
@@ -398,20 +540,21 @@ function roundMatrix(view, day, repaint) {
     const cells=slots.map(slot=>sector.rounds?.[slot]), last=cells.filter(Boolean).at(-1);
     const live=cells.some(cell=>cell && roundCell(cell).kind!=="idle");
     const rank=!live ? 9 : !last?.active ? 5 : order.includes(last.phase) ? order.indexOf(last.phase) : 4;
-    return {name:sector.name || sector.id,cells,live,rank,index};
+    return {name:sector.name || sector.id,rounds:sector.rounds,cells,live,rank,index};
   }).sort((a,b)=>a.rank-b.rank || a.index-b.index);
   const idle=sectors.filter(sector=>!sector.live).length;
   const wrap=elt("div",undefined,"round-matrix-wrap");
   const bar=elt("div",undefined,"round-bar"), legend=elt("ul",undefined,"round-legend");
-  for (const [kind,sign,word] of [["new","＋","新增入场"],["strengthen","▲","加强"],["maintain","—","维持"],["weaken","▼","减弱"],
-    ["retreat","✕","退潮离场"]]) {
+  legend.dataset.testid="round-legend";
+  for (const [kind,word] of [["new","新增入场"],["strengthen","加强"],["maintain","维持"],["weaken","减弱"],
+    ["retreat","退潮离场"]]) {
     const item=elt("li"), chip=elt("span",undefined,"rm-chip rm-"+kind);
-    chip.append(elt("span",sign,"rm-sign"),elt("span",word));
+    chip.append(elt("span",word));
     item.append(chip);
     legend.append(item);
   }
   const carried=elt("li"), carriedChip=elt("span",undefined,"rm-chip rm-held rm-carried");
-  carriedChip.append(elt("span","=","rm-sign"),elt("span","状态沿用"));
+  carriedChip.append(elt("span","状态沿用"));
   carried.append(carriedChip);
   legend.append(carried,elt("li","×N 连续次数","rm-key"));
   const toggle=(label,key)=>{
@@ -451,8 +594,18 @@ function roundMatrix(view, day, repaint) {
   const body=grid.createTBody();
   for (const sector of sectors) {
     if (!sector.live && !roundsUI.idle) continue;
-    const row=body.insertRow(), name=elt("th",sector.name);
+    const row=body.insertRow(), name=elt("th");
     name.scope="row";
+    // 行首图标按钮打开第三层弹层；仅含 SVG，不增加单元格文本，保持板块名可读。
+    const open=elt("button",undefined,"sector-open");
+    open.type="button";
+    open.setAttribute("aria-label","查看"+sector.name+"轮动明细");
+    open.dataset.testid="sector-open";
+    const chevron=svgElt("svg",{viewBox:"0 0 12 12",fill:"none",stroke:"currentColor","stroke-width":1.8,"stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true"});
+    chevron.append(svgElt("path",{d:"M4 2l4 4-4 4"}));
+    open.append(chevron);
+    open.addEventListener("click",()=>action(()=>openSectorModal(sector,view)));
+    name.append(open,elt("span",sector.name,"sector-name"));
     if (!sector.live) row.className="rm-idle-row";
     row.append(name);
     sector.cells.forEach((cell,index)=>row.insertCell().append(roundChip(sector.name,slots[index],cell)));
@@ -462,10 +615,10 @@ function roundMatrix(view, day, repaint) {
   if (!body.rows.length) wrap.append(empty(sectors.length ? "今日暂无活动方向" : "暂无已落库的板块判断"));
   return wrap;
 }
-function overviewColumns(rounds,timeline,review,directions) {
+function overviewColumns(rounds,directions) {
   const grid=elt("div",undefined,"overview-columns"), primary=elt("div",undefined,"overview-primary"), side=elt("div",undefined,"overview-side");
-  primary.append(rounds,timeline);
-  side.append(directions,review);
+  primary.append(rounds);
+  side.append(directions);
   grid.append(primary,side);
   return grid;
 }
@@ -494,45 +647,95 @@ function reviewReportCard(saved) {
     await pollReviewReport();
   },"primary");
   trigger.disabled=busy;
+  trigger.dataset.testid="review-trigger";
   const review=elt("section",undefined,"card"), head=elt("div",undefined,"head");
+  review.dataset.testid="review-report";
   head.append(elt("h2","复核报告"),trigger);
   review.append(head,elt("p","报告目录 "+saved.directory),elt("p","文件 "+saved.filename));
   if (saved.report_at) {
-    review.append(elt("p","最新留存报告 "+time(saved.report_at)),elt("p","文件更新时间 "+time(saved.saved_at)));
+    const reportAt=elt("span",time(saved.report_at),"numeric"); reportAt.dataset.testid="review-report-at";
+    const savedAt=elt("span",time(saved.saved_at),"numeric"); savedAt.dataset.testid="review-saved-at";
+    const p1=elt("p","最新留存报告 "); p1.append(reportAt);
+    const p2=elt("p","文件更新时间 "); p2.append(savedAt);
+    review.append(p1,p2);
   } else {
     review.append(elt("p",saved.error ? "暂时无法读取留存信息" : "尚未生成","muted"));
   }
   if (request) {
     const at=request.finished_at || request.started_at || request.requested_at;
     const error=request.status==="FAILED" ? "（"+(reviewRequestErrors[request.error] || request.error || "未知原因")+"）" : "";
-    review.append(elt("p","最近一次手动生成："+(reviewRequestStates[request.status] || request.status)+error+(at?" · "+time(at):""),
-      request.status==="FAILED"?"muted error":"muted"));
+    const state=elt("span",(reviewRequestStates[request.status] || request.status)+error); state.dataset.testid="review-request-state";
+    const line=elt("p","最近一次手动生成：",request.status==="FAILED"?"muted error":"muted");
+    line.append(state);
+    if (at) line.append(" · "+time(at));
+    review.append(line);
   }
   review.append(elt("p","手动触发：点击「生成报告」留存当前最新一份已发布报告","muted"));
   return review;
 }
 function renderOverview() {
   const view=state.view, market=view.market, screen=$("screen");
-  const header=title("轮动与机会","查看五轮研判、板块轮动状态与实盘持仓摘要",button("刷新",async()=>{if(await refresh())renderOverview();}));
   const dayReports=view.reports.length ? view.reports[0].at.slice(0,10) : null;
+  const rotationRows=Object.values(view.rotation || {});
+  const activeCount=rotationRows.length, strengthenCount=rotationRows.filter(row=>row.phase==="STRENGTHEN").length;
+  // 第一层：页头一行结论 + 短状态徽标，随后 ≤4 个 KPI。
+  const conclusion=!activeCount ? "今日暂无已确认的活动方向"
+    : strengthenCount ? activeCount+" 个活动方向，"+strengthenCount+" 个加强"
+    : activeCount+" 个活动方向，暂无加强";
+  const head=elt("div",undefined,"head"), copy=elt("div");
+  copy.append(elt("p","基础信息 · 五轮研判","eyebrow"),elt("h1","轮动与机会"));
+  const concl=elt("p",undefined,"page-conclusion");
+  concl.dataset.testid="overview-conclusion";
+  const badge=elt("span",dayReports ? "报告已保存":"待报告","status-badge");
+  badge.dataset.testid="overview-badge";
+  concl.append(elt("span",conclusion),badge);
+  copy.append(concl);
+  head.append(copy,button("刷新",async()=>{if(await refresh())renderOverview();}));
   const strip=metrics([
-    ["最新报告日",dayReports],["活动方向",Object.keys(view.rotation).length],
-    ["实盘策略持仓",view.qmt_summary?.strategy_positions_count ?? "—"],["ETF 报价",market?.quality.etf_quote_count],
+    ["最新报告日",fmt.date(dayReports)],["活动方向",fmt.int(activeCount)],
+    ["实盘策略持仓",fmt.int(view.qmt_summary?.strategy_positions_count)],["ETF 报价",fmt.int(market?.quality.etf_quote_count)],
   ]);
+  strip.dataset.testid="overview-kpis";
+  strip.classList.add("kpi-strip");
+  // 异常/风控警告独立成色，不与灰字口径说明混排。
+  const qs=view.qmt_summary, alerts=[];
+  if (qs?.incomplete_count) alerts.push("有 "+qs.incomplete_count+" 个标的缺少历史买入成本，请前往ETF穿透实盘记账补录");
+  if (qs?.unconfirmed_fee_count) alerts.push("有 "+qs.unconfirmed_fee_count+" 笔成交费用为规则估算或未填，可核销确认");
+  let alertBanner=null;
+  if (alerts.length) {
+    alertBanner=elt("div",undefined,"alert-banner");
+    alertBanner.dataset.testid="overview-alerts";
+    const list=elt("div",undefined,"alert-banner-list");
+    list.append(elt("strong","实盘数据待补"),...alerts.map(text=>elt("span",text)));
+    alertBanner.append(list);
+  }
+  // 第二层：主表（五轮报告）+ 活动方向；实盘摘要紧随其后。
   const rounds=elt("section",undefined,"card round-card");
+  rounds.dataset.testid="round-card";
   const paintRounds=()=>rounds.replaceChildren(elt("h2","五轮报告"),roundMatrix(view,dayReports,paintRounds));
   paintRounds();
-  const review=reviewReportCard(view.review_report);
   const directions=card("活动轮动方向");
   directions.append(rotationGroups(view.rotation));
+  const liveCard=qmtOverviewCard(qs);
+  // 第四层：口径与技术字段折叠（轨迹明细、复核报告、历史检索），长标识截断可复制。
   const timeline=card("1.5 日轮动轨迹");
-  timeline.append(table(["交易日","轮次","状态","报告"],view.rotation_window.map(r=>[
-    r.trade_date,r.slot,roundStates[r.status] || statusName(r.status),r.report_id
-  ]),"暂无已保存的轮动轨迹"));
-  const liveCard=qmtOverviewCard(view.qmt_summary);
-  const blocks=[header,strip];
+  timeline.dataset.testid="overview-timeline";
+  const roundStateTones={PUBLISHED:"ready",RUNNING:"pending",FAILED:"abnormal",MISSING:"off"};
+  const timelineTable=table(["交易日","轮次","状态","报告"],view.rotation_window.map(r=>[
+    fmt.date(r.trade_date),r.slot,statusDot(roundStates[r.status] || statusName(r.status),roundStateTones[r.status] ?? "off"),idNode(r.report_id)
+  ]),"暂无已保存的轮动轨迹");
+  timelineTable.classList.add("timeline-table");
+  timeline.append(timelineTable);
+  const fold=elt("details",undefined,"tech-fold");
+  fold.dataset.testid="overview-tech-fold";
+  const foldBody=elt("div",undefined,"fold-body");
+  foldBody.append(timeline,reviewReportCard(view.review_report),archiveSearch("reports"));
+  fold.append(elt("summary","口径与技术字段"),foldBody);
+  const blocks=[head,strip];
+  if (alertBanner) blocks.push(alertBanner);
+  blocks.push(overviewColumns(rounds,directions));
   if (liveCard) blocks.push(liveCard);
-  blocks.push(overviewColumns(rounds,timeline,review,directions),archiveSearch("reports"));
+  blocks.push(fold);
   screen.replaceChildren(...blocks);
   if (reviewReportBusy(view.review_report) && !state.timer) state.timer=setTimeout(()=>action(pollReviewReport),3000);
 }
@@ -546,7 +749,8 @@ function syncStateText(info) {
 }
 function qmtOverviewCard(qs) {
   if (!qs) return null;
-  const box=elt("section",undefined,"card");
+  const box=elt("section",undefined,"card qmt-card");
+  box.dataset.testid="qmt-card";
   const head=elt("div",undefined,"head");
   const copy=elt("div");
   copy.append(elt("h2","实盘账户与持仓摘要"),elt("p",
@@ -560,21 +764,21 @@ function qmtOverviewCard(qs) {
     return box;
   }
   box.append(metrics([
-    ["策略可用基数（元）",decimalText(qs.strategy_asset_base)],
-    ["策略持仓 / 仓位%",qs.strategy_market_value!=null && qs.strategy_market_value!==""?(decimalText(qs.strategy_market_value)+(qs.strategy_position_ratio_pct!=null?"（"+pct(qs.strategy_position_ratio_pct)+"）":"")):"—"],
-    ["可用资金 / 占比",qs.cash_available!=null && qs.cash_available!==""?(decimalText(qs.cash_available)+(qs.cash_ratio_pct!=null?"（"+pct(qs.cash_ratio_pct)+"）":"")):"—"],
-    ["实盘浮盈 / 已实现 / 费用（元）",[decimalText(qs.qmt_float_profit_cny),decimalText(qs.ledger_realized_pnl_cny),decimalText(qs.total_fees_cny)].join(" / ")],
+    ["策略可用基数（元）",fmt.num(qs.strategy_asset_base)],
+    ["策略持仓 / 仓位%",qs.strategy_market_value!=null && qs.strategy_market_value!==""?(fmt.num(qs.strategy_market_value)+(qs.strategy_position_ratio_pct!=null?"（"+pct(qs.strategy_position_ratio_pct)+"）":"")):"—"],
+    ["可用资金 / 占比",qs.cash_available!=null && qs.cash_available!==""?(fmt.num(qs.cash_available)+(qs.cash_ratio_pct!=null?"（"+pct(qs.cash_ratio_pct)+"）":"")):"—"],
+    ["实盘浮盈 / 已实现 / 费用（元）",[fmt.num(qs.qmt_float_profit_cny),fmt.num(qs.ledger_realized_pnl_cny),fmt.num(qs.total_fees_cny)].join(" / ")],
   ]));
-  const alerts=[];
-  if (qs.incomplete_count) alerts.push("有 "+qs.incomplete_count+" 个标的缺少历史买入成本，请前往ETF穿透实盘记账补录");
-  if (qs.unconfirmed_fee_count) alerts.push("有 "+qs.unconfirmed_fee_count+" 笔成交费用为规则估算或未填，可核销确认");
-  if (alerts.length) box.append(elt("p",alerts.join("；"),"muted"));
   if (qs.top_positions?.length) {
     const reconLabels={MATCHED:"一致",TARGET_UNKNOWN:"目标待核对",RED_LIGHT_SKIPPED:"红灯未跟",TARGET_DIFF:"目标偏差",LEDGER_DIFF:"账本偏差",T1_LOCKED:"暂无可卖",NO_SNAPSHOT:"无快照"};
-    box.append(table(["ETF","名称","QMT 实盘份额","市值（元）","仓位占比","浮盈（元）","状态"],qs.top_positions.map(p=>[
-      p.etf,p.name ?? "—",p.qmt_shares,decimalText(p.qmt_market_value),pct(p.weight_pct),
-      decimalText(p.qmt_float_profit),reconLabels[p.status] ?? p.status,
-    ]),"暂无策略实盘持仓"));
+    const reconTones={MATCHED:"ready",TARGET_UNKNOWN:"pending",RED_LIGHT_SKIPPED:"off",TARGET_DIFF:"abnormal",LEDGER_DIFF:"abnormal",T1_LOCKED:"pending",NO_SNAPSHOT:"off"};
+    const positions=table(["ETF","名称","QMT 实盘份额","市值（元）","仓位占比","浮盈（元）","状态"],qs.top_positions.map(p=>[
+      p.etf,p.name ?? "—",fmt.int(p.qmt_shares),fmt.num(p.qmt_market_value),pct(p.weight_pct),
+      elt("span",fmt.num(p.qmt_float_profit),"numeric "+pnlTone(p.qmt_float_profit)),
+      statusDot(reconLabels[p.status] ?? p.status,reconTones[p.status] ?? "off"),
+    ]),"暂无策略实盘持仓");
+    positions.classList.add("qmt-positions");
+    box.append(positions);
   }
   return box;
 }
@@ -1561,14 +1765,21 @@ function archiveSearch(kind,open) {
     if(identifier.value.trim())params.set("id",identifier.value.trim());
     if(kind==="cycles" && etf.value.trim())params.set("etf",etf.value.trim());
     if(cursor)params.set("cursor",cursor);
-    const data=await api(apiRoot+"/archive?"+params);
-    cursor=data.next_cursor;
-    const headings=open ? ["时间","标识",""] : ["时间","标识"];
-    results.replaceChildren(table(headings,data.items.map(r=>open
-      ? [time(r.at),r.id,button("打开",()=>open(r.id))] : [time(r.at),r.id]),"没有匹配记录"));
-    next.disabled=!cursor;
+    try {
+      const data=await api(apiRoot+"/archive?"+params);
+      cursor=data.next_cursor;
+      const headings=open ? ["时间","标识",""] : ["时间","标识"];
+      results.replaceChildren(table(headings,data.items.map(r=>open
+        ? [time(r.at),idNode(r.id),button("打开",()=>open(r.id))] : [time(r.at),idNode(r.id)]),"没有匹配记录"));
+      next.disabled=!cursor;
+      next.hidden=!cursor || !data.items.length;
+    } catch (error) {
+      results.replaceChildren(empty("检索失败，请稍后重试"));
+      next.hidden=true;
+      throw error;
+    }
   };
-  const next=button("下一页",()=>load(false));next.disabled=true;
+  const next=button("下一页",()=>load(false));next.disabled=true;next.hidden=true;
   const form=elt("div",undefined,"fields archive-form");
   if(kind==="cycles") form.append(field("ETF（如 512800.SH）",etf));
   form.append(field("日期（可空）",day),field(kind==="cycles"?"周期标识（可空）":"完整报告 / 修订标识（可空）",identifier),button("检索",()=>load(true)),next);

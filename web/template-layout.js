@@ -9,6 +9,7 @@
   const close = document.getElementById("shell-close");
   const backdrop = document.getElementById("shell-backdrop");
   const mobile = window.matchMedia("(max-width: 900px)");
+  const compact = window.matchMedia("(max-width: 1280px) and (min-width: 901px)");
   const modules = [...document.querySelectorAll("[data-module]")];
   const pages = [...side.querySelectorAll("[data-page]")];
   const lastPage = { research: "overview", admin: "data-updates" };
@@ -71,11 +72,15 @@
   menu.addEventListener("click", () => setDrawer(!sideOpen));
   close.addEventListener("click", () => setDrawer(false));
   backdrop.addEventListener("click", () => setDrawer(false));
-  collapse.addEventListener("click", () => {
-    const collapsed = body.classList.toggle("nav-collapsed");
+  function setCollapsed(collapsed) {
+    body.classList.toggle("nav-collapsed", collapsed);
     collapse.textContent = collapsed ? "展开导航" : "收起导航";
     collapse.setAttribute("aria-expanded", String(!collapsed));
-  });
+  }
+  collapse.addEventListener("click", () => setCollapsed(!body.classList.contains("nav-collapsed")));
+  // 1280px 及以下默认收起侧边栏，仍可手动展开；回到宽屏自动展开。
+  setCollapsed(compact.matches);
+  compact.addEventListener("change", () => setCollapsed(compact.matches));
   for (const button of modules) {
     button.addEventListener("click", () => {
       setModule(button.dataset.module);

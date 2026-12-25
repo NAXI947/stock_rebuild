@@ -258,7 +258,7 @@
   transition: width .25s ease;
 }
 .data-updates-page .admin-stack__tone--ok { background: #0d8a58; }
-.data-updates-page .admin-stack__tone--brand { background: #0f766e; }
+.data-updates-page .admin-stack__tone--brand { background: var(--color-brand); }
 .data-updates-page .admin-stack__tone--info { background: #3b7ea1; }
 .data-updates-page .admin-stack__tone--warning { background: #d97706; }
 .data-updates-page .admin-stack__tone--danger { background: #b42318; }
@@ -387,7 +387,7 @@
 .data-updates-page .update-option__head {display:flex;align-items:center;gap:8px}
 .data-updates-page .update-option__icon {color:var(--color-brand);flex-shrink:0}
 .data-updates-page .update-option span {font-size:12px;line-height:1.5;color:var(--color-ink-quiet)}
-.data-updates-page .update-option.selected {border-color:var(--color-brand,#0f766e);background:var(--color-brand-soft,#e8f5f3)}
+.data-updates-page .update-option.selected {border-color:var(--color-brand,#1e3a5f);background:var(--color-brand-soft,#e8eef5)}
 .data-updates-page .update-option:hover {background:#f1f5f9;transform:translateY(-1px)}
 .data-updates-page .update-option:focus-visible {outline:3px solid #93c5fd;outline-offset:2px}
 .data-updates-page .update-option:active {transform:scale(.98)}

@@ -408,11 +408,11 @@ test("five-round card lays sectors against rounds with entry, streaks, exit and 
   const rows=grid(), text=name=>rows[name].map(cell=>cell.textContent), kinds=name=>rows[name].map(cell=>cell.children[0]?.className ?? cell.className);
   // Sectors that never were an active direction today stay folded away until asked for.
   assert.deepEqual(Object.keys(rows),["连续","沿用","入场后离场"]);
-  assert.deepEqual(text("连续"),["▼减弱×2-1.23%","▼减弱×3-1.23%","—维持+0.40%","▲加强×5","·"]);
+  assert.deepEqual(text("连续"),["减弱×2-1.23%","减弱×3-1.23%","维持+0.40%","加强×5","·"]);
   assert.deepEqual(kinds("连续"),["rm-chip rm-weaken","rm-chip rm-weaken","rm-chip rm-maintain","rm-chip rm-strengthen","rm-wait"]);
-  assert.deepEqual(text("入场后离场"),["·","＋新增-1.23%","✕退潮-1.23%","减弱","·"]);
+  assert.deepEqual(text("入场后离场"),["·","新增-1.23%","退潮-1.23%","减弱","·"]);
   assert.deepEqual(kinds("入场后离场").slice(0,4),["rm-chip rm-idle","rm-chip rm-new","rm-chip rm-retreat","rm-chip rm-idle"]);
-  assert.deepEqual(text("沿用"),["▼减弱×4-1.23%","=▼减弱×4-1.23%","=▼减弱×4-1.23%","=▼减弱×4","·"]);
+  assert.deepEqual(text("沿用"),["减弱×4-1.23%","减弱×4-1.23%","减弱×4-1.23%","减弱×4","·"]);
   assert.deepEqual(kinds("沿用").slice(1,4),Array(3).fill("rm-chip rm-weaken rm-carried"));
   assert.equal(rows["沿用"][1].title,"沿用 · 10:35\n状态沿用：减弱×4\nAI 本轮判断：待确认\n板块涨跌 -1.23%");
   assert.match(rows["沿用"][2].title,/证据与上一轮相同，状态沿用/);
@@ -430,7 +430,7 @@ test("active directions are grouped by phase with sector names and the longest s
     "kaipanla:15":member("WEAKEN",3,"减弱×3",null)}}));
   const groups=css(root,"dir-groups")[0].children, lines={};
   for (let i=0;i<groups.length;i+=2) lines[groups[i].textContent]=groups[i+1].children.map(item=>item.textContent);
-  assert.deepEqual(lines,{"▲加强0":["无"],"＋新增1":["丁新增"],"—维持1":["丙维持×2"],"▼减弱3":["乙减弱×5","kaipanla:15减弱×3","甲减弱"]});
+  assert.deepEqual(lines,{"加强0":["无"],"新增1":["丁新增"],"维持1":["丙维持×2"],"减弱3":["乙减弱×5","kaipanla:15减弱×3","甲减弱"]});
   assert.deepEqual(groups.filter((_,i)=>i%2===0).map(head=>head.className),
     ["rm-chip rm-strengthen","rm-chip rm-new","rm-chip rm-maintain","rm-chip rm-weaken"]);
   const [named,unnamed]=groups[7].children;
@@ -459,9 +459,11 @@ test("five-round card unfolds idle sectors, shows report summaries and the saved
     "13:0513:05 的原文摘要","14:0514:05 的原文摘要","14:30待报告"]);
   await button(card(),"看摘要").dispatch("click");
   assert.equal(css(card(),"round-matrix").length,1);
-  assert.match(root.textContent,/报告目录 \/server\/reports/);
-  assert.match(root.textContent,/最新留存报告 2026-11-23 14:30:01/);
-  assert.match(root.textContent,/文件更新时间 2026-11-23 16:00:00/);
+  const tid=id=>root.querySelector('[data-testid="'+id+'"]');
+  assert.ok(tid("review-report"),"复核报告卡片缺少 data-testid");
+  assert.equal(tid("review-report-at").textContent,"2026-11-23 14:30:01");
+  assert.equal(tid("review-saved-at").textContent,"2026-11-23 16:00:00");
+  assert.ok(root.textContent.includes("/server/reports"));
   assert.equal(calls.length,0);
   assert.ok(root.textContent.includes("活动轮动方向"));
 });
@@ -477,6 +479,7 @@ test("review report is saved only when requested and the card follows the worker
   page.context.clearTimeout=()=>{};
   page.context.overviewFixture=current;
   vm.runInContext("state.page='overview';state.view=overviewFixture;roundsUI.source=false;roundsUI.idle=false;renderOverview()",page.context);
+  const tid=id=>page.root.querySelector('[data-testid="'+id+'"]');
   assert.match(page.root.textContent,/尚未生成/);
   assert.match(page.root.textContent,/手动触发/);
   assert.doesNotMatch(page.root.textContent,/每周一/);
@@ -487,7 +490,7 @@ test("review report is saved only when requested and the card follows the worker
   assert.deepEqual(page.calls.map(call=>[call.url,call.options.method]),
     [["/api/v2/workspace/review-report","POST"],["/api/v2/workspace/overview","GET"]]);
   assert.equal(button(page.root,"生成中…").disabled,true);
-  assert.match(page.root.textContent,/最近一次手动生成：等待后台生成 · 2026-12-05 16:00:00/);
+  assert.equal(tid("review-request-state").textContent,"等待后台生成");
   assert.equal(timers.length,1);
   current=overview({review_report:{...saved,report_at:"2026-11-20T14:05:40+08:00",saved_at:"2026-12-05T16:00:06+08:00",
     request:{...pending,status:"SAVED",started_at:"2026-12-05T16:00:03+08:00",finished_at:"2026-12-05T16:00:06+08:00",
@@ -495,13 +498,13 @@ test("review report is saved only when requested and the card follows the worker
   await timers[0]();
   await settle();
   assert.equal(button(page.root,"生成报告").disabled,false);
-  assert.match(page.root.textContent,/最新留存报告 2026-11-20 14:05:40/);
-  assert.match(page.root.textContent,/最近一次手动生成：已生成 · 2026-12-05 16:00:06/);
+  assert.equal(tid("review-report-at").textContent,"2026-11-20 14:05:40");
+  assert.equal(tid("review-request-state").textContent,"已生成");
   assert.equal(timers.length,1);
   current=overview({review_report:{...saved,request:{...pending,status:"FAILED",error:"NO_REPORT",
     finished_at:"2026-12-05T16:01:00+08:00"}}});
   await page.context.pollReviewReport();
-  assert.match(page.root.textContent,/生成失败（暂无已发布的报告）/);
+  assert.equal(tid("review-request-state").textContent,"生成失败（暂无已发布的报告）");
 });
 
 test("five-round card tolerates a day without reports, missing fields and a failed round",()=>{
@@ -511,13 +514,132 @@ test("five-round card tolerates a day without reports, missing fields and a fail
   const sparse=openOverview(overview({rotation_window:[{trade_date:"2026-11-20",slot:"14:30",status:"FAILED"}],
     round_sectors:[{id:"kaipanla:9",rounds:{"09:35":{active:true,was_active:true,covered:true}}},{id:"kaipanla:8"}]}));
   assert.notEqual(sparse.heads()[5].textContent,"14:30待报告");
-  assert.deepEqual(sparse.grid()["kaipanla:9"].map(cell=>cell.textContent),["=沿用","·","·","·","·"]);
+  assert.deepEqual(sparse.grid()["kaipanla:9"].map(cell=>cell.textContent),["沿用","·","·","·","·"]);
   assert.equal(button(sparse.card(),"非活动板块 1").textContent,"非活动板块 1");
   // A retreat whose earlier membership lies before the loaded reports is still an exit worth showing.
   const edge=openOverview(overview({round_sectors:[{id:"kaipanla:7",name:"窗口外退潮",rounds:{
     "09:35":roundCellOf({active:false,phase:null,streak:0,was_active:null,judged:"RETREAT",advanced:"RETREAT"}),
     "10:35":outsideCell({judged:"RETREAT",advanced:"RETREAT"})}}]}));
-  assert.deepEqual(edge.grid()["窗口外退潮"].slice(0,2).map(cell=>cell.textContent),["✕退潮-1.23%","退潮"]);
+  assert.deepEqual(edge.grid()["窗口外退潮"].slice(0,2).map(cell=>cell.textContent),["退潮-1.23%","退潮"]);
   assert.match(edge.grid()["窗口外退潮"][0].title,/超出已加载的报告范围/);
   assert.equal(button(edge.card(),"非活动板块 1"),undefined);
+});
+
+test("overview follows the four-layer layout: conclusion + KPIs, main table, folded technical fields",()=>{
+  const longId="a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0";
+  const {root,context}=openOverview(overview({
+    rotation:{
+      "kaipanla:21":{phase:"STRENGTHEN",streak:3,label:"加强×3",name:"甲",report_id:"r1"},
+      "kaipanla:22":{phase:"WEAKEN",streak:1,label:"减弱",name:"乙",report_id:"r2"},
+    },
+    rotation_window:[{trade_date:"2026-11-20",slot:"14:05",status:"PUBLISHED",report_id:longId}],
+    qmt_summary:{snapshot_at:"2026-11-20T15:00:00+08:00",account_alias:"hermes-auto",strategy_positions_count:2,
+      incomplete_count:3,unconfirmed_fee_count:2,strategy_asset_base:"10000",strategy_market_value:"5000",
+      strategy_position_ratio_pct:"50",cash_available:"5000",cash_ratio_pct:"50",qmt_float_profit_cny:"10",
+      ledger_realized_pnl_cny:"0",total_fees_cny:"1",top_positions:[]},
+    review_report:{directory:"/server/reports",filename:"latest-report.json",trigger:"MANUAL",report_at:null,saved_at:null,request:null},
+  }));
+  const tid=id=>root.querySelector('[data-testid="'+id+'"]');
+  // 第一层：一行结论（≤30 字）+ 短徽标 + 4 KPI。
+  const concl=tid("overview-conclusion");
+  assert.ok(concl.className.includes("page-conclusion"));
+  assert.ok(concl.children[0].textContent.length<=30);
+  assert.equal(concl.children[0].textContent,"2 个活动方向，1 个加强");
+  assert.equal(tid("overview-badge").textContent,"报告已保存");
+  assert.equal(css(tid("overview-kpis"),"card").length,4);
+  // 异常警告独立成色，不与灰字口径混排。
+  const alerts=tid("overview-alerts");
+  assert.ok(alerts.className.includes("alert-banner"));
+  assert.ok(alerts.textContent.includes("3 个标的缺少历史买入成本"));
+  assert.ok(alerts.textContent.includes("2 笔成交费用"));
+  // 第二层：主表与活动方向分列主/侧栏。
+  assert.ok(css(root,"overview-primary")[0].contains(tid("round-card")));
+  assert.ok(css(root,"overview-side")[0].querySelector('[data-testid="dir-group"]'));
+  // 第四层：口径与技术字段默认折叠，收纳轨迹/复核/检索。
+  const fold=tid("overview-tech-fold");
+  assert.equal(fold.tagName,"details");
+  assert.equal(fold.open,false);
+  assert.ok(fold.textContent.includes("1.5 日轮动轨迹"));
+  assert.ok(fold.querySelector('[data-testid="review-report"]'));
+  assert.ok(fold.textContent.includes("历史报告检索"));
+  // 长哈希标识截断 + 复制。
+  const chip=css(fold,"id-chip")[0];
+  assert.equal(css(chip,"id-text")[0].textContent,context.shortId(longId));
+  assert.ok(css(chip,"id-copy").length);
+  // 相位 chip 用颜色 + 短词 + data 属性，不再叠加冗余符号。
+  const chips=root.querySelectorAll('[data-testid="round-chip"]');
+  assert.ok(chips.length);
+  assert.ok(chips.some(c=>c.dataset.carried==="true"&&c.dataset.kind==="weaken"));
+  assert.ok(chips.every(c=>!c.querySelector(".rm-sign")));
+  // 空态：无活动方向、无报告、无实盘快照。
+  const empty=openOverview(overview({rotation:{},reports:[],qmt_summary:null}));
+  const etid=id=>empty.root.querySelector('[data-testid="'+id+'"]');
+  assert.equal(etid("overview-conclusion").children[0].textContent,"今日暂无已确认的活动方向");
+  assert.equal(etid("overview-badge").textContent,"待报告");
+  assert.equal(etid("overview-alerts"),null);
+});
+
+test("sparkline draws a trajectory with dots and a final accent point, or a muted note when sparse",()=>{
+  const {context}=harness(()=>({}));
+  const chart=context.sparkline([{label:"09:35",value:0},{label:"10:35",value:0.01},{label:"13:05",value:0.02}],{startLabel:"09:35",endLabel:"13:05"});
+  assert.equal(walk(chart,node=>node.tagName==="polyline").length,1);
+  assert.equal(css(chart,"spark-end").length,1);
+  assert.equal(css(chart,"spark-dots")[0].children.length,2);
+  assert.ok(chart.textContent.includes("09:35")&&chart.textContent.includes("13:05"));
+  const sparse=context.sparkline([{label:"09:35",value:0}],{});
+  assert.ok(sparse.textContent.includes("暂无足够轨迹数据"));
+  assert.equal(walk(sparse,node=>node.tagName==="polyline").length,0);
+});
+
+test("status is a colored short word with a dot, separate from gray caliber text",()=>{
+  const {context}=harness(()=>({}));
+  const ready=context.statusDot("就绪","ready");
+  assert.ok(ready.className.includes("state-ready"));
+  assert.equal(ready.textContent,"就绪");
+  assert.equal(ready.children[0].tagName,"i");
+  assert.ok(context.statusDot("异常","abnormal").className.includes("state-abnormal"));
+  assert.ok(context.statusDot("待核验","pending").className.includes("state-pending"));
+});
+
+test("overview tables render status as colored words and money with thousands separators",()=>{
+  const {root}=openOverview(overview({
+    rotation_window:[{trade_date:"2026-11-20",slot:"14:05",status:"PUBLISHED",report_id:"r1"}],
+    qmt_summary:{snapshot_at:"2026-11-20T15:00:00+08:00",strategy_asset_base:"1000000",strategy_positions_count:1,
+      top_positions:[{etf:"512480.SH",name:"半导体ETF",qmt_shares:"10000",qmt_market_value:"386420",weight_pct:"38.6",qmt_float_profit:"12840",status:"MATCHED"}]},
+  }));
+  const tid=id=>root.querySelector('[data-testid="'+id+'"]');
+  assert.ok(tid("overview-timeline").querySelector(".state-ready"),"轨迹状态应为就绪色词");
+  const qmt=tid("qmt-card");
+  assert.ok(css(qmt,"qmt-positions")[0].querySelector(".state-ready"),"持仓状态应为就绪色词");
+  assert.ok(qmt.textContent.includes("1,000,000"),"金额应千分位");
+  assert.ok(qmt.textContent.includes("386,420"));
+});
+
+test("sector detail modal shows the trajectory and round evidence, then drills into the saved report",async()=>{
+  const view=overview();
+  const reportRow={id:"report-14:05",at:"2026-11-20T14:05:40+08:00",status:"PARTIAL",round_slot:"14:05",
+    raw:JSON.stringify({sectors:[],summary:"半导体方向加强"}),input_meta:{},sectors:{},qq_brief:null};
+  const page=harness(url=>url.includes("/report?")?reportRow:{items:[]});
+  page.context.overviewFixture=view;
+  vm.runInContext("state.page='overview';state.view=overviewFixture;renderOverview()",page.context);
+  const sector=view.round_sectors[0];
+  const modal=page.context.openSectorModal({name:sector.name,rounds:sector.rounds},view);
+  assert.equal(modal.dialog.open,true);
+  assert.ok(css(modal.body,"spark-wrap").length,"弹层应含 1.5 日轨迹 sparkline");
+  assert.ok(modal.body.textContent.includes("研判证据"));
+  const drill=modal.body.querySelector('[data-testid="sector-report-open"]');
+  assert.ok(drill,"应有查看完整报告入口");
+  await drill.dispatch("click");await settle();
+  assert.ok(page.calls.some(call=>call.url.includes("/report?id=")));
+  assert.ok(modal.body.textContent.includes("半导体方向加强"));
+});
+
+test("navigate scopes the paper theme to the overview page only",async()=>{
+  const view=overview();
+  const page=harness(url=>url.endsWith("/overview")?view:{items:[]});
+  await page.context.navigate("overview");
+  assert.ok(page.document.body.className.includes("page-overview"));
+  page.context.window.renderDataUpdates=async({screen})=>screen.replaceChildren();
+  await page.context.navigate("data-updates");
+  assert.ok(!page.document.body.className.includes("page-overview"));
 });

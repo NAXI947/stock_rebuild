@@ -3,9 +3,9 @@
   --color-link: #1D4ED8;
   --color-link-hover: #1E40AF;
   --color-control-border: #B7C7D0;
-  --color-brand: #0F766E;
-  --color-brand-soft: #E6F2F0;
-  --color-brand-ink: #0B5F59;
+  --color-brand: #1E3A5F;
+  --color-brand-soft: #E8EEF5;
+  --color-brand-ink: #16293F;
   --color-ink: #172B36;
   --color-ink-secondary: #526572;
   --color-ink-muted: #8AA0AC;
@@ -30,11 +30,11 @@
   --font-sans: "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   --font-data: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
   --shadow-shell: 0 1px 0 rgba(23, 43, 54, 0.06);
-  --focus-ring: 2px solid #0F766E;
+  --focus-ring: 2px solid #1E3A5F;
   --transition-fast: 160ms ease;
   --color-up-soft: #FFF3F1;
   --color-down-soft: #EFFAF5;
-  --color-signal-confirmed-bg: #0F766E;
+  --color-signal-confirmed-bg: #1E3A5F;
   --color-signal-confirmed-fg: #FFFFFF;
   --color-signal-pending-bg: #E3EDF7;
   --color-signal-pending-fg: #1D4ED8;
@@ -50,9 +50,9 @@
   --color-stage-buy-bg: #EEF2FF;
   --color-stage-buy-fg: #1E40AF;
   --color-stage-buy-bar: #2563EB;
-  --color-stage-hold-bg: #E6F2F0;
-  --color-stage-hold-fg: #0B5F59;
-  --color-stage-hold-bar: #0F766E;
+  --color-stage-hold-bg: #E8EEF5;
+  --color-stage-hold-fg: #16293F;
+  --color-stage-hold-bar: #1E3A5F;
   --color-stage-alt-bg: #F3E8FF;
   --color-stage-alt-fg: #6B21A8;
   --color-stage-alt-bar: #7C3AED;
@@ -442,7 +442,7 @@ button {
 }
 
 .shell-badge.brand {
-  border-color: #B7D8D3;
+  border-color: #B9C6D8;
   background: var(--color-brand-soft);
   color: var(--color-brand-ink);
 }

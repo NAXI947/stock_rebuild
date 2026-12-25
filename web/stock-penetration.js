@@ -337,4 +337,556 @@
   };
 
   window.stockPenetrationReload = () => spUI.reload && spUI.reload();
+
+  // === 个股交易规则追踪（参照 ETF交易规则追踪，以三档止盈止损门限为因果底座） ===
+  const srtUI = {
+    start: "",
+    end: "",
+    mode: "ALL",
+    series: "all_mean",
+    cat: "ALL",
+    rule: "",
+    showZeroRules: true,
+    showAllEvents: false,
+    reload: null,
+  };
+  const SRT_EVENT_LIMIT = 50;
+  const SRT_REGIMES = {
+    BEAR_DEFENSE: "弱势防御",
+    RANGE_ROTATION: "震荡轮动",
+    BULL_OFFENSE: "强势进攻",
+  };
+  const SRT_TRACKS = [
+    ["ETF", "母 ETF", "sp-line-etf", "sp-svg-etf"],
+    ["TOP_WEIGHT", "第一权重股", "sp-line-tw", "sp-svg-tw"],
+    ["PURE", "纯穿透评分榜", "sp-line-pure", "sp-svg-pure"],
+    ["FUSED", "融合右侧榜", "sp-line-fused", "sp-svg-fused"],
+  ];
+  const SRT_BUCKETS = {
+    LOW: "低涨幅 (<1%)",
+    MID: "中涨幅 [1%,3%]",
+    HIGH: "高涨幅 (>3%)",
+    UNKNOWN: "涨跌未知",
+  };
+  const SRT_TOUCH = {
+    TARGET: "先触达止盈",
+    STOP: "先触达止损",
+    BOTH: "同日双触",
+    TIMEOUT: "持仓期满未触及",
+    BREAKEVEN: "触保本平仓",
+    STAGNANT: "滞涨退出",
+    UNFILLABLE: "不可成交",
+    R2_SWITCH: "R2 切换对照",
+    EXITED_SIM: "模拟已退出",
+    CENSORED_T3: "T+3 跌停截断",
+    EXIT_PENDING_LIMIT_DOWN: "跌停待出",
+    RELEASE_PRICE_UNKNOWN: "开板价未知",
+    STOP_LOSS: "止损触发",
+    TRAILING_STOP_T1: "一档移动止盈",
+    TRAILING_STOP_T2: "二档移动止盈",
+    LIMIT_UP_BREAK: "涨停炸板",
+  };
+
+  function srtSignedPct(x) {
+    if (x === null || x === undefined || x === "") return "—";
+    const n = Number(x);
+    if (!Number.isFinite(n)) return "—";
+    return (n > 0 ? "+" : "") + (n * 100).toFixed(2) + "%";
+  }
+
+  function srtSignedCny(x) {
+    if (x === null || x === undefined || x === "") return "—";
+    const n = Number(x);
+    if (!Number.isFinite(n)) return "—";
+    return (n > 0 ? "+" : "") + n.toFixed(2);
+  }
+
+  function srtTone(x) {
+    const n = Number(x);
+    if (!Number.isFinite(n) || n === 0) return "";
+    return n > 0 ? "sp-up" : "sp-down";
+  }
+
+  function srtPill(text, kind = "") {
+    return el("span", text, "sp-pill" + (kind ? " sp-pill-" + kind : ""));
+  }
+
+  function srtSvg(tag, attrs = {}) {
+    const node = document.createElementNS
+      ? document.createElementNS("http://www.w3.org/2000/svg", tag)
+      : document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (node.setAttribute) node.setAttribute(k, String(v));
+    }
+    return node;
+  }
+
+  function srtCsvDownload(name, columns, rows) {
+    const cell = (v) => {
+      const text = v === null || v === undefined ? "" : String(v);
+      return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+    };
+    const body = "\ufeff" + [columns.map((c) => cell(c[0])).join(","), ...rows.map((r) => columns.map((c) => cell(c[1](r))).join(","))].join("\n");
+    if (typeof URL === "undefined" || !URL.createObjectURL) return;
+    const url = URL.createObjectURL(new Blob([body], {type: "text/csv;charset=utf-8"}));
+    const link = el("a");
+    link.href = url;
+    link.download = name;
+    if (link.click) link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function srtThresholdBasis(thresholds) {
+    if (!thresholds || !thresholds.regimes) return null;
+    const wrap = el("div");
+    const ver = "门限 v" + (thresholds.active_version ?? 0);
+    const rev = thresholds.strategy_revision_id ? " · 策略 " + thresholds.strategy_revision_id : "";
+    const used = thresholds.versions_used || [];
+    const multi = used.length > 1 ? "（区间涉及门限 " + used.map((v) => "v" + v).join(" / ") + "，各笔按当时生效版本计算）" : "";
+    wrap.append(el("p", "当前因果门限底座 · " + ver + rev + multi, "muted sp-note"));
+    const fmt = (arr, sign = "") => arr ? (sign + (Number(arr[1]) * 100).toFixed(2) + "%–" + (Number(arr[2]) * 100).toFixed(2) + "%（" + arr[0] + "×ATR）") : "—";
+    const rows = ["BEAR_DEFENSE", "RANGE_ROTATION", "BULL_OFFENSE"]
+      .filter((k) => thresholds.regimes[k])
+      .map((k) => {
+        const r = thresholds.regimes[k];
+        return [
+          SRT_REGIMES[k] || k,
+          fmt(r.stop, "−"),
+          fmt(r.arm, "+"),
+          fmt(r.target, "+"),
+          fmt(r.drawdown, "−"),
+          `${r.stagnant_days} 日 <+${(Number(r.stagnant_return) * 100).toFixed(1)}%`,
+          `${r.max_days} 日`,
+        ];
+      });
+    wrap.append(makeTable(["大盘档位", "硬止损", "保本触发", "目标减半", "峰值回撤", "滞涨退出", "最大持有"], rows, "暂无门限配置"));
+    return wrap;
+  }
+
+  function srtChartSection(data, reloadFn) {
+    const box = el("section", undefined, "card sp-section");
+    const head = el("div", undefined, "sp-detail-head");
+    head.append(el("h2", "四轨累计收益对比"));
+    const tabs = el("div", undefined, "sp-controls");
+    for (const [k, lbl] of [["all_mean", "全部主样本 T+1"], ["eval_mean", "三档门限模拟净收益"], ["fillable_mean", "仅 FILLABLE"]]) {
+      const b = el("button", lbl, srtUI.series === k ? "primary" : "");
+      b.type = "button";
+      b.setAttribute("aria-pressed", String(srtUI.series === k));
+      b.addEventListener("click", () => {
+        srtUI.series = k;
+        reloadFn();
+      });
+      tabs.append(b);
+    }
+    head.append(tabs);
+    box.append(head);
+
+    const tracks = data.tracks || {};
+    const days = [...new Set(SRT_TRACKS.flatMap(([k]) => ((tracks[k] || {}).daily || []).map((d) => d.trade_date)))].sort();
+    if (!days.length) {
+      box.append(el("p", "所选区间暂无带 T+1 日线的个股穿透主样本。", "empty"));
+      return box;
+    }
+
+    const field = srtUI.series;
+    const series = SRT_TRACKS.map(([key, label, swatchCls, lineCls]) => {
+      const byDay = Object.fromEntries((((tracks[key] || {}).daily) || []).map((d) => [d.trade_date, d]));
+      let total = 0;
+      let seen = false;
+      const points = days.map((day) => {
+        const val = byDay[day] ? byDay[day][field] : null;
+        if (val !== null && val !== undefined) {
+          total += Number(val);
+          seen = true;
+        }
+        return seen ? {day, total, daily: val} : null;
+      });
+      return {key, label, swatchCls, lineCls, points};
+    });
+
+    const width = 720, height = 220, pad = {l: 54, r: 16, t: 14, b: 28};
+    const vals = series.flatMap((s) => s.points.filter(Boolean).map((p) => p.total)).concat([0]);
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    if (hi - lo < 0.01) { hi += 0.005; lo -= 0.005; }
+    const x = (i) => pad.l + (days.length === 1 ? (width - pad.l - pad.r) / 2 : i * (width - pad.l - pad.r) / (days.length - 1));
+    const y = (v) => pad.t + (hi - v) / (hi - lo) * (height - pad.t - pad.b);
+
+    const legend = el("div", undefined, "sp-chart-legend");
+    for (const s of series) {
+      const last = s.points.filter(Boolean).at(-1);
+      const item = el("span", undefined, "sp-chart-legend-item");
+      item.append(
+        el("i", undefined, "sp-swatch " + s.swatchCls),
+        el("span", s.label),
+        el("b", last ? srtSignedPct(last.total) : "—", srtTone(last && last.total))
+      );
+      legend.append(item);
+    }
+
+    const svg = srtSvg("svg", {viewBox: `0 0 ${width} ${height}`, role: "img", class: "validation-chart", "aria-label": "个股穿透四轨累计收益"});
+    for (const tick of (lo < 0 && hi > 0 ? [lo, 0, hi] : [lo, (lo + hi) / 2, hi])) {
+      svg.append(srtSvg("line", {x1: pad.l, x2: width - pad.r, y1: y(tick), y2: y(tick), stroke: tick === 0 ? "#94a3b8" : "#e2e8f0", "stroke-width": tick === 0 ? 1.2 : 1}));
+      const tNode = srtSvg("text", {x: pad.l - 6, y: y(tick) + 4, "text-anchor": "end", fill: "#64748b", "font-size": 10});
+      tNode.textContent = srtSignedPct(tick);
+      svg.append(tNode);
+    }
+    const step = Math.max(1, Math.ceil(days.length / 8));
+    days.forEach((day, i) => {
+      if (i % step === 0 || i === days.length - 1) {
+        const tNode = srtSvg("text", {x: x(i), y: height - 8, "text-anchor": "middle", fill: "#64748b", "font-size": 10});
+        tNode.textContent = day.slice(5);
+        svg.append(tNode);
+      }
+    });
+    for (const s of series) {
+      const pts = s.points.map((p, i) => (p ? `${x(i)},${y(p.total)}` : null)).filter(Boolean);
+      if (pts.length > 1) {
+        svg.append(srtSvg("polyline", {points: pts.join(" "), fill: "none", "stroke-width": 2, class: s.lineCls}));
+      }
+    }
+    const wrap = el("div", undefined, "sp-chart-wrap");
+    wrap.append(legend, svg);
+    box.append(wrap, el("p", "累计值为每日平均收益率之和，用于比较四条选股轨道的相对表现（个股口径计双边 30bp 交易成本）。", "muted sp-small"));
+    return box;
+  }
+
+  function srtVerdictPill(rule, triggers, decided, verdict) {
+    if (!triggers) return srtPill("区间未触发");
+    if (!decided) return srtPill("待行情验证");
+    if (verdict === "AVOIDED_RISK") return srtPill(rule.mechanism === "EXIT_HOLD" || rule.mechanism === "DYNAMIC_EXIT" ? "净保住利润" : "净规避风险", "ok");
+    if (verdict === "MISSED_PROFIT") return srtPill(rule.mechanism === "EXIT_HOLD" || rule.mechanism === "DYNAMIC_EXIT" ? "净扩大回撤" : "净丢失利润", "warn");
+    return srtPill("影响持平", "info");
+  }
+
+  function srtImpactsCard(data) {
+    const box = el("section", undefined, "card sp-section");
+    box.append(
+      el("h2", "个股穿透交易限制规则影响：规避风险 vs 丢失利润"),
+      el("p", "覆盖母基信号与上游门禁、范围/状态/流动性、盘中禁追高与报价时效、五档盘口与 R2 回退、动态退出与跌停受阻五大类 18 项规则。因果同步「系统管理 → 止盈止损门限」，按个股板块涨跌幅及最小委托单位模拟净收益（双边 30bp）。正值表示少亏或保利，负值表示少赚或扩大回撤。", "muted sp-small")
+    );
+    const basis = srtThresholdBasis(data.thresholds);
+    if (basis) box.append(basis);
+
+    const imp = data.impacts || {};
+    const t = imp.totals || {};
+    const kpiGrid = el("div", undefined, "grid sp-kpi-grid sp-section");
+    const posRate = t.decided ? fmtPct(t.positive_count / t.decided) : "—";
+    for (const [label, value, sub, cls] of [
+      ["启用限制规则", `${t.active_rules ?? 0} / ${t.catalog_rules ?? 18} 项触发`, `共触发 ${t.triggers ?? 0} 次 · 去重 ${t.unique_triggers ?? 0} 次（已判定 ${t.decided ?? 0} 次）`, ""],
+      ["正向生效（避险/保利）", `${t.positive_count ?? 0} 次`, `占已判定 ${posRate}`, ""],
+      ["负向代价（少赚/回撤）", `${t.negative_count ?? 0} 次`, `中性/不可成交 ${t.neutral_count ?? 0} · 待行情 ${t.pending_count ?? 0}`, ""],
+      ["去重估算净贡献（元）", srtSignedCny(t.total_net_impact_cny), `入场 ${srtSignedCny(t.entry_net_impact_cny)} · R2 ${srtSignedCny(t.r2_net_impact_cny)} · 动态退出 ${srtSignedCny(t.dynamic_exit_net_impact_cny)} · 跌停受阻 ${srtSignedCny(t.exit_hold_net_impact_cny)}`, srtTone(t.total_net_impact_cny)],
+    ]) {
+      const c = el("section", undefined, "card");
+      c.append(el("span", label, "muted"), el("strong", value, "metric " + cls), el("small", sub, "muted"));
+      kpiGrid.append(c);
+    }
+    box.append(kpiGrid);
+
+    const bodyWrap = el("div");
+    const rules = imp.rules || [];
+    const ruleMap = Object.fromEntries(rules.map((r) => [r.rule_id, r]));
+
+    const paint = () => {
+      const catGrid = el("div", undefined, "sp-cat-grid");
+      for (const cat of imp.categories || []) {
+        const cardEl = el("div", undefined, "sp-cat-card" + (srtUI.cat === cat.id ? " sp-cat-active" : ""));
+        cardEl.setAttribute("role", "button");
+        cardEl.setAttribute("tabindex", "0");
+        cardEl.setAttribute("aria-pressed", String(srtUI.cat === cat.id));
+        const toggle = () => {
+          srtUI.cat = srtUI.cat === cat.id ? "ALL" : cat.id;
+          srtUI.rule = "";
+          srtUI.showAllEvents = false;
+          paint();
+        };
+        cardEl.addEventListener("click", toggle);
+        const head = el("div", undefined, "sp-cat-head");
+        head.append(el("strong", cat.label), srtVerdictPill({mechanism: "ENTRY_BLOCK"}, cat.triggers, cat.decided, cat.verdict));
+        cardEl.append(
+          head,
+          el("strong", `${srtSignedCny(cat.net_impact_cny)} 元`, "sp-cat-val " + srtTone(cat.net_impact_cny)),
+          el("small", `${cat.active_rules}/${cat.catalog_rules} 项触发 · 正 ${cat.positive_count} / 负 ${cat.negative_count}`, "muted"),
+          el("small", "研究模式（尚未接入实盘发单）", "muted")
+        );
+        catGrid.append(cardEl);
+      }
+
+      const bar = el("div", undefined, "sp-controls sp-section");
+      for (const [id, label] of [["ALL", "全部"], ...(imp.categories || []).map((c) => [c.id, c.label])]) {
+        const btn = el("button", label, srtUI.cat === id ? "primary" : "");
+        btn.type = "button";
+        btn.addEventListener("click", () => {
+          srtUI.cat = id;
+          srtUI.rule = "";
+          srtUI.showAllEvents = false;
+          paint();
+        });
+        bar.append(btn);
+      }
+      const zeroBtn = el("button", srtUI.showZeroRules ? "隐藏未触发规则" : `显示全部 ${t.catalog_rules ?? 18} 项规则`);
+      zeroBtn.type = "button";
+      zeroBtn.addEventListener("click", () => {
+        srtUI.showZeroRules = !srtUI.showZeroRules;
+        paint();
+      });
+      bar.append(zeroBtn);
+      if (srtUI.rule) {
+        const clearBtn = el("button", "查看全部明细");
+        clearBtn.type = "button";
+        clearBtn.addEventListener("click", () => {
+          srtUI.rule = "";
+          srtUI.showAllEvents = false;
+          paint();
+        });
+        bar.append(clearBtn);
+      }
+
+      const visibleRules = rules.filter((r) => (srtUI.cat === "ALL" || r.category === srtUI.cat) && (srtUI.showZeroRules || r.triggers > 0));
+      const ruleRows = visibleRules.map((r) => {
+        const sel = srtUI.rule === r.rule_id;
+        const nameBox = el("div");
+        const top = el("div", undefined, "sp-controls");
+        top.append(el("strong", r.name), srtPill(r.live_status_label || "尚未接入", "warn"));
+        nameBox.append(top, el("small", r.condition, "muted"));
+        const btn = r.triggers > 0 ? (() => {
+          const b = el("button", sel ? "收起" : `查看 (${r.triggers})`);
+          b.type = "button";
+          b.addEventListener("click", () => {
+            srtUI.rule = sel ? "" : r.rule_id;
+            srtUI.showAllEvents = false;
+            paint();
+          });
+          return b;
+        })() : "—";
+        const netNode = r.diagnostic
+          ? el("span", `${srtSignedCny(r.net_impact_cny)}（诊断）`, srtTone(r.net_impact_cny))
+          : el("span", srtSignedCny(r.net_impact_cny), srtTone(r.net_impact_cny));
+        return [
+          nameBox,
+          r.category_label,
+          r.triggers ? `${r.triggers} 次（${r.unique_targets}）` : "0 次",
+          `正 ${r.positive_count} / 负 ${r.negative_count}（已判 ${r.decided}）`,
+          el("span", srtSignedPct(r.mean_t1_return), srtTone(r.mean_t1_return)),
+          el("span", srtSignedPct(r.mean_eval_return), srtTone(r.mean_eval_return)),
+          netNode,
+          srtVerdictPill(r, r.triggers, r.decided, r.verdict),
+          btn,
+        ];
+      });
+
+      const activeRule = srtUI.rule ? ruleMap[srtUI.rule] : null;
+      const filteredEvents = (imp.events || []).filter((e) =>
+        activeRule ? e.rule_id === activeRule.rule_id : (srtUI.cat === "ALL" || e.category === srtUI.cat)
+      );
+      const shownEvents = srtUI.showAllEvents ? filteredEvents : filteredEvents.slice(0, SRT_EVENT_LIMIT);
+      const detailHead = el("div", undefined, "sp-detail-head sp-section");
+      detailHead.append(el("h3", activeRule ? `逐笔明细 · ${activeRule.name}（${filteredEvents.length} 条）` : `逐笔限制触发与事后表现明细（${filteredEvents.length} 条）`));
+      if (filteredEvents.length > SRT_EVENT_LIMIT) {
+        const expBtn = el("button", srtUI.showAllEvents ? `收起到前 ${SRT_EVENT_LIMIT} 条` : `展开全部 ${filteredEvents.length} 条`);
+        expBtn.type = "button";
+        expBtn.addEventListener("click", () => {
+          srtUI.showAllEvents = !srtUI.showAllEvents;
+          paint();
+        });
+        detailHead.append(expBtn);
+      }
+      const eventRows = shownEvents.map((e) => {
+        const rule = ruleMap[e.rule_id];
+        return [
+          `${e.trade_date} ${e.slot || ""}`,
+          (rule && rule.name) || e.rule_id,
+          `${e.symbol}（母基 ${e.etf}）`,
+          `${SRT_REGIMES[e.regime] || e.regime || "—"} · ${e.stage}`,
+          e.detail,
+          fmtNum(e.ref_price, 3),
+          el("span", srtSignedPct(e.t1_return), srtTone(e.t1_return)),
+          el("span", `${srtSignedPct(e.eval_return)} ${SRT_TOUCH[e.touch_first] || e.touch_first || ""}`, srtTone(e.eval_return)),
+          el("span", srtSignedCny(e.rule_impact_cny) + (e.dedup_primary ? "" : "（重复）"), srtTone(e.rule_impact_cny)),
+          e.verdict === "AVOIDED_RISK" ? srtPill("避险/保利", "ok")
+            : e.verdict === "MISSED_PROFIT" ? srtPill("少赚/回撤", "warn")
+            : e.verdict === "NEUTRAL" ? srtPill("持平/不可成交", "info")
+            : srtPill("待行情"),
+        ];
+      });
+
+      bodyWrap.replaceChildren(
+        el("h3", "各风控机制独立收益（点击卡片筛选，再次点击恢复全部）"),
+        catGrid,
+        bar,
+        makeTable(["限制规则与触发条件", "分类", "触发（去重）", "正向 vs 负向", "T+1 均值", "评估期均值", "去重净贡献（元）", "评估结论", "明细"], ruleRows, "当前筛选条件下没有限制规则"),
+        detailHead,
+        makeTable(["日期 / 轮次", "限制规则", "标的 / 母基", "档位 / 环节", "触发详情", "参考价", "T+1 涨跌", "评估涨跌 / 触线", "单笔影响（元）", "结论"], eventRows, "当前筛选条件下暂无触发记录")
+      );
+    };
+    paint();
+    box.append(bodyWrap);
+    return box;
+  }
+
+  window.renderStockRuleTracking = async function ({screen, api, apiRoot, isCurrent}) {
+    const load = async () => {
+      const qs = new URLSearchParams();
+      if (srtUI.start) qs.set("start", srtUI.start);
+      if (srtUI.end) qs.set("end", srtUI.end);
+      if (srtUI.mode) qs.set("mode", srtUI.mode);
+      const suffix = qs.toString() ? "?" + qs.toString() : "";
+      const data = await api(apiRoot + "/stock-penetration/rule-tracking" + suffix);
+      if (!isCurrent()) return;
+
+      const doExport = async (kind) => {
+        const exp = await api(apiRoot + "/stock-penetration/rule-tracking/export" + suffix);
+        const tag = `${exp.range.start}_${exp.range.end}.csv`;
+        if (kind === "rounds") {
+          return srtCsvDownload("个股穿透轮次对照_" + tag, [
+            ["交易日", (r) => r.trade_date], ["轮次", (r) => r.slot], ["报告编号", (r) => r.report_id],
+            ["母ETF", (r) => r.etf], ["模式", (r) => r.mode], ["状态", (r) => r.status],
+            ["第一权重股", (r) => r.top_weight], ["纯穿透首选", (r) => r.pure], ["融合榜首选", (r) => r.fused],
+          ], exp.rounds || []);
+        }
+        srtCsvDownload("个股穿透四轨明细_" + tag, [
+          ["交易日", (r) => r.trade_date], ["轮次", (r) => r.slot], ["母ETF", (r) => r.etf],
+          ["轨道", (r) => r.track], ["标的", (r) => r.symbol], ["板别", (r) => r.board_type],
+          ["参考价", (r) => r.ref_price], ["可买FILLABLE", (r) => r.fillable ? "是" : "否"],
+          ["T+1涨跌", (r) => r.t1_return], ["门限模拟净收益", (r) => r.eval_return],
+          ["触线结果", (r) => r.touch_first], ["门限版本", (r) => r.parameters_version],
+        ], exp.picks || []);
+      };
+
+      const startIn = el("input");
+      startIn.type = "date";
+      startIn.name = "srt_start";
+      startIn.value = (data.range && data.range.start) || srtUI.start;
+      const endIn = el("input");
+      endIn.type = "date";
+      endIn.name = "srt_end";
+      endIn.value = (data.range && data.range.end) || srtUI.end;
+      const modeSel = el("select");
+      modeSel.name = "srt_mode";
+      for (const [val, lbl] of [["ALL", "全部（前向优先）"], ["FORWARD", "仅前向 FORWARD"], ["REPLAY", "仅回放 REPLAY"]]) {
+        const opt = el("option", lbl);
+        opt.value = val;
+        if (val === srtUI.mode) opt.selected = true;
+        modeSel.append(opt);
+      }
+      const queryBtn = el("button", "查询", "primary");
+      queryBtn.type = "button";
+      queryBtn.addEventListener("click", () => {
+        srtUI.start = startIn.value;
+        srtUI.end = endIn.value;
+        srtUI.mode = modeSel.value;
+        load();
+      });
+      const expPicksBtn = el("button", "导出四轨明细");
+      expPicksBtn.type = "button";
+      expPicksBtn.addEventListener("click", () => doExport("picks"));
+      const expRoundsBtn = el("button", "导出轮次对照");
+      expRoundsBtn.type = "button";
+      expRoundsBtn.addEventListener("click", () => doExport("rounds"));
+      const expImpBtn = el("button", "导出限制影响");
+      expImpBtn.type = "button";
+      expImpBtn.addEventListener("click", () => {
+        const tag = `${data.range.start}_${data.range.end}.csv`;
+        srtCsvDownload("个股穿透限制影响_" + tag, [
+          ["交易日", (r) => r.trade_date], ["轮次", (r) => r.slot], ["规则ID", (r) => r.rule_id],
+          ["母ETF", (r) => r.etf], ["标的", (r) => r.symbol], ["档位", (r) => r.regime],
+          ["环节", (r) => r.stage], ["原因", (r) => r.reason], ["详情", (r) => r.detail],
+          ["参考价", (r) => r.ref_price], ["T+1涨跌", (r) => r.t1_return],
+          ["门限模拟涨跌", (r) => r.eval_return], ["单笔影响(元)", (r) => r.rule_impact_cny],
+          ["同日去重主项", (r) => r.dedup_primary ? "是" : "否"],
+        ], (data.impacts && data.impacts.events) || []);
+      });
+
+      const controls = el("div", undefined, "actions sp-controls");
+      controls.append(startIn, endIn, modeSel, queryBtn, expPicksBtn, expRoundsBtn, expImpBtn);
+
+      const head = el("div", undefined, "head");
+      const copy = el("div");
+      copy.append(
+        el("h1", "个股交易规则追踪"),
+        el("p", "参照「ETF交易规则追踪」口径，以三档止盈止损门限为因果底座，跟踪个股穿透四轨选股对比与 18 项交易限制规则盈亏影响（双边 30bp）。")
+      );
+      head.append(copy, controls);
+
+      if (data.status === "NOT_ENABLED") {
+        const notice = el("section", undefined, "card");
+        notice.append(el("h2", "模块未启用（NOT_ENABLED）"), el("p", "数据库迁移 0031 尚未应用。", "muted"));
+        screen.replaceChildren(head, notice);
+        return;
+      }
+
+      const ag = data.agreement || {};
+      const tr = data.tracks || {};
+      const pureAll = (tr.PURE || {}).all || {};
+      const fusedAll = (tr.FUSED || {}).all || {};
+      const kpiGrid = el("div", undefined, "grid sp-kpi-grid");
+      for (const [label, value, sub] of [
+        ["融合右侧榜（FUSED）先止盈率", fusedAll.target_first == null ? "—" : fmtPct(fusedAll.target_first), `主样本 ${fusedAll.samples ?? 0} · 已判定 ${fusedAll.decided ?? 0} · T+1 均值 ${srtSignedPct(fusedAll.mean_t1_close)}`],
+        ["纯穿透评分榜（PURE）先止盈率", pureAll.target_first == null ? "—" : fmtPct(pureAll.target_first), `主样本 ${pureAll.samples ?? 0} · 已判定 ${pureAll.decided ?? 0} · T+1 均值 ${srtSignedPct(pureAll.mean_t1_close)}`],
+        ["四轨选股一致性", `${ag.pure_fused_same ?? 0} / ${ag.primary_runs ?? 0} 主样本`, `纯榜=融合 ${ag.pure_fused_same ?? 0} · 权重=融合 ${ag.top_weight_fused_same ?? 0} · 已锁榜 ${ag.ranked_runs ?? 0}`],
+      ]) {
+        const c = el("section", undefined, "card");
+        c.append(el("span", label, "muted"), el("strong", value, "metric"), el("small", sub, "muted"));
+        kpiGrid.append(c);
+      }
+
+      const diffCard = el("section", undefined, "card sp-section");
+      diffCard.append(
+        el("h2", "四轨选股规则的区别"),
+        makeTable(["轨道", "选股规则", "数据与成本口径"], [
+          ["母 ETF（ETF）", "父报告入选并准入的母 ETF 基准", "沿用模拟账户执行规则与 TickFlow 日线"],
+          ["第一权重股（TOP_WEIGHT）", "跟踪指数前 15 成分股中权重最大且合格者", "个股板块规则与双边 30bp 成本"],
+          ["纯穿透评分榜（PURE）", "不含 T-1 RIGHT 先验的盘中动量/成交额/弹性综合分第 1 名", "个股板块规则与双边 30bp 成本"],
+          ["融合右侧榜（FUSED）", "融合 T-1 09:25 截点 RIGHT 先验的综合分第 1 名", "个股板块规则与双边 30bp 成本"],
+        ], "—")
+      );
+
+      const trackRows = SRT_TRACKS.map(([key, label]) => {
+        const a = (tr[key] || {}).all || {};
+        const f = (tr[key] || {}).fillable || {};
+        return [
+          label,
+          `${a.samples ?? 0} / ${f.samples ?? 0}`,
+          a.decided ?? 0,
+          a.target_first == null ? "—" : fmtPct(a.target_first),
+          a.stop_first == null ? "—" : fmtPct(a.stop_first),
+          a.t1_up == null ? "—" : fmtPct(a.t1_up),
+          el("span", srtSignedPct(a.mean_t1_close), srtTone(a.mean_t1_close)),
+          el("span", srtSignedPct(a.mean_eval_return), srtTone(a.mean_eval_return)),
+          el("span", srtSignedPct(a.mean_3d_max), srtTone(a.mean_3d_max)),
+          el("span", srtSignedPct(a.mean_3d_min), srtTone(a.mean_3d_min)),
+        ];
+      });
+      const trackCard = el("section", undefined, "card sp-section");
+      trackCard.append(
+        el("h2", "按选股轨道对比（全部主样本 / FILLABLE）"),
+        makeTable(["轨道", "样本 / FILLABLE", "已判定", "先止盈", "先止损", "T+1 收涨", "T+1 均值", "门限模拟均值", "3日最高均值", "3日最低均值"], trackRows, "暂无四轨数据")
+      );
+
+      const bktData = data.by_bucket || {};
+      const bktRows = Object.keys(SRT_BUCKETS).filter((k) => bktData[k]).map((k) => {
+        const b = bktData[k];
+        return [
+          SRT_BUCKETS[k], b.samples ?? 0, b.decided ?? 0,
+          b.target_first == null ? "—" : fmtPct(b.target_first),
+          b.stop_first == null ? "—" : fmtPct(b.stop_first),
+          el("span", srtSignedPct(b.mean_t1_close), srtTone(b.mean_t1_close)),
+          el("span", srtSignedPct(b.mean_eval_return), srtTone(b.mean_eval_return)),
+        ];
+      });
+      if (bktRows.length) {
+        trackCard.append(
+          el("h3", "按当日涨幅分桶（合格前 15 候选）"),
+          makeTable(["涨幅分桶", "样本", "已判定", "先止盈", "先止损", "T+1 均值", "门限模拟均值"], bktRows, "暂无分桶数据")
+        );
+      }
+
+      screen.replaceChildren(head, kpiGrid, diffCard, srtChartSection(data, load), trackCard, srtImpactsCard(data));
+    };
+
+    srtUI.reload = load;
+    await load();
+  };
+
+  window.stockRuleTrackingReload = () => srtUI.reload && srtUI.reload();
 })();

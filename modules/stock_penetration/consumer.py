@@ -1,5 +1,5 @@
 """Bounded, pausable research consumer lane invoked by the single worker."""
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from time import monotonic
 
 from modules.strategy_hermes.simulator import CHINA
@@ -8,7 +8,7 @@ from . import PenetrationSwitches, STRATEGY_VERSION
 from .exit_replay import replay_due_exits
 from .outcomes import backfill_fixed_outcomes
 from .sampling import accept_and_lock_report, settle_demand
-from .sources import list_pending_reports
+from .sources import list_pending_reports, list_unprocessed_historical_reports
 
 
 class StockPenetrationConsumer:
@@ -102,13 +102,30 @@ class StockPenetrationConsumer:
         if run_p3:
             if now is None:
                 self._p3_next_due_mono = monotonic() + 60.0
-            # P3-A: fixed T+1 outcomes & reference returns (off until STK_PEN_FIXED=true).
+            # P3-A: historical REPLAY backfill (last 30 days) + fixed T+1 outcomes & reference returns.
             if sw.p3_fixed_active and not self.paused():
+                min_day_str = (now_dt.date() - timedelta(days=30)).isoformat()
+                with self.ledger._connect() as conn:
+                    hist_pending = list_unprocessed_historical_reports(
+                        conn, self.ledger.ns, today_str, min_day_str,
+                        strategy_version=STRATEGY_VERSION, limit=15,
+                    )
+                for item in hist_pending:
+                    if self.paused():
+                        break
+                    if self.collector is not None:
+                        self.collector.ensure_daily_status(item["trade_date"])
+                    res = accept_and_lock_report(
+                        self.ledger, item["report_id"], mode="REPLAY", enable_sampling=False,
+                        calendar_override=self.calendar_days,
+                    )
+                    if res.get("status") in ("LOCKED", "ISOLATED"):
+                        reports_locked += 1
                 self._fulfill_due_klines(now_dt)
-                fixed_result = backfill_fixed_outcomes(self.ledger, self.calendar_days, now=now_dt)
+                fixed_result = backfill_fixed_outcomes(self.ledger, self.calendar_days, now=now_dt, limit=400)
                 if fixed_result.get("kline_demands", 0) > 0 and self.collector is not None and not self.paused():
                     self._fulfill_due_klines(now_dt)
-                    fixed_result = backfill_fixed_outcomes(self.ledger, self.calendar_days, now=now_dt)
+                    fixed_result = backfill_fixed_outcomes(self.ledger, self.calendar_days, now=now_dt, limit=400)
 
             # P3-B: dynamic exit replay on stored 1m bars (off until STK_PEN_EXIT_REPLAY=true).
             if sw.p3_exit_active and not self.paused():

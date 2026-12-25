@@ -188,13 +188,13 @@ class SharedPenetrationCollector:
         self.tickflow_config_path = tickflow_config_path
         self.tushare_config_path = tushare_config_path
         self.stats = {"physical_requests": 0, "cache_hits": 0, "failures": 0}
-        self._daily_status_done_date = None
-        self._daily_status_retry_after = 0.0
+        self._daily_status_done_dates = set()
+        self._daily_status_retry_after = {}
         self._demand_retry_after = {}
 
     def ensure_daily_status(self, trade_date_str):
         """Ensure Tushare stock_st + suspend_d COMPLETE coverage exists for trade_date_str."""
-        if self._daily_status_done_date == trade_date_str:
+        if trade_date_str in self._daily_status_done_dates:
             return {"status": "CACHED"}
         with self.ledger._connect() as conn:
             present = {
@@ -208,15 +208,15 @@ class SharedPenetrationCollector:
                 ).fetchall()
             }
         if {"tushare:stock_st", "tushare:suspend_d"} <= present:
-            self._daily_status_done_date = trade_date_str
+            self._daily_status_done_dates.add(trade_date_str)
             return {"status": "READY"}
-        if not self.tushare_config_path or monotonic() < self._daily_status_retry_after:
+        if not self.tushare_config_path or monotonic() < self._daily_status_retry_after.get(trade_date_str, 0.0):
             return {"status": "BACKOFF"}
         res = collect_daily_status(self.ledger, self.tushare_config_path, trade_date_str)
         if all((res.get(k) or {}).get("status") == "COMPLETE" for k in ("stock_st", "suspend_d")):
-            self._daily_status_done_date = trade_date_str
+            self._daily_status_done_dates.add(trade_date_str)
         else:
-            self._daily_status_retry_after = monotonic() + 300.0
+            self._daily_status_retry_after[trade_date_str] = monotonic() + 300.0
         return res
 
     def _headers(self):

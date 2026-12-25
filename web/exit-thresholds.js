@@ -175,7 +175,7 @@
       if (!live()) return;
       const header=el("header",undefined,"admin-page__header"),intro=el("div"),actions=el("div",undefined,"admin-page__actions");
       intro.append(el("p","EXIT THRESHOLDS","admin-page__eyebrow"),el("h1","止盈止损门限"),
-        el("p","作用于当前实盘策略账户 "+data.account+" 的三档止盈止损门限（提交后于生效交易日 09:00 盘前切换，同步驱动实盘卖出与研判对比风控收益评估）。"));
+        el("p","作用于当前实盘策略账户 "+data.account+" 的三档止盈止损门限（提交后于生效交易日 09:00 盘前切换，同步驱动实盘卖出与交易规则追踪风控收益评估）。"));
       actions.append(
         button("恢复为当前生效值",()=>{draft=clone(data.active.parameters);previewed=null;paint();}),
         button("填入代码默认值",()=>{draft=clone(data.defaults);previewed=null;paint();}),

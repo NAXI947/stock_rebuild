@@ -41,4 +41,143 @@
   justify-content: space-between;
   align-items: center;
   gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.sp-chart-wrap {
+  margin-top: 0.75rem;
+}
+
+.sp-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  align-items: center;
+  margin-bottom: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.sp-chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.sp-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+.sp-line-etf {
+  background: #64748b;
+}
+
+.sp-line-tw {
+  background: #d97706;
+}
+
+.sp-line-pure {
+  background: #2563eb;
+}
+
+.sp-line-fused {
+  background: #059669;
+}
+
+.sp-svg-etf {
+  stroke: #64748b;
+}
+
+.sp-svg-tw {
+  stroke: #d97706;
+}
+
+.sp-svg-pure {
+  stroke: #2563eb;
+}
+
+.sp-svg-fused {
+  stroke: #059669;
+}
+
+.sp-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  white-space: nowrap;
+  background: #f1f5f9;
+  color: #475569;
+}
+
+.sp-pill-ok {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.sp-pill-warn {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.sp-pill-info {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.sp-cat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.75rem;
+  margin: 0.75rem 0 1rem;
+}
+
+.sp-cat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sp-cat-card:hover {
+  border-color: #94a3b8;
+}
+
+.sp-cat-active {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 1px #2563eb;
+  background: #eff6ff;
+}
+
+.sp-cat-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.sp-cat-val {
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-rule-active {
+  background: #f8fafc;
+}
+
+.sp-up {
+  color: #dc2626;
+}
+
+.sp-down {
+  color: #059669;
 }

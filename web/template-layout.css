@@ -625,7 +625,9 @@ button {
 .research-shell .active .picks-nav-count { background: var(--color-brand); color: #fff; }
 .research-shell .picks-nav-note { display: grid; gap: 8px; margin-top: auto; font-size: 11px; background: #f0f7f6; color: var(--color-brand-ink); border: 0; }
 .research-shell .shell-side-title { display: none; }
-.research-shell .shell-nav-group { border-top: 0; color: var(--color-ink-secondary); letter-spacing: .6px; }
+.research-shell .shell-nav-group { border-top: 0; color: var(--color-ink-secondary); letter-spacing: .2px; font-weight: 600; white-space: nowrap; }
+.research-shell .shell-nav-group:first-child { margin-top: 0; padding-top: 4px; }
+.research-shell .shell-nav-group:not(:first-child) { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--color-border-soft); }
 @media (min-width: 901px) {
   .research-shell .shell-body { max-width: none; grid-template-columns: 232px minmax(0, 1fr); gap: 0; padding: 0; }
   .research-shell .shell-side { display: flex; flex-direction: column; top: 57px; height: calc(100dvh - 57px); max-height: calc(100dvh - 57px); border: 0; border-right: 1px solid var(--color-border); border-radius: 0; padding: 12px 16px 16px; gap: 12px; }

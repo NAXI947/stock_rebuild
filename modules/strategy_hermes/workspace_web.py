@@ -353,11 +353,13 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
         except ValueError:
             raise APIError(400, "INVALID_VALIDATION_QUERY") from None
     if path == API+"/stock-penetration/runs" or path.startswith(API+"/stock-penetration/runs/") or path in (
-        API+"/stock-penetration/coverage", API+"/stock-penetration/metrics"
+        API+"/stock-penetration/coverage", API+"/stock-penetration/metrics",
+        API+"/stock-penetration/rule-tracking", API+"/stock-penetration/rule-tracking/export",
     ):
         if method != "GET":
             raise APIError(405, "METHOD_NOT_ALLOWED")
         from modules.stock_penetration import queries as sp_queries
+        from modules.stock_penetration import rule_tracking as sp_tracking
         qs = env.get("QUERY_STRING", "")
         try:
             if path == API+"/stock-penetration/runs":
@@ -372,6 +374,10 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
                 return 200, detail
             if path == API+"/stock-penetration/coverage":
                 return 200, sp_queries.read_coverage(ledger, qs)
+            if path == API+"/stock-penetration/rule-tracking":
+                return 200, sp_tracking.read_rule_tracking(ledger, calendar, qs)
+            if path == API+"/stock-penetration/rule-tracking/export":
+                return 200, sp_tracking.export_rule_tracking(ledger, calendar, qs)
             return 200, sp_queries.read_metrics(ledger, qs)
         except ValueError:
             raise APIError(400, "INVALID_STOCK_PEN_QUERY") from None

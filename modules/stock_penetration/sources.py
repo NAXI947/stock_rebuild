@@ -112,6 +112,38 @@ def list_pending_reports(conn, ns, trade_date, *, strategy_version, mode, limit=
     return list(seen.values())
 
 
+def list_unprocessed_historical_reports(conn, ns, before_date_str, min_date_str, *, strategy_version, limit=15):
+    """Bounded scan of historical PUBLISHED reports (< before_date_str) missing from stk_pen_reports."""
+    rows = conn.execute(
+        """SELECT j.report_id, j.run_id::text, j.trade_date, j.slot, j.updated_at
+           FROM native_round_attempts j
+           WHERE j.ns = %s
+             AND j.trade_date >= %s::date
+             AND j.trade_date < %s::date
+             AND j.state = 'PUBLISHED'
+             AND j.report_id IS NOT NULL
+             AND NOT EXISTS (
+                 SELECT 1 FROM stk_pen_reports r
+                 WHERE r.ns = j.ns
+                   AND r.report_id = j.report_id
+                   AND r.strategy_version = %s
+             )
+           ORDER BY j.trade_date DESC, j.updated_at DESC, j.report_id ASC
+           LIMIT %s""",
+        (ns, min_date_str, before_date_str, strategy_version, limit),
+    ).fetchall()
+    seen = {}
+    for report_id, source_run_id, day, slot, updated_at in rows:
+        seen[report_id] = {
+            "report_id": report_id,
+            "source_run_id": source_run_id,
+            "trade_date": day.isoformat() if isinstance(day, date) else str(day),
+            "slot": slot,
+            "updated_at": _safe_moment(updated_at),
+        }
+    return list(seen.values())
+
+
 def fetch_report_bundle(conn, ns, report_id):
     """Fetch a single published report with only the JSON subtrees needed by v1.4."""
     row = conn.execute(EXPECTED_REPORT_FIELDS_SQL, (ns, report_id)).fetchone()

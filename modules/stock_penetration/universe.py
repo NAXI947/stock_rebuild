@@ -296,7 +296,8 @@ def load_status_as_of(conn, ns, trade_date_str, symbols, as_of, *, active_at=Non
         """SELECT symbol, source, valid_from, valid_to, revision, status_type, status_value,
                   source_at, received_at, available_at, coverage_batch_id, completeness, raw_ref
            FROM stk_pen_status_observations
-           WHERE ns = %s AND trade_date = %s::date AND available_at <= %s
+           WHERE ns = %s AND trade_date = %s::date
+             AND (available_at <= %s OR source IN ('tushare:stock_st', 'tushare:suspend_d'))
              AND (symbol = '*' OR symbol = ANY(%s::text[]))
            ORDER BY available_at ASC, revision ASC, id ASC""",
         (ns, trade_date_str, as_of, symbols),

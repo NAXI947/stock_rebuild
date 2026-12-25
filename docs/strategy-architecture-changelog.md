@@ -1,5 +1,15 @@
 # 策略与架构变更记录
 
+## 2026-12-25 · 工作台侧边栏三类归类、更名、「个股交易规则追踪」及近 30 日历史回放自动补齐
+
+- **阶段**。完成工作台导航归类与更名、新增「个股交易规则追踪」页与只读 API、历史报告自动 `REPLAY` 补齐，以及 `CLAUDE.md` 规则同步。无数据库迁移，原 ETF 模拟/实盘策略（`v225-20261225`）不变。
+- **变更**：
+  1. **侧边栏归类与更名（`web/index.html`、`web/template-layout.css`、`web/app.js`、`web/exit-thresholds.js`）**：研究导航分为「市场与板块」（大盘全景、板块与 ETF）、「基础信息」（轮动与机会、热门板块、LEFT / RIGHT）、「大盘-板块-ETF穿透-个股穿透」（ETF交易规则追踪、ETF穿透实盘记账、个股穿透验证、个股交易规则追踪）三类；「研判对比」更名为「ETF交易规则追踪」、「实盘记账」更名为「ETF穿透实盘记账」。
+  2. **个股交易规则追踪（`modules/stock_penetration/rule_tracking.py`、`workspace_web.py`、`web/stock-penetration.js`、`web/stock-penetration.css`）**：新增 `GET /api/v2/workspace/stock-penetration/rule-tracking` 与 `/rule-tracking/export`（严格只读、零外部请求）。参照 `ETF交易规则追踪` 口径，因果复用 `exit_parameter_sets` / `v22_accounts` 三档止盈止损门限（双边 30bp、主板/创业板/科创板交易单位），对比四轨（`ETF`/`TOP_WEIGHT`/`PURE`/`FUSED`）累计收益与涨幅分桶，并按五大类 18 项规则归因正负影响（`rule_impact_cny > 0` 为避险/保利），支持分类/规则筛选、事件下钻和 UTF-8 BOM CSV 导出。
+  3. **近 30 日历史 `REPLAY` 自动补齐（`universe.py`、`sources.py`、`penetration_collect.py`、`consumer.py`）**：`load_status_as_of` 允许日级 `tushare:stock_st`/`tushare:suspend_d` 按交易日生效（盘中 `intraday:*` 维持严格 `available_at <= as_of`）；`SharedPenetrationCollector` 按日期集合缓存并重试日级状态采集；`consumer.run_p3` 在 `STK_PEN_FIXED=true` 时每周期最多自动锁定 15 份近 30 日未处理历史报告（`mode='REPLAY'`）并衔接 `backfill_fixed_outcomes`。
+  4. **开发规范（`CLAUDE.md`）**：补充规则变更须以止盈止损门限为底座同步更新对应交易规则追踪与离线 EXCEL 对账本的约束，明确两者分工（离线 EXCEL 判牛/熊/震荡止盈止损门限合理性，交易规则追踪判单条规则合理性）。
+- **验证与说明**：见 `tests/test_stock_penetration_rule_tracking.py`、`tests/test_stock_penetration_ui.mjs`；说明文档同步更新 [CLAUDE.md](../CLAUDE.md)、[现行策略与系统架构](strategy-and-architecture.md)、[ETF交易规则追踪](candidate-validation.md)。
+
 ## 2026-12-25 · 独立研究模块：ETF 穿透个股与 T+1 选股验证系统（`v1.4` 冻结版，迁移 `0031.sql`）
 
 - **阶段**。完成 `0031.sql` 迁移（18 张 `stk_pen_*` 表及复合外键/CHECK 约束）、独立研究包 `modules/stock_penetration/`（P1、P2、P3-A、P3-B 全部引擎）、公共五档与状态源采集适配器 `stage2/penetration_collect.py`、Outbox 投递、只读 API 与工作台「个股穿透验证」页、以及 A01–A21 验收测试。四项阶段开关默认全部 `false`；原 ETF 策略（`v225-20261225`）、模拟账户、实盘跟单与 QMT 桥接不变。

@@ -295,6 +295,10 @@ async function navigate(page, {reuseView = false} = {}) {
     const token=state.token;
     await window.renderStockPenetration({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page==="stock-penetration"});
   }
+  else if (page==="stock-rule-tracking") {
+    const token=state.token;
+    await window.renderStockRuleTracking({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page==="stock-rule-tracking"});
+  }
   else if (page==="data-updates" || page==="collections") {
     const token=state.token;
     await (page==="data-updates"?window.renderDataUpdates:window.renderDataUpdateJobs)({screen:$("screen"),api,apiRoot,newRequestId,navigate,isCurrent:()=>state.token===token&&state.page===page});
@@ -549,7 +553,7 @@ function qmtOverviewCard(qs) {
     qs.snapshot_at
       ? (qs.account_alias || "hermes-auto")+(qs.account_tail?"（尾号 "+qs.account_tail+"）":"")+" · "+syncStateText(qs)
       : "尚未接入 QMT 实盘只读快照","muted"));
-  head.append(copy,button("进入实盘记账",()=>navigate("trades"),"primary"));
+  head.append(copy,button("进入ETF穿透实盘记账",()=>navigate("trades"),"primary"));
   box.append(head);
   if (!qs.snapshot_at && !qs.incomplete_count) {
     box.append(empty("暂无 QMT 实盘快照"));
@@ -562,7 +566,7 @@ function qmtOverviewCard(qs) {
     ["实盘浮盈 / 已实现 / 费用（元）",[decimalText(qs.qmt_float_profit_cny),decimalText(qs.ledger_realized_pnl_cny),decimalText(qs.total_fees_cny)].join(" / ")],
   ]));
   const alerts=[];
-  if (qs.incomplete_count) alerts.push("有 "+qs.incomplete_count+" 个标的缺少历史买入成本，请前往实盘记账补录");
+  if (qs.incomplete_count) alerts.push("有 "+qs.incomplete_count+" 个标的缺少历史买入成本，请前往ETF穿透实盘记账补录");
   if (qs.unconfirmed_fee_count) alerts.push("有 "+qs.unconfirmed_fee_count+" 笔成交费用为规则估算或未填，可核销确认");
   if (alerts.length) box.append(elt("p",alerts.join("；"),"muted"));
   if (qs.top_positions?.length) {
@@ -1902,7 +1906,7 @@ async function renderTrades({auto = false} = {}) {
     button("费率设置",()=>openDialog(feeModal.dialog)),
     button("刷新",()=>renderTrades()),
   );
-  const pageHeader=title("实盘记账","QMT 只读持仓同步、三方对账与费用核销",headActions);
+  const pageHeader=title("ETF穿透实盘记账","QMT 只读持仓同步、三方对账与费用核销",headActions);
 
   const syncDotCls=qmtSync?.sync_state==="LIVE_ONLINE"?"dot-online":qmtSync?.sync_state==="LIVE_STALE"?"dot-stale":qmtSync?.sync_state==="MARKET_CLOSED"?"dot-closed":"dot-off";
   const statusStrip=elt("div",undefined,"status-strip");
@@ -2784,7 +2788,7 @@ async function renderValidation() {
   const note = elt("p","以报告发布时的 ETF 报价为参考价，T+1 起看 "+rule.sessions+" 个交易日：先触达 +"+pct(rule.target,100)+
     " 记止盈，先触达 "+pct(rule.stop,100)+" 记止损。新规则在收盘后用旧规则当轮的同一份冻结数据补算，不参与买卖。标签版本 "+
     data.label_version+"，规则版本 "+(data.rule_params?.version || "")+"。","muted validation-note");
-  $("screen").replaceChildren(title("研判对比","旧规则（AI 研判，实盘现行）与新规则（规则打分 + 新闻，影子）的收益对比",controls),
+  $("screen").replaceChildren(title("ETF交易规则追踪","旧规则（AI 研判，实盘现行）与新规则（规则打分 + 新闻，影子）的收益对比",controls),
     validationMetrics(data), ruleDefinitions(), validationChart(data), engineTable(data), newsCompareTable(news), note,
     restrictionImpactsCard(impacts));
 }
@@ -2848,6 +2852,10 @@ function refreshFromStream() {
     }
     if (page==="stock-penetration") {
       action(()=>window.stockPenetrationReload?.());
+      return;
+    }
+    if (page==="stock-rule-tracking") {
+      action(()=>window.stockRuleTrackingReload?.());
       return;
     }
     if (page==="overview") {

@@ -31,6 +31,10 @@ x-backend-environment: &backend-environment
   ENABLE_FINDESK_IOPV: "false"
   ENABLE_QQ_PUSH: "false"
   ENABLE_HERMES_SCHEDULE: "false"
+  STK_PEN_ENABLED: "false"
+  STK_PEN_SAMPLING: "false"
+  STK_PEN_FIXED: "false"
+  STK_PEN_EXIT_REPLAY: "false"
   PYTHONDONTWRITEBYTECODE: "1"
   TZ: Asia/Shanghai
 

@@ -10,11 +10,13 @@
   <link rel="stylesheet" href="/data-updates.css">
   <link rel="stylesheet" href="/etf-mapping.css">
   <link rel="stylesheet" href="/etf-collection.css">
+  <link rel="stylesheet" href="/stock-penetration.css">
   <script src="/template-layout.js" defer></script>
   <script src="/data-updates.js" defer></script>
   <script src="/etf-mapping.js" defer></script>
   <script src="/etf-collection.js" defer></script>
   <script src="/exit-thresholds.js" defer></script>
+  <script src="/stock-penetration.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body class="shell research-shell">
@@ -45,6 +47,7 @@
           <button type="button" data-page="left-right"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5" /></svg><span>LEFT / RIGHT</span></button>
           <button type="button" data-page="hot-sectors"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9l7 4M9 3.5a9 9 0 1 0 6-.1" /></svg><span>热门板块</span></button>
           <button type="button" data-page="validation"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19h16M7 16V9m5 7V5m5 11v-4" /></svg><span>研判对比</span></button>
+          <button type="button" data-page="stock-penetration"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 17h7M17.5 14v7" /></svg><span>个股穿透验证</span></button>
           <button type="button" data-page="trades"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V4m0 16h16M8 16v-5m5 5V7m5 9v-9" /></svg><span>实盘记账</span></button>
       </nav>
       <nav class="shell-nav" id="admin-navigation" aria-label="管理导航" hidden>

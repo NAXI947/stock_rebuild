@@ -1,0 +1,44 @@
+.sp-gate-card {
+  border-left: 4px solid #d97706;
+  margin-bottom: 1rem;
+}
+
+.sp-gate-card.sp-gate-ok {
+  border-left-color: #059669;
+}
+
+.sp-gate-card.sp-gate-warn {
+  border-left-color: #d97706;
+}
+
+.sp-kpi-grid {
+  margin-bottom: 1rem;
+}
+
+.sp-section {
+  margin-bottom: 1rem;
+}
+
+.sp-note,
+.sp-small {
+  margin-top: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.sp-controls {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.sp-detail-card {
+  margin-top: 1rem;
+}
+
+.sp-detail-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+}

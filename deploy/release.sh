@@ -60,7 +60,7 @@ read_automation() {
             STOCK_HERMES_TRIGGER_MODE)
                 [[ "$value" == octop ]] || fail 'Hermes trigger requires octop'
                 ;;
-            STOCK_AUTOMATION_HERMES|STOCK_AUTOMATION_COLLECT|STOCK_AUTOMATION_QQ|STOCK_AUTOMATION_STOCK_RESEARCH|STOCK_AUTOMATION_FINDESK)
+            STOCK_AUTOMATION_HERMES|STOCK_AUTOMATION_COLLECT|STOCK_AUTOMATION_QQ|STOCK_AUTOMATION_STOCK_RESEARCH|STOCK_AUTOMATION_FINDESK|STK_PEN_ENABLED|STK_PEN_SAMPLING|STK_PEN_FIXED|STK_PEN_EXIT_REPLAY)
                 [[ "$value" == true || "$value" == false ]] || fail 'Automation switches require true or false'
                 ;;
             STOCK_NEWS_DISCOVERY)
@@ -130,6 +130,10 @@ compose() {
         STOCK_LEFT_RIGHT_EOD_CODES=${automation[STOCK_LEFT_RIGHT_EOD_CODES]:-} \
         STOCK_NEWS_DISCOVERY=${automation[STOCK_NEWS_DISCOVERY]:-shadow} \
         STOCK_DIRECTION_RETENTION=${automation[STOCK_DIRECTION_RETENTION]:-on} \
+        STK_PEN_ENABLED=${automation[STK_PEN_ENABLED]:-false} \
+        STK_PEN_SAMPLING=${automation[STK_PEN_SAMPLING]:-false} \
+        STK_PEN_FIXED=${automation[STK_PEN_FIXED]:-false} \
+        STK_PEN_EXIT_REPLAY=${automation[STK_PEN_EXIT_REPLAY]:-false} \
         STOCK_AUTOMATION_SNAPSHOT_KEY=${automation[STOCK_AUTOMATION_SNAPSHOT_KEY]:-stock-v4:prod:source:market} \
         docker compose --project-directory "$root" --project-name stock-v4 \
             --env-file "$manifest" "${files[@]}" "$@"

@@ -173,6 +173,88 @@ def normalize_tickflow_depth(body, requested, received):
     return accepted, issues
 
 
+def normalize_tickflow_depth_five(body, requested, received):
+    """Preserve raw 1-5 level TickFlow order books, explicit empty sides, and lot multiplier.
+
+    Distinguishes missing symbol, missing/invalid fields, crossed book, and explicit empty ask/bid.
+    TickFlow Pro order-book volumes are in 100-share/unit lots (lot_multiplier=100).
+    """
+    rows = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(rows, dict):
+        raise ProbeError("invalid TickFlow depth response")
+    expected = set(requested)
+    accepted, issues = {}, {}
+    lot_multiplier = 100
+
+    for code in sorted(expected):
+        row = rows.get(code)
+        if row is None:
+            issues[code] = "BOOK_MISSING"
+            continue
+        if not isinstance(row, dict) or row.get("symbol") != code:
+            issues[code] = "BOOK_IDENTITY_MISMATCH"
+            continue
+        try:
+            observed = instant(row["timestamp"], received, milliseconds=True)
+        except (ProbeError, ValueError, TypeError, KeyError):
+            issues[code] = "BOOK_TIME_UNVERIFIED"
+            continue
+
+        raw_ask_p = row.get("ask_prices")
+        raw_ask_v = row.get("ask_volumes")
+        raw_bid_p = row.get("bid_prices")
+        raw_bid_v = row.get("bid_volumes")
+        if (not isinstance(raw_ask_p, list) or not isinstance(raw_ask_v, list)
+                or not isinstance(raw_bid_p, list) or not isinstance(raw_bid_v, list)):
+            issues[code] = "BOOK_FIELDS_MISSING"
+            continue
+
+        def _parse_side(prices, vols):
+            parsed_p, parsed_q = [], []
+            for p_raw, v_raw in zip(prices[:5], vols[:5]):
+                p = optional_positive(p_raw, zero=True)
+                v = optional_positive(v_raw, zero=True)
+                if p is None or v is None:
+                    raise ProbeError("missing level price or volume")
+                if v == 0:
+                    continue
+                if p <= 0 or v != int(v):
+                    raise ProbeError("invalid level price or volume")
+                parsed_p.append(str(p))
+                parsed_q.append(int(v) * lot_multiplier)
+            return parsed_p, parsed_q
+
+        try:
+            ask_p, ask_q = _parse_side(raw_ask_p, raw_ask_v)
+            bid_p, bid_q = _parse_side(raw_bid_p, raw_bid_v)
+        except (ProbeError, ValueError, TypeError):
+            issues[code] = "BOOK_UNVERIFIED"
+            continue
+
+        ask_empty = len(ask_p) == 0
+        bid_empty = len(bid_p) == 0
+        crossed = bool(ask_p and bid_p and decimal(ask_p[0]) <= decimal(bid_p[0]))
+        quality = "CROSSED" if crossed else ("EMPTY_BOTH" if (ask_empty and bid_empty) else "VALID")
+        accepted[code] = {
+            "symbol": code,
+            "source_at": observed,
+            "lot_multiplier": lot_multiplier,
+            "unit": "SHARES",
+            "raw_unit": "LOT_100",
+            "ask_prices": ask_p,
+            "ask_quantities": ask_q,
+            "bid_prices": bid_p,
+            "bid_quantities": bid_q,
+            "ask_empty": ask_empty,
+            "bid_empty": bid_empty,
+            "crossed": crossed,
+            "quality": quality,
+        }
+        if crossed:
+            issues[code] = "BOOK_CROSSED"
+    return accepted, issues
+
+
 def depth_batch(store, config, codes):
     """One optional, bounded request; caller owns the shared round budget."""
     codes = sorted(set(codes))

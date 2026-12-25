@@ -46,7 +46,12 @@ def _run(settings, origin, stop, statuses, pause_file):
                     elif not stop.is_set():
                         report = dispatch(ledger, "redis", lambda event: redis_delivery(ledger, cache, event))
                         reconnect = report in ("PENDING", "FAILED")
-                        if "SENT" in (result, report):
+                        stk_pen = "EMPTY"
+                        if not reconnect and not stop.is_set():
+                            from modules.stock_penetration.notices import dispatch_penetration_notices
+                            stk_pen = dispatch_penetration_notices(ledger, cache)
+                            reconnect = stk_pen in ("PENDING", "FAILED")
+                        if "SENT" in (result, report, stk_pen):
                             delay = 0.25
             except (OSError, RedisError) as exc:
                 if not reconnect:

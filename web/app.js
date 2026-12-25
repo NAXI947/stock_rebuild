@@ -291,6 +291,10 @@ async function navigate(page, {reuseView = false} = {}) {
     await window.renderExitThresholds({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page===page});
   }
   else if (page==="validation") await renderValidation();
+  else if (page==="stock-penetration") {
+    const token=state.token;
+    await window.renderStockPenetration({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page==="stock-penetration"});
+  }
   else if (page==="data-updates" || page==="collections") {
     const token=state.token;
     await (page==="data-updates"?window.renderDataUpdates:window.renderDataUpdateJobs)({screen:$("screen"),api,apiRoot,newRequestId,navigate,isCurrent:()=>state.token===token&&state.page===page});
@@ -2842,6 +2846,10 @@ function refreshFromStream() {
       action(()=>panoramaUI.reload?.());
       return;
     }
+    if (page==="stock-penetration") {
+      action(()=>window.stockPenetrationReload?.());
+      return;
+    }
     if (page==="overview") {
       action(async()=>{
         if (!await refresh() || state.page!==page) return;
@@ -2868,7 +2876,7 @@ async function connectMarketStream(generation = marketStream.generation) {
     marketStream.socket = socket;
     socket.addEventListener("open",()=>{
       if (generation!==marketStream.generation) return;
-      socket.send(JSON.stringify({ticket:result.ticket,after_cursor:marketStream.cursor,topics:["market","report"]}));
+      socket.send(JSON.stringify({ticket:result.ticket,after_cursor:marketStream.cursor,topics:["market","report","datasets"]}));
     });
     socket.addEventListener("message",event=>{
       if (generation!==marketStream.generation) return;

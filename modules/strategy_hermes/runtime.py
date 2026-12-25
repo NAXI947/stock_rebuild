@@ -245,6 +245,8 @@ def _worker(ledger, cache):
     qq = _enabled("ENABLE_QQ_PUSH")
     stock_research = _enabled("ENABLE_STOCK_RESEARCH")
     findesk = _enabled("ENABLE_FINDESK_IOPV")
+    from modules.stock_penetration import PenetrationSwitches
+    stk_pen_switches = PenetrationSwitches.from_env()
     if (collect or qq) and (not schedule or ledger.settings.env != "production"):
         raise ValueError("official collection and QQ require an enabled production Hermes schedule")
     if stock_research and not collect:
@@ -327,11 +329,37 @@ def _worker(ledger, cache):
 
     breadth_service = (periodic("intraday-breadth", breadth_work, interval=2, drain_seconds=60)
                        if breadth else nullcontext(lambda: None))
+    stk_pen_consumer = None
+    if stk_pen_switches.p1_active:
+        from modules.stock_penetration.consumer import StockPenetrationConsumer
+        from .stage2.penetration_collect import SharedPenetrationCollector
+        stk_pen_collector = (
+            SharedPenetrationCollector(
+                ledger, _file("APP_TICKFLOW_CONFIG"),
+                tushare_config_path=_file("APP_TUSHARE_CONFIG", "/app/automation/tushare-eod.json"),
+            )
+            if (collect and external_enabled() and stk_pen_switches.p1_active and _file("APP_TICKFLOW_CONFIG"))
+            else None
+        )
+        cal_days = runtime_calendar(ledger, _file("APP_CALENDAR_FILE")) if _file("APP_CALENDAR_FILE") else ()
+        stk_pen_consumer = StockPenetrationConsumer(
+            ledger, cal_days, switches=stk_pen_switches, collector=stk_pen_collector, paused=paused,
+        )
+
+    def stk_pen_work(stop):
+        if stk_pen_consumer is None or stop.is_set() or paused():
+            return stk_pen_consumer.last_status if stk_pen_consumer else {"enabled": False}
+        return stk_pen_consumer.tick(mode="FORWARD" if ledger.origin == "LIVE" else "REPLAY")
+
+    stk_pen_service = (
+        periodic("stock-penetration", stk_pen_work, interval=1, drain_seconds=90)
+        if stk_pen_consumer is not None else nullcontext(lambda: {"enabled": False})
+    )
     # Keep signal handling installed until every background executor has joined.
     # serve() temporarily replaces these handlers and restores them on return.
     with (_shutdown_event() as stop, _worker_heartbeat(ledger) as heartbeat,
           RedisExecutor(ledger, pause_file=_file("APP_PAUSE_FILE")) as delivery, backfill, services as auxiliary,
-          breadth_service as breadth_status):
+          breadth_service as breadth_status, stk_pen_service as stk_pen_status):
         status_due = 0
 
         def pulse():
@@ -345,7 +373,8 @@ def _worker(ledger, cache):
             status = dict(observed_at=datetime.now(CHINA).isoformat(), hermes_schedule=schedule,
                           hermes_trigger="octop",
                           official_collection=collect, qq_push=qq, stock_research=stock_research,
-                          findesk_iopv=findesk, etf_statistics=statistics_status)
+                          findesk_iopv=findesk, etf_statistics=statistics_status,
+                          stock_penetration=stk_pen_status())
             status.update(auxiliary())
             if breadth is not None:
                 status["intraday_sys_risk"] = breadth_status() or None

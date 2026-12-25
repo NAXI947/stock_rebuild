@@ -83,6 +83,7 @@ jobs:
           node --check web/etf-mapping.js
           node --check web/etf-collection.js
           node --check web/exit-thresholds.js
+          node --check web/stock-penetration.js
           node --check web/template-layout.js
           node --test tests/test_data_coverage_ui.mjs
           node --test tests/test_etf_mapping_ui.mjs
@@ -90,6 +91,7 @@ jobs:
           node --test tests/test_left_right_ui.mjs
           node --test tests/test_exit_thresholds_ui.mjs
           node --test tests/test_backtest_trades_ui.mjs
+          node --test tests/test_stock_penetration_ui.mjs
       - name: Build and smoke-test both images
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         shell: bash

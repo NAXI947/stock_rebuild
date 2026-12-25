@@ -1,0 +1,516 @@
+"""Shared collector adapter fulfilling stk_pen_demands and status observations.
+
+All external HTTP calls live here (never inside modules/stock_penetration).
+Shares TickFlow/Tushare credentials, rate limits, and RequestLog budgets with
+the rest of the worker, and commits immutable observations + Outbox atomically.
+"""
+from datetime import datetime
+from decimal import Decimal
+import json
+import logging
+import re
+from time import monotonic
+from urllib.parse import urlencode
+from urllib.request import Request
+
+from ..ledger import encode, fingerprint
+from ..simulator import CHINA, moment
+from .market_bootstrap import (
+    ProbeError,
+    TICKFLOW_URL,
+    fetch,
+    instant,
+    normalize_tickflow,
+    normalize_tickflow_depth_five,
+    tickflow_config,
+)
+from .market_snapshots import LIVE_ETFS, read_snapshot
+from .tushare_transport import post_json as tushare_post_json
+
+LOG = logging.getLogger(__name__)
+SYMBOL_RE = re.compile(r"[0-9]{6}\.(?:SH|SZ)\Z")
+
+
+def _emit_dataset_outbox(conn, ns, event_key, aggregate_id, observed_at, payload):
+    conn.execute(
+        """INSERT INTO stk_pen_outbox (ns, event_key, topic, dataset, aggregate_id, observed_at, payload)
+           VALUES (%s, %s, 'datasets', 'stock-penetration', %s, %s, %s::jsonb)
+           ON CONFLICT (ns, event_key) DO NOTHING""",
+        (ns, event_key, str(aggregate_id), observed_at, encode(payload)),
+    )
+
+
+def _save_observation(conn, ns, obs):
+    return conn.execute(
+        """INSERT INTO stk_pen_observations (
+               ns, batch_id, dataset, symbol, trade_date, source_at, received_at, available_at,
+               provider, unit, lot_multiplier, quality, payload_hash, payload
+           ) VALUES (%s,%s,%s,%s,%s::date,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+           ON CONFLICT (ns, batch_id, dataset, symbol) DO NOTHING
+           RETURNING id""",
+        (
+            ns, obs["batch_id"], obs["dataset"], obs["symbol"], obs["trade_date"],
+            obs["source_at"], obs["received_at"], obs["available_at"], obs["provider"],
+            obs["unit"], obs.get("lot_multiplier"), obs["quality"],
+            obs["payload_hash"], encode(obs["payload"]),
+        ),
+    ).fetchone()
+
+
+def collect_daily_status(store, tushare_config_path, trade_date_str, *, timeout=15):
+    """Collect Tushare Pro stock_st and suspend_d daily status lists into stk_pen_status_observations.
+
+    Note: suspend_d is day-level only and NEVER marks intraday halt coverage COMPLETE.
+    """
+    from pathlib import Path
+    cfg = json.loads(Path(tushare_config_path).read_text(encoding="utf-8"))
+    t_compact = trade_date_str.replace("-", "")
+    results = {}
+    received = datetime.now(CHINA)
+
+    def _call(api_name, fields):
+        override = (cfg.get("api_overrides") or {}).get(api_name) or {}
+        url = override.get("base_url", cfg.get("base_url", "https://api.tushare.pro"))
+        token = override.get("token", cfg.get("token"))
+        payload = {"api_name": api_name, "token": token, "params": {"trade_date": t_compact}, "fields": fields}
+        return tushare_post_json(url, payload, config=cfg, store=store, timeout=timeout, protocols="=http,https")
+
+    for api_name, fields, mapper in (
+        ("stock_st", "ts_code,name,trade_date,type,type_name", "ST"),
+        ("suspend_d", "ts_code,trade_date,suspend_timing,suspend_type", "SUSPEND"),
+    ):
+        source = f"tushare:{api_name}"
+        try:
+            body = _call(api_name, fields)
+            if type(body.get("code")) is not int or body["code"] != 0:
+                raise ProbeError(f"{api_name} rejected: code={body.get('code')}")
+            data = body.get("data") or {}
+            cols = data.get("fields") or []
+            items = data.get("items") or []
+            batch_id = fingerprint([source, t_compact, cols, items])
+            now_avail = datetime.now(CHINA)
+            day_start = moment(f"{trade_date_str}T00:00:00+08:00")
+            day_end = moment(f"{trade_date_str}T23:59:59+08:00")
+            with store._connect() as conn, conn.transaction():
+                # Coverage marker row.
+                conn.execute(
+                    """INSERT INTO stk_pen_status_observations (
+                           ns, trade_date, symbol, source, valid_from, valid_to, revision,
+                           status_type, status_value, source_at, received_at, available_at,
+                           coverage_batch_id, completeness, source_revision, raw_ref
+                       ) VALUES (%s,%s::date,'*',%s,%s,%s,0,'COVERAGE','COMPLETE',%s,%s,%s,%s,'COMPLETE',%s,%s::jsonb)
+                       ON CONFLICT (ns, trade_date, symbol, source, valid_from, revision) DO NOTHING""",
+                    (
+                        store.ns, trade_date_str, source, day_start, day_end,
+                        received, received, now_avail, batch_id, batch_id[:16],
+                        encode({"row_count": len(items), "fields": cols}),
+                    ),
+                )
+                for values in items:
+                    row = dict(zip(cols, values, strict=True))
+                    sym = row.get("ts_code")
+                    if not isinstance(sym, str) or not SYMBOL_RE.fullmatch(sym):
+                        continue
+                    if mapper == "ST":
+                        stype, sval = "ST", str(row.get("type") or "ST").upper()
+                    else:
+                        sus_t = str(row.get("suspend_type") or "S").upper()
+                        stype = "RESUME" if sus_t == "R" else "SUSPEND"
+                        sval = sus_t
+                    conn.execute(
+                        """INSERT INTO stk_pen_status_observations (
+                               ns, trade_date, symbol, source, valid_from, valid_to, revision,
+                               status_type, status_value, source_at, received_at, available_at,
+                               coverage_batch_id, completeness, source_revision, raw_ref
+                           ) VALUES (%s,%s::date,%s,%s,%s,%s,0,%s,%s,%s,%s,%s,%s,'COMPLETE',%s,%s::jsonb)
+                           ON CONFLICT (ns, trade_date, symbol, source, valid_from, revision) DO NOTHING""",
+                        (
+                            store.ns, trade_date_str, sym, source, day_start, day_end,
+                            stype, sval, received, received, now_avail, batch_id, batch_id[:16],
+                            encode(row),
+                        ),
+                    )
+            results[api_name] = {"status": "COMPLETE", "rows": len(items), "batch_id": batch_id}
+        except Exception as exc:
+            LOG.warning("Daily status collection failed for %s: %s", api_name, type(exc).__name__)
+            results[api_name] = {"status": "FAILED", "error": type(exc).__name__}
+    return results
+
+
+def ingest_shared_intraday_status(store, trade_date_str, *, source, valid_from, valid_to,
+                                  completeness="COMPLETE", events=(), raw_ref=None, available_at=None):
+    """Persist an authorized shared intraday halt/resume coverage batch (spec §4.2.1)."""
+    if not source.startswith("intraday:"):
+        raise ValueError("intraday status source must start with 'intraday:'")
+    now = available_at or datetime.now(CHINA)
+    serial_events = [
+        {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in ev.items()}
+        for ev in events
+    ]
+    batch_id = fingerprint([source, trade_date_str, valid_from.isoformat(), valid_to.isoformat(), serial_events])
+    with store._connect() as conn, conn.transaction():
+        conn.execute(
+            """INSERT INTO stk_pen_status_observations (
+                   ns, trade_date, symbol, source, valid_from, valid_to, revision,
+                   status_type, status_value, source_at, received_at, available_at,
+                   coverage_batch_id, completeness, source_revision, raw_ref
+               ) VALUES (%s,%s::date,'*',%s,%s,%s,0,'COVERAGE',%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+               ON CONFLICT (ns, trade_date, symbol, source, valid_from, revision) DO NOTHING""",
+            (
+                store.ns, trade_date_str, source, valid_from, valid_to,
+                completeness, now, now, now, batch_id, completeness, batch_id[:16],
+                encode(raw_ref or {"event_count": len(events)}),
+            ),
+        )
+        for ev in events:
+            conn.execute(
+                """INSERT INTO stk_pen_status_observations (
+                       ns, trade_date, symbol, source, valid_from, valid_to, revision,
+                       status_type, status_value, source_at, received_at, available_at,
+                       coverage_batch_id, completeness, source_revision, raw_ref
+                   ) VALUES (%s,%s::date,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+                   ON CONFLICT (ns, trade_date, symbol, source, valid_from, revision) DO NOTHING""",
+                (
+                    store.ns, trade_date_str, ev["symbol"], source, ev["valid_from"],
+                    ev.get("valid_to"), int(ev.get("revision", 0)), ev["status_type"],
+                    ev["status_value"], ev.get("source_at", now), now, now, batch_id,
+                    completeness, ev.get("source_revision"), encode(ev.get("raw_ref") or {}),
+                ),
+            )
+    return batch_id
+
+
+class SharedPenetrationCollector:
+    """Shared TickFlow collector fulfilling stk_pen_demands outside DB transactions."""
+
+    def __init__(self, ledger, tickflow_config_path, *, tushare_config_path=None):
+        self.ledger = ledger
+        self.tickflow_config_path = tickflow_config_path
+        self.tushare_config_path = tushare_config_path
+        self.stats = {"physical_requests": 0, "cache_hits": 0, "failures": 0}
+        self._daily_status_done_date = None
+        self._daily_status_retry_after = 0.0
+        self._demand_retry_after = {}
+
+    def ensure_daily_status(self, trade_date_str):
+        """Ensure Tushare stock_st + suspend_d COMPLETE coverage exists for trade_date_str."""
+        if self._daily_status_done_date == trade_date_str:
+            return {"status": "CACHED"}
+        with self.ledger._connect() as conn:
+            present = {
+                r[0]
+                for r in conn.execute(
+                    """SELECT source FROM stk_pen_status_observations
+                       WHERE ns=%s AND trade_date=%s::date AND symbol='*'
+                         AND status_type='COVERAGE' AND completeness='COMPLETE'
+                         AND source IN ('tushare:stock_st', 'tushare:suspend_d')""",
+                    (self.ledger.ns, trade_date_str),
+                ).fetchall()
+            }
+        if {"tushare:stock_st", "tushare:suspend_d"} <= present:
+            self._daily_status_done_date = trade_date_str
+            return {"status": "READY"}
+        if not self.tushare_config_path or monotonic() < self._daily_status_retry_after:
+            return {"status": "BACKOFF"}
+        res = collect_daily_status(self.ledger, self.tushare_config_path, trade_date_str)
+        if all((res.get(k) or {}).get("status") == "COMPLETE" for k in ("stock_st", "suspend_d")):
+            self._daily_status_done_date = trade_date_str
+        else:
+            self._daily_status_retry_after = monotonic() + 300.0
+        return res
+
+    def _headers(self):
+        return (
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+            ("User-Agent", "stock-v4-tickflow-client/1.0"),
+            ("x-api-key", tickflow_config(self.tickflow_config_path)),
+        )
+
+    def _fetch_instruments(self, symbols, trade_date_str):
+        req = Request(
+            TICKFLOW_URL.removesuffix("/quotes") + "/instruments",
+            method="POST",
+            data=encode({"symbols": symbols}).encode(),
+            headers=dict(self._headers()),
+        )
+        self.stats["physical_requests"] += 1
+        body = fetch(req, timeout=15)
+        received = datetime.now(CHINA)
+        batch_id = fingerprint(["tickflow", "instruments", trade_date_str, body])
+        obs_list = []
+        for row in body.get("data") or ():
+            sym = row.get("symbol")
+            if not isinstance(sym, str) or sym not in symbols:
+                continue
+            ext = row.get("ext") or {}
+            payload = {
+                "symbol": sym,
+                "name": row.get("name"),
+                "type": row.get("type"),
+                "tick_size": None if ext.get("tick_size") is None else str(ext["tick_size"]),
+                "limit_up": None if ext.get("limit_up") is None else str(ext["limit_up"]),
+                "limit_down": None if ext.get("limit_down") is None else str(ext["limit_down"]),
+                "listing_date": ext.get("listing_date"),
+                "normal_price_limit": ext.get("limit_up") is not None and ext.get("limit_down") is not None,
+            }
+            obs_list.append({
+                "batch_id": batch_id,
+                "dataset": "INSTRUMENT",
+                "symbol": sym,
+                "trade_date": trade_date_str,
+                "source_at": received,
+                "received_at": received,
+                "available_at": received,
+                "provider": "tickflow",
+                "unit": "CNY",
+                "lot_multiplier": 1,
+                "quality": "VALID" if payload["normal_price_limit"] else "PARTIAL",
+                "payload_hash": fingerprint(payload),
+                "payload": payload,
+            })
+        return batch_id, obs_list
+
+    def _fetch_quotes(self, symbols, trade_date_str):
+        req = Request(
+            TICKFLOW_URL,
+            method="POST",
+            data=encode({"symbols": symbols}).encode(),
+            headers=dict(self._headers()),
+        )
+        self.stats["physical_requests"] += 1
+        body = fetch(req, timeout=15)
+        received = datetime.now(CHINA)
+        rows, issues = normalize_tickflow(body, symbols, received, stock_universe=True)
+        batch_id = fingerprint(["tickflow", "quotes", symbols, body])
+        obs_list = []
+        for row in rows:
+            sym = row["code"]
+            s_at = moment(row["observed_at"])
+            obs_list.append({
+                "batch_id": batch_id,
+                "dataset": "QUOTE",
+                "symbol": sym,
+                "trade_date": trade_date_str,
+                "source_at": s_at,
+                "received_at": received,
+                "available_at": received,
+                "provider": "tickflow",
+                "unit": "CNY_SHARES",
+                "lot_multiplier": 1,
+                "quality": "VALID",
+                "payload_hash": fingerprint(row),
+                "payload": row,
+            })
+        return batch_id, obs_list
+
+    def _fetch_depth(self, symbols, trade_date_str):
+        url = TICKFLOW_URL.removesuffix("/quotes") + "/depth/batch?" + urlencode({"symbols": ",".join(symbols)}, safe=",")
+        req = Request(url, headers=dict(self._headers()))
+        self.stats["physical_requests"] += 1
+        body = fetch(req, timeout=15)
+        received = datetime.now(CHINA)
+        accepted, issues = normalize_tickflow_depth_five(body, symbols, received)
+        batch_id = fingerprint(["tickflow", "depth5", symbols, body])
+        obs_list = []
+        for sym, item in accepted.items():
+            s_at = moment(item["source_at"])
+            obs_list.append({
+                "batch_id": batch_id,
+                "dataset": "DEPTH",
+                "symbol": sym,
+                "trade_date": trade_date_str,
+                "source_at": s_at,
+                "received_at": received,
+                "available_at": received,
+                "provider": "tickflow",
+                "unit": item["unit"],
+                "lot_multiplier": item["lot_multiplier"],
+                "quality": item["quality"],
+                "payload_hash": fingerprint(item),
+                "payload": item,
+            })
+        return batch_id, obs_list
+
+    def _fetch_klines_1m(self, symbols, trade_date_str):
+        base_url = TICKFLOW_URL.removesuffix("/quotes") + "/klines/batch?"
+        received = datetime.now(CHINA)
+        merged_data = {}
+        chunk_batches = []
+        for i in range(0, len(symbols), 15):
+            chunk = symbols[i : i + 15]
+            url = base_url + urlencode(
+                {"symbols": ",".join(chunk), "period": "1m", "adjust": "none", "count": "245"}, safe=","
+            )
+            req = Request(url, headers=dict(self._headers()))
+            self.stats["physical_requests"] += 1
+            body = fetch(req, timeout=20)
+            chunk_batches.append(body)
+            part = body.get("data") or {}
+            if isinstance(part, dict):
+                merged_data.update(part)
+        batch_id = fingerprint(["tickflow", "klines_1m", trade_date_str, symbols, len(merged_data), sorted(merged_data.keys())])
+        obs_list = []
+        for sym in symbols:
+            series = merged_data.get(sym)
+            if not isinstance(series, dict):
+                continue
+            ts_list = series.get("timestamp") or []
+            bars = []
+            for i, ts_ms in enumerate(ts_list):
+                dt = moment(instant(ts_ms, received, milliseconds=True))
+                if dt.date().isoformat() != trade_date_str:
+                    continue
+                bars.append({
+                    "bar_at": dt.isoformat(),
+                    "open": str(series["open"][i]),
+                    "high": str(series["high"][i]),
+                    "low": str(series["low"][i]),
+                    "close": str(series["close"][i]),
+                    "volume": str(series["volume"][i]),
+                    "amount": str(series["amount"][i]),
+                })
+            if not bars:
+                continue
+            payload = {"symbol": sym, "trade_date": trade_date_str, "period": "1m", "adjust": "none", "bars": bars}
+            obs_list.append({
+                "batch_id": batch_id,
+                "dataset": "KLINE_1M",
+                "symbol": sym,
+                "trade_date": trade_date_str,
+                "source_at": moment(bars[-1]["bar_at"]),
+                "received_at": received,
+                "available_at": received,
+                "provider": "tickflow",
+                "unit": "CNY_LOT_100",
+                "lot_multiplier": 100,
+                "quality": "VALID",
+                "payload_hash": fingerprint(payload),
+                "payload": payload,
+            })
+        return batch_id, obs_list
+
+    def fulfill_demand(self, demand_id):
+        """Fetch missing datasets outside DB transactions, then commit observations + Outbox atomically."""
+        with self.ledger._connect() as conn:
+            row = conn.execute(
+                """SELECT id, report_fk, purpose, window_id, trade_date, symbols, fields,
+                          not_before, deadline_at, status, attempts
+                   FROM stk_pen_demands WHERE ns=%s AND id=%s""",
+                (self.ledger.ns, demand_id),
+            ).fetchone()
+        if not row:
+            return {"status": "NOT_FOUND"}
+        d_id, report_fk, purpose, win_id, t_date, raw_syms, raw_fields, not_before, deadline_at, status, attempts = row
+        if status in ("SETTLED", "DONE"):
+            return {"status": "ALREADY_DONE"}
+        now_mono = monotonic()
+        if purpose in ("MAIN", "R2"):
+            if status == "LATE" or datetime.now(CHINA) >= deadline_at.astimezone(CHINA) or attempts >= 6:
+                return {"status": "EXPIRED_OR_CAPPED"}
+            if now_mono < self._demand_retry_after.get(d_id, 0.0):
+                return {"status": "BACKOFF"}
+            self._demand_retry_after[d_id] = now_mono + 3.0
+        elif purpose == "KLINE_T1":
+            if attempts >= 3 or now_mono < self._demand_retry_after.get(d_id, 0.0):
+                return {"status": "BACKOFF_OR_CAPPED"}
+            self._demand_retry_after[d_id] = now_mono + 60.0
+        trade_date_str = t_date.isoformat()
+        symbols = sorted(set(json.loads(raw_syms) if isinstance(raw_syms, (str, bytes)) else (raw_syms or [])))
+        fields = list(json.loads(raw_fields) if isinstance(raw_fields, (str, bytes)) else (raw_fields or []))
+        if not symbols:
+            return {"status": "EMPTY"}
+
+        collected = []
+        batches = []
+        # Reuse already-committed LIVE_ETFS snapshot quotes if they fall strictly inside (not_before, deadline_at].
+        remaining_quote_syms = list(symbols)
+        if "QUOTE" in fields:
+            try:
+                with self.ledger._connect() as conn:
+                    live = read_snapshot(conn, self.ledger.ns, LIVE_ETFS)
+                if live and live.get("trade_date") == trade_date_str:
+                    reused = []
+                    recv = moment(live.get("received_at") or live["observed_at"])
+                    for sym in list(remaining_quote_syms):
+                        q = (live.get("quotes") or {}).get(sym)
+                        if not q:
+                            continue
+                        s_at = moment(q["observed_at"])
+                        if not_before < s_at <= deadline_at and recv <= deadline_at:
+                            reused.append({
+                                "batch_id": live["snapshot_id"],
+                                "dataset": "QUOTE",
+                                "symbol": sym,
+                                "trade_date": trade_date_str,
+                                "source_at": s_at,
+                                "received_at": recv,
+                                "available_at": recv,
+                                "provider": "tickflow:live_etf_shared",
+                                "unit": "CNY_SHARES",
+                                "lot_multiplier": 1,
+                                "quality": "VALID",
+                                "payload_hash": fingerprint(q),
+                                "payload": dict(q, code=sym),
+                            })
+                            remaining_quote_syms.remove(sym)
+                            self.stats["cache_hits"] += 1
+                    collected.extend(reused)
+            except Exception:
+                pass
+
+        missing_inst_syms = list(symbols)
+        if "INSTRUMENT" in fields:
+            with self.ledger._connect() as conn:
+                existing_inst = {
+                    r[0]
+                    for r in conn.execute(
+                        """SELECT DISTINCT symbol FROM stk_pen_observations
+                           WHERE ns=%s AND dataset='INSTRUMENT' AND trade_date=%s::date AND symbol=ANY(%s)""",
+                        (self.ledger.ns, trade_date_str, symbols),
+                    ).fetchall()
+                }
+            missing_inst_syms = [s for s in symbols if s not in existing_inst]
+
+        for field_name, fn, syms in (
+            ("INSTRUMENT", self._fetch_instruments, missing_inst_syms),
+            ("QUOTE", self._fetch_quotes, remaining_quote_syms),
+            ("DEPTH", self._fetch_depth, symbols),
+            ("KLINE_1M", self._fetch_klines_1m, symbols),
+        ):
+            if field_name not in fields or not syms:
+                continue
+            try:
+                bid, obs_list = fn(syms, trade_date_str)
+                batches.append(bid)
+                collected.extend(obs_list)
+            except Exception as exc:
+                self.stats["failures"] += 1
+                LOG.warning("Penetration %s fetch failed: %s", field_name, type(exc).__name__)
+
+        # T2 atomic commit: observations + Outbox together.
+        stored = 0
+        now_db = datetime.now(CHINA)
+        with self.ledger._connect() as conn, conn.transaction():
+            for obs in collected:
+                res = _save_observation(conn, self.ledger.ns, obs)
+                if res:
+                    stored += 1
+            if stored > 0:
+                _emit_dataset_outbox(
+                    conn, self.ledger.ns,
+                    f"obs:{d_id}:{fingerprint(batches)[:16]}",
+                    report_fk, now_db,
+                    {"demand_id": d_id, "batches": batches, "stored": stored},
+                )
+            if purpose == "KLINE_T1" and (stored > 0 or attempts + 1 >= 3):
+                conn.execute(
+                    "UPDATE stk_pen_demands SET status='DONE', shared_demand_ref=%s, attempts=attempts+1 WHERE ns=%s AND id=%s",
+                    (",".join(batches)[:200] if batches else None, self.ledger.ns, d_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE stk_pen_demands SET shared_demand_ref=%s, attempts=attempts+1 WHERE ns=%s AND id=%s",
+                    (",".join(batches)[:200] if batches else None, self.ledger.ns, d_id),
+                )
+        return {"status": "COLLECTED", "stored": stored, "batches": batches}

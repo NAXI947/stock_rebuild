@@ -4,6 +4,8 @@
 
 ## 1. 版本与口径
 
+**独立研究模块（不参与实盘交易）**：`modules/stock_penetration/` 实现 ETF 穿透个股与 T+1 选股验证系统（`strategy_version='v1.4'`，数据库迁移 `0031.sql`，物理表前缀 `stk_pen_`）。研究模块严格只读主链路已提交数据，零直接供应商请求；通过公共采集层（`stage2/penetration_collect.py`、`market_bootstrap.normalize_tickflow_depth_five`）按需求合并采集五档盘口与日级/盘中状态源，经独立 `stk_pen_outbox` 向 `<ns>:market:stream` 投递 `topic=datasets / dataset=stock-penetration` 更新通知，并由只读接口 `/api/v2/workspace/stock-penetration/*` 与工作台「个股穿透验证」页展示。四项阶段开关 `STK_PEN_ENABLED`、`STK_PEN_SAMPLING`、`STK_PEN_FIXED`、`STK_PEN_EXIT_REPLAY` 默认全部 `false`。原 ETF 模拟账户、实盘跟单、QMT 桥接和 `v225-20261225` 策略规则保持不变。
+
 | 项目 | 现行值或行为 |
 | --- | --- |
 | 实盘策略版本 | **v1.3**：策略修订 `v225-20261225`（切换后的首个交易日 09:00 盘前生效），止盈止损门限版本 1（2026-12-09 生效）。v1.2 为 `v224-20261217`，v1.1 为 `v223-20261216`，v1.0 为 `v222-20261214`。开仓订单绑定当时的修订、费用规则和来源证据，持仓按绑定的修订退出。 |
@@ -569,7 +571,7 @@ flowchart LR
 | Outbox / Redis / QQ | Redis 投影由专门子进程消费已提交 Outbox，多次投递按幂等键及版本处理，保留投递/积压状态。QQ 通过受控 OCTOP 桥接投递，重试使用原通知。模拟账户的成交、撤单与候补转待买通知由 `v22_execution_notices.py` 在账户事务内生成并写入 Outbox。全市场行情读取和长维护任务与前台查询容量分离。 |
 | 盘中风险红灯 | worker 内独立线程 `intraday-breadth`（[intraday_breadth](../modules/strategy_hermes/stage2/intraday_breadth.py)，经 `runtime.py` 注册，官方采集开启时运行）。交易日 09:25–11:31、12:59–15:01 每分钟采开盘啦 018 一次、041 全部分页，存 `supplier_market_batches`（`scope.purpose=intraday-breadth / intraday-boards`，含 `trade_date/minute`），请求经 `RequestLog`（`intraday-breadth:<日>:<HHMM>`、`intraday-boards:<日>:<HHMM>`，来源 `kaipanla:018:intraday`、`kaipanla:041:intraday`）。不写研判轮次快照；全景、新闻板块榜、LEFT/RIGHT 与热门板块读取均排除这两类批次，`MacroRefresh` 的 900 秒 018 不变。09:25–15:01 每分钟（含午休）由已存样本重算状态，写 `snapshot_state(dataset=intraday-risk)` 与 Outbox，Redis 子进程写 `<redis_prefix>snap:hermes:intraday_risk`；状态变化时写 `sys_risk` 账户事件。重启后由已存样本得到同样状态。「大盘全景」显示该快照。 |
 | 供应商 | TickFlow 提供 ETF 行情、盘口、ETF 日线与除权因子，开盘啦提供市场/板块快照及指数 K 线，Tushare 提供 ETF 目录、成分权重、规模和个股盘后资料，Findesk 可选补 IOPV（不参与板块研判，不计入报告缺失告警）。保留源时钟、原始回执和规范化快照，单项延迟及缺覆盖影响相应判断。共享传输默认请求 gzip 并在解压后按同一 4 MiB 上限校验；TickFlow 5 秒 ETF 行情与盘口由唯一 worker 复用一条空闲不超过 20 秒的连接，每次调用仍是一次物理请求，失败即丢弃连接、不隐式重试。 |
-| 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0030`（`0030` 为 `supplier_market_batches(provider,endpoint,collected_at)` 索引）。 |
+| 运行与发布 | 执行机通过 1Panel 的 `stock-system` 运行独立 Web/API/worker，OCTOP 独立运行。源码与文档在独立 Git 工作树，运行容器使用批准的镜像摘要。测试与生产分别持有自己的数据库、Redis、运行空间和通知配置。生产迁移当前为 `0031`（`0030` 为 `supplier_market_batches(provider,endpoint,collected_at)` 索引；`0031` 新增独立只读研究模块 `modules/stock_penetration/` 的 18 张 `stk_pen_*` 表，由 `STK_PEN_ENABLED`/`STK_PEN_SAMPLING`/`STK_PEN_FIXED`/`STK_PEN_EXIT_REPLAY` 四开关控制，默认 `false`；状态源门禁仅核验日级 `tushare:stock_st` 与 `tushare:suspend_d`，忽略盘中临停覆盖门禁并保留显式事件过滤）。 |
 
 一次轮次按 `round_tasks` 的日期、slot 和 `report_id` 定位，查报告中的映射版本、快照 ID、事实截点和候选，沿同 ID 的账户事件和接续订单核对盘口时钟、成交、FIFO 与等待原因。Redis 与 QQ 回执通过 `outbox.event_key` 及投影修订复核。事件同 ID 同摘要可重试，冲突要回滚。实体状态以 PostgreSQL 为准，Redis 补投读取已经提交的回执。[调度](octop-native-automation.md) · [写入事务](../modules/strategy_hermes/stage2/postgres.py) · [账本与重放](../modules/strategy_hermes/stage2/v22_replay.py) · [Outbox](../modules/strategy_hermes/stage2/outbox.py) · [Compose](../deploy/docker-compose.prod.yml)
 

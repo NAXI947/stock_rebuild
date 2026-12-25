@@ -42,6 +42,8 @@ ASSETS = {"":("index.html","text/html"), "/":("index.html","text/html"),
           "/etf-collection.js":("etf-collection.js","text/javascript"),
           "/etf-collection.css":("etf-collection.css","text/css"),
           "/exit-thresholds.js":("exit-thresholds.js","text/javascript"),
+          "/stock-penetration.js":("stock-penetration.js","text/javascript"),
+          "/stock-penetration.css":("stock-penetration.css","text/css"),
           "/template-layout.js":("template-layout.js","text/javascript"),
           "/template-layout.css":("template-layout.css","text/css")}
 WEB = Path(__file__).resolve().parents[2] / "web"
@@ -350,6 +352,29 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
             return 200, export_validation(ledger, env.get("QUERY_STRING", ""))
         except ValueError:
             raise APIError(400, "INVALID_VALIDATION_QUERY") from None
+    if path == API+"/stock-penetration/runs" or path.startswith(API+"/stock-penetration/runs/") or path in (
+        API+"/stock-penetration/coverage", API+"/stock-penetration/metrics"
+    ):
+        if method != "GET":
+            raise APIError(405, "METHOD_NOT_ALLOWED")
+        from modules.stock_penetration import queries as sp_queries
+        qs = env.get("QUERY_STRING", "")
+        try:
+            if path == API+"/stock-penetration/runs":
+                return 200, sp_queries.read_runs(ledger, qs)
+            if path.startswith(API+"/stock-penetration/runs/"):
+                run_id_str = path[len(API+"/stock-penetration/runs/"):]
+                if not run_id_str.isdigit():
+                    raise APIError(400, "INVALID_STOCK_PEN_QUERY")
+                detail = sp_queries.read_run_detail(ledger, int(run_id_str), qs)
+                if detail is None:
+                    raise APIError(404, "RUN_NOT_FOUND")
+                return 200, detail
+            if path == API+"/stock-penetration/coverage":
+                return 200, sp_queries.read_coverage(ledger, qs)
+            return 200, sp_queries.read_metrics(ledger, qs)
+        except ValueError:
+            raise APIError(400, "INVALID_STOCK_PEN_QUERY") from None
     if path == API+"/candidate-validation":
         if method != "GET":
             raise APIError(404, "NOT_FOUND")

@@ -6,6 +6,10 @@ services:
       APP_OCTOP_NATIVE_TOKEN_FILE: /app/data/octop-native.token
       APP_QQ_TEMPLATE_DIR: /app/qq-templates
       ENABLE_QQ_TASK_NOTICES: "${STOCK_AUTOMATION_QQ:-false}"
+      STK_PEN_ENABLED: "${STK_PEN_ENABLED:-false}"
+      STK_PEN_SAMPLING: "${STK_PEN_SAMPLING:-false}"
+      STK_PEN_FIXED: "${STK_PEN_FIXED:-false}"
+      STK_PEN_EXIT_REPLAY: "${STK_PEN_EXIT_REPLAY:-false}"
     volumes:
       - type: bind
         source: ${STOCK_DEPLOY_ROOT:?missing deployment root}/deploy/qq-templates
@@ -36,6 +40,10 @@ services:
       APP_KAIPANLA_CAPTURES: /app/automation/kaipanla
       HERMES_NEWS_DISCOVERY: "${STOCK_NEWS_DISCOVERY:-shadow}"
       HERMES_DIRECTION_RETENTION: "${STOCK_DIRECTION_RETENTION:-on}"
+      STK_PEN_ENABLED: "${STK_PEN_ENABLED:-false}"
+      STK_PEN_SAMPLING: "${STK_PEN_SAMPLING:-false}"
+      STK_PEN_FIXED: "${STK_PEN_FIXED:-false}"
+      STK_PEN_EXIT_REPLAY: "${STK_PEN_EXIT_REPLAY:-false}"
     volumes:
       - type: bind
         source: ${STOCK_DEPLOY_ROOT:?missing deployment root}/deploy/qq-templates

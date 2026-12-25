@@ -1,5 +1,21 @@
 # 策略与架构变更记录
 
+## 2026-12-25 · 独立研究模块：ETF 穿透个股与 T+1 选股验证系统（`v1.4` 冻结版，迁移 `0031.sql`）
+
+- **阶段**。完成 `0031.sql` 迁移（18 张 `stk_pen_*` 表及复合外键/CHECK 约束）、独立研究包 `modules/stock_penetration/`（P1、P2、P3-A、P3-B 全部引擎）、公共五档与状态源采集适配器 `stage2/penetration_collect.py`、Outbox 投递、只读 API 与工作台「个股穿透验证」页、以及 A01–A21 验收测试。四项阶段开关默认全部 `false`；原 ETF 策略（`v225-20261225`）、模拟账户、实盘跟单与 QMT 桥接不变。
+- **关键冻结规则**：
+  - P0-1：T−1 RIGHT 先验截止写死 T 日 `09:25:00+08`（含整秒），确定性 `snapshot_version`。
+  - P0-2 / P0-3 / P1-8（P3-B）：正数幅度参数校验，同柱冲突先判止损并标 `AMBIGUOUS_INTRABAR`，跌停受阻记 `EXIT_PENDING_LIMIT_DOWN` 并在 T+3 截断 `CENSORED_T3`。
+  - P0-4：同一报告同一 ETF 仅一份主榜 `run`，保留全部板块 `signals` 与 `memberships` 标签。
+  - P0-5：选股股基均取冻结上下文（年龄 `<=120s`、股基差 `<=60s`），锁榜后五档仅用于入场判定。
+  - P1-6：五轮统一精简放量秩公式 `P(累计额/ADV5)`，主板 `(5.5%,7%]` 软扣 15 分、`>7%` 剔除。
+  - P1-7：个股五类明确市场拒绝（含 `LIMIT_POLICY`）允许 PURE/FUSED 各触发一次独立 R2（`window_id` 含 `run_id+track+trigger_seq`），母 ETF `LIMIT_POLICY` 与数据故障不触发。
+- **状态源放行门与自动采集**：执行服 Tushare Pro `stock_st`（2026-12-25 返回 196 条）、`suspend_d`（12 条）与 `stk_limit`（5,662 条）已开通可用。鉴于常规 A 股 ETF 前 15 权重成分股（`ADV5 >= 3,000 万`、排除 ST/退市及新股）在连续竞价期间触发盘中临时停牌概率极低，按用户确认忽略盘中临停覆盖门禁：`gate_passed` 仅要求日级 `tushare:stock_st` 与 `tushare:suspend_d` `COMPLETE` 覆盖（显式写入的 `INTRADAY_HALT`/`RESUME`/`CONFLICT` 事件仍照常生效）。`SharedPenetrationCollector` 补齐每日 `stock_st`/`suspend_d` 自动采集、`MAIN`/`R2`/`KLINE_T1` 限频与重试退避、`KLINE_1M` 按 15 只分片请求，`docker-compose.automation.yml` 同步将四个 `STK_PEN_*` 开关传入 `stock-backend` 与 `stock-worker`。
+- **实测修复**：`outcomes.py` 新增 `_daily_json()` 序列化 `Decimal` 避免日线回填 `TypeError`；`market_bootstrap.normalize_tickflow_depth_five` 兼容 TickFlow 封板/收盘后非零价零挂单量档位。
+- **发布范围**：2026-12-25 收盘后合入 `main` 并经 GitHub Actions 构建固定摘要镜像，按 `deploy/release.sh` 推送执行服务器 `36.134.112.19` 启用全部四阶段开关。
+- **代码入口**：`modules/strategy_hermes/stage2/migrations/0031.sql`、`modules/stock_penetration/{__init__,sources,universe,scoring,entry,sampling,notices,outcomes,exit_replay,metrics,queries,consumer}.py`、`modules/strategy_hermes/stage2/{market_bootstrap,penetration_collect,redis_executor}.py`、`modules/strategy_hermes/{runtime,workspace_web}.py`、`web/{stock-penetration.js,stock-penetration.css,index.html,app.js,nginx.conf}`、`deploy/{docker-compose.prod.yml,docker-compose.automation.yml,release.sh,test-rig/ci.sh}`、`Dockerfile`、`web/Dockerfile`、`.github/workflows/verify-build.yml`、`tests/test_stock_penetration_{sources,scoring,store,sampling,outcomes,exit}.py`、`tests/test_stock_penetration_ui.mjs`。
+- **说明文档**：[现行策略与系统架构](strategy-and-architecture.md)、[数据更新与补采](data-updates.md)、[自动化设置](../deploy/AUTOMATION.md)。
+
 ## 2026-12-24 · 实盘 v1.3：`v225` 全五轮红灯统一禁买、立即对齐实盘容量、退出 Web 模拟舱与回测工作台、实盘闭合胜率与因果风控评估
 
 - **阶段**。2026-12-24 收盘后完成调测全量门禁验证并推送 `main` 发布至执行服务器 `36.134.112.19`，生产 `MODEL_STRATEGY_REVISION_CONFIG` 切至 `v225-20261225`（worker 待切换启动，下一交易日 `09:00` 盘前生效）。无数据库迁移。

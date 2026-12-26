@@ -181,3 +181,180 @@
 .sp-down {
   color: #059669;
 }
+
+/* ============ 纸感研报（研究侧最后一批）：仅 body.page-stock-penetration 生效 ============ */
+/* 赭石就绪 / 琥珀待办 / 梅紫风控；红绿只留给涨跌盈亏。共用令牌与衬线标题见 style.css 纸感段。 */
+/* 门禁横幅：风控独立梅紫，放行赭石；方角细线 */
+body.page-stock-penetration .sp-gate-card {
+  border-radius: 2px;
+  border-color: var(--accent-line);
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+}
+body.page-stock-penetration .sp-gate-card.sp-gate-ok {
+  border-color: var(--accent-line);
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+}
+body.page-stock-penetration .sp-gate-card.sp-gate-warn {
+  border-color: var(--plum-line);
+  border-left-color: var(--plum);
+  background: var(--plum-soft);
+}
+body.page-stock-penetration .sp-gate-card.sp-gate-warn h2 {
+  color: #7a2f52;
+}
+body.page-stock-penetration .sp-gate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+body.page-stock-penetration .sp-gate-head h2 {
+  margin: 0;
+}
+body.page-stock-penetration .sp-gate-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+/* 状态短签：方角印章，颜色 + 短词 */
+body.page-stock-penetration .sp-pill {
+  border-radius: 2px;
+  border: 1px solid var(--line);
+  background: var(--paper-deep);
+  color: var(--muted);
+  font-weight: 600;
+}
+body.page-stock-penetration .sp-pill-ok {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+body.page-stock-penetration .sp-pill-warn {
+  border-color: var(--amber-line);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+body.page-stock-penetration .sp-pill-info {
+  border-color: #c9d8f0;
+  background: #e8f0fb;
+  color: var(--phase-new);
+}
+body.page-stock-penetration .sp-pill-danger {
+  border-color: var(--plum-line);
+  background: var(--plum-soft);
+  color: #7a2f52;
+}
+/* KPI 条：细线分栏衬线大数字（共用 .kpi-strip），提示行与异常成色 */
+body.page-stock-penetration .kpi-strip .card > small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 4px;
+  line-height: 1.5;
+  letter-spacing: 0;
+}
+body.page-stock-penetration .kpi-strip .metric.abnormal {
+  color: var(--plum);
+}
+body.page-stock-penetration .kpi-strip .metric.pending {
+  color: var(--amber);
+}
+/* 表格：双线压底表头，细线行分隔 */
+body.page-stock-penetration .table-scroll {
+  overflow: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: 2px;
+}
+body.page-stock-penetration .table-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+body.page-stock-penetration .table-scroll thead th {
+  background: var(--paper-deep);
+  border-bottom: 3px double var(--line);
+  color: var(--muted);
+  text-align: left;
+  padding: 10px 12px;
+  white-space: nowrap;
+}
+body.page-stock-penetration .table-scroll td {
+  padding: 10px 12px;
+  border-top: 1px solid var(--line-soft);
+  vertical-align: top;
+}
+body.page-stock-penetration .table-scroll tbody tr:hover {
+  background: var(--paper-deep);
+}
+/* 单元格主次行与四轨首选 */
+body.page-stock-penetration .sp-primary {
+  display: block;
+  font-weight: 600;
+  color: var(--ink);
+}
+body.page-stock-penetration .sp-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+body.page-stock-penetration .sp-picks-cell {
+  display: grid;
+  gap: 2px;
+}
+body.page-stock-penetration .sp-picks-cell .sp-sub {
+  margin-top: 0;
+  font-family: var(--mono);
+}
+/* 详情：状态行 + 截点/首见/锁榜/截止短词 tooltip */
+body.page-stock-penetration .sp-detail-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+body.page-stock-penetration .sp-clocks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
+body.page-stock-penetration .sp-clock {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 2px;
+  background: var(--paper-deep);
+  font-size: 12px;
+  cursor: help;
+}
+body.page-stock-penetration .sp-clock b {
+  color: var(--muted);
+  font-weight: 600;
+}
+body.page-stock-penetration .sp-clock-val {
+  font-family: var(--mono);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+body.page-stock-penetration .sp-detail-card .tech-fold {
+  margin-top: 12px;
+}
+body.page-stock-penetration .sp-head {
+  align-items: flex-start;
+}
+/* 数值负绿正红：收益均值用涨跌色，与纸感令牌一致 */
+body.page-stock-penetration .sp-up {
+  color: var(--up);
+}
+body.page-stock-penetration .sp-down {
+  color: var(--down);
+}

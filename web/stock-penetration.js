@@ -66,47 +66,102 @@
     return scroll;
   }
 
+  function techFold(summaryText, testid) {
+    const fold = el("details", undefined, "tech-fold");
+    if (testid) fold.dataset.testid = testid;
+    const body = el("div", undefined, "fold-body");
+    fold.append(el("summary", summaryText), body);
+    return { fold, body };
+  }
+  // 长标识截断展示，完整值留在 title，可一键复制；复制不可用时就地展开。
+  function idChip(value) {
+    const s = String(value ?? "");
+    if (!s || s === "—") return el("span", "—", "muted");
+    const wrap = el("span", undefined, "id-chip");
+    const label = el("span", s.length <= 14 ? s : s.slice(0, 8) + "…" + s.slice(-4), "id-text");
+    label.title = s;
+    wrap.append(label);
+    if (s.length > 14) {
+      const copy = el("button", "复制", "id-copy");
+      copy.type = "button";
+      copy.title = "复制完整标识";
+      copy.addEventListener("click", async () => {
+        try {
+          if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) await navigator.clipboard.writeText(s);
+          else label.textContent = s;
+        } catch { label.textContent = s; }
+      });
+      wrap.append(copy);
+    }
+    return wrap;
+  }
+  function spBadge(tone, text) {
+    return el("span", text, "sp-pill sp-pill-" + tone);
+  }
+  // 截点/首见/锁榜/截止：短词 + tooltip，完整时间留在 title。
+  function clockChip(label, value) {
+    const wrap = el("span", undefined, "sp-clock");
+    const short = value ? String(value).replace("T", " ").slice(5, 16) : "—";
+    wrap.title = label + "：" + (value || "未记录");
+    wrap.append(el("b", label), el("span", short, "sp-clock-val"));
+    return wrap;
+  }
+  function statusTone(status) {
+    return status === "RANKED" || status === "OK" || status === "FILLABLE" ? "ok"
+      : status === "ISOLATED" || status === "FAULT" || status === "REJECTED" ? "danger" : "warn";
+  }
+
+  // 门禁横幅：状态短词成色；完整度与请求数等技术字段下沉到「口径与技术字段」。
   function gateBanner(cov) {
-    const box = el("section", undefined, "card sp-gate-card");
     const gate = cov.status_source_gate || {};
     const ok = Boolean(gate.gate_passed);
-    box.classList.add(ok ? "sp-gate-ok" : "sp-gate-warn");
-    box.append(
+    const box = el("section", undefined, "card sp-gate-card " + (ok ? "sp-gate-ok" : "sp-gate-warn"));
+    box.dataset.testid = "sp-gate";
+    const head = el("div", undefined, "sp-gate-head");
+    head.append(
       el("h2", ok ? "状态源放行门：已通过" : "状态源放行门：未通过（诊断模式）"),
-      el(
-        "p",
-        `日级 ST（stock_st）：${gate.daily_st_complete ? "完整" : "缺失"} · ` +
-        `日级停复牌（suspend_d）：${gate.daily_suspend_complete ? "完整" : "缺失"} · ` +
-        `盘中临停共享源：${gate.intraday_halt_complete ? "完整" : (gate.intraday_halt_ignored ? "已忽略（仅核验日级 ST/停复牌）" : "缺失（STATUS_UNKNOWN，不产生正式 FILLABLE）")}`,
-        "muted"
-      ),
-      el("p", `研究模块直接供应商请求数：${cov.direct_supplier_requests ?? 0}`, "muted sp-small")
+      spBadge(ok ? "ok" : "danger", ok ? "已放行" : "风控拦截")
     );
+    const pills = el("div", undefined, "sp-gate-pills");
+    pills.append(
+      spBadge(gate.daily_st_complete ? "ok" : "danger", "日级ST " + (gate.daily_st_complete ? "完整" : "缺失")),
+      spBadge(gate.daily_suspend_complete ? "ok" : "danger", "停复牌 " + (gate.daily_suspend_complete ? "完整" : "缺失")),
+      spBadge(gate.intraday_halt_complete ? "ok" : gate.intraday_halt_ignored ? "warn" : "danger",
+        "盘中临停 " + (gate.intraday_halt_complete ? "完整" : gate.intraday_halt_ignored ? "已忽略" : "缺失"))
+    );
+    box.append(head, pills);
     return box;
   }
 
-  function funnelSection(cov) {
+  // 漏斗收成 4 项 KPI 条；报告/信号/R2 明细下沉到口径折叠。
+  function kpiStrip(cov) {
     const f = cov.funnel || {};
-    const grid = el("div", undefined, "grid sp-kpi-grid");
+    const r2 = cov.r2 || {};
+    const strip = el("div", undefined, "kpi-strip sp-kpi-strip");
+    strip.dataset.testid = "sp-kpis";
     const items = [
-      ["已登记报告 / 锁榜", `${f.reports_total ?? 0} / ${f.reports_locked ?? 0}`],
-      ["明选信号 / 就绪", `${f.signals_total ?? 0} / ${f.signals_ready ?? 0}`],
-      ["去重主样本（run）", String(f.runs_primary ?? 0)],
-      ["已锁榜 / 诊断", `${f.runs_ranked ?? 0} / ${f.runs_diagnostic_only ?? 0}`],
-      ["隔离 / 未就绪", `${f.runs_isolated ?? 0} / ${f.runs_not_ready ?? 0}`],
-      ["R2 触发 / 终态", `${(cov.r2 || {}).triggered ?? 0} / ${(cov.r2 || {}).settled ?? 0}`],
+      ["去重主样本", String(f.runs_primary ?? 0), `报告 ${f.reports_total ?? 0} · 锁榜 ${f.reports_locked ?? 0}`, ""],
+      ["已锁榜", String(f.runs_ranked ?? 0), `诊断 ${f.runs_diagnostic_only ?? 0} · 未就绪 ${f.runs_not_ready ?? 0}`, (f.runs_diagnostic_only ?? 0) > 0 ? "pending" : ""],
+      ["明选信号就绪", `${f.signals_ready ?? 0}/${f.signals_total ?? 0}`, "就绪 / 总数", ""],
+      ["隔离", String(f.runs_isolated ?? 0), `R2 触发 ${r2.triggered ?? 0} · 终态 ${r2.settled ?? 0}`, (f.runs_isolated ?? 0) > 0 ? "abnormal" : ""],
     ];
-    for (const [label, value] of items) {
+    for (const [label, value, hint, tone] of items) {
       const c = el("section", undefined, "card");
-      c.append(el("span", label, "muted"), el("strong", value, "metric"));
-      grid.append(c);
+      c.append(el("span", label, "muted"), el("strong", value, "metric" + (tone ? " " + tone : "")), el("small", hint, "muted"));
+      strip.append(c);
     }
-    return grid;
+    return strip;
   }
 
   function metricsSection(met) {
     const wrap = el("section", undefined, "card sp-section");
-    wrap.append(el("h2", "四轨统计与分版本对比"));
+    wrap.dataset.testid = "sp-metrics";
+    const metricsHead = el("div", undefined, "sp-detail-head");
+    metricsHead.append(el("h2", "四轨统计与分版本对比"));
+    const metricsMethod = techFold("说明", "sp-metrics-method");
+    metricsMethod.body.append(el("p", "四轨共同交集用于固定标尺对比；红灯归因按账户修订分区，禁止跨版本混算。"));
+    metricsHead.append(metricsMethod.fold);
+    wrap.append(metricsHead);
     if (met.status === "NOT_ENABLED") {
       wrap.append(el("p", "当前环境未启用研究模块（NOT_ENABLED）。", "empty"));
       return wrap;
@@ -117,7 +172,7 @@
       const net = row.net_close || {};
       const netText = net.status === "NOT_ENABLED"
         ? "未启用"
-        : net.count > 0 ? fmtPct(net.mean) : "暂无样本";
+        : net.count > 0 ? el("span", fmtPct(net.mean), srtTone(net.mean)) : "暂无样本";
       const slipText = row.slippage_bps && row.slippage_bps.count > 0
         ? fmtNum(row.slippage_bps.mean, 2) + " bp"
         : "—";
@@ -142,7 +197,7 @@
 
     const revs = met.by_account_revision || [];
     if (revs.length) {
-      wrap.append(el("h3", "按账户修订分区的红灯归因（禁止跨版本混算）"));
+      wrap.append(el("h3", "按账户修订分区的红灯归因"));
       const revRows = [];
       for (const item of revs) {
         const g = item.groups || {};
@@ -152,8 +207,8 @@
             item.account_revision,
             grp,
             info.run_count ?? 0,
-            info.net_close_summary && info.net_close_summary.count > 0 ? fmtPct(info.net_close_summary.mean) : "—",
-            info.ref_close_summary && info.ref_close_summary.count > 0 ? fmtPct(info.ref_close_summary.mean) : "—",
+            info.net_close_summary && info.net_close_summary.count > 0 ? el("span", fmtPct(info.net_close_summary.mean), srtTone(info.net_close_summary.mean)) : "—",
+            info.ref_close_summary && info.ref_close_summary.count > 0 ? el("span", fmtPct(info.ref_close_summary.mean), srtTone(info.ref_close_summary.mean)) : "—",
           ]);
         }
       }
@@ -164,6 +219,7 @@
 
   function renderRunDetailPanel(detail) {
     const box = el("section", undefined, "card sp-detail-card");
+    box.dataset.testid = "sp-detail";
     const head = el("div", undefined, "sp-detail-head");
     head.append(el("h2", `Run #${detail.id} · ${detail.etf}（${detail.trade_date} ${detail.slot}）`));
     const closeBtn = el("button", "收起详情");
@@ -176,56 +232,63 @@
     box.append(head);
 
     const cl = detail.clocks || {};
-    box.append(
-      el(
-        "p",
-        `状态：${stageLabel(detail.status)} · 账户修订：${detail.account_revision} · 指数：${detail.index_code || "—"}（权重日 ${detail.weight_as_of || "—"}）`,
-        "muted"
-      ),
-      el(
-        "p",
-        `截点：${cl.cutoff || "—"} · 首见：${cl.first_seen_at || "—"} · 锁榜：${cl.ranked_at || "—"} · 截止：${cl.deadline_at || "—"}`,
-        "muted sp-small"
-      )
+    const statusLine = el("div", undefined, "sp-detail-status");
+    statusLine.append(
+      spBadge(statusTone(detail.status), stageLabel(detail.status)),
+      el("span", "账户修订 ", "muted"), idChip(detail.account_revision),
+      el("span", `指数 ${detail.index_code || "—"}（权重日 ${detail.weight_as_of || "—"}）`, "muted")
     );
+    // 截点/首见/锁榜/截止：短词 + tooltip，不再排长句。
+    const clocks = el("div", undefined, "sp-clocks");
+    clocks.dataset.testid = "sp-clocks";
+    clocks.append(clockChip("截点", cl.cutoff), clockChip("首见", cl.first_seen_at), clockChip("锁榜", cl.ranked_at), clockChip("截止", cl.deadline_at));
+    box.append(statusLine, clocks);
 
+    // 四轨锁榜：默认展开。
     const pickRows = (detail.picks || []).map((p) => [
       p.track, p.symbol || "—", p.r2_symbol || "—", p.entry_id ?? "—", p.empty_reason || "—",
     ]);
-    box.append(el("h3", "四轨锁榜"), makeTable(["轨道", "首选代码", "R2 备选", "Entry ID", "空位原因"], pickRows, "无锁榜结果"));
+    const picksTable = makeTable(["轨道", "首选代码", "R2 备选", "Entry ID", "空位原因"], pickRows, "无锁榜结果");
+    picksTable.dataset.testid = "sp-picks-table";
+    box.append(el("h3", "四轨锁榜"), picksTable);
 
-    const candRows = (detail.candidates || []).map((c) => [
-      c.weight_rank,
-      c.stock_code,
-      c.board_type || "—",
-      fmtPct(c.weight),
-      c.eligible ? "合格" : (c.primary_filter_reason || "过滤"),
-      c.pure_rank ?? "—",
-      c.fused_rank ?? "—",
-      fmtNum(c.e_score, 2),
-      fmtNum(c.f_score, 2),
-      Object.entries(c.memberships || {}).map(([s, m]) => `${s}:${m}`).join(" "),
-    ]);
-    box.append(
-      el("h3", "原始前 15 成分与评分明细"),
-      makeTable(["权重名次", "代码", "板别", "权重", "资格/主因", "纯榜", "融合", "E 分", "F 分", "板块标签"], candRows, "无候选记录")
-    );
+    // 另 3 张表默认折叠，长 ID 截断可复制。
+    const candFold = techFold("原始前 15 成分与评分明细", "sp-cand-fold");
+    const candRows = (detail.candidates || []).map((c) => {
+      const codeCell = el("div");
+      codeCell.append(el("span", c.stock_code, "sp-primary"), el("span", c.board_type || "—", "muted sp-sub"));
+      return [
+        c.weight_rank, codeCell, fmtPct(c.weight),
+        c.eligible ? "合格" : (c.primary_filter_reason || "过滤"),
+        `${c.pure_rank ?? "—"} / ${c.fused_rank ?? "—"}`,
+        `${fmtNum(c.e_score, 2)} / ${fmtNum(c.f_score, 2)}`,
+        Object.entries(c.memberships || {}).map(([s, m]) => `${s}:${m}`).join(" "),
+      ];
+    });
+    candFold.body.append(makeTable(["权重名次", "代码 / 板别", "权重", "资格 / 主因", "纯榜 / 融合", "E分 / F分", "板块标签"], candRows, "无候选记录"));
+    box.append(candFold.fold);
 
-    const entryRows = (detail.entries || []).map((e) => [
-      e.window_id, e.symbol, e.asset_type, stageLabel(e.status), e.reason,
-      e.ask1 ?? "—", e.ask_qty ?? "—", e.entry_price ?? "—",
-      e.slippage_bps == null ? "—" : fmtNum(e.slippage_bps, 2) + " bp",
-      e.sampling_ms == null ? "—" : e.sampling_ms + " ms",
-    ]);
-    box.append(
-      el("h3", "锁榜后真实五档与可买性判定"),
-      makeTable(["窗口", "标的", "类型", "状态", "主码", "卖一", "卖一量(股/份)", "入场价", "滑点", "采样耗时"], entryRows, "暂无采样记录（REPLAY 或未采样）")
-    );
+    const entryFold = techFold("锁榜后真实五档与可买性判定", "sp-entry-fold");
+    const entryRows = (detail.entries || []).map((e) => {
+      const winCell = el("div");
+      winCell.append(el("span", e.window_id, "sp-primary"), el("span", e.symbol, "muted sp-sub"));
+      return [
+        winCell, `${e.asset_type} · ${stageLabel(e.status)}`, e.reason,
+        `${e.ask1 ?? "—"} / ${e.ask_qty ?? "—"}`, e.entry_price ?? "—",
+        e.slippage_bps == null ? "—" : fmtNum(e.slippage_bps, 2) + " bp",
+        e.sampling_ms == null ? "—" : e.sampling_ms + " ms",
+      ];
+    });
+    entryFold.body.append(makeTable(["窗口 / 标的", "类型 / 状态", "主码", "卖一 / 量", "入场价", "滑点", "采样耗时"], entryRows, "暂无采样记录（REPLAY 或未采样）"));
+    box.append(entryFold.fold);
 
+    const gateFold = techFold("四层门限归因", "sp-gate-fold");
     const gateRows = (detail.gates || []).map((g) => [
-      g.layer, g.scope_key, g.account_revision, g.stage_status, g.reason_group, g.raw_code || "—", g.regime || "—", g.sys_risk || "—",
+      g.layer, idChip(g.scope_key), idChip(g.account_revision),
+      `${g.stage_status} · ${g.reason_group}`, idChip(g.raw_code || "—"), g.regime || "—", g.sys_risk || "—",
     ]);
-    box.append(el("h3", "四层门限归因"), makeTable(["层级", "作用域", "账户修订", "状态", "分组", "原始码", "档位", "系统风控"], gateRows, "无门限证据"));
+    gateFold.body.append(makeTable(["层级", "作用域", "账户修订", "状态 / 分组", "原始码", "档位", "系统风控"], gateRows, "无门限证据"));
+    box.append(gateFold.fold);
     return box;
   }
 
@@ -271,12 +334,22 @@
       });
       controls.append(modeSel, dateInput, queryBtn);
 
-      const head = el("div", undefined, "head");
+      const f = cov.funnel || {};
+      const gate = cov.status_source_gate || {};
+      const gateOk = Boolean(gate.gate_passed);
+      const head = el("div", undefined, "head sp-head");
       const copy = el("div");
-      copy.append(
-        el("h1", "个股穿透验证（v1.4）"),
-        el("p", "独立只读研究模块：四轨锁榜、真实五档盘口、可买性判定与 T+1 配对统计（不参与实盘交易）")
-      );
+      // 页头一行结论（≤30 字）+ 短徽标；方法学下沉到「口径与技术字段」。
+      const concl = el("p", undefined, "page-conclusion");
+      const conclText = el("span", cov.status === "NOT_ENABLED" ? "研究模块未启用"
+        : gateOk ? `已锁榜 ${f.runs_ranked ?? 0} / 主样本 ${f.runs_primary ?? 0}`
+          : `诊断模式 · 主样本 ${f.runs_primary ?? 0} 个`);
+      conclText.dataset.testid = "sp-conclusion";
+      const verdictBadge = el("span", cov.status === "NOT_ENABLED" ? "未启用" : gateOk ? "已放行" : "诊断模式",
+        "status-badge" + (cov.status === "NOT_ENABLED" ? " badge-pending" : gateOk ? "" : " badge-abnormal"));
+      verdictBadge.dataset.testid = "sp-badge";
+      concl.append(conclText, verdictBadge);
+      copy.append(el("p", "个人研究 · 个股穿透", "eyebrow"), el("h1", "个股穿透验证"), concl);
       head.append(copy, controls);
 
       const nodes = [head];
@@ -291,10 +364,17 @@
         return;
       }
 
-      nodes.push(gateBanner(cov), funnelSection(cov), metricsSection(met));
+      nodes.push(gateBanner(cov), kpiStrip(cov), metricsSection(met));
 
+      // 主榜运行列表：11 列收到 7 列，长 ID 截断可复制。
       const runsCard = el("section", undefined, "card sp-section");
-      runsCard.append(el("h2", "主榜运行列表（按报告 × 母 ETF 去重）"));
+      runsCard.dataset.testid = "sp-runs";
+      const runsHead = el("div", undefined, "sp-detail-head");
+      runsHead.append(el("h2", "主榜运行列表"));
+      const runsMethod = techFold("说明", "sp-runs-method");
+      runsMethod.body.append(el("p", "按报告 × 母 ETF 去重；四轨首选分别为第一权重股（TW）、纯穿透评分榜（PURE）与融合右侧榜（FUSED）的首选标的。"));
+      runsHead.append(runsMethod.fold);
+      runsCard.append(runsHead);
       const runRows = (runs.items || []).map((r) => {
         const btn = el("button", "查看详情");
         btn.type = "button";
@@ -303,32 +383,49 @@
           load();
         });
         const p = r.picks || {};
+        const runCell = el("div");
+        runCell.append(el("span", "Run #" + r.id, "sp-primary"), el("span", `${r.trade_date} ${r.slot}`, "muted sp-sub"));
+        const etfCell = el("div");
+        etfCell.append(el("span", r.etf, "sp-primary"), idChip(r.account_revision));
+        const picksCell = el("div", undefined, "sp-picks-cell");
+        picksCell.append(
+          el("span", "TW " + ((p.TOP_WEIGHT && p.TOP_WEIGHT.symbol) || "—"), "sp-sub"),
+          el("span", "PURE " + ((p.PURE && p.PURE.symbol) || "—"), "sp-sub"),
+          el("span", "FUSED " + ((p.FUSED && p.FUSED.symbol) || "—"), "sp-sub")
+        );
         return [
-          r.id,
-          `${r.trade_date} ${r.slot}`,
-          r.etf,
-          r.mode,
-          r.account_revision,
-          stageLabel(r.status),
+          runCell,
+          etfCell,
+          spBadge(r.mode === "FORWARD" ? "info" : "warn", r.mode),
+          spBadge(statusTone(r.status), stageLabel(r.status)),
           `${r.eligible_count}/${r.expected_count}`,
-          (p.TOP_WEIGHT && p.TOP_WEIGHT.symbol) || "—",
-          (p.PURE && p.PURE.symbol) || "—",
-          (p.FUSED && p.FUSED.symbol) || "—",
+          picksCell,
           btn,
         ];
       });
-      runsCard.append(
-        makeTable(
-          ["Run", "日期/轮次", "母 ETF", "模式", "账户修订", "状态", "合格/前15", "TOP_WEIGHT", "PURE", "FUSED", "操作"],
-          runRows,
-          "当前筛选条件下暂无穿透研究记录"
-        )
+      const runsTable = makeTable(
+        ["Run / 轮次", "母 ETF / 账户修订", "模式", "状态", "合格 / 前15", "四轨首选", "操作"],
+        runRows,
+        "当前筛选条件下暂无穿透研究记录"
       );
+      runsTable.dataset.testid = "sp-runs-table";
+      runsCard.append(runsTable);
       nodes.push(runsCard);
 
       if (detail) {
         nodes.push(renderRunDetailPanel(detail));
       }
+
+      // 第四层：口径与技术字段（门禁完整度、请求数、报告/信号/R2 与版本统一下沉）。
+      const caliber = techFold("口径与技术字段", "sp-caliber");
+      const r2 = cov.r2 || {};
+      caliber.body.append(
+        el("p", "独立只读研究模块：四轨锁榜、真实五档盘口、可买性判定与 T+1 配对统计（不参与实盘交易，版本 v1.4）。"),
+        el("p", `日级 ST（stock_st）：${gate.daily_st_complete ? "完整" : "缺失"} · 日级停复牌（suspend_d）：${gate.daily_suspend_complete ? "完整" : "缺失"} · 盘中临停共享源：${gate.intraday_halt_complete ? "完整" : (gate.intraday_halt_ignored ? "已忽略（仅核验日级 ST/停复牌）" : "缺失（STATUS_UNKNOWN，不产生正式 FILLABLE）")}`),
+        el("p", `研究模块直接供应商请求数：${cov.direct_supplier_requests ?? 0}`),
+        el("p", `已登记报告 ${f.reports_total ?? 0} / 锁榜 ${f.reports_locked ?? 0} · 明选信号 ${f.signals_total ?? 0} / 就绪 ${f.signals_ready ?? 0} · R2 触发 ${r2.triggered ?? 0} / 终态 ${r2.settled ?? 0}。`)
+      );
+      nodes.push(caliber.fold);
       screen.replaceChildren(...nodes);
     };
 

@@ -106,11 +106,11 @@ function coverage(month="2026-11",view="daily"){
   return {month,view,latest_business_date:"2026-11-13",summary:{available:11,partial:1,missing:0},days};
 }
 
-async function page(){
+async function page(updates){
   const document={createElement(tag){return new Element(tag,this);},createElementNS(_ns,tag){return this.createElement(tag);},createTextNode(text){const node=this.createElement("#text");node.textContent=text;return node;}};
   document.body=document.createElement("body");const screen=document.createElement("main");document.body.append(screen);
   const calls=[];let handler=null,current=true;
-  const api=async(path,method="GET")=>{calls.push({path,method});if(path.endsWith("/data-updates"))return {latest_business_date:"2026-11-13",datasets:[],recent_jobs:[]};
+  const api=async(path,method="GET")=>{calls.push({path,method});if(path.endsWith("/data-updates"))return updates||{latest_business_date:"2026-11-13",datasets:[],recent_jobs:[]};
     const query=new URL(path,"http://fixtures.invalid").searchParams;
     return handler?handler(query.get("month"),query.get("view")):coverage(query.get("month"),query.get("view"));};
   const context=vm.createContext({window:{},document,Node:Element,Intl,Date,URLSearchParams});
@@ -301,4 +301,52 @@ test("login, overview reuse, and initial WS snapshot deduplicate /overview reque
   assert.equal(scheduled.length,1);
   await scheduled.shift()();
   assert.equal(overviewCalls,3);
+});
+
+const byTestId=(root,id)=>walk(root,node=>node.dataset&&node.dataset.testid===id)[0];
+const headColumns=(root,testid)=>{const wrap=byTestId(root,testid);const table=wrap.children[0];return table.children[0].children[0].children.length;};
+
+test("paper header: ≤30-char conclusion, badge, four KPIs, ≤8-char option subtitles and folded methodology",async()=>{
+  const {screen}=await page();
+  const conclusion=byTestId(screen,"data-updates-conclusion");
+  assert.ok(conclusion.textContent.length<=30,conclusion.textContent);
+  assert.equal(conclusion.textContent,"数据集已更新 · 覆盖至 2026-11-13");
+  assert.equal(byTestId(screen,"data-updates-badge").textContent,"就绪");
+  const kpis=byTestId(screen,"data-updates-kpis");
+  assert.equal(kpis.children.length,4);
+  assert.equal(byTestId(screen,"data-updates-kpi-latest").children[1].textContent,"2026-11-13");
+  const options=byTestId(screen,"data-updates-options");
+  assert.equal(options.children.length,5);
+  for(const option of options.children){
+    const subtitle=option.children[1];
+    assert.ok(subtitle.textContent.length<=8,subtitle.textContent);
+  }
+  // 方法学全文收进卡片右上「说明」折叠，卡片副标题只留短词。
+  const method=byTestId(screen,"data-updates-method");
+  assert.equal(method.tagName,"details");
+  for(const note of ["按日期补日线、复权、指标和筹码","只更新已经完成的交易周","股票资料、交易日历、申万行业","指定月份的概念成分和解禁","年度财务与最新业务日策略重算"])
+    assert.ok(method.textContent.includes(note),note);
+  assert.ok(!options.textContent.includes("按日期补日线、复权、指标和筹码"));
+  const caliber=byTestId(screen,"data-updates-caliber");
+  assert.equal(caliber.tagName,"details");
+  assert.ok(caliber.textContent.includes("更新成功不代表全市场完整率"));
+  assert.ok(byTestId(screen,"data-updates-coverage"));
+});
+
+test("failed datasets turn the conclusion abnormal, long error codes truncate with copy, tables stay ≤7 columns",async()=>{
+  const errorCode="TRADE_CALENDAR_RANGE_MISSING_EXTRA_LONG";
+  const {screen}=await page({latest_business_date:"2026-11-13",
+    datasets:[{label:"日线行情",cadence:"每日",status:"FAILED",error_code:errorCode,row_count:null,last_success_at:null,details:{}}],
+    recent_jobs:[{mode:"daily",status:"FAILED",business_date:"2026-11-13",created_at:"2026-11-13T09:00:00+08:00",finished_at:null,error_code:"X"}]});
+  assert.equal(byTestId(screen,"data-updates-conclusion").textContent,"1 个数据集更新失败");
+  assert.ok(byTestId(screen,"data-updates-badge").className.includes("badge-abnormal"));
+  const failedKpi=byTestId(screen,"data-updates-kpi-failed");
+  assert.equal(failedKpi.children[1].textContent,"1");
+  assert.ok(failedKpi.children[1].className.split(/\s+/).includes("abnormal"));
+  const chip=css(screen,"id-chip")[0];
+  assert.equal(chip.children[0].textContent,errorCode.slice(0,8)+"…"+errorCode.slice(-4));
+  assert.equal(chip.children[0].title,errorCode);
+  assert.equal(chip.children[1].textContent,"复制");
+  assert.ok(headColumns(screen,"data-updates-datasets-table")<=7);
+  assert.ok(headColumns(screen,"data-updates-jobs-table")<=7);
 });

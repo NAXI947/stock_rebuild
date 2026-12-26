@@ -271,3 +271,118 @@
   display: flex;
   gap: 8px;
 }
+
+/* ============ 纸感研报（管理侧最后一批）：仅 body.page-etf-mapping 生效 ============ */
+/* 赭石就绪 / 琥珀关注 / 梅紫异常；红绿只留给涨跌盈亏。共用令牌与 KPI 条见 data-updates.css 管理侧段。 */
+body.page-etf-mapping .etf-mapping-page {
+  --em-brand: var(--accent-deep);
+  --em-brand-ink: #5f3d1a;
+  --em-ok: var(--accent-deep);
+  --em-info: var(--phase-new);
+  --em-warn: var(--amber);
+  --em-danger: var(--plum);
+  --em-muted: var(--muted);
+  --em-ink: var(--ink);
+  --em-border: var(--line);
+  --em-border-soft: var(--line-soft);
+  --em-bg: var(--paper-deep);
+}
+/* 提醒条：异常独立梅紫，方角细线 */
+body.page-etf-mapping .etf-mapping-page .em-callout {
+  border-radius: 2px;
+  border-color: var(--plum-line);
+  border-left: 3px solid var(--plum);
+  background: var(--plum-soft);
+}
+body.page-etf-mapping .etf-mapping-page .em-callout__title {
+  color: #7a2f52;
+}
+body.page-etf-mapping .etf-mapping-page .em-callout__chip {
+  border-radius: 2px;
+  border-color: var(--plum-line);
+  background: var(--paper);
+  color: #7a2f52;
+}
+body.page-etf-mapping .etf-mapping-page .em-callout__chip:hover {
+  border-color: var(--plum);
+  background: #f0dfe7;
+}
+/* 保留的 2 个圆环：细线分栏，首卡赭石渐层 */
+body.page-etf-mapping .etf-mapping-page .em-gauge-grid--pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--paper);
+  overflow: hidden;
+}
+body.page-etf-mapping .etf-mapping-page .em-gauge-grid--pair .admin-gauge-card {
+  min-height: 0;
+  border: 0;
+  border-left: 1px solid var(--line-soft);
+  border-radius: 0;
+  background: transparent;
+}
+body.page-etf-mapping .etf-mapping-page .em-gauge-grid--pair .admin-gauge-card:first-child {
+  border-left: 0;
+  background: linear-gradient(180deg, var(--accent-soft), var(--paper));
+}
+body.page-etf-mapping .etf-mapping-page .em-donut-track {
+  stroke: var(--line-soft);
+}
+body.page-etf-mapping .etf-mapping-page .em-tone-unknown {
+  stroke: var(--quiet);
+  fill: var(--quiet);
+}
+/* 维护键值块 / 筛选 / 代码胶囊 / 分页：方角纸色 */
+body.page-etf-mapping .etf-mapping-page .em-maint-kv {
+  border-radius: 2px;
+  border-color: var(--line-soft);
+  background: var(--paper-deep);
+}
+body.page-etf-mapping .etf-mapping-page .em-filter-check {
+  border-radius: 2px;
+  border-color: var(--line);
+  background: var(--paper);
+}
+body.page-etf-mapping .etf-mapping-page .em-code-pill {
+  border-radius: 2px;
+  border-color: var(--line);
+  background: var(--paper-deep);
+}
+body.page-etf-mapping .etf-mapping-page .em-pager {
+  border-top-color: var(--line-soft);
+}
+/* 缺口行梅紫、关注行琥珀；量条轨道纸色 */
+body.page-etf-mapping .etf-mapping-page .em-row--manual-high {
+  background: var(--plum-soft);
+}
+body.page-etf-mapping .etf-mapping-page .em-row--manual-high td:first-child {
+  border-left-color: var(--plum);
+}
+body.page-etf-mapping .etf-mapping-page .em-row--manual-high:hover {
+  background: #f0dfe7;
+}
+body.page-etf-mapping .etf-mapping-page .em-row--manual-medium {
+  background: var(--amber-soft);
+}
+body.page-etf-mapping .etf-mapping-page .em-row--manual-medium td:first-child {
+  border-left-color: var(--amber);
+}
+body.page-etf-mapping .etf-mapping-page .em-svg-track {
+  fill: var(--paper-deep);
+}
+/* 需重点核验的页签：梅紫短签 */
+body.page-etf-mapping .etf-mapping-page .admin-tabs button.em-tab--alert {
+  color: #7a2f52;
+  font-weight: 700;
+}
+@media (max-width: 1100px) {
+  body.page-etf-mapping .etf-mapping-page .em-gauge-grid--pair {
+    grid-template-columns: 1fr;
+  }
+  body.page-etf-mapping .etf-mapping-page .em-gauge-grid--pair .admin-gauge-card:nth-child(2) {
+    border-left: 0;
+    border-top: 1px solid var(--line-soft);
+  }
+}

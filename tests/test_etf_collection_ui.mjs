@@ -9,6 +9,7 @@ class Node {
     this.children = [];
     this._text = "";
     this.className = "";
+    this.dataset = {};
     this.attributes = {};
     this.events = {};
     this.value = "";
@@ -287,4 +288,52 @@ test("a refused backfill explains why and a blocked gate disables the button", a
   const failed = open(() => { throw new Error("WORKSPACE_UNAVAILABLE"); });
   await failed.done;
   assert.match(failed.screen.textContent, /采集状态读取失败：WORKSPACE_UNAVAILABLE/);
+});
+
+const byTestId = (root, id) => walk(root, n => n.dataset && n.dataset.testid === id)[0];
+
+test("paper header: ≤30-char conclusion, badge, four KPIs; version and namespace sink into the caliber fold", async () => {
+  const { screen, done } = open(() => sample());
+  await done;
+  const conclusion = byTestId(screen, "ec-conclusion");
+  assert.ok(conclusion.textContent.length <= 30, conclusion.textContent);
+  assert.equal(conclusion.textContent, "需处理 1 项 · 需关注 1 项");
+  assert.ok(byTestId(screen, "ec-badge").className.includes("badge-abnormal"));
+  const kpis = byTestId(screen, "ec-kpis");
+  assert.equal(kpis.children.length, 4);
+  assert.equal(byTestId(screen, "ec-kpi-bad").children[1].textContent, "1");
+  assert.ok(byTestId(screen, "ec-kpi-bad").children[1].className.includes("abnormal"));
+  assert.equal(byTestId(screen, "ec-kpi-ready").children[1].textContent, "1/3");
+  assert.equal(byTestId(screen, "ec-kpi-backfill").children[1].textContent, "1/6");
+  const caliber = byTestId(screen, "ec-caliber");
+  assert.equal(caliber.tagName, "details");
+  assert.ok(caliber.textContent.includes("maintained-abc"));
+  const chip = walk(caliber, n => n.className.includes("id-chip")).find(n => n.children[0].title === "stock-v4:prod:baseline");
+  assert.ok(chip);
+  assert.equal(chip.children[0].textContent, "stock-v4…line");
+  assert.equal(chip.children[1].textContent, "复制");
+  // 映射版本不再出现在页头胶囊里。
+  const header = walk(screen, n => n.tagName === "header")[0];
+  assert.ok(!header.textContent.includes("映射版本"));
+});
+
+test("detail table keeps 7 columns, long receipt errors truncate with copy, and job records fold away", async () => {
+  const { screen, done } = open(() => sample());
+  await done;
+  const wrap = byTestId(screen, "ec-etf-table");
+  const headRow = wrap.children[0].children[0].children[0];
+  assert.equal(headRow.children.length, 7);
+  const chip = walk(screen, n => n.className.includes("id-chip")).find(n => n.children[0].title === "CONNECTION_FAILED");
+  assert.ok(chip);
+  assert.equal(chip.children[0].textContent, "CONNECTI…ILED");
+  assert.equal(chip.children[1].textContent, "复制");
+  const jobs = byTestId(screen, "ec-jobs");
+  const body = jobs.children[1];
+  assert.ok(body.className.includes("ec-folded"));
+  assert.equal(tableRows(screen, "维护任务记录").length, 2);   // 折叠仍保留 DOM
+  const toggle = walk(jobs, n => n.tagName === "button" && n.textContent === "展开记录")[0];
+  await toggle.fire("click");
+  assert.ok(!body.className.includes("ec-folded"));
+  assert.equal(toggle.textContent, "收起记录");
+  assert.equal(toggle.attributes["aria-expanded"], "true");
 });

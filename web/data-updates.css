@@ -477,3 +477,114 @@
 .exit-thresholds-page .exit-threshold-input.is-changed{border-color:#bc782e;background:#fff6ea}
 .exit-thresholds-page .exit-threshold-reason{width:100%;max-width:32rem;margin:.5rem 0;padding:.4rem .55rem;border:1px solid var(--line,#d6d9de);border-radius:6px;font:inherit}
 .exit-thresholds-page .exit-threshold-confirm{display:block;margin:.25rem 0 .75rem}
+
+/* ============ 第三批纸感研报：管理侧三页（数据更新与补采 / ETF 数据采集 / 止盈止损门限） ============ */
+/* 暖纸底 / 赭石 / 衬线标题 / 细线分栏 / 方角印章；红绿只用于涨跌与盈亏，异常与风控独立梅紫。
+   仅 body.page-data-updates / page-etf-collection / page-exit-thresholds 生效，未改造页面不受影响。 */
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page {
+  --color-brand:#23201a;--color-brand-soft:var(--accent-soft);--color-brand-ink:#3a332a;
+  --color-ink:var(--ink);--color-ink-secondary:var(--muted);--color-ink-muted:var(--quiet);--color-ink-quiet:var(--muted);
+  --color-bg:var(--paper-deep);--color-card:var(--paper);--color-border:var(--line);--color-border-soft:var(--line-soft);
+  --color-up:var(--plum);--color-unknown:var(--quiet);
+  --radius-card:2px;
+}
+/* 页头：纸卡 + 墨线压顶， eyebrow 赭石 */
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-page__header { background:var(--paper);border-color:var(--line);border-top:2px solid var(--ink); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-page__eyebrow { color:var(--accent-deep);font-size:10.5px;letter-spacing:.28em; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-page__header p:not(.admin-page__eyebrow):not(.page-conclusion) { color:var(--muted); }
+/* KPI 条：细线分栏，衬线大数字，首卡赭石渐层 */
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .du-kpis { grid-template-columns:repeat(4,minmax(0,1fr));gap:0;border:1px solid var(--line);border-radius:2px;background:var(--paper);overflow:hidden; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .du-kpis .admin-metric { min-height:0;border:0;border-left:1px solid var(--line-soft);border-radius:0;background:transparent;padding:16px 20px 15px; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .du-kpis .admin-metric:first-child { border-left:0;background:linear-gradient(180deg,var(--accent-soft),var(--paper)); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .du-kpis .admin-metric__label { font-size:11px;font-weight:600;letter-spacing:.12em;color:var(--muted); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .du-kpis .admin-metric__value { font-family:var(--display);font-size:27px;font-weight:700;line-height:1.2;letter-spacing:.01em;margin:3px 0 0; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .du-kpis .admin-metric__value.pending { color:var(--amber); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .du-kpis .admin-metric__value.abnormal { color:var(--plum); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .du-kpis .admin-metric__hint { margin-top:4px;color:var(--quiet); }
+@media (max-width:1100px) {
+  :is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .du-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  :is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .du-kpis .admin-metric:nth-child(3) { border-left:0; }
+  :is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .du-kpis .admin-metric:nth-child(n+3) { border-top:1px solid var(--line-soft); }
+}
+/* 卡片右上「说明」折叠 */
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .du-head-aside { display:flex;align-items:center;gap:10px;flex-shrink:0; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .du-method-fold { margin:0; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .du-method-fold > summary { padding:6px 12px;min-height:32px;font-size:12px; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .du-method-fold > .fold-body { padding:12px 14px;min-width:280px;max-width:360px; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .du-method-fold .fold-body > p { margin-bottom:10px;line-height:1.7; }
+/* 补采选项卡：方角印章，选中赭石压顶 */
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .update-option { background:var(--paper);border-color:var(--line); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .update-option:hover { background:var(--paper-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .update-option.selected { border-color:var(--ink);background:var(--accent-soft);box-shadow:inset 0 2px 0 var(--accent); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .update-option__icon { color:var(--accent-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .update-option strong { font-family:var(--display);font-size:14px;letter-spacing:.02em; }
+/* 徽章 / 胶囊 / 状态块：方角，异常梅紫、待办琥珀、就绪赭石 */
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-badge { border-radius:2px; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-badge--ok { border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-badge--warning { border-color:var(--amber-line);background:var(--amber-soft);color:var(--amber); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-badge--danger { border-color:var(--plum-line);background:var(--plum-soft);color:#7a2f52; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-badge--unknown { border-color:var(--line);background:var(--paper-deep);color:var(--quiet); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-pill { border-radius:2px;background:var(--paper);border-color:var(--line);color:var(--muted); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-pill--active { border-color:var(--accent-line);background:var(--accent-soft);color:var(--accent-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-state { background:var(--paper);border-color:var(--line); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-state--error { border-color:var(--plum-line);background:var(--plum-soft); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-state--error .admin-state__mark { background:var(--plum-soft);color:var(--plum); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-state__mark,
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-state__pulse { border-radius:2px;background:var(--paper-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .update-error { color:#7a2f52; }
+/* 表格：双线压底表头，细线行分隔 */
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-table th { background:var(--paper-deep);border-bottom:3px double var(--line);color:var(--muted); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-table td { border-top-color:var(--line-soft); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-table tbody tr:hover { background:var(--paper-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-table .id-chip { margin-top:3px; }
+/* 量条与占比条：方角，赭石/琥珀/梅紫/板岩，红绿留给涨跌盈亏 */
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-meter,
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-stack { border-radius:2px; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-meter--ok > span { background:var(--accent-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-meter--warning > span { background:var(--amber); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-meter--danger > span { background:var(--plum); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-stack__tone--ok { background:var(--accent-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-stack__tone--info { background:var(--phase-new); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-stack__tone--warning { background:var(--amber); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-stack__tone--danger { background:var(--plum); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .admin-stack__tone--unknown { background:var(--quiet); }
+/* 覆盖日历：赭石就绪 / 琥珀缺项 / 梅紫不用（无数据为虚线中性） */
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-day--available { color:var(--accent-deep);background:var(--accent-soft);border-color:var(--accent-line); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-day--partial { color:var(--amber);background:var(--amber-soft);border-color:var(--amber-line); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-day--missing { border-color:var(--quiet); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-day--closed { color:var(--quiet);background:var(--paper-deep);border-color:var(--paper-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-day--pending,
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-day--not_due { color:var(--quiet);background:var(--paper);border-color:var(--line-soft); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-day--unknown { color:var(--muted);background:repeating-linear-gradient(-45deg,var(--paper),var(--paper) 5px,var(--paper-deep) 5px,var(--paper-deep) 6px);border-color:var(--line); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-day:hover { border-color:var(--accent);box-shadow:0 2px 6px rgba(35,32,26,.08); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-day.selected { border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-dot { border-radius:2px; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-dot--available { background:var(--accent-deep);border-color:var(--accent-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-dot--partial { background:var(--amber);border-color:var(--amber); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-dot--closed { background:var(--line);border-color:var(--line); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-detail { border-radius:2px;border-color:var(--line); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-detail__head { background:var(--paper-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-detail__note { background:var(--paper-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-status--available,
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-record__state--available { color:var(--accent-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-status--partial,
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-record__state--partial { color:var(--amber); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-record__assessment { color:var(--accent-deep); }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .coverage-body :is(button,input,select):focus-visible { outline-color:var(--accent); }
+/* 口径折叠内的键值表 */
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .tech-fold table { max-width:620px; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .tech-fold td:first-child { color:var(--muted);white-space:nowrap;width:132px; }
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping) .data-updates-page .tech-fold .fold-body > p { margin-bottom:10px;line-height:1.7; }
+
+/* ---- 止盈止损门限专属（仅 body.page-exit-thresholds） ---- */
+body.page-exit-thresholds .exit-thresholds-page .exit-status-row { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px; }
+body.page-exit-thresholds .exit-thresholds-page .exit-thresholds-lower { display:grid;gap:16px; }
+body.page-exit-thresholds .exit-thresholds-page .exit-threshold-input { border-color:var(--line);border-radius:2px;background:var(--paper); }
+body.page-exit-thresholds .exit-thresholds-page .exit-threshold-input.is-changed { border-color:var(--accent);background:var(--accent-soft); }
+body.page-exit-thresholds .exit-thresholds-page .exit-threshold-reason { border-color:var(--line);border-radius:2px;background:var(--paper); }
+body.page-exit-thresholds .exit-thresholds-page .exit-threshold-confirm { display:flex;align-items:center;gap:6px; }
+body.page-exit-thresholds .exit-thresholds-page .exit-threshold-confirm input[type=checkbox] { width:18px;min-height:20px;flex:0 0 18px; }
+body.page-exit-thresholds .exit-thresholds-page .exit-submit-hint { color:var(--quiet);font-size:12px;margin:2px 0 6px; }
+body.page-exit-thresholds .exit-thresholds-page .admin-empty { color:var(--muted);font-size:13px;padding:8px 0; }
+body.page-exit-thresholds .exit-thresholds-page .up { color:var(--up); }
+body.page-exit-thresholds .exit-thresholds-page .down { color:var(--down); }

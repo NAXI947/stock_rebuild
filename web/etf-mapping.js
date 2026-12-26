@@ -116,6 +116,51 @@
       wrap.append(tbl);
       return wrap;
     };
+    const techFold = (summaryText, testid) => {
+      const fold = el("details", undefined, "tech-fold");
+      if (testid) fold.dataset.testid = testid;
+      const body = el("div", undefined, "fold-body");
+      fold.append(el("summary", summaryText), body);
+      return { fold, body };
+    };
+    // 长标识截断展示，完整值留在 title，可一键复制；复制不可用时就地展开。
+    const idChip = value => {
+      const s = String(value ?? "");
+      if (!s) return el("span", "—", "admin-table__secondary");
+      const wrap = el("span", undefined, "id-chip");
+      const label = el("span", s.length <= 14 ? s : s.slice(0, 8) + "…" + s.slice(-4), "id-text tabular");
+      label.title = s;
+      wrap.append(label);
+      if (s.length > 14) {
+        const copy = el("button", "复制", "id-copy");
+        copy.type = "button";
+        copy.title = "复制完整标识";
+        copy.addEventListener("click", async () => {
+          try {
+            if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) await navigator.clipboard.writeText(s);
+            else label.textContent = s;
+          } catch { label.textContent = s; }
+        });
+        wrap.append(copy);
+      }
+      return wrap;
+    };
+    const metric = (label, testid) => {
+      const box = el("section", undefined, "admin-metric");
+      box.dataset.testid = testid;
+      const value = el("strong", "—", "admin-metric__value tabular"), hint = el("p", "", "admin-metric__hint");
+      box.append(el("p", label, "admin-metric__label"), value, hint);
+      return { box, value, hint };
+    };
+    // 卡片右上「说明」折叠：方法学下沉，副标题压到 8 字内。
+    const cardMethod = (cardObj, methodText, testid) => {
+      const aside = el("div", undefined, "du-head-aside");
+      const { fold, body } = techFold("说明", testid);
+      body.append(el("p", methodText));
+      aside.append(fold);
+      cardObj.head.append(aside);
+      return aside;
+    };
 
     const root = el("div", undefined, "admin-page data-updates-page etf-mapping-page");
     const stateBox = el("div");
@@ -389,7 +434,9 @@
         ];
       });
 
-      tableWrap.replaceChildren(table(columns, displayRows, rowClasses));
+      const rendered = table(columns, displayRows, rowClasses);
+      rendered.dataset.testid = "em-detail-table";
+      tableWrap.replaceChildren(rendered);
       pagerInfo.textContent = `共 ${integer(total)} 条 · 第 ${ui.page} / ${pages} 页`;
       prevBtn.disabled = ui.page <= 1;
       nextBtn.disabled = ui.page >= pages;
@@ -401,21 +448,20 @@
       const kpis = data.kpis;
       const charts = data.charts;
 
+      const highCount = kpis.manual.high_count, medCount = kpis.manual.medium_count;
       const header = el("header", undefined, "admin-page__header");
       const intro = el("div");
-      intro.append(
-        el("p", "ETF MAPPING & WHITELISTS", "admin-page__eyebrow"),
-        el("h1", "ETF 映射与白名单"),
-        el("p", "核查全市场 ETF 交易白名单、板块穿透完成度、QMT 实盘同步白名单差异，以及需人工干预处理的资料项。")
-      );
-      const metaStrip = el("div", undefined, "em-meta-strip");
-      metaStrip.append(
-        el("span", "映射版本 " + (meta.mapping_version || "—"), "admin-pill admin-pill--active"),
-        el("span", "产业归属 " + (meta.taxonomy_version || "未登记") + "（" + meta.taxonomy_sector_count + " 板块 / " + meta.taxonomy_pair_count + " 配对）", "admin-pill"),
-        el("span", "开仓暴露门槛 ≥ " + (Number(meta.entry_exposure_floor || 0.15) * 100).toFixed(0) + "%", "admin-pill"),
-        el("span", "统计生成 " + fmtTime(meta.generated_at), "admin-pill")
-      );
-      intro.append(metaStrip);
+      // 页头一行结论（≤30 字）+ 短徽标；元信息条下沉到「口径与技术字段」。
+      const concl = el("p", undefined, "page-conclusion");
+      const conclText = el("span", highCount > 0 || medCount > 0
+        ? `重点核验 ${integer(highCount)} 项 · 待关注 ${integer(medCount)} 项`
+        : "白名单与板块穿透均已就绪");
+      conclText.dataset.testid = "em-conclusion";
+      const verdictBadge = el("span", highCount > 0 ? "需人工核验" : medCount > 0 ? "有待关注" : "就绪",
+        "status-badge" + (highCount > 0 ? " badge-abnormal" : medCount > 0 ? " badge-pending" : ""));
+      verdictBadge.dataset.testid = "em-badge";
+      concl.append(conclText, verdictBadge);
+      intro.append(el("p", "系统管理 · 数据与采集", "admin-page__eyebrow"), el("h1", "ETF 映射与白名单"), concl);
 
       const actions = el("div", undefined, "admin-page__actions");
       const dlManualBtn = el("button", "下载需人工核验明细 CSV", "ui-button ui-button--primary admin-button");
@@ -430,17 +476,36 @@
 
       const blocks = [header, statusMsg];
 
-      // Manual review highlight callout
-      if (kpis.manual.high_count > 0 || kpis.manual.medium_count > 0) {
+      // 概览指标收成 4 项 KPI 条。
+      const kAdmitted = metric("策略准入", "em-kpi-admitted"), kSectors = metric("可开仓板块", "em-kpi-sectors"),
+        kWeights = metric("权重完整", "em-kpi-weights"), kManual = metric("重点核验", "em-kpi-manual");
+      kAdmitted.value.textContent = `${kpis.products.admitted}/${kpis.products.total}`;
+      kAdmitted.hint.textContent = `可开仓 ${integer(kpis.products.entry_ready)} 只`;
+      kSectors.value.textContent = `${kpis.sectors.entry_ready}/${kpis.sectors.total}`;
+      kSectors.value.classList.toggle("pending", kpis.sectors.broad_blocked_ge15 > 0);
+      kSectors.hint.textContent = `大板块阻塞 ${integer(kpis.sectors.broad_blocked_ge15)} 个`;
+      kWeights.value.textContent = `${kpis.weights.complete}/${kpis.weights.total}`;
+      kWeights.hint.textContent = `缺权重 ${integer(kpis.products.missing_strategy_weights)} 只`;
+      kManual.value.textContent = integer(highCount);
+      kManual.value.classList.toggle("abnormal", highCount > 0);
+      kManual.hint.textContent = `待关注 ${integer(medCount)} 项`;
+      const kpiStrip = el("div", undefined, "admin-metrics du-kpis");
+      kpiStrip.dataset.testid = "em-kpis";
+      kpiStrip.append(kAdmitted.box, kSectors.box, kWeights.box, kManual.box);
+      blocks.push(kpiStrip);
+
+      // 需人工核验重点提醒：异常独立成色（梅紫），点击 chips 联动过滤下表。
+      if (highCount > 0 || medCount > 0) {
         const callout = el("section", undefined, "em-callout");
+        callout.dataset.testid = "em-callout";
         const cHead = el("div", undefined, "em-callout__head");
         cHead.append(
-          el("h2", `⚠️ 需人工核验重点提醒：重点核验 ${integer(kpis.manual.high_count)} 项 · 待关注 ${integer(kpis.manual.medium_count)} 项`, "em-callout__title"),
+          el("h2", `需人工核验重点提醒：重点核验 ${integer(highCount)} 项 · 待关注 ${integer(medCount)} 项`, "em-callout__title"),
           badge("danger", "优先人工核对")
         );
         const chips = el("div", undefined, "em-callout__items");
         for (const cat of charts.manual_breakdown) {
-          const chip = el("button", `${cat.severity === "HIGH" ? "⚠️ " : ""}${cat.label}：${integer(cat.count)} 项`, "em-callout__chip");
+          const chip = el("button", `${cat.label}：${integer(cat.count)} 项`, "em-callout__chip");
           chip.type = "button";
           chip.addEventListener("click", () => {
             ui.tab = "manual";
@@ -455,32 +520,26 @@
         blocks.push(callout);
       }
 
-      // 4 SVG Donut Gauges
-      const gaugeGrid = el("div", undefined, "em-gauge-grid");
+      // 保留 2 个圆环：策略准入白名单 + 板块穿透完成率；其余圆环收进「更多图表」。
+      const gaugeGrid = el("div", undefined, "em-gauge-grid em-gauge-grid--pair");
+      gaugeGrid.dataset.testid = "em-gauges";
       const pPct = kpis.products.total ? (kpis.products.admitted * 100) / kpis.products.total : 0;
       const sPct = kpis.sectors.total ? (kpis.sectors.entry_ready * 100) / kpis.sectors.total : 0;
-      const wPct = kpis.weights.total ? (kpis.weights.complete * 100) / kpis.weights.total : 0;
-      const mTotal = Math.max(1, kpis.manual.total_count);
-      const mPct = kpis.manual.total_count ? (kpis.manual.high_count * 100) / mTotal : 0;
       gaugeGrid.append(
         donutGauge("策略准入白名单", pPct, `${kpis.products.admitted}/${kpis.products.total}`,
           `动态可开仓 ${integer(kpis.products.entry_ready)} 只 · 实盘白名单 ${integer(kpis.qmt_whitelist.allowed_count)} 只`,
           "brand", `准入 ${integer(kpis.products.admitted)} 只`),
         donutGauge("板块穿透完成率", sPct, `${kpis.sectors.entry_ready}/${kpis.sectors.total}`,
           `大板块待登记阻塞 ${integer(kpis.sectors.broad_blocked_ge15)} 个 · 静态待成交额 ${integer(kpis.sectors.static_only_low_turnover)} 个`,
-          sPct >= 40 ? "ok" : "warning", `已打通 ${integer(kpis.sectors.entry_ready)} 板块`),
-        donutGauge("指数权重完整率", wPct, `${kpis.weights.complete}/${kpis.weights.total}`,
-          `准入 ETF 缺权重 ${integer(kpis.products.missing_strategy_weights)} 只 · 待核验 ${integer(kpis.weights.pending_new_evidence)} 个`,
-          "info", `完整 ${integer(kpis.weights.complete)} 指数`),
-        donutGauge("重点人工核验占比", mPct, `${kpis.manual.high_count}/${kpis.manual.total_count}`,
-          `重点核验 ${integer(kpis.manual.high_count)} 项 · 自动重试/待补 ${integer(kpis.manual.medium_count)} 项`,
-          kpis.manual.high_count > 0 ? "danger" : "ok", kpis.manual.high_count > 0 ? `⚠️ ${integer(kpis.manual.high_count)} 项待核` : "无重点积压")
+          sPct >= 40 ? "ok" : "warning", `已打通 ${integer(kpis.sectors.entry_ready)} 板块`)
       );
       blocks.push(gaugeGrid);
 
-      // Chart Row 1: Whitelist Funnel + Rejection Breakdown
+      // 主图：白名单转化漏斗 + 板块穿透完成度分布（点击分类联动过滤下表）。
       const row1 = el("div", undefined, "admin-split admin-split--balanced");
-      const funnelCard = card("ETF 交易白名单六级转化漏斗", "展示从 Tushare 全目录到策略可开仓池及 QMT 实盘白名单的逐层筛选数量。");
+      const funnelCard = card("ETF 交易白名单转化漏斗", "逐层筛选数量");
+      funnelCard.section.dataset.testid = "em-funnel";
+      cardMethod(funnelCard, "展示从 Tushare 全目录到策略可开仓池及 QMT 实盘白名单的六级逐层筛选数量。", "em-funnel-method");
       const funnelMax = Math.max(1, ...(charts.whitelist_funnel || []).map(x => x.count));
       funnelCard.body.append(horizontalBarsSvg(
         (charts.whitelist_funnel || []).map(x => ({
@@ -494,25 +553,9 @@
         { ariaLabel: "ETF 白名单转化漏斗图" }
       ));
 
-      const rejectCard = card("未准入与准入后受限原因分布", "规则剔除与近5日成交额受限统计，可切换下方「ETF 交易白名单」核对明细。");
-      const rejectMax = Math.max(1, ...(charts.rejection_breakdown || []).map(x => x.count));
-      rejectCard.body.append(horizontalBarsSvg(
-        (charts.rejection_breakdown || []).map(x => ({
-          label: x.label,
-          count: x.count,
-          tone: x.tone,
-          needsManual: x.key === "RULE_REVIEW_REQUIRED" || x.key === "SETTLEMENT_RULE_CONFLICT",
-          valueText: integer(x.count) + " 只",
-        })),
-        rejectMax,
-        { ariaLabel: "未准入及受限原因柱状图" }
-      ));
-      row1.append(funnelCard.section, rejectCard.section);
-      blocks.push(row1);
-
-      // Chart Row 2: Sector Penetration Status + Manual Review & Maintenance Status
-      const row2 = el("div", undefined, "admin-split admin-split--balanced");
-      const sectorChartCard = card("板块穿透完成度分布（点击分类可联动过滤下表）", "区分已完成可开仓、仅缺成交额、大板块待登记归属与无达标 ETF 板块。");
+      const sectorChartCard = card("板块穿透完成度分布", "点击联动过滤");
+      sectorChartCard.section.dataset.testid = "em-sector-chart";
+      cardMethod(sectorChartCard, "区分已完成可开仓、仅缺成交额、大板块待登记归属与无达标 ETF 板块。点击分类可联动过滤下方明细表。", "em-sector-method");
       const sectorSegs = charts.sector_status_breakdown || [];
       sectorChartCard.body.append(
         stackedBarSvg(sectorSegs, kpis.sectors.total),
@@ -538,8 +581,42 @@
           }
         )
       );
+      row1.append(funnelCard.section, sectorChartCard.section);
+      blocks.push(row1);
 
-      const maintChartCard = card("人工核验待办分布与最近维护任务", "重点高亮自动流程无法消解、需要人工审阅或介入的队列状态。");
+      // 其余图表收进「更多图表」折叠：权重/核验圆环 + 未准入原因 + 人工待办与最近维护。
+      const more = techFold("更多图表", "em-more-charts");
+      const wPct = kpis.weights.total ? (kpis.weights.complete * 100) / kpis.weights.total : 0;
+      const mTotal = Math.max(1, kpis.manual.total_count);
+      const mPct = kpis.manual.total_count ? (highCount * 100) / mTotal : 0;
+      const extraGauges = el("div", undefined, "em-gauge-grid em-gauge-grid--pair");
+      extraGauges.append(
+        donutGauge("指数权重完整率", wPct, `${kpis.weights.complete}/${kpis.weights.total}`,
+          `准入 ETF 缺权重 ${integer(kpis.products.missing_strategy_weights)} 只 · 待核验 ${integer(kpis.weights.pending_new_evidence)} 个`,
+          "info", `完整 ${integer(kpis.weights.complete)} 指数`),
+        donutGauge("重点人工核验占比", mPct, `${highCount}/${kpis.manual.total_count}`,
+          `重点核验 ${integer(highCount)} 项 · 自动重试/待补 ${integer(medCount)} 项`,
+          highCount > 0 ? "danger" : "ok", highCount > 0 ? `${integer(highCount)} 项待核` : "无重点积压")
+      );
+      more.body.append(extraGauges);
+
+      const rejectCard = card("未准入与受限原因", "规则与成交额");
+      cardMethod(rejectCard, "规则剔除与近 5 日成交额受限统计，可切换下方「ETF 交易白名单」核对明细。", "em-reject-method");
+      const rejectMax = Math.max(1, ...(charts.rejection_breakdown || []).map(x => x.count));
+      rejectCard.body.append(horizontalBarsSvg(
+        (charts.rejection_breakdown || []).map(x => ({
+          label: x.label,
+          count: x.count,
+          tone: x.tone,
+          needsManual: x.key === "RULE_REVIEW_REQUIRED" || x.key === "SETTLEMENT_RULE_CONFLICT",
+          valueText: integer(x.count) + " 只",
+        })),
+        rejectMax,
+        { ariaLabel: "未准入及受限原因柱状图" }
+      ));
+
+      const maintChartCard = card("人工核验待办分布", "需人工介入");
+      cardMethod(maintChartCard, "重点高亮自动流程无法消解、需要人工审阅或介入的队列状态。", "em-maint-method");
       const maintItems = charts.manual_breakdown || [];
       maintChartCard.body.append(horizontalBarsSvg(
         maintItems.map(x => ({
@@ -574,19 +651,22 @@
       );
       maintBox.append(maintGrid);
       maintChartCard.body.append(maintBox);
-      row2.append(sectorChartCard.section, maintChartCard.section);
-      blocks.push(row2);
+      const moreRow = el("div", undefined, "admin-split admin-split--balanced");
+      moreRow.append(rejectCard.section, maintChartCard.section);
+      more.body.append(moreRow);
+      blocks.push(more.fold);
 
-      // Detail Table & Export Card
-      const detailCard = card("明细核对与 CSV 导出", "默认按需人工核验项置顶排列，支持按关键字检索并导出全量明细 CSV 供离线核对。");
+      // 明细核对与 CSV 导出（4 页签，表 ≤7 列）。
+      const detailCard = card("明细核对与 CSV 导出", "检索与导出");
+      detailCard.section.dataset.testid = "em-detail";
+      cardMethod(detailCard, "默认按需人工核验项置顶排列，支持按关键字检索并导出全量明细 CSV 供离线核对。", "em-detail-method");
       const dlGroup = el("div", undefined, "em-downloads-bar");
       for (const tab of TABS) {
-        const dlBtn = el("button", "⬇ 导出" + tab.label, "ui-button admin-button admin-button--quiet");
+        const dlBtn = el("button", "导出" + tab.label, "ui-button admin-button admin-button--quiet");
         dlBtn.type = "button";
         dlBtn.addEventListener("click", () => downloadCsv(tab.dataset));
         dlGroup.append(dlBtn);
       }
-      detailCard.head.append(dlGroup);
 
       const toolbar = el("div", undefined, "admin-toolbar");
       const tabBar = el("div", undefined, "admin-tabs");
@@ -597,7 +677,8 @@
         qmt: data.tables.qmt_comparison.length,
       };
       for (const tab of TABS) {
-        const btn = el("button", `${tab.key === "manual" && kpis.manual.high_count > 0 ? "⚠️ " : ""}${tab.label} (${integer(countsMap[tab.key])})`, ui.tab === tab.key ? "active" : "");
+        const btn = el("button", `${tab.label} (${integer(countsMap[tab.key])})`, ui.tab === tab.key ? "active" : "");
+        if (tab.key === "manual" && highCount > 0) btn.classList.toggle("em-tab--alert", true);
         btn.type = "button";
         btn.addEventListener("click", () => {
           ui.tab = tab.key;
@@ -676,9 +757,40 @@
       });
 
       redrawTable();
-      detailCard.section.append(toolbar, tableWrap, pager);
+      detailCard.body.append(dlGroup, toolbar, tableWrap, pager);
       blocks.push(detailCard.section);
+      blocks.push(caliberFold());
       contentBox.replaceChildren(...blocks);
+    }
+
+    // 第四层：口径与技术字段（元信息条 4 项、方法学与版本标识统一下沉）。
+    function caliberFold() {
+      const meta = data.meta;
+      const { fold, body } = techFold("口径与技术字段", "em-caliber");
+      body.append(
+        el("p", "核查全市场 ETF 交易白名单、板块穿透完成度、QMT 实盘同步白名单差异，以及需人工干预处理的资料项。页面只读已落库统计，不触发供应商采集。"),
+        el("p", "白名单层级：可开仓（动态成交额达标）· 静态达标（成交额受限）· 已准入（有权重未穿透 / 缺权重）· 未准入。板块穿透状态区分可开仓、静态达标、大板块待登记、无达标 ETF 与成员待补。"),
+        el("p", "开仓暴露门槛与产业归属登记决定大板块是否可开仓；QMT 对照按 allowed_etfs 与策略白名单逐只核对差异。")
+      );
+      const tbl = el("table", undefined, "admin-table"), tbody = el("tbody");
+      const row = (label, value) => {
+        const tr = el("tr"), key = el("td", label), cell = el("td");
+        if (value instanceof Object && typeof value.tagName === "string") cell.append(value);
+        else cell.textContent = value ?? "—";
+        tr.append(key, cell);
+        tbody.append(tr);
+      };
+      row("映射版本", idChip(meta.mapping_version));
+      row("产业归属", `${meta.taxonomy_version || "未登记"}（${meta.taxonomy_sector_count} 板块 / ${meta.taxonomy_pair_count} 配对）`);
+      row("开仓暴露门槛", "≥ " + (Number(meta.entry_exposure_floor || 0.15) * 100).toFixed(0) + "%");
+      row("统计生成", fmtTime(meta.generated_at));
+      row("运行环境", meta.environment);
+      row("命名空间", idChip(meta.namespace));
+      tbl.append(tbody);
+      const wrap = el("div", undefined, "admin-table-wrap");
+      wrap.append(tbl);
+      body.append(wrap);
+      return fold;
     }
 
     async function load() {

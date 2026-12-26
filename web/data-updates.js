@@ -4,11 +4,11 @@
 // the original template; the host supplies the authenticated API adapter.
 window.renderDataUpdates = async function ({screen, api, apiRoot, newRequestId, isCurrent, navigate}) {
   const options = [
-    {value:"daily",label:"日线与指标",note:"按日期补日线、复权、指标和筹码",icon:"M3 17l5-5 4 4 8-8M14 8h6v6"},
-    {value:"weekly",label:"周线补采",note:"只更新已经完成的交易周",icon:"M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"},
-    {value:"basic",label:"基础资料",note:"股票资料、交易日历、申万行业",icon:"M4 6h16M4 12h16M4 18h12"},
-    {value:"monthly",label:"月更",note:"指定月份的概念成分和解禁",icon:"M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"},
-    {value:"yearly",label:"年更",note:"年度财务与最新业务日策略重算",icon:"M9 17v-6m3 6V7m3 10v-4M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"},
+    {value:"daily",label:"日线与指标",short:"日线·复权·指标",note:"按日期补日线、复权、指标和筹码",icon:"M3 17l5-5 4 4 8-8M14 8h6v6"},
+    {value:"weekly",label:"周线补采",short:"已完成交易周",note:"只更新已经完成的交易周",icon:"M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"},
+    {value:"basic",label:"基础资料",short:"资料·日历·行业",note:"股票资料、交易日历、申万行业",icon:"M4 6h16M4 12h16M4 18h12"},
+    {value:"monthly",label:"月更",short:"概念成分与解禁",note:"指定月份的概念成分和解禁",icon:"M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"},
+    {value:"yearly",label:"年更",short:"财务与策略重算",note:"年度财务与最新业务日策略重算",icon:"M9 17v-6m3 6V7m3 10v-4M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"},
   ];
   const labels = {OK:"已更新",NOT_SYNCED:"尚未更新",STALE:"建议更新",EMPTY:"本范围无记录",PENDING:"排队中",RUNNING:"执行中",SUCCEEDED:"已完成",FAILED:"失败",CANCELLED:"已取消"};
   const errors = {USE_COMPLETED_DATES_MAX_31_DAYS:"请选择已完成的日期，每次最多31个自然日。",NO_COMPLETED_TRADING_DAY_IN_RANGE:"所选范围没有适用的已完成交易日或完整周。",TRADE_CALENDAR_RANGE_MISSING:"所选日期的交易日历不完整，请先更新基础资料。",USE_COMPLETED_REPORT_YEAR:"请选择已经结束的财务报告年度。",INVALID_MONTH:"请选择有效月份。"};
@@ -22,32 +22,63 @@ window.renderDataUpdates = async function ({screen, api, apiRoot, newRequestId, 
   const integer=value=>Number(value).toLocaleString("zh-CN");
   const formatTime=(value,empty="未记录")=>{if(!value)return empty;const date=new Date(value);return Number.isNaN(date.getTime())?String(value):new Intl.DateTimeFormat("zh-CN",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false,timeZone:"Asia/Shanghai"}).format(date);};
   const badge=(status,text)=>{const node=el("span",undefined,"admin-badge admin-badge--"+tone(status));const dot=el("span",undefined,"admin-badge__dot");dot.setAttribute("aria-hidden","true");node.append(dot,document.createTextNode(text || labels[status] || status));return node;};
-  const card=(heading,note)=>{const section=el("section",undefined,"admin-card"),head=el("div",undefined,"admin-card__header"),copy=el("div");copy.append(el("h2",heading),el("p",note));head.append(copy);section.append(head);return {section,head};};
+  const card=(heading,note)=>{const section=el("section",undefined,"admin-card"),head=el("div",undefined,"admin-card__header"),copy=el("div");copy.append(el("h2",heading));if(note)copy.append(el("p",note));head.append(copy);section.append(head);return {section,head};};
+  const techFold=(summaryText,testid)=>{const fold=el("details",undefined,"tech-fold");if(testid)fold.dataset.testid=testid;const body=el("div",undefined,"fold-body");fold.append(el("summary",summaryText),body);return {fold,body};};
+  // 长错误码截断展示，完整值留在 title，可一键复制；复制不可用时就地展开。
+  const idChip=value=>{const s=String(value??"");if(!s)return el("span","—","admin-table__secondary");
+    const wrap=el("span",undefined,"id-chip"),label=el("span",s.length<=14?s:s.slice(0,8)+"…"+s.slice(-4),"id-text tabular");label.title=s;wrap.append(label);
+    if(s.length>14){const copy=el("button","复制","id-copy");copy.type="button";copy.title="复制完整标识";
+      copy.addEventListener("click",async()=>{try{if(typeof navigator!=="undefined"&&navigator.clipboard?.writeText)await navigator.clipboard.writeText(s);else label.textContent=s;}catch{label.textContent=s;}});
+      wrap.append(copy);}
+    return wrap;};
   const table=(columns,rows)=>{const wrap=el("div",undefined,"admin-table-wrap"),table=el("table",undefined,"admin-table"),head=el("thead"),headRow=el("tr"),body=el("tbody");for(const label of columns)headRow.append(el("th",label));head.append(headRow);for(const cells of rows){const row=el("tr");for(const item of cells){const cell=el("td");if(item instanceof Node)cell.append(item);else cell.textContent=item??"—";row.append(cell);}body.append(row);}table.append(head,body);wrap.append(table);return wrap;};
   const primary=(value,secondary)=>{const block=el("div");block.append(el("span",value,"admin-table__primary"));if(secondary)block.append(el("span",secondary,"admin-table__secondary"));return block;};
 
   const header=el("header",undefined,"admin-page__header"),intro=el("div"),actions=el("div",undefined,"admin-page__actions"),latest=badge("UNKNOWN",""),refresh=el("button","刷新状态","ui-button admin-button");
   latest.hidden=true;refresh.type="button";
-  intro.append(el("p","TUSHARE / BATCH UPDATES","admin-page__eyebrow"),el("h1","数据更新与补采"),el("p","日线与每日指标次晨自动同步；基础资料、周线、月更和年更支持按需排队补采。"));
+  // 页头一行结论（≤30 字）+ 短徽标；方法学下沉到「说明」与「口径与技术字段」折叠。
+  const concl=el("p",undefined,"page-conclusion"),conclText=el("span","正在读取更新状态"),verdictBadge=el("span","读取中","status-badge badge-pending");
+  conclText.dataset.testid="data-updates-conclusion";verdictBadge.dataset.testid="data-updates-badge";
+  concl.append(conclText,verdictBadge);
+  const setVerdict=(text,tone,word)=>{conclText.textContent=text;verdictBadge.textContent=word;verdictBadge.className="status-badge"+(tone==="ready"?"":" badge-"+tone);};
+  intro.append(el("p","系统管理 · 数据与采集","admin-page__eyebrow"),el("h1","数据更新与补采"),concl);
   actions.append(latest,refresh);header.append(intro,actions);
-  const controls=card("选择补采周期与范围","提交后由后台 collector 异步排队执行，可随时离开页面。"),active=el("span","日线与指标","admin-pill admin-pill--active"),controlsBody=el("div",undefined,"admin-card__body");
-  controls.head.append(active);
+  const metric=(label,testid)=>{const box=el("section",undefined,"admin-metric");box.dataset.testid=testid;const value=el("strong","—","admin-metric__value tabular"),hint=el("p","","admin-metric__hint");box.append(el("p",label,"admin-metric__label"),value,hint);return {box,value,hint};};
+  const mLatest=metric("最新业务日","data-updates-kpi-latest"),mOk=metric("已更新数据集","data-updates-kpi-ok"),mStale=metric("建议更新","data-updates-kpi-stale"),mFailed=metric("失败","data-updates-kpi-failed");
+  const kpis=el("div",undefined,"admin-metrics du-kpis");kpis.dataset.testid="data-updates-kpis";kpis.append(mLatest.box,mOk.box,mStale.box,mFailed.box);
+  const controls=card("补采周期与范围"),active=el("span","日线与指标","admin-pill admin-pill--active"),controlsBody=el("div",undefined,"admin-card__body");
+  const method=techFold("说明","data-updates-method"),headAside=el("div",undefined,"du-head-aside");
+  method.body.append(el("p","提交后由后台 collector 异步排队执行，可随时离开页面。"));
+  const methodList=el("ul",undefined,"admin-list");
+  for(const option of options){const item=el("li",undefined,"admin-list__item");item.append(el("strong",option.label),el("p",option.note));methodList.append(item);}
+  method.body.append(methodList);headAside.append(active,method.fold);controls.head.append(headAside);
   const optionGrid=el("div",undefined,"update-options"),form=el("form",undefined,"admin-toolbar update-form"),message=el("p",undefined,"shell-note"),submitError=el("p",undefined,"update-error");
+  optionGrid.dataset.testid="data-updates-options";
   message.hidden=submitError.hidden=true;message.setAttribute("role","status");submitError.setAttribute("role","alert");
   const submit=el("button","提交更新任务","ui-button ui-button--primary admin-button");submit.type="submit";
   for(const option of options){
     const button=el("button",undefined,"update-option"),head=el("div",undefined,"update-option__head");button.type="button";button.dataset.mode=option.value;
     const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
     for(const [key,value] of Object.entries({viewBox:"0 0 24 24",width:"18",height:"18",fill:"none",stroke:"currentColor","stroke-width":"1.9","stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true",class:"update-option__icon"}))svg.setAttribute(key,value);
-    const path=document.createElementNS(svg.namespaceURI,"path");path.setAttribute("d",option.icon);svg.append(path);head.append(el("strong",option.label),svg);button.append(head,el("span",option.note));
+    const path=document.createElementNS(svg.namespaceURI,"path");path.setAttribute("d",option.icon);svg.append(path);head.append(el("strong",option.label),svg);button.append(head,el("span",option.short));
     button.addEventListener("click",()=>{model.mode=option.value;renderForm();});optionGrid.append(button);
   }
   controlsBody.append(optionGrid,form,message,submitError);controls.section.append(controlsBody);
-  const asyncState=el("div"),datasetsView=el("div"),jobsView=el("div");asyncState.hidden=datasetsView.hidden=jobsView.hidden=true;root.append(header,controls.section,asyncState,datasetsView,jobsView);screen.replaceChildren(root);
+  // 第四层：口径与技术字段（方法学、状态口径与来源统一下沉）。
+  const caliber=techFold("口径与技术字段","data-updates-caliber");
+  caliber.body.append(
+    el("p","日线与每日指标次晨自动同步；基础资料、周线、月更和年更按需排队补采。提交后由后台 collector 异步排队执行，可随时离开页面。"),
+    el("p","更新成功不代表全市场完整率。状态口径：OK 已更新 · STALE 建议更新 · EMPTY 本范围无记录 · NOT_SYNCED 尚未更新 · FAILED 失败。"),
+    el("p","覆盖日历历史记录长期保存。日线视图含日线、复权因子、每日指标和筹码；周线按每周最后一个交易日记录；评估视图分别列出归档条数与可评分条数。"));
+  const caliberTable=el("table",undefined,"admin-table"),caliberBody=el("tbody");
+  for(const [label,value] of [["数据来源","Tushare"],["自动同步","日线与每日指标（次晨）"],["补采执行","后台 collector 异步排队"],["覆盖记录","长期保存，按日期回看"]]){const row=el("tr");row.append(el("td",label),el("td",value));caliberBody.append(row);}
+  caliberTable.append(caliberBody);const caliberWrap=el("div",undefined,"admin-table-wrap");caliberWrap.append(caliberTable);caliber.body.append(caliberWrap);
+  const asyncState=el("div"),datasetsView=el("div"),jobsView=el("div");asyncState.hidden=datasetsView.hidden=jobsView.hidden=true;root.append(header,kpis,controls.section,asyncState,datasetsView,jobsView,caliber.fold);screen.replaceChildren(root);
   const coverage=mountCoverage();
 
   function mountCoverage(){
-    const section=card("数据覆盖日历","历史覆盖记录长期保存；选择日期查看已入库条数与缺失项。"),body=el("div",undefined,"coverage-body"),toolbar=el("div",undefined,"coverage-toolbar"),navigation=el("div",undefined,"coverage-navigation");
+    const section=card("数据覆盖日历","选择日期查看已入库条数与缺失项"),body=el("div",undefined,"coverage-body"),toolbar=el("div",undefined,"coverage-toolbar"),navigation=el("div",undefined,"coverage-navigation");
+    section.section.dataset.testid="data-updates-coverage";
     const previous=el("button","‹","ui-button admin-button admin-button--quiet"),next=el("button","›","ui-button admin-button admin-button--quiet"),monthLabel=el("label","查看月份","admin-field"),month=el("input"),viewLabel=el("label","数据范围","admin-field"),view=el("select"),reload=el("button","刷新日历","ui-button admin-button admin-button--quiet");
     const monthParts=Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit"}).formatToParts(new Date()).map(part=>[part.type,part.value]));
     month.type="month";month.min="0002-01";month.max="9998-12";month.value=monthParts.year+"-"+monthParts.month;month.required=true;
@@ -149,15 +180,29 @@ window.renderDataUpdates = async function ({screen, api, apiRoot, newRequestId, 
   function renderBusy(){refresh.disabled=loading;refresh.textContent=loading?"读取中…":"刷新状态";submit.disabled=submitting||loading;submit.textContent=submitting?"正在提交…":"提交更新任务";}
   function showAsync(error=""){
     asyncState.replaceChildren();
-    if(loading&&!snapshot){const box=el("div",undefined,"admin-state admin-state--loading"),pulse=el("span",undefined,"admin-state__pulse"),copy=el("div");pulse.setAttribute("aria-hidden","true");box.setAttribute("role","status");box.setAttribute("aria-live","polite");copy.append(el("strong","正在读取管理数据"),el("p","正在读取后端已落库结果，不会触发供应商采集。"));box.append(pulse,copy);asyncState.append(box);}
-    else if(error){const box=el("div",undefined,"admin-state admin-state--error"),mark=el("span","!","admin-state__mark"),copy=el("div"),retry=el("button","重试","ui-button admin-button admin-button--quiet");box.setAttribute("role","alert");mark.setAttribute("aria-hidden","true");copy.append(el("strong","读取失败"),el("p",error));retry.type="button";retry.addEventListener("click",load);box.append(mark,copy,retry);asyncState.append(box);}
+    if(loading&&!snapshot){setVerdict("正在读取更新状态","pending","读取中");const box=el("div",undefined,"admin-state admin-state--loading"),pulse=el("span",undefined,"admin-state__pulse"),copy=el("div");pulse.setAttribute("aria-hidden","true");box.setAttribute("role","status");box.setAttribute("aria-live","polite");copy.append(el("strong","正在读取管理数据"),el("p","正在读取后端已落库结果，不会触发供应商采集。"));box.append(pulse,copy);asyncState.append(box);}
+    else if(error){setVerdict("更新状态读取失败","abnormal","异常");const box=el("div",undefined,"admin-state admin-state--error"),mark=el("span","!","admin-state__mark"),copy=el("div"),retry=el("button","重试","ui-button admin-button admin-button--quiet");box.setAttribute("role","alert");mark.setAttribute("aria-hidden","true");copy.append(el("strong","读取失败"),el("p",error));retry.type="button";retry.addEventListener("click",load);box.append(mark,copy,retry);asyncState.append(box);}
     asyncState.hidden=!asyncState.childElementCount;
   }
   function renderSnapshot(){
     datasetsView.replaceChildren();jobsView.replaceChildren();datasetsView.hidden=!snapshot;jobsView.hidden=!snapshot?.recent_jobs?.length;latest.hidden=!snapshot?.latest_business_date;
     if(snapshot?.latest_business_date)latest.replaceChildren(el("span",undefined,"admin-badge__dot"),document.createTextNode("最新业务日 "+snapshot.latest_business_date));
     if(!snapshot)return;
-    const datasets=snapshot.datasets || [],section=card("数据集同步状态分布","区分已更新、建议更新、有效空记录与尚未更新；更新成功不代表全市场完整率。"),legend=el("div",undefined,"admin-legend");
+    const datasets=snapshot.datasets || [];
+    const okCount=datasets.filter(item=>item.status==="OK").length,
+      workingCount=datasets.filter(item=>["PENDING","RUNNING"].includes(item.status)).length,
+      staleCount=datasets.filter(item=>["STALE","EMPTY"].includes(item.status)).length,
+      failedCount=datasets.filter(item=>item.status==="FAILED").length,
+      unsyncedCount=datasets.filter(item=>item.status==="NOT_SYNCED").length;
+    if(failedCount)setVerdict(failedCount+" 个数据集更新失败","abnormal","异常");
+    else if(workingCount)setVerdict(workingCount+" 个数据集执行中","pending","执行中");
+    else if(staleCount+unsyncedCount)setVerdict((staleCount+unsyncedCount)+" 个数据集待补采","pending","待补采");
+    else setVerdict("数据集已更新 · 覆盖至 "+(snapshot.latest_business_date||"—"),"ready","就绪");
+    mLatest.value.textContent=snapshot.latest_business_date||"—";mLatest.hint.textContent="已完成交易日";
+    mOk.value.textContent=okCount+"/"+datasets.length;mOk.hint.textContent="共 "+datasets.length+" 类数据集";
+    mStale.value.textContent=String(staleCount);mStale.value.classList.toggle("pending",staleCount>0);mStale.hint.textContent="建议更新与有效空记录";
+    mFailed.value.textContent=String(failedCount);mFailed.value.classList.toggle("abnormal",failedCount>0);mFailed.hint.textContent=failedCount?"需重新提交":"无失败数据集";
+    const section=card("数据集同步状态"),legend=el("div",undefined,"admin-legend");
     const segments=[
       {key:"ok",label:"已更新",tone:"ok",count:datasets.filter(item=>item.status==="OK").length},
       {key:"working",label:"执行中",tone:"info",count:datasets.filter(item=>["PENDING","RUNNING"].includes(item.status)).length},
@@ -169,7 +214,7 @@ window.renderDataUpdates = async function ({screen, api, apiRoot, newRequestId, 
     if(segments.length){const body=el("div",undefined,"admin-card__body"),stack=el("div",undefined,"admin-stack");body.style.paddingBottom="0";stack.setAttribute("aria-label","数据集同步状态占比");for(const segment of segments){const part=el("span",undefined,"admin-stack__tone--"+segment.tone);part.style.width=(Math.round(segment.count/total*1000)/10)+"%";stack.append(part);}body.append(stack);section.section.append(body);}
     const maxRows=Math.max(1,...datasets.map(item=>Number(item.row_count)||0));
     const rows=datasets.map(item=>{
-      const state=el("div");state.append(badge(item.status));if(item.error_code)state.append(el("span",item.error_code,"admin-table__secondary"));
+      const state=el("div");state.append(badge(item.status));if(item.error_code)state.append(idChip(item.error_code));
       const range=primary(item.business_date || "尚未更新");range.classList.add("tabular");
       if(item.details?.coverage_end)range.append(el("span","日历至 "+item.details.coverage_end,"admin-table__secondary"));
       if(item.details?.range_start)range.append(el("span",item.details.range_start+" → "+item.details.range_end,"admin-table__secondary"));
@@ -177,11 +222,13 @@ window.renderDataUpdates = async function ({screen, api, apiRoot, newRequestId, 
       if(item.row_count!=null){const meter=el("div",undefined,"admin-meter admin-meter--"+tone(item.status)),bar=el("span"),number=Number(item.row_count);bar.style.width=(number>0?Math.max(2,Math.min(100,Math.round(number/maxRows*1000)/10)):0)+"%";meter.append(bar);count.append(meter);}
       return [primary(item.label,item.cadence),state,range,el("span",formatTime(item.last_success_at,"尚无成功记录"),"tabular"),count];
     });
-    section.section.append(table(["数据集 / 周期","状态","业务日期 / 覆盖范围","最近成功","本次返回行数与量级"],rows));datasetsView.append(section.section);
+    const datasetsTable=table(["数据集 / 周期","状态","业务日期 / 覆盖范围","最近成功","本次返回行数与量级"],rows);datasetsTable.dataset.testid="data-updates-datasets-table";
+    section.section.append(datasetsTable);datasetsView.append(section.section);
     if(snapshot.recent_jobs?.length){
       const jobs=card("最近手动任务","提交、执行进度与完成结果。"),all=el("a","全部采集与任务 →","ui-button admin-button admin-button--quiet");all.href="#collections";all.addEventListener("click",event=>{event.preventDefault();navigate("collections");});jobs.head.append(all);
       const jobRows=snapshot.recent_jobs.map(job=>[el("strong",job.dataset || (job.task==="daily_assessment"?(job.mode==="yearly"?"年更：最新业务日策略":"盘后策略评估"):options.find(option=>option.value===job.mode)?.label || job.mode)),badge(job.status),el("span",job.business_date,"tabular"),el("span",formatTime(job.created_at)+" → "+formatTime(job.finished_at,"尚未结束"),"admin-table__primary tabular"),job.status==="SUCCEEDED"?"无当前错误":job.error_code || "—"]);
-      jobs.section.append(table(["任务","状态","业务日期","提交 → 完成时间轴","错误"],jobRows));jobsView.append(jobs.section);
+      const jobsTable=table(["任务","状态","业务日期","提交 → 完成时间轴","错误"],jobRows);jobsTable.dataset.testid="data-updates-jobs-table";
+      jobs.section.append(jobsTable);jobsView.append(jobs.section);
     }
   }
   async function load(){
@@ -209,7 +256,7 @@ window.renderDataUpdates = async function ({screen, api, apiRoot, newRequestId, 
 window.renderDataUpdateJobs = async function ({screen, api, apiRoot, isCurrent, navigate}) {
   const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;if(cls)node.className=cls;return node;};
   const root=el("div",undefined,"admin-page data-updates-page data-update-jobs-page"),header=el("header",undefined,"admin-page__header"),intro=el("div"),actions=el("div",undefined,"admin-page__actions");
-  intro.append(el("p","TUSHARE / BATCH UPDATES","admin-page__eyebrow"),el("h1","全部采集与任务"),el("p","数据更新任务"));
+  intro.append(el("p","系统管理 · 数据与采集","admin-page__eyebrow"),el("h1","全部采集与任务"),el("p","数据更新任务的提交、执行进度与完成结果"));
   const back=el("button","数据更新与补采","ui-button admin-button admin-button--quiet"),refresh=el("button","刷新状态","ui-button admin-button");back.type=refresh.type="button";back.addEventListener("click",()=>navigate("data-updates"));actions.append(back,refresh);header.append(intro,actions);
   const section=el("section",undefined,"admin-card"),head=el("div",undefined,"admin-card__header"),introJobs=el("div"),content=el("div"),notice=el("div");introJobs.append(el("h2","数据更新任务"),el("p","提交、执行进度与完成结果。"));head.append(introJobs);section.append(head,notice,content);
   const pager=el("div",undefined,"jobs-pagination"),pageLabel=el("span",undefined,"tabular"),previous=el("button","上一页","ui-button admin-button admin-button--quiet"),next=el("button","下一页","ui-button admin-button admin-button--quiet");previous.type=next.type="button";pager.append(pageLabel,previous,next);section.append(pager);root.append(header,section);screen.replaceChildren(root);

@@ -578,7 +578,7 @@ test("the comparison page summarizes every trading restriction and drills down i
   assert.equal(typeof context.redLightSkipsCard, "undefined");
   const node = context.restrictionImpactsCard(impacts);
   for (const text of ["当前交易底座 · 门限 v1 · 策略 v224-20261217", "v0 / v1",
-                      "2 / 3 项触发", "+163.33", "净规避风险", "净保住利润", "区间未触发", "同日重复·未累加", "159819.SZ",
+                      "2 / 3 项触发", "+163.33", "净规避风险", "净保住利润", "同日重复·未累加", "159819.SZ",
                       "去重决策 3 次", "不可成交", "同日已买·计价差", "满额·换仓对照", "满额换仓·未累加",
                       "实盘本金 75544.55 元 ×1.5109 → 4900 份",
                       "红灯早卖 -10.00", "转弱缓卖 +60.00", "实盘未跟 -120.00",
@@ -594,7 +594,17 @@ test("the comparison page summarizes every trading restriction and drills down i
   assert.ok(!ruleTableText().includes("AI 转弱卖出的时段与量价确认限制"));
   await css(node, "restriction-cat-card")[1].dispatch("click");
   assert.ok(ruleTableText().includes("AI 转弱卖出的时段与量价确认限制"));
-  // Toggle hiding zero-trigger rules.
+  // 整块默认收起；方法学下沉到嵌套口径折叠。
+  assert.equal(node.open, false);
+  assert.equal(node.dataset.testid, "restriction-fold");
+  const caliber = node.querySelector('[data-testid="restriction-caliber"]');
+  assert.ok(caliber.textContent.includes("覆盖盘中红灯"), "600 字方法学下沉口径折叠");
+  assert.ok(caliber.textContent.includes("当前交易底座"), "门限底座下沉口径折叠");
+  // 默认只显已触发规则；展开后可见未触发规则与「区间未触发」短签，再收起。
+  assert.ok(!ruleTableText().includes("强势档持仓数量与仓位上限"));
+  await button(node, "显示全部 3 项规则").dispatch("click");
+  assert.ok(ruleTableText().includes("强势档持仓数量与仓位上限"));
+  assert.ok(node.textContent.includes("区间未触发"));
   await button(node, "隐藏未触发规则").dispatch("click");
   assert.ok(!ruleTableText().includes("强势档持仓数量与仓位上限"));
   // Filter by category tab.

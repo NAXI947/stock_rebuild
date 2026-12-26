@@ -245,3 +245,55 @@ test("renders governance_note cleanly for rule-excluded broad sectors without in
   assert.match(screen.textContent, /按规则不登记产业归属/);
   assert.match(screen.textContent, /状态\/综合标签或宽基板块，按归属规则不登记单一行业指数/);
 });
+
+const byTestId = (root, id) => walk(root, n => n.dataset && n.dataset.testid === id)[0];
+const openOverview = () => open(path => {
+  if (path === "/api/v2/workspace/etf-mapping") return sampleOverview();
+  throw new Error("unexpected path " + path);
+});
+
+test("paper header: ≤30-char conclusion, badge, four KPIs; meta sinks into the caliber fold", async () => {
+  const { screen, done } = openOverview();
+  await done;
+  const conclusion = byTestId(screen, "em-conclusion");
+  assert.ok(conclusion.textContent.length <= 30, conclusion.textContent);
+  assert.equal(conclusion.textContent, "重点核验 2 项 · 待关注 1 项");
+  assert.ok(byTestId(screen, "em-badge").className.includes("badge-abnormal"));
+  const kpis = byTestId(screen, "em-kpis");
+  assert.equal(kpis.children.length, 4);
+  assert.equal(byTestId(screen, "em-kpi-admitted").children[1].textContent, "3/4");
+  assert.equal(byTestId(screen, "em-kpi-sectors").children[1].textContent, "1/2");
+  assert.equal(byTestId(screen, "em-kpi-weights").children[1].textContent, "2/2");
+  assert.equal(byTestId(screen, "em-kpi-manual").children[1].textContent, "2");
+  assert.ok(byTestId(screen, "em-kpi-manual").children[1].className.includes("abnormal"));
+  const caliber = byTestId(screen, "em-caliber");
+  assert.equal(caliber.tagName, "details");
+  const chip = walk(caliber, n => n.className.includes("id-chip")).find(n => n.children[0].title === "maintained-abc123");
+  assert.ok(chip);
+  assert.equal(chip.children[0].textContent, "maintain…c123");
+  assert.equal(chip.children[1].textContent, "复制");
+  assert.ok(caliber.textContent.includes("开仓暴露门槛"));
+  // 元信息条不再出现在页头。
+  const header = walk(screen, n => n.tagName === "header")[0];
+  assert.ok(!header.textContent.includes("映射版本"));
+});
+
+test("keeps 2 donuts + funnel + sector chart, folds extra charts; every tab table ≤7 columns", async () => {
+  const { screen, done } = openOverview();
+  await done;
+  assert.equal(byTestId(screen, "em-gauges").children.length, 2);
+  assert.ok(byTestId(screen, "em-funnel"));
+  assert.ok(byTestId(screen, "em-sector-chart"));
+  const more = byTestId(screen, "em-more-charts");
+  assert.equal(more.tagName, "details");
+  // 折叠仍保留权重/核验圆环与原因/待办图（DOM 不删除）。
+  assert.ok(walk(more, n => n.tagName === "svg").length >= 4);
+  const cols = () => byTestId(screen, "em-detail-table").children[0].children[0].children[0].children.length;
+  assert.equal(cols(), 5);                                  // 需人工核验清单
+  await byText(screen, "板块穿透明细 (2)").fire("click");
+  assert.equal(cols(), 6);                                  // 板块穿透明细
+  await byText(screen, "ETF 交易白名单 (2)").fire("click");
+  assert.equal(cols(), 6);                                  // ETF 交易白名单
+  await byText(screen, "QMT 实盘白名单对照 (1)").fire("click");
+  assert.equal(cols(), 6);                                  // QMT 实盘白名单对照
+});

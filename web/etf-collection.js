@@ -100,6 +100,42 @@
       for (const text of texts) box.append(el("p", text));
       return box;
     };
+    const techFold = (summaryText, testid) => {
+      const fold = el("details", undefined, "tech-fold");
+      if (testid) fold.dataset.testid = testid;
+      const body = el("div", undefined, "fold-body");
+      fold.append(el("summary", summaryText), body);
+      return { fold, body };
+    };
+    // 长标识截断展示，完整值留在 title，可一键复制；复制不可用时就地展开。
+    const idChip = value => {
+      const s = String(value ?? "");
+      if (!s) return el("span", "—", "admin-table__secondary");
+      const wrap = el("span", undefined, "id-chip");
+      const label = el("span", s.length <= 14 ? s : s.slice(0, 8) + "…" + s.slice(-4), "id-text");
+      label.title = s;
+      wrap.append(label);
+      if (s.length > 14) {
+        const copy = el("button", "复制", "id-copy");
+        copy.type = "button";
+        copy.title = "复制完整标识";
+        copy.addEventListener("click", async () => {
+          try {
+            if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) await navigator.clipboard.writeText(s);
+            else label.textContent = s;
+          } catch { label.textContent = s; }
+        });
+        wrap.append(copy);
+      }
+      return wrap;
+    };
+    const metric = (label, testid) => {
+      const box = el("section", undefined, "admin-metric");
+      box.dataset.testid = testid;
+      const value = el("strong", "—", "admin-metric__value tabular"), hint = el("p", "", "admin-metric__hint");
+      box.append(el("p", label, "admin-metric__label"), value, hint);
+      return { box, value, hint };
+    };
     const card = (heading, note) => {
       const section = el("section", undefined, "admin-card");
       const head = el("div", undefined, "admin-card__header");
@@ -210,14 +246,21 @@
         : POOL.includes(row.scope) ? stack(badge("warning", "档位默认值"), ["可用 " + (row.atr_days || 0) + "/20 日"])
           : pair("—", "不在可开仓池");
       const trend = named(TRENDS, row.trend);
-      const receipt = row.receipt
-        ? pair(RECEIPTS[row.receipt] || row.receipt, fmtTime(row.receipt_at) + (row.receipt_error ? " · " + row.receipt_error : ""))
-        : "—";
+      let receipt = "—";
+      if (row.receipt) {
+        receipt = pair(RECEIPTS[row.receipt] || row.receipt, fmtTime(row.receipt_at));
+        if (row.receipt_error) receipt.append(idChip(row.receipt_error));
+      }
+      // 状态与 20 日覆盖合并为一列，明细表控制在 7 列以内。
+      const stateCell = el("div", undefined, "ec-lines");
+      stateCell.append(badge(state[0], state[1]));
+      if (missing) stateCell.append(el("p", missing));
+      stateCell.append(share(row.days, 20, tone, row.days + "/20"));
+      if (row.pending_last) stateCell.append(el("p", "最新一日待 05:00 采集"));
       return [
         pair(row.code, row.name || "—"),
         pair(SCOPES[row.scope] || row.scope, listed),
-        stack(badge(state[0], state[1]), missing ? [missing] : []),
-        stack(share(row.days, 20, tone, row.days + "/20"), row.pending_last ? ["最新一日待 05:00 采集"] : []),
+        stateCell,
         pair(row.latest || "—", row.collected_at ? "入库 " + fmtTime(row.collected_at) : "", "ec-nowrap"),
         atr, badge(trend[0], trend[1]), receipt,
       ];
@@ -228,21 +271,25 @@
       const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
       ui.page = Math.min(Math.max(1, ui.page), pages);
       const shown = rows.slice((ui.page - 1) * PAGE_SIZE, ui.page * PAGE_SIZE);
-      tableWrap.replaceChildren(table(
-        ["ETF / 名称", "范围", "日线状态", "20 日覆盖", "最新日线", "ATR20", "日线过滤", "最近采集回执"],
-        shown.map(etfCells), shown.map(row => FAULTS.includes(row.state) ? "em-row--manual-high" : "")));
+      const wrap = table(
+        ["ETF / 名称", "范围", "日线状态 / 覆盖", "最新日线", "ATR20", "日线过滤", "最近采集回执"],
+        shown.map(etfCells), shown.map(row => FAULTS.includes(row.state) ? "em-row--manual-high" : ""));
+      wrap.dataset.testid = "ec-etf-table";
+      tableWrap.replaceChildren(wrap);
       pagerInfo.textContent = "共 " + integer(rows.length) + " 只 · 第 " + ui.page + "/" + pages + " 页";
       prevBtn.disabled = ui.page <= 1;
       nextBtn.disabled = ui.page >= pages;
     }
 
+    // 结论已上移到页头；这里只保留缺口与关注项明细（无问题时整块不渲染）。
     function verdictSection() {
       const verdict = data.verdict;
+      if (!verdict.issues.length) return null;
       const tone = verdict.state === "BAD" ? "bad" : verdict.state === "WARN" ? "warn" : "ok";
       const section = el("section", undefined, "ec-verdict ec-verdict--" + tone);
+      section.dataset.testid = "ec-issues";
       const head = el("div", undefined, "ec-verdict__head");
-      head.append(el("h2", verdict.state === "OK" ? "板块穿透到 ETF 用到的数据都已就绪"
-        : "需处理 " + integer(verdict.bad) + " 项 · 需关注 " + integer(verdict.warn) + " 项", "ec-verdict__title"),
+      head.append(el("h2", "缺口与关注项明细", "ec-verdict__title"),
         badge(named(STATUS, verdict.state)[0], named(STATUS, verdict.state)[1]));
       section.append(head);
       for (const issue of verdict.issues) {
@@ -268,7 +315,8 @@
     }
 
     function datasetCard() {
-      const box = card("数据集概览", "每类数据的齐全程度、最新业务日和最近一次采集。状态按对交易读数的影响判定。");
+      const box = card("数据集概览");
+      box.section.dataset.testid = "ec-datasets";
       const rows = data.datasets.map(item => {
         const status = named(STATUS, item.status);
         const tone = item.status === "BAD" ? "danger" : item.status === "WARN" ? "warning" : "ok";
@@ -294,7 +342,8 @@
     }
 
     function scheduleCard() {
-      const box = card("定时维护执行情况", "近 5 个交易日的三个维护窗口。窗口已过而没有任务记录的显示为“没有执行”。");
+      const box = card("定时维护执行情况");
+      box.section.dataset.testid = "ec-schedule";
       const labels = data.schedule.length ? data.schedule[0].cells.map(cell => cell.label) : [];
       const rows = data.schedule.map(day => [
         pair(day.day, day.day === data.meta.today ? "今天" : "", "ec-nowrap"),
@@ -342,8 +391,8 @@
 
     function etfCard() {
       const span = data.meta.window;
-      const box = card("ETF 日线明细", "窗口为下一轮研判读取的 20 个交易日（" + (span.first || "—") + " 至 " + (span.last || "—")
-        + "）。ATR20 与日线过滤按当前时点的读数显示。");
+      const box = card("ETF 日线明细", "窗口 " + (span.first || "—") + " 至 " + (span.last || "—") + " · 20 个交易日");
+      box.section.dataset.testid = "ec-etf-card";
       const exportBtn = el("button", "⬇ 导出当前筛选 CSV", "ui-button admin-button admin-button--quiet");
       exportBtn.type = "button";
       exportBtn.addEventListener("click", downloadCsv);
@@ -391,7 +440,20 @@
     }
 
     function jobsCard() {
-      const box = card("维护任务记录", "最近 " + data.jobs.length + " 个 ETF 资料维护任务，包含定时窗口和手动补采。");
+      const box = card("维护任务记录", "最近 " + data.jobs.length + " 个任务 · 定时窗口与手动补采");
+      box.section.dataset.testid = "ec-jobs";
+      // 任务记录默认折叠；内容保留在 DOM 中，展开即见。
+      const toggle = el("button", "展开记录", "ui-button admin-button admin-button--quiet ec-jobs-toggle");
+      toggle.type = "button";
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.addEventListener("click", () => {
+        box.body.classList.toggle("ec-folded");
+        const folded = box.body.className.split(/\s+/).includes("ec-folded");
+        toggle.textContent = folded ? "展开记录" : "收起记录";
+        toggle.setAttribute("aria-expanded", String(!folded));
+      });
+      box.head.append(toggle);
+      box.body.classList.toggle("ec-folded", true);
       const rows = data.jobs.map(job => [
         pair(fmtTime(job.created_at), job.finished_at ? "完成 " + fmtTime(job.finished_at) : "", "ec-nowrap"),
         pair(job.operator ? job.mode_label : job.mode_label + " " + ({ eod_history: "日线补采", market: "主维护", retry: "缺项复核" }[job.mode] || ""),
@@ -406,19 +468,55 @@
       return box.section;
     }
 
+    // 第四层：口径与技术字段（窗口、状态判定、ATR 口径与版本标识统一下沉）。
+    function caliberFold() {
+      const meta = data.meta, span = meta.window;
+      const { fold, body } = techFold("口径与技术字段", "ec-caliber");
+      body.append(
+        el("p", "明细窗口为下一轮研判读取的 20 个交易日（" + (span.first || "—") + " 至 " + (span.last || "—")
+          + "）；ATR20 与日线过滤按当前时点的读数显示。页面只读已入库的数据，不触发供应商采集。"),
+        el("p", "状态按对交易读数的影响判定：入库落后与从未入库为采集缺口；新上市、来源少于窗口与来源无数据为来源受限。"),
+        el("p", "ATR20 为可开仓池（持仓、待买、可开仓池）产品的实测值，不足 20 日时使用档位默认值；日线过滤缺 T-1 时盘中用昨收回补。"),
+        el("p", "定时维护覆盖近 5 个交易日的三个窗口；窗口已过而没有任务记录的显示为“没有执行”。"));
+      const table = el("table", undefined, "admin-table"), tbody = el("tbody");
+      const row = (label, value) => {
+        const tr = el("tr"), key = el("td", label), cell = el("td");
+        if (value instanceof Object && typeof value.tagName === "string") cell.append(value);
+        else cell.textContent = value ?? "—";
+        tr.append(key, cell);
+        tbody.append(tr);
+      };
+      row("映射版本", idChip(meta.mapping_version));
+      row("运行环境", meta.environment);
+      row("命名空间", idChip(meta.namespace));
+      row("统计生成", fmtTime(meta.generated_at));
+      table.append(tbody);
+      const wrap = el("div", undefined, "admin-table-wrap");
+      wrap.append(table);
+      body.append(wrap);
+      return fold;
+    }
+
     function renderPage() {
       if (!live() || !data) return;
-      const meta = data.meta;
+      const meta = data.meta, verdict = data.verdict;
       const header = el("header", undefined, "admin-page__header");
       const intro = el("div");
-      intro.append(el("p", "ETF DATA COLLECTION", "admin-page__eyebrow"), el("h1", "ETF 数据采集"),
-        el("p", "板块穿透到 ETF 这条链路用到的数据：哪些齐全、哪些有缺口、维护任务有没有按时执行。页面只读已入库的数据。"));
+      // 页头一行结论（≤30 字）+ 短徽标。
+      const concl = el("p", undefined, "page-conclusion");
+      const conclText = el("span", verdict.state === "OK" ? "板块穿透到 ETF 用到的数据都已就绪"
+        : "需处理 " + integer(verdict.bad) + " 项 · 需关注 " + integer(verdict.warn) + " 项");
+      conclText.dataset.testid = "ec-conclusion";
+      const verdictBadge = el("span", named(STATUS, verdict.state)[1],
+        "status-badge" + (verdict.state === "BAD" ? " badge-abnormal" : verdict.state === "WARN" ? " badge-pending" : ""));
+      verdictBadge.dataset.testid = "ec-badge";
+      concl.append(conclText, verdictBadge);
+      intro.append(el("p", "系统管理 · 数据与采集", "admin-page__eyebrow"), el("h1", "ETF 数据采集"), concl);
       const strip = el("div", undefined, "em-meta-strip");
       strip.append(
         el("span", meta.trading_day ? "今天是交易日" : "今天休市", "admin-pill admin-pill--active"),
         el("span", meta.window.last ? (meta.window.due ? meta.window.last + " 的日线已到采集时间"
           : meta.window.last + " 的日线在下一交易日 05:00 采集") : "交易日历不足", "admin-pill"),
-        el("span", "映射版本 " + (meta.mapping_version || "—"), "admin-pill"),
         el("span", "统计生成 " + fmtTime(meta.generated_at), "admin-pill"));
       intro.append(strip);
       const actions = el("div", undefined, "admin-page__actions");
@@ -428,7 +526,27 @@
       refreshBtn.addEventListener("click", () => load());
       actions.append(refreshBtn);
       header.append(intro, actions);
-      contentBox.replaceChildren(header, statusMsg, verdictSection(), datasetCard(), scheduleCard(), etfCard(), jobsCard());
+      // 概览指标收成 4 项 KPI 条。
+      const poolRows = data.etfs.filter(row => POOL.includes(row.scope));
+      const readyPool = poolRows.filter(row => row.state === "READY").length;
+      const kBad = metric("需处理事项", "ec-kpi-bad"), kWarn = metric("需关注事项", "ec-kpi-warn"),
+        kReady = metric("20 日齐全", "ec-kpi-ready"), kBackfill = metric("今日手动补采", "ec-kpi-backfill");
+      kBad.value.textContent = integer(verdict.bad);
+      kBad.value.classList.toggle("abnormal", verdict.bad > 0);
+      kBad.hint.textContent = "采集缺口与失败";
+      kWarn.value.textContent = integer(verdict.warn);
+      kWarn.value.classList.toggle("pending", verdict.warn > 0);
+      kWarn.hint.textContent = "来源受限或规模滞后";
+      kReady.value.textContent = readyPool + "/" + poolRows.length;
+      kReady.hint.textContent = "持仓、待买与可开仓池";
+      kBackfill.value.textContent = data.backfill.used_today + "/" + data.backfill.daily_limit;
+      kBackfill.hint.textContent = "待补窗口 " + integer(data.backfill.targets) + " 只";
+      const kpis = el("div", undefined, "admin-metrics du-kpis");
+      kpis.dataset.testid = "ec-kpis";
+      kpis.append(kBad.box, kWarn.box, kReady.box, kBackfill.box);
+      const issues = verdictSection();
+      contentBox.replaceChildren(header, statusMsg, kpis, ...(issues ? [issues] : []),
+        datasetCard(), scheduleCard(), etfCard(), jobsCard(), caliberFold());
     }
 
     async function submit() {

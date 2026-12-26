@@ -234,3 +234,81 @@ test("renderStockRuleTracking renders 4-track table, causal thresholds, 18-rule 
   r2Card2.events.click[0]();
   assert.ok(screen.textContent.includes("600036.SH"));
 });
+
+const byTestId = (root, id) => findAll(root, (n) => n.dataset && n.dataset.testid === id)[0];
+
+const penRuns = {status: "OK", items: [{id: 1, trade_date: "2026-12-25", slot: "10:35", etf: "512800.SH", mode: "FORWARD", account_revision: "v225-20261225", status: "RANKED", eligible_count: 15, expected_count: 15, picks: {TOP_WEIGHT: {symbol: "600036.SH"}, PURE: {symbol: "300750.SZ"}, FUSED: {symbol: "600036.SH"}}}]};
+const penMetrics = {status: "OK", fixed_status: "OK", exit_replay: {status: "OK"}, tracks: {ETF: {selected: 1, fillable: 1, net_close: {status: "OK", count: 1, mean: 0.012}}}, by_account_revision: []};
+const penDetail = {
+  id: 1, etf: "512800.SH", trade_date: "2026-12-25", slot: "10:35", status: "RANKED",
+  account_revision: "v225-20261225", index_code: "H30184.CSI", weight_as_of: "2026-12-24",
+  clocks: {cutoff: "2026-12-25T09:25:00+08:00", first_seen_at: "2026-12-25T10:35:05+08:00", ranked_at: "2026-12-25T10:36:00+08:00", deadline_at: "2026-12-25T10:40:00+08:00"},
+  picks: [
+    {track: "ETF", symbol: "512800.SH", r2_symbol: null, entry_id: 11, empty_reason: null},
+    {track: "TOP_WEIGHT", symbol: "600036.SH", r2_symbol: "601318.SH", entry_id: 12, empty_reason: null},
+    {track: "PURE", symbol: "300750.SZ", r2_symbol: null, entry_id: 13, empty_reason: null},
+    {track: "FUSED", symbol: "600036.SH", r2_symbol: null, entry_id: 14, empty_reason: null},
+  ],
+  candidates: [{weight_rank: 1, stock_code: "600036.SH", board_type: "主板", weight: "0.12", eligible: true, primary_filter_reason: null, pure_rank: 2, fused_rank: 1, e_score: "0.8", f_score: "0.6", memberships: {"半导体": "成分"}}],
+  entries: [{window_id: "w1", symbol: "600036.SH", asset_type: "股票", status: "FILLABLE", reason: "OK", ask1: "38.5", ask_qty: 1000, entry_price: "38.5", slippage_bps: "2", sampling_ms: 120}],
+  gates: [{layer: "L1", scope_key: "scope:512800.SH", account_revision: "v225-20261225", stage_status: "OK", reason_group: "PASS", raw_code: "STK_PASS_NORMAL", regime: "RANGE_ROTATION", sys_risk: "NONE"}],
+};
+
+async function openPen() {
+  const {screen, context} = loadPage();
+  const api = async (path) => {
+    if (path.includes("/coverage")) {
+      return {
+        status: "OK", direct_supplier_requests: 0,
+        status_source_gate: {daily_st_complete: true, daily_suspend_complete: true, intraday_halt_complete: false, intraday_halt_ignored: true, gate_passed: true},
+        funnel: {reports_total: 1, reports_locked: 1, signals_total: 2, signals_ready: 2, runs_primary: 1, runs_ranked: 1, runs_diagnostic_only: 0, runs_isolated: 0, runs_not_ready: 0},
+        r2: {triggered: 0, settled: 0},
+      };
+    }
+    if (path.includes("/runs/")) return penDetail;
+    if (path.includes("/runs")) return penRuns;
+    return penMetrics;
+  };
+  await context.window.renderStockPenetration({screen, apiRoot: "/api/v2/workspace", isCurrent: () => true, api});
+  return {screen, context};
+}
+
+test("paper header: ≤30-char conclusion, badge, four KPIs; gate tech fields sink into caliber; runs table 7 columns", async () => {
+  const {screen} = await openPen();
+  const concl = byTestId(screen, "sp-conclusion");
+  assert.ok(concl.textContent.length <= 30, concl.textContent);
+  assert.equal(concl.textContent, "已锁榜 1 / 主样本 1");
+  assert.ok(!byTestId(screen, "sp-badge").className.includes("badge-abnormal"));
+  assert.equal(byTestId(screen, "sp-kpis").children.length, 4);
+  const caliber = byTestId(screen, "sp-caliber");
+  assert.equal(caliber.tagName, "details");
+  assert.ok(caliber.textContent.includes("直接供应商请求数：0"));
+  assert.ok(caliber.textContent.includes("已忽略（仅核验日级 ST/停复牌）"));
+  assert.ok(byTestId(screen, "sp-gate").textContent.includes("状态源放行门：已通过"));
+  const runsTable = byTestId(screen, "sp-runs-table");
+  assert.equal(runsTable.children[0].children[0].children[0].children.length, 7);
+});
+
+test("detail keeps 四轨锁榜 expanded, folds the other 3 tables, clocks become short chips with tooltip", async () => {
+  const {screen, context} = await openPen();
+  const btn = findAll(screen, (n) => n.tagName === "button" && n.textContent === "查看详情")[0];
+  assert.ok(btn);
+  btn.events.click[0]();
+  await context.window.stockPenetrationReload();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(byTestId(screen, "sp-detail"));
+  assert.ok(byTestId(screen, "sp-picks-table"));
+  for (const id of ["sp-cand-fold", "sp-entry-fold", "sp-gate-fold"]) {
+    const fold = byTestId(screen, id);
+    assert.equal(fold.tagName, "details");
+    assert.ok(!fold.open, id + " should default closed");
+  }
+  const clocks = byTestId(screen, "sp-clocks");
+  assert.equal(clocks.children.length, 4);
+  assert.ok(clocks.children[0].title.includes("2026-12-25T09:25:00"));
+  assert.ok(clocks.children[0].textContent.includes("截点"));
+  assert.ok(clocks.children[0].textContent.includes("12-25 09:25"));
+  const gateFold = byTestId(screen, "sp-gate-fold");
+  const chip = findAll(gateFold, (n) => n.className && n.className.includes("id-chip")).find((n) => n.children[0].title === "STK_PASS_NORMAL");
+  assert.ok(chip);
+});

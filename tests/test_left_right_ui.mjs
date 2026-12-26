@@ -742,3 +742,54 @@ test("navigate scopes the paper theme to the overview page only",async()=>{
   await page.context.navigate("data-updates");
   assert.ok(!page.document.body.className.includes("page-overview"));
 });
+
+test("left-right head is conclusion + badge + 4 KPIs and the leaderboard folds date/version into a tooltip",async()=>{
+  const {context,root}=harness(()=>info([row()]));
+  await context.renderLeftRight();
+  const tid=id=>root.querySelector('[data-testid="'+id+'"]');
+  const concl=tid("lr-conclusion");
+  assert.ok(concl.className.includes("page-conclusion"));
+  assert.ok(concl.children[0].textContent.length<=30);
+  assert.equal(concl.children[0].textContent,"RIGHT 结构分榜 · 1 个候选");
+  assert.equal(tid("lr-badge").textContent,"就绪");
+  assert.equal(css(tid("lr-kpis"),"card").length,4);
+  const t=css(root,"lr-table")[0];
+  assert.equal(t.children[0].rows[0].cells.length,7);
+  assert.ok(!t.children[0].textContent.includes("评分日期 / 版本"));
+  assert.equal(t.tBodies[0].rows[0].cells[1].children[0].title,"评分日期 2026-11-17 · 版本 right-v1");
+});
+
+test("coverage is three pills plus a folded caliber and applied thresholds are pills not a sentence",async()=>{
+  const data={...info([row()]),structure_counts:{universe:5000,evaluated:4500,matched:25,insufficient:500,watch:20,confirmed:5}};
+  const {context,root}=harness(()=>data);
+  await context.renderLeftRight();
+  const coverage=css(root,"lr-coverage")[0];
+  assert.equal(coverage.hidden,false);
+  const pills=css(coverage,"pill");
+  assert.deepEqual(pills.map(p=>p.textContent),["底池 5,000","匹配 25","条件齐备 5"]);
+  const fold=root.querySelector('[data-testid="lr-coverage-fold"]');
+  assert.ok(fold.textContent.includes("资料待补 500")&&fold.textContent.includes("可判定 4,500"));
+  assert.ok(!root.textContent.includes("已应用：LEFT峰值参考"));
+  assert.equal(css(root,"lr-applied")[0].children.length,3);
+});
+
+test("detail modal folds the three technical tables while keeping missing-score explanations visible",async()=>{
+  const {context,root}=harness(()=>({trade_dates:days,items:[],bars:[]}));
+  const missing={...row(),status:"MISSING",setup_score:null,reasons:["COST85_UNAVAILABLE","weekly"]};
+  const dialog=context.showLrDetail(missing,root);await settle();
+  const caliber=dialog.querySelector('[data-testid="lr-detail-caliber"]');
+  assert.equal(caliber.tagName,"details");assert.equal(caliber.open,false);
+  assert.ok(caliber.textContent.includes("日线条数80")&&caliber.textContent.includes("结构分构成")&&caliber.textContent.includes("已存板块关联"));
+  assert.ok(dialog.textContent.includes("筹码成本缺失")&&dialog.textContent.includes("周线状态资料待补"));
+  assert.ok(dialog.querySelector('[data-testid="lr-history-detail"]'));
+  assert.ok(!dialog.textContent.includes("MISSING"));
+});
+
+test("navigate scopes the paper theme to the left-right page only",async()=>{
+  const page=harness(url=>url.endsWith("/overview")?{market:{}}:info([row()]));
+  await page.context.navigate("left-right");
+  assert.ok(page.document.body.className.includes("page-leftright"));
+  page.context.window.renderDataUpdates=async({screen})=>screen.replaceChildren();
+  await page.context.navigate("data-updates");
+  assert.ok(!page.document.body.className.includes("page-leftright"));
+});

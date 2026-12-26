@@ -101,3 +101,52 @@ test("server field errors are explained in Chinese",async()=>{
   await byText(screen,"预览影响").fire("click");
   assert.match(screen.textContent,/强势进攻 · 持有上限（交易日）：超出允许范围/);
 });
+
+const byTestId=(root,id)=>walk(root,n=>n.dataset&&n.dataset.testid===id)[0];
+const headColumns=(root,testid)=>{const wrap=byTestId(root,testid);return wrap.children[0].children[0].children[0].children.length;};
+const previewRespond=(path,method,body)=>{
+  if (path.endsWith("/preview")) return {changed:true,regime:"RANGE_ROTATION",parameters:body.parameters,positions:[
+    {etf:"159253.SZ",cost:"1.001",peak:"1.02",price:"1.02",price_at:"2026-12-04T14:56:36+08:00",regime:"RANGE_ROTATION",
+     before:{lines:{stop:"0.025",arm:"0.02",target:"0.028",drawdown:"0.015"},stagnant_days:3,max_days:5,stop_loss_price:"0.975975",breakeven_price:null,trailing_price:null},
+     after:{lines:{stop:"0.01",arm:"0.02",target:"0.028",drawdown:"0.015"},stagnant_days:3,max_days:5,stop_loss_price:"0.99099",breakeven_price:null,trailing_price:null},
+     triggers:["STOP_LOSS_HIT"]}]};
+  return view();
+};
+
+test("paper header: ≤30-char conclusion, badge, four KPIs; account sinks into caliber; preview and history stay ≤7 columns",async()=>{
+  const {screen,done}=open(previewRespond);
+  await done;
+  const conclusion=byTestId(screen,"exit-conclusion");
+  assert.ok(conclusion.textContent.length<=30,conclusion.textContent);
+  assert.equal(conclusion.textContent,"门限生效中 · 当前震荡轮动");
+  assert.equal(byTestId(screen,"exit-badge").textContent,"生效中");
+  const kpis=byTestId(screen,"exit-kpis");
+  assert.equal(kpis.children.length,4);
+  assert.equal(byTestId(screen,"exit-kpi-regime").children[1].textContent,"震荡轮动");
+  assert.equal(byTestId(screen,"exit-kpi-version").children[1].textContent,"v0");
+  assert.equal(byTestId(screen,"exit-kpi-positions").children[1].textContent,"1 只");
+  assert.equal(byTestId(screen,"exit-kpi-pending").children[1].textContent,"无");
+  const caliber=byTestId(screen,"exit-caliber");
+  assert.equal(caliber.tagName,"details");
+  const chip=walk(caliber,n=>n.className.includes("id-chip")).find(n=>n.children[0].title==="stock-v4:prod:baseline");
+  assert.ok(chip);
+  assert.equal(chip.children[0].textContent,"stock-v4…line");
+  assert.equal(chip.children[1].textContent,"复制");
+  assert.ok(!byTestId(screen,"exit-conclusion").textContent.includes("stock-v4"));
+  await byText(screen,"预览影响").fire("click");
+  assert.equal(headColumns(screen,"exit-preview-table"),7);
+  assert.ok(byTestId(screen,"exit-preview-hot").className.includes("alert-banner"));
+  assert.equal(headColumns(screen,"exit-history-table"),5);
+});
+
+test("a scheduled version turns the header pending and shows in the KPI strip",async()=>{
+  const {screen,done}=open(()=>view({scheduled:{version:1,status:"SCHEDULED",parameters:PARAMS,effective_date:"2026-12-07",submitted_at:"2026-12-05T20:00:00+08:00",reason:"收紧止损"}}));
+  await done;
+  const conclusion=byTestId(screen,"exit-conclusion");
+  assert.ok(conclusion.textContent.length<=30,conclusion.textContent);
+  assert.equal(conclusion.textContent,"v1 待生效 · 2026-12-07 09:00 切换");
+  assert.ok(byTestId(screen,"exit-badge").className.includes("badge-pending"));
+  const pending=byTestId(screen,"exit-kpi-pending");
+  assert.equal(pending.children[1].textContent,"v1");
+  assert.ok(pending.children[1].className.includes("pending"));
+});

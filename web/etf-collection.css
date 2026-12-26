@@ -134,3 +134,81 @@
     flex: 1;
   }
 }
+
+/* ============ 纸感研报（管理侧第二批）：仅 body.page-etf-collection 生效 ============ */
+/* 赭石就绪 / 琥珀关注 / 梅紫异常；红绿只留给涨跌盈亏。共用令牌与 KPI 条见 data-updates.css 管理侧段。 */
+body.page-etf-collection .etf-mapping-page {
+  --em-brand: var(--accent-deep);
+  --em-brand-ink: #5f3d1a;
+  --em-ok: var(--accent-deep);
+  --em-info: var(--phase-new);
+  --em-warn: var(--amber);
+  --em-danger: var(--plum);
+  --em-muted: var(--muted);
+  --em-ink: var(--ink);
+  --em-border: var(--line);
+  --em-border-soft: var(--line-soft);
+  --em-bg: var(--paper-deep);
+}
+/* 缺口与关注项：方角细线，异常梅紫、关注琥珀、就绪赭石 */
+body.page-etf-collection .etf-collection-page .ec-verdict {
+  border-radius: 2px;
+  border-color: var(--accent-line);
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+}
+body.page-etf-collection .etf-collection-page .ec-verdict--warn {
+  border-color: var(--amber-line);
+  border-left-color: var(--amber);
+  background: var(--amber-soft);
+}
+body.page-etf-collection .etf-collection-page .ec-verdict--bad {
+  border-color: var(--plum-line);
+  border-left-color: var(--plum);
+  background: var(--plum-soft);
+}
+body.page-etf-collection .etf-collection-page .ec-issue {
+  border-top-color: var(--line-soft);
+}
+body.page-etf-collection .etf-collection-page .ec-issue p {
+  color: var(--ink);
+}
+body.page-etf-collection .etf-collection-page .ec-issue .ec-issue__detail {
+  color: var(--muted);
+}
+body.page-etf-collection .etf-collection-page .em-callout__chip {
+  border-radius: 2px;
+}
+/* 手动补采面板与任务记录折叠 */
+body.page-etf-collection .etf-collection-page .ec-backfill {
+  border-radius: 2px;
+  border-color: var(--line-soft);
+  background: var(--paper-deep);
+}
+body.page-etf-collection .ec-folded {
+  display: none;
+}
+body.page-etf-collection .ec-jobs-toggle {
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+/* 缺口行梅紫、关注行琥珀；量条轨道纸色 */
+body.page-etf-collection .etf-mapping-page .em-row--manual-high {
+  background: var(--plum-soft);
+}
+body.page-etf-collection .etf-mapping-page .em-row--manual-high td:first-child {
+  border-left-color: var(--plum);
+}
+body.page-etf-collection .etf-mapping-page .em-row--manual-high:hover {
+  background: #f0dfe7;
+}
+body.page-etf-collection .etf-mapping-page .em-row--manual-medium {
+  background: var(--amber-soft);
+}
+body.page-etf-collection .etf-mapping-page .em-row--manual-medium td:first-child {
+  border-left-color: var(--amber);
+}
+body.page-etf-collection .etf-mapping-page .em-svg-track {
+  fill: var(--paper-deep);
+}

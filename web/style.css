@@ -816,44 +816,44 @@ body.page-trades {
     repeating-linear-gradient(0deg, rgba(120,100,70,.03) 0 1px, transparent 1px 4px),
     var(--background);
 }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-body, :is(body.page-overview, body.page-trades, body.page-status) .shell-main { background: transparent }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-main { padding: 24px 30px 36px }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-body, :is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-main { background: transparent }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-main { padding: 24px 30px 36px }
 /* 顶栏：报纸刊头，双线压底 */
-:is(body.page-overview, body.page-trades, body.page-status) .shell-top { background: var(--paper); border-bottom: 3px double var(--line) }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-brand { font-family: var(--display); font-weight: 700; letter-spacing: .02em; color: var(--ink) }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-module-switch { border: 1px solid var(--line); border-radius: 2px }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-module-switch button.active { background: var(--ink); color: var(--paper) }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-session .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(156,91,33,.14) }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-freshness { color: var(--muted) }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-top { background: var(--paper); border-bottom: 3px double var(--line) }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-brand { font-family: var(--display); font-weight: 700; letter-spacing: .02em; color: var(--ink) }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-module-switch { border: 1px solid var(--line); border-radius: 2px }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-module-switch button.active { background: var(--ink); color: var(--paper) }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-session .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(156,91,33,.14) }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-freshness { color: var(--muted) }
 /* 侧边栏：墨色 + 赭石活动指示 */
-:is(body.page-overview, body.page-trades, body.page-status) .shell-side { background: #26221a; border-right: 1px solid #1a1712; color: #d8cdb8 }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-side-title { color: #c9bda6; font-family: var(--display); letter-spacing: .2em }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-nav-group { color: #a89a82; border-top-color: rgba(216,205,184,.16) }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-nav button { color: #d8cdb8; border-radius: 2px }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-nav button:hover { background: #332d23; color: #f3ecdd }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-nav button[aria-current="page"] { background: #3a332a; color: #f6efe2; font-weight: 600; box-shadow: inset 3px 0 0 var(--accent) }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-nav button .picks-nav-icon { color: #b3a68e; opacity: .75 }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-nav button[aria-current="page"] .picks-nav-icon { color: var(--accent-line); opacity: 1 }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-environment { background: rgba(246,239,226,.06); border-color: rgba(216,205,184,.16); color: #b3a68e }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-side { background: #26221a; border-right: 1px solid #1a1712; color: #d8cdb8 }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-side-title { color: #c9bda6; font-family: var(--display); letter-spacing: .2em }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-nav-group { color: #a89a82; border-top-color: rgba(216,205,184,.16) }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-nav button { color: #d8cdb8; border-radius: 2px }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-nav button:hover { background: #332d23; color: #f3ecdd }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-nav button[aria-current="page"] { background: #3a332a; color: #f6efe2; font-weight: 600; box-shadow: inset 3px 0 0 var(--accent) }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-nav button .picks-nav-icon { color: #b3a68e; opacity: .75 }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-nav button[aria-current="page"] .picks-nav-icon { color: var(--accent-line); opacity: 1 }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-environment { background: rgba(246,239,226,.06); border-color: rgba(216,205,184,.16); color: #b3a68e }
 /* 衬线标题 */
-:is(body.page-overview, body.page-trades, body.page-status) .shell-main h1 { font-family: var(--display); font-size: 30px; font-weight: 700; line-height: 1.25; letter-spacing: .02em }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-main h2 { font-family: var(--display); font-size: 19px; font-weight: 700; letter-spacing: .02em }
-:is(body.page-overview, body.page-trades, body.page-status) .shell-main h3 { font-family: var(--display); font-size: 14px; font-weight: 700 }
-:is(body.page-overview, body.page-trades, body.page-status) .eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: .28em; color: var(--accent-deep); margin-bottom: 7px }
-:is(body.page-overview, body.page-trades, body.page-status) .page-conclusion { font-size: 16px; font-weight: 600; color: var(--ink); margin-top: 9px }
-:is(body.page-overview, body.page-trades, body.page-status) .status-badge { border-radius: 2px; border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-deep); font-weight: 600 }
-:is(body.page-overview, body.page-trades, body.page-status) .status-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent) }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-main h1 { font-family: var(--display); font-size: 30px; font-weight: 700; line-height: 1.25; letter-spacing: .02em }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-main h2 { font-family: var(--display); font-size: 19px; font-weight: 700; letter-spacing: .02em }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-main h3 { font-family: var(--display); font-size: 14px; font-weight: 700 }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: .28em; color: var(--accent-deep); margin-bottom: 7px }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .page-conclusion { font-size: 16px; font-weight: 600; color: var(--ink); margin-top: 9px }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .status-badge { border-radius: 2px; border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-deep); font-weight: 600 }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .status-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent) }
 /* 控件方角 */
-:is(body.page-overview, body.page-trades, body.page-status) .shell-main :is(button, input, select) { border-radius: 2px }
-:is(body.page-overview, body.page-trades, body.page-status) .card { border-radius: 2px; box-shadow: none; border-color: var(--line) }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .shell-main :is(button, input, select) { border-radius: 2px }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .card { border-radius: 2px; box-shadow: none; border-color: var(--line) }
 /* KPI 条：细线分栏，衬线大数字 */
-body.page-overview .kpi-strip { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 2px; overflow: hidden; margin-bottom: 16px }
-body.page-overview .kpi-strip .card { border: 0; border-left: 1px solid var(--line-soft); border-radius: 0; box-shadow: none; margin: 0; padding: 16px 20px 15px; background: transparent }
-body.page-overview .kpi-strip .card:first-child { border-left: 0; background: linear-gradient(180deg,var(--accent-soft),var(--paper)) }
-body.page-overview .kpi-strip .card > .muted { font-size: 11px; font-weight: 600; letter-spacing: .12em; color: var(--muted) }
-body.page-overview .kpi-strip .metric { font-family: var(--display); font-size: 34px; font-weight: 700; line-height: 1.15; color: var(--ink); margin-top: 3px }
+:is(body.page-overview, body.page-panorama, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .kpi-strip { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 2px; overflow: hidden; margin-bottom: 16px }
+:is(body.page-overview, body.page-panorama, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .kpi-strip .card { border: 0; border-left: 1px solid var(--line-soft); border-radius: 0; box-shadow: none; margin: 0; padding: 16px 20px 15px; background: transparent }
+:is(body.page-overview, body.page-panorama, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .kpi-strip .card:first-child { border-left: 0; background: linear-gradient(180deg,var(--accent-soft),var(--paper)) }
+:is(body.page-overview, body.page-panorama, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .kpi-strip .card > .muted { font-size: 11px; font-weight: 600; letter-spacing: .12em; color: var(--muted) }
+:is(body.page-overview, body.page-panorama, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .kpi-strip .metric { font-family: var(--display); font-size: 34px; font-weight: 700; line-height: 1.15; color: var(--ink); margin-top: 3px }
 /* 风控/异常横幅独立成色（梅紫） */
-:is(body.page-overview, body.page-trades, body.page-status) .alert-banner { border-color: var(--plum-line); border-left: 3px solid var(--plum); background: var(--plum-soft); color: #7a2f52; border-radius: 2px }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .alert-banner { border-color: var(--plum-line); border-left: 3px solid var(--plum); background: var(--plum-soft); color: #7a2f52; border-radius: 2px }
 /* 五轮矩阵：顶部墨线 + sticky 表头 */
 body.page-overview .round-card { position: relative; overflow: hidden }
 body.page-overview .round-card::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--ink) }
@@ -917,18 +917,18 @@ body.page-overview .qmt-positions td:last-child { min-width: 96px }
 body.page-overview .timeline-table td:nth-child(-n+2) { white-space: nowrap; min-width: 84px }
 body.page-overview .timeline-table td:last-child { min-width: 170px }
 /* 长标识截断 + 复制 */
-:is(body.page-overview, body.page-trades, body.page-status) .id-chip .id-text { font-family: var(--mono); font-size: 10.5px; color: var(--slate); max-width: 190px }
-:is(body.page-overview, body.page-trades, body.page-status) .id-copy { border-radius: 2px }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .id-chip .id-text { font-family: var(--mono); font-size: 10.5px; color: var(--slate); max-width: 190px }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .id-copy { border-radius: 2px }
 /* 折叠的口径与技术字段 */
-:is(body.page-overview, body.page-trades, body.page-status) .tech-fold { border-radius: 2px; border-color: var(--line) }
-:is(body.page-overview, body.page-trades, body.page-status) .tech-fold > summary { display: flex; align-items: center; gap: 10px; padding: 13px 18px }
-:is(body.page-overview, body.page-trades, body.page-status) .tech-fold > summary::after { margin-left: auto; color: var(--accent-deep); font-weight: 600 }
-:is(body.page-overview, body.page-trades, body.page-status) .tech-fold[open] > summary { border-bottom: 1px solid var(--line-soft) }
-:is(body.page-overview, body.page-trades, body.page-status) .tech-fold > .fold-body { padding: 18px }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .tech-fold { border-radius: 2px; border-color: var(--line) }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .tech-fold > summary { display: flex; align-items: center; gap: 10px; padding: 13px 18px }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .tech-fold > summary::after { margin-left: auto; color: var(--accent-deep); font-weight: 600 }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .tech-fold[open] > summary { border-bottom: 1px solid var(--line-soft) }
+:is(body.page-overview, body.page-trades, body.page-status, body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .tech-fold > .fold-body { padding: 18px }
 @media (max-width: 1100px) {
-  body.page-overview .kpi-strip { grid-template-columns: repeat(2,minmax(0,1fr)) }
-  body.page-overview .kpi-strip .card:nth-child(3) { border-left: 0 }
-  body.page-overview .kpi-strip .card:nth-child(n+3) { border-top: 1px solid var(--line-soft) }
+  :is(body.page-overview, body.page-panorama, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .kpi-strip { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  :is(body.page-overview, body.page-panorama, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .kpi-strip .card:nth-child(3) { border-left: 0 }
+  :is(body.page-overview, body.page-panorama, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .kpi-strip .card:nth-child(n+3) { border-top: 1px solid var(--line-soft) }
 }
 
 /* ============ 实盘记账页专属：KPI 细线分栏、表格不折行、折叠层 ============ */
@@ -1015,4 +1015,215 @@ body.page-status .tech-fold .tech-fold { margin-bottom: 12px }
   body.page-status .kpi-grid { grid-template-columns: repeat(2,minmax(0,1fr)) }
   body.page-status .kpi-grid .kpi-card:nth-child(3) { border-left: 0 }
   body.page-status .kpi-grid .kpi-card:nth-child(n+3) { border-top: 1px solid var(--line-soft) }
+}
+
+/* ============ 第二批纸感研报：大盘全景 / 板块与 ETF / LEFT-RIGHT，沿用同一套令牌与作用域模式 ============ */
+/* 暖纸底 / 赭石 / 衬线标题 / 细线分栏 / 方角印章；红绿只用于涨跌与盈亏。未改造页面不受影响。 */
+:is(body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation) {
+  --brand: #23201a; --brand-dark: #7a4e22; --brand-light: #f3e7d3;
+  --paper: #faf6ee; --background: #ece3d2; --ink: #23201a; --muted: #6b6252; --line: #d8cdb8;
+  --up: #b3341f; --down: #2f7d4f;
+  background:
+    radial-gradient(1100px 380px at 16% -80px, rgba(156,91,33,.06), transparent 72%),
+    repeating-linear-gradient(0deg, rgba(120,100,70,.03) 0 1px, transparent 1px 4px),
+    var(--background);
+}
+/* 管理侧三页（数据更新与补采 / ETF 数据采集 / 止盈止损门限）沿用同一套纸感令牌。 */
+:is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) {
+  --brand: #23201a; --brand-dark: #7a4e22; --brand-light: #f3e7d3;
+  --paper: #faf6ee; --background: #ece3d2; --ink: #23201a; --muted: #6b6252; --line: #d8cdb8;
+  --up: #b3341f; --down: #2f7d4f;
+  background:
+    radial-gradient(1100px 380px at 16% -80px, rgba(156,91,33,.06), transparent 72%),
+    repeating-linear-gradient(0deg, rgba(120,100,70,.03) 0 1px, transparent 1px 4px),
+    var(--background);
+}
+/* 状态短词成色：异常梅紫、待核验琥珀；就绪保持赭石中性。 */
+:is(body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .status-badge.badge-abnormal { border-color: var(--plum-line); background: var(--plum-soft); color: #7a2f52 }
+:is(body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .status-badge.badge-abnormal::before { background: var(--plum) }
+:is(body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .status-badge.badge-pending { border-color: var(--amber-line); background: var(--amber-soft); color: var(--amber) }
+:is(body.page-panorama, body.page-sectors, body.page-leftright, body.page-hot, body.page-validation, body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-stock-penetration) .status-badge.badge-pending::before { background: var(--amber) }
+
+/* ---- 大盘全景 ---- */
+body.page-panorama .kpi-strip .metric.abnormal { color: var(--plum) }
+body.page-panorama .panorama-badge { border-radius: 2px }
+body.page-panorama .panorama-section-heading { margin-bottom: 14px }
+/* 三指标行：细线分栏，衬线数值，不折行。 */
+body.page-panorama .panorama-trio { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); border: 1px solid var(--line-soft); border-radius: 2px; background: color-mix(in srgb, var(--paper) 70%, #fff); margin: 4px 0 14px; overflow: hidden }
+body.page-panorama .panorama-trio-item { display: grid; align-content: start; gap: 3px; padding: 12px 16px; border-left: 1px solid var(--line-soft); min-width: 0 }
+body.page-panorama .panorama-trio-item:first-child { border-left: 0 }
+body.page-panorama .panorama-trio-item > span { font-size: 11px; font-weight: 600; letter-spacing: .08em; color: var(--muted) }
+body.page-panorama .panorama-trio-item > strong { font-family: var(--display); font-size: 22px; font-weight: 700; line-height: 1.2; color: var(--ink); white-space: nowrap }
+body.page-panorama .panorama-trio-item > strong.up { color: var(--up) }
+body.page-panorama .panorama-trio-item > strong.down { color: var(--down) }
+body.page-panorama .panorama-trio-item > small { font-size: 11px; color: var(--muted) }
+/* 市场背景：圆环 + 三指标两栏。 */
+body.page-panorama .breadth-body { grid-template-columns: 180px minmax(0,1fr); align-items: center }
+body.page-panorama .breadth-body .panorama-trio { margin: 0 }
+/* 口径折叠内的键值表。 */
+body.page-panorama .tech-fold .sys-risk-facts { max-width: 560px; margin: 0 0 12px }
+body.page-panorama .tech-fold .fold-body > p { margin-bottom: 10px; line-height: 1.7 }
+body.page-panorama .panorama-source { border-top-color: var(--line-soft) }
+/* 成交额量条改用赭石同色系，红绿只留给涨跌幅。 */
+body.page-panorama .turnover-track { fill: var(--paper-deep) }
+body.page-panorama .turnover-bar { fill: var(--accent-line) }
+body.page-panorama .turnover-day-current .turnover-bar { fill: var(--accent-deep) }
+body.page-panorama .turnover-day-current .turnover-date { color: var(--accent-deep) }
+body.page-panorama .panorama-slots button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--paper) }
+/* 市场背景口径折叠（保留 panorama-definition 钩子）。 */
+body.page-panorama .panorama-definition { border: 1px solid var(--line-soft); border-radius: 2px; background: color-mix(in srgb, var(--paper) 70%, #fff); margin-top: 12px; padding: 0 }
+body.page-panorama .panorama-definition > summary { display: flex; align-items: center; min-height: 44px; padding: 10px 16px; font-weight: 600; color: var(--accent-deep); cursor: pointer; list-style: none }
+body.page-panorama .panorama-definition > summary::-webkit-details-marker { display: none }
+body.page-panorama .panorama-definition > summary::after { content: "展开 ▾"; margin-left: auto; font-size: 11px; font-weight: 600 }
+body.page-panorama .panorama-definition[open] > summary::after { content: "收起 ▴" }
+body.page-panorama .panorama-definition[open] > summary { border-bottom: 1px solid var(--line-soft) }
+body.page-panorama .panorama-definition > p { padding: 10px 16px 0; color: var(--muted); line-height: 1.7 }
+body.page-panorama .panorama-definition .panorama-source { margin: 10px 16px 14px; padding-top: 10px }
+/* 全球指数：4 组折叠，默认只展开第一组。 */
+body.page-panorama .global-group { border: 1px solid var(--line-soft); border-radius: 2px; background: color-mix(in srgb, var(--paper) 70%, #fff); padding: 0; min-width: 0 }
+body.page-panorama .global-group > summary { display: flex; align-items: baseline; gap: 8px; padding: 12px 14px; cursor: pointer; list-style: none; margin: 0 }
+body.page-panorama .global-group > summary::-webkit-details-marker { display: none }
+body.page-panorama .global-group > summary::after { content: "展开 ▾"; margin-left: auto; color: var(--accent-deep); font-size: 11px; font-weight: 600 }
+body.page-panorama .global-group[open] > summary::after { content: "收起 ▴" }
+body.page-panorama .global-group[open] > summary { border-bottom: 1px solid var(--line-soft) }
+body.page-panorama .global-group .global-grid { margin: 12px 14px }
+body.page-panorama .global-group .global-detail { margin: 0 14px 12px }
+body.page-panorama .global-group .global-empty { margin: 12px 14px }
+@media (max-width: 900px) {
+  body.page-panorama .panorama-trio { grid-template-columns: repeat(3,minmax(0,1fr)) }
+  body.page-panorama .panorama-trio-item > strong { font-size: 18px }
+}
+@media (max-width: 600px) {
+  body.page-panorama .breadth-body { grid-template-columns: 1fr }
+  body.page-panorama .panorama-trio { grid-template-columns: 1fr }
+  body.page-panorama .panorama-trio-item { border-left: 0; border-top: 1px solid var(--line-soft) }
+  body.page-panorama .panorama-trio-item:first-child { border-top: 0 }
+}
+
+/* ---- 板块与 ETF ---- */
+/* 摘要 4 指标收成一行状态条。 */
+body.page-sectors .sector-status-bar { display: flex; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 2px; background: var(--paper); margin-bottom: 16px; overflow: hidden }
+body.page-sectors .sector-status-item { display: flex; align-items: baseline; gap: 8px; padding: 12px 18px; border-left: 1px solid var(--line-soft); min-width: 0 }
+body.page-sectors .sector-status-item:first-child { border-left: 0; background: linear-gradient(180deg,var(--accent-soft),var(--paper)) }
+body.page-sectors .sector-status-item > span { font-size: 11px; font-weight: 600; letter-spacing: .08em; color: var(--muted); white-space: nowrap }
+body.page-sectors .sector-status-item > b { font-family: var(--display); font-size: 20px; font-weight: 700; color: var(--ink); white-space: nowrap }
+body.page-sectors .sector-etf-panels progress { accent-color: var(--accent) }
+body.page-sectors .sector-etf-panels .sector-breadth-up { accent-color: var(--up) }
+body.page-sectors .sector-etf-panels .sector-breadth-down { accent-color: var(--down) }
+body.page-sectors .sector-etf-tabs button[aria-pressed=true] { color: var(--paper); background: var(--ink); border-color: var(--ink) }
+/* 来源与时间行内折叠：并入标识列，不再单独成列。 */
+body.page-sectors .sector-etf-identity .sector-etf-provenance { max-width: none; margin-top: 2px }
+body.page-sectors .sector-etf-identity .sector-etf-provenance > summary { min-height: 24px; font-size: 11px; color: var(--accent-deep) }
+@media (min-width: 601px) {
+  body.page-sectors .sector-etf-table thead th { white-space: nowrap; background: var(--paper-deep); border-bottom: 3px double var(--line) }
+  body.page-sectors .sector-etf-table td { vertical-align: top }
+  body.page-sectors .sector-etf-table .numeric { min-width: 72px }
+  body.page-sectors .sector-etf-table td:last-child { min-width: 96px }
+}
+
+/* ---- LEFT / RIGHT ---- */
+body.page-leftright .lr-coverage { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 }
+body.page-leftright .lr-coverage .tech-fold { margin: 0 }
+body.page-leftright .lr-coverage .tech-fold > summary { padding: 6px 12px; min-height: 32px; font-size: 12px }
+body.page-leftright .lr-coverage .tech-fold > .fold-body { padding: 12px 14px }
+body.page-leftright .lr-applied { margin: 8px 0 }
+body.page-leftright .lr-dialog { border-radius: 2px }
+body.page-leftright .lr-dialog-body .tech-fold { margin-bottom: 12px }
+body.page-leftright .lr-dialog-body .tech-fold table { max-width: 620px }
+body.page-leftright .lr-dialog-body .tech-fold td:first-child { color: var(--muted); white-space: nowrap; width: 132px }
+@media (min-width: 601px) {
+  body.page-leftright .lr-table thead th { white-space: nowrap; background: var(--paper-deep); border-bottom: 3px double var(--line) }
+  body.page-leftright .lr-table td { vertical-align: middle }
+  body.page-leftright .lr-table .numeric { min-width: 72px }
+  body.page-leftright .lr-table td:last-child { white-space: nowrap; min-width: 96px }
+}
+
+/* ---- 热门板块：多日横滚列，股票组默认收起，每列一个口径折叠 ---- */
+body.page-hot .hot-canvas { border-radius: 2px; scrollbar-color: var(--accent-line) var(--paper-deep) }
+body.page-hot .hot-curve { background: var(--paper-deep); border-bottom-color: var(--line) }
+body.page-hot .hot-chart-grid { stroke: var(--accent-line) }
+body.page-hot .hot-chart-line { stroke: var(--accent-deep) }
+body.page-hot .hot-chart-dot { fill: var(--accent); stroke: var(--paper) }
+body.page-hot .hot-day-column { border-right-color: var(--line) }
+body.page-hot .hot-day-heading { background: var(--paper-deep); min-height: 0; padding: 12px 12px 10px; border-bottom: 3px double var(--line) }
+body.page-hot .hot-day-heading h3 { font-family: var(--display); font-weight: 700 }
+body.page-hot .hot-day-heading .tag { border-radius: 2px; background: var(--accent-soft); color: var(--accent-deep) }
+body.page-hot .hot-rank-labels { background: var(--paper); color: var(--muted); border-bottom-color: var(--line-soft) }
+body.page-hot .hot-sector-row { border-bottom-color: var(--line-soft) }
+body.page-hot .hot-sector-row:hover { background: var(--paper-deep) }
+body.page-hot .hot-sector-row[aria-pressed=true] { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent) }
+body.page-hot .hot-sector-row.focused { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent-deep) }
+body.page-hot .hot-sector-name strong { color: var(--ink) }
+/* 股票组折叠：方角印章 summary，默认收起。 */
+body.page-hot .hot-stock-fold { border-top: 1px solid var(--line); background: color-mix(in srgb, var(--paper) 70%, #fff) }
+body.page-hot .hot-stock-fold > summary { display: flex; align-items: center; gap: 8px; padding: 11px 12px; cursor: pointer; list-style: none; font-size: 12px; font-weight: 600; color: var(--accent-deep) }
+body.page-hot .hot-stock-fold > summary::-webkit-details-marker { display: none }
+body.page-hot .hot-stock-fold > summary::after { content: "展开 ▾"; margin-left: auto; font-size: 11px; font-weight: 600 }
+body.page-hot .hot-stock-fold[open] > summary::after { content: "收起 ▴" }
+body.page-hot .hot-stock-fold[open] > summary { border-bottom: 1px solid var(--line-soft) }
+body.page-hot .hot-stocks { border-top: 0; background: transparent; min-height: 0; padding: 12px }
+body.page-hot .hot-stock-group h4 { color: var(--accent-deep); font-family: var(--display) }
+body.page-hot .hot-stock-card { border-radius: 2px; border-color: var(--line); background: var(--paper) }
+body.page-hot .hot-stock-card:hover { background: var(--paper-deep) }
+body.page-hot .hot-stock-values b { color: var(--accent-deep) }
+body.page-hot .hot-stock-empty { font-size: 11px; color: var(--muted); line-height: 1.7 }
+/* 每列唯一的口径折叠：贴底、紧凑。 */
+body.page-hot .hot-day-caliber { margin: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0 }
+body.page-hot .hot-day-caliber > summary { padding: 10px 12px; font-size: 12px }
+body.page-hot .hot-day-caliber > .fold-body { padding: 12px }
+body.page-hot .hot-day-caliber .fold-body > p { margin-bottom: 8px; font-size: 12px; line-height: 1.7 }
+body.page-hot .hot-selected-title { font-family: var(--display); color: var(--ink) }
+body.page-hot .toolbar.tabs button[aria-pressed=true] { background: var(--ink); color: var(--paper); border-color: var(--ink) }
+body.page-hot .research-batch { font-size: 12px; color: var(--muted) }
+
+/* ---- 研判对比（ETF交易规则追踪）：结论 2 指标、区块重排、限制规则三级折叠 ---- */
+/* 结论 2 指标：两栏细线分栏，衬线大数字。 */
+body.page-validation .validation-kpis { grid-template-columns: repeat(2,minmax(0,1fr)) }
+body.page-validation .validation-kpis .metric { font-size: 30px }
+body.page-validation .kpi-strip .card > small { display: block; font-size: 11px; color: var(--muted); margin-top: 4px; line-height: 1.5 }
+/* 收益曲线：旧规则相位蓝 / 新规则赭石，纸感网格。 */
+body.page-validation .validation-figure { max-width: 900px }
+body.page-validation .validation-grid { stroke: var(--line-soft) }
+body.page-validation .validation-zero { stroke: var(--quiet) }
+body.page-validation .validation-axis { fill: var(--muted) }
+body.page-validation .validation-line.validation-AI { stroke: var(--phase-new) }
+body.page-validation .validation-dot.validation-AI, body.page-validation .validation-swatch.validation-AI { fill: var(--phase-new); background: var(--phase-new) }
+body.page-validation .validation-line.validation-RULE { stroke: var(--accent) }
+body.page-validation .validation-dot.validation-RULE, body.page-validation .validation-swatch.validation-RULE { fill: var(--accent); background: var(--accent) }
+body.page-validation .panorama-slots button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--paper) }
+/* 队列/新闻/规则/逐笔表：双线压底表头，数字不折行。 */
+body.page-validation .validation-table thead th { white-space: nowrap; background: var(--paper-deep); border-bottom: 3px double var(--line) }
+body.page-validation .validation-table td { vertical-align: top }
+body.page-validation .validation-table .numeric { min-width: 72px }
+/* 新旧规则口径折叠内的对照表与口径段。 */
+body.page-validation .validation-rule-defs table { max-width: 760px }
+body.page-validation .validation-rule-defs td:first-child { color: var(--muted); white-space: nowrap; width: 132px }
+body.page-validation .tech-fold .fold-body > p { margin-bottom: 10px; line-height: 1.7 }
+/* 限制规则整块折叠：summary 带净贡献短签。 */
+body.page-validation .restriction-fold > summary { display: flex; align-items: center; gap: 10px; font-weight: 600 }
+body.page-validation .restriction-fold > summary b { margin-left: auto; font-family: var(--display); font-size: 16px }
+body.page-validation .restriction-fold > summary::after { margin-left: 8px }
+body.page-validation .restriction-body { display: grid; gap: 14px }
+/* 限制规则 4 指标：细线分栏。 */
+body.page-validation .restriction-body .validation-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 0; border: 1px solid var(--line); border-radius: 2px; background: var(--paper); overflow: hidden; margin: 0; padding: 0 }
+body.page-validation .restriction-body .validation-metrics .turnover-metric { border-left: 1px solid var(--line-soft); padding: 12px 16px; gap: 4px }
+body.page-validation .restriction-body .validation-metrics .turnover-metric:first-child { border-left: 0; background: linear-gradient(180deg,var(--accent-soft),var(--paper)) }
+body.page-validation .restriction-body .validation-metrics .turnover-metric > strong { font-family: var(--display); font-size: 22px; letter-spacing: 0 }
+/* 分类卡：方角印章，赭石选中。 */
+body.page-validation .restriction-cat-card { border-radius: 2px; background: color-mix(in srgb, var(--paper) 70%, #fff) }
+body.page-validation .restriction-cat-card:hover { border-color: var(--accent-line) }
+body.page-validation .restriction-cat-active { border-color: var(--accent); background: var(--accent-soft) }
+body.page-validation .restriction-cat-value, body.page-validation .restriction-cat-head strong { font-family: var(--display) }
+body.page-validation .tabs.compact-tabs button[aria-pressed=true] { background: var(--ink); color: var(--paper); border-color: var(--ink) }
+body.page-validation .restriction-active-row > td { background: var(--accent-soft) }
+@media (max-width: 1100px) {
+  body.page-validation .restriction-body .validation-metrics { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  body.page-validation .restriction-body .validation-metrics .turnover-metric:nth-child(3) { border-left: 0 }
+  body.page-validation .restriction-body .validation-metrics .turnover-metric:nth-child(n+3) { border-top: 1px solid var(--line-soft) }
+}
+@media (max-width: 600px) {
+  body.page-validation .validation-kpis { grid-template-columns: minmax(0,1fr) }
+  body.page-validation .restriction-body .validation-metrics { grid-template-columns: minmax(0,1fr) }
+  body.page-validation .restriction-body .validation-metrics .turnover-metric { border-left: 0; border-top: 1px solid var(--line-soft) }
+  body.page-validation .restriction-body .validation-metrics .turnover-metric:first-child { border-top: 0 }
 }

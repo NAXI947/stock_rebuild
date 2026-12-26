@@ -59,7 +59,18 @@
   window.renderExitThresholds = async function ({screen, api, apiRoot, isCurrent}) {
     const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text!==undefined&&text!==null)node.textContent=text;if(cls)node.className=cls;return node;};
     const base=apiRoot+"/exit-thresholds";
-    const root=el("div",undefined,"admin-page exit-thresholds-page");
+    const root=el("div",undefined,"admin-page data-updates-page exit-thresholds-page");
+    const techFold=(summaryText,testid)=>{const fold=el("details",undefined,"tech-fold");if(testid)fold.dataset.testid=testid;const body=el("div",undefined,"fold-body");fold.append(el("summary",summaryText),body);return {fold,body};};
+    // 长标识截断展示，完整值留在 title，可一键复制；复制不可用时就地展开。
+    const idChip=value=>{const s=String(value??"");if(!s)return el("span","—","admin-table__secondary");
+      const wrap=el("span",undefined,"id-chip"),label=el("span",s.length<=14?s:s.slice(0,8)+"…"+s.slice(-4),"id-text tabular");label.title=s;wrap.append(label);
+      if(s.length>14){const copy=el("button","复制","id-copy");copy.type="button";copy.title="复制完整标识";
+        copy.addEventListener("click",async()=>{try{if(typeof navigator!=="undefined"&&navigator.clipboard?.writeText)await navigator.clipboard.writeText(s);else label.textContent=s;}catch{label.textContent=s;}});
+        wrap.append(copy);}
+      return wrap;};
+    const metric=(label,testid)=>{const box=el("section",undefined,"admin-metric");box.dataset.testid=testid;const value=el("strong","—","admin-metric__value tabular"),hint=el("p","","admin-metric__hint");box.append(el("p",label,"admin-metric__label"),value,hint);return {box,value,hint};};
+    // 已实现盈亏：正红负绿。
+    const signedCny=value=>{const n=Number(value);return el("span",String(value),"tabular"+(Number.isFinite(n)&&n!==0?(n>0?" up":" down"):""));};
     const live=()=>isCurrent();
     let data=null, draft=null, previewed=null, busy=false;
     const message=el("p",undefined,"shell-note");message.setAttribute("role","status");message.hidden=true;
@@ -82,7 +93,8 @@
     }
 
     function editor() {
-      const box=card("修改门限","百分比字段按 % 填写，倍数乘以 ATR20 后再限制在下限与上限之间。灰色说明为该项的作用。");
+      const box=card("修改门限","百分比按 % 填写；倍数 × ATR20 后限制在下限与上限之间。");
+      box.section.dataset.testid="exit-editor";
       const rows=FIELDS.map(field=>{
         const name=el("div");name.append(el("span",field[0],"admin-table__primary"));
         if (field[5]) name.append(el("span",field[5],"admin-table__secondary"));
@@ -108,23 +120,29 @@
     }
 
     function previewCard() {
-      const box=card("影响预览","按当前档位和最新保存的报价，在账户副本上试算；正式生效时按当天 09:00 的档位计算。");
+      const box=card("影响预览","按当前档位和最新保存的报价，在账户副本上试算。");
+      box.section.dataset.testid="exit-preview";
       if (!previewed) { box.body.append(el("p","修改后点「预览影响」，核对每个持仓的新价位。","admin-empty")); return box.section; }
-      const pair=(a,b)=>a===b ? (a??"未启用") : (a??"未启用")+" → "+(b??"未启用");
-      const rows=previewed.positions.map(p=>[p.etf,p.cost,p.price ? p.price+"（"+time(p.price_at).slice(11)+"）" : "无报价",
-        pair(p.before.stop_loss_price,p.after.stop_loss_price),pair(p.before.trailing_price,p.after.trailing_price),
-        p.after.breakeven_price??"未启用",pair(toPct(p.before.lines.target)+"%",toPct(p.after.lines.target)+"%"),
-        pair("T+"+p.before.max_days,"T+"+p.after.max_days),
+      const delta=(a,b)=>a===b ? (a??"未启用") : (a??"未启用")+" → "+(b??"未启用");
+      const two=(a,b)=>{const d=el("div");d.append(el("span",a,"admin-table__primary"),el("span",b,"admin-table__secondary"));return d;};
+      // 成本并入 ETF 列、目标线与持有上限合并，预览表控制在 7 列以内。
+      const rows=previewed.positions.map(p=>[two(p.etf,p.cost),
+        p.price ? p.price+"（"+time(p.price_at).slice(11)+"）" : "无报价",
+        delta(p.before.stop_loss_price,p.after.stop_loss_price),delta(p.before.trailing_price,p.after.trailing_price),
+        p.after.breakeven_price??"未启用",
+        two(delta(toPct(p.before.lines.target)+"%",toPct(p.after.lines.target)+"%"),delta("T+"+p.before.max_days,"T+"+p.after.max_days)),
         p.triggers.length ? p.triggers.map(t=>TRIGGERS[t]||t).join("、") : "不触发"]);
-      box.body.append(rows.length ? table(["ETF","成本","最新价","止损价","移动止盈价","保本价","目标止盈线","持有上限","按最新价"],rows)
-        : el("p","当前没有持仓，新门限只影响之后的开仓。","admin-empty"));
+      if (rows.length) { const wrap=table(["ETF / 成本","最新价","止损价","移动止盈价","保本价","目标线 / 持有上限","按最新价"],rows);wrap.dataset.testid="exit-preview-table";box.body.append(wrap); }
+      else box.body.append(el("p","当前没有持仓，新门限只影响之后的开仓。","admin-empty"));
       const hot=previewed.positions.filter(p=>p.triggers.length);
-      if (hot.length) box.body.append(el("p","注意："+hot.map(p=>p.etf).join("、")+" 按最新价会立即触发卖出，生效后开盘即可能卖出，实盘会跟随。","update-error"));
+      if (hot.length) { const banner=el("div",undefined,"alert-banner");banner.dataset.testid="exit-preview-hot";
+        banner.append(el("strong","注意："+hot.map(p=>p.etf).join("、")+" 按最新价会立即触发卖出，生效后开盘即可能卖出，实盘会跟随。"));box.body.append(banner); }
       return box.section;
     }
 
     function submitCard() {
-      const box=card("提交","提交后为待生效，在 "+(data.next_effective_date||"下一交易日")+" 09:00 盘前生效；当天 "+data.cutoff+" 之后提交顺延到下一交易日。生效前可以撤销或重新提交（新提交会替换待生效版本）。");
+      const box=card("提交","提交后为待生效，在 "+(data.next_effective_date||"下一交易日")+" 09:00 盘前生效。");
+      box.section.dataset.testid="exit-submit";
       const reason=el("input",undefined,"exit-threshold-reason");reason.type="text";reason.name="reason";reason.maxLength=200;reason.placeholder="修改原因（必填）";
       reason.value=root.dataset.reason||"";reason.addEventListener("input",()=>{root.dataset.reason=reason.value;});
       const confirm=el("input");confirm.type="checkbox";confirm.name="confirm";
@@ -137,29 +155,36 @@
         root.dataset.reason="";say("已提交，等待生效");await load();
       },"ui-button ui-button--primary admin-button");
       submit.disabled=!count;
-      box.body.append(el("p",count ? "共修改 "+count+" 项" : "尚未修改任何参数","admin-table__secondary"),reason,label,submit);
+      box.body.append(el("p",count ? "共修改 "+count+" 项" : "尚未修改任何参数","admin-table__secondary"),el("p","先预览影响，再勾选确认提交。","exit-submit-hint"),reason,label,submit);
       return box.section;
     }
 
     function statusCards() {
-      const blocks=[];
+      const row=el("div",undefined,"exit-status-row");
       const active=card("当前生效");
-      active.body.append(el("p",(data.active.version ? "版本 v"+data.active.version+(data.active.applied_at?" · "+time(data.active.applied_at)+" 生效":"") : "初始版本（代码默认值）")
-        +" · 当前档位 "+(REGIME_NAMES[data.regime]||data.regime||"—")+" · 持仓 "+data.positions+" 只"));
-      blocks.push(active.section);
+      active.body.append(el("p",(data.active.version ? "版本 v"+data.active.version+(data.active.applied_at?" · "+time(data.active.applied_at)+" 生效":"") : "初始版本（代码默认值）")));
+      row.append(active.section);
       if (data.scheduled) {
         const s=data.scheduled, pending=card("待生效");
         pending.body.append(el("p","版本 v"+s.version+" · "+s.effective_date+" 09:00 生效 · 提交于 "+time(s.submitted_at)),el("p","原因："+s.reason,"admin-table__secondary"));
         pending.body.append(button("撤销待生效版本",async()=>{await api(base+"/cancel","POST",{version:s.version});say("已撤销 v"+s.version);await load();}));
-        blocks.push(pending.section);
+        row.append(pending.section);
       }
-      return blocks;
+      return row;
     }
 
     function historyCard() {
       const box=card("历史版本与胜率","胜率按平仓时生效的门限版本分组，版本 0 为初始值。");
-      box.body.append(table(["版本","状态","生效日","提交时间","生效时间","原因"],data.history.map(h=>["v"+h.version,STATUS[h.status]||h.status,h.effective_date,time(h.submitted_at),time(h.applied_at),h.reason])));
-      if (data.stats.length) box.body.append(table(["门限版本","已平仓","盈利","胜率","已实现盈亏（元）"],data.stats.map(s=>["v"+s.version,s.closed,s.wins,s.win_pct+"%",s.realized_cny])));
+      box.section.dataset.testid="exit-history";
+      // 提交与生效时间合并为一列，历史表控制在 7 列以内。
+      const histWrap=table(["版本","状态","生效日","提交 → 生效","原因"],data.history.map(h=>["v"+h.version,STATUS[h.status]||h.status,h.effective_date,time(h.submitted_at)+" → "+time(h.applied_at),h.reason]));
+      histWrap.dataset.testid="exit-history-table";
+      box.body.append(histWrap);
+      if (data.stats.length) {
+        const statsWrap=table(["门限版本","已平仓","盈利","胜率","已实现盈亏（元）"],data.stats.map(s=>["v"+s.version,s.closed,s.wins,s.win_pct+"%",signedCny(s.realized_cny)]));
+        statsWrap.dataset.testid="exit-stats-table";
+        box.body.append(statsWrap);
+      }
       return box.section;
     }
 
@@ -171,19 +196,52 @@
       lower.replaceChildren(...next.children);
     }
 
+    // 第四层：口径与技术字段（账户标识、生效机制与字段口径统一下沉）。
+    function caliberFold() {
+      const {fold,body}=techFold("口径与技术字段","exit-caliber");
+      body.append(
+        el("p","作用于当前实盘策略账户，提交后于生效交易日 09:00 盘前切换，同步驱动实盘卖出与交易规则追踪风控收益评估。当天 "+data.cutoff+" 之后提交顺延到下一交易日；生效前可以撤销或重新提交（新提交会替换待生效版本）。"),
+        el("p","字段口径：倍数乘以 ATR20 后再限制在下限与上限之间；高浮盈收紧门槛达到后回撤线收紧为 75%；滞涨满天数且浮盈低于收益线于 14:05 后卖出；持有上限到期 14:05 后卖出（浮盈超过 ATR 豁免）。"),
+        el("p","预览按当前档位和最新保存的报价在账户副本上试算；正式生效时按当天 09:00 的档位计算。"));
+      const t=el("table",undefined,"admin-table"),b=el("tbody");
+      const row=(label,value)=>{const r=el("tr"),k=el("td",label),c=el("td");if(value&&typeof value==="object")c.append(value);else c.textContent=value??"—";r.append(k,c);b.append(r);};
+      row("策略账户",idChip(data.account));
+      row("提交截止",data.cutoff);
+      row("下一生效日",data.next_effective_date||"下一交易日");
+      t.append(b);const wrap=el("div",undefined,"admin-table-wrap");wrap.append(t);body.append(wrap);
+      return fold;
+    }
+
     function paint() {
       if (!live()) return;
       const header=el("header",undefined,"admin-page__header"),intro=el("div"),actions=el("div",undefined,"admin-page__actions");
-      intro.append(el("p","EXIT THRESHOLDS","admin-page__eyebrow"),el("h1","止盈止损门限"),
-        el("p","作用于当前实盘策略账户 "+data.account+" 的三档止盈止损门限（提交后于生效交易日 09:00 盘前切换，同步驱动实盘卖出与交易规则追踪风控收益评估）。"));
+      // 页头一行结论（≤30 字）+ 短徽标。
+      const concl=el("p",undefined,"page-conclusion"),conclText=el("span"),verdictBadge=el("span");
+      conclText.dataset.testid="exit-conclusion";verdictBadge.dataset.testid="exit-badge";
+      if (data.scheduled) {
+        conclText.textContent="v"+data.scheduled.version+" 待生效 · "+data.scheduled.effective_date+" 09:00 切换";
+        verdictBadge.textContent="待生效";verdictBadge.className="status-badge badge-pending";
+      } else {
+        conclText.textContent="门限生效中 · 当前"+(REGIME_NAMES[data.regime]||data.regime||"—");
+        verdictBadge.textContent="生效中";verdictBadge.className="status-badge";
+      }
+      concl.append(conclText,verdictBadge);
+      intro.append(el("p","系统管理 · 策略参数","admin-page__eyebrow"),el("h1","止盈止损门限"),concl);
       actions.append(
         button("恢复为当前生效值",()=>{draft=clone(data.active.parameters);previewed=null;paint();}),
         button("填入代码默认值",()=>{draft=clone(data.defaults);previewed=null;paint();}),
-        button("预览影响",async()=>{previewed=await api(base+"/preview","POST",{parameters:draft});say(previewed.changed?"":"与当前生效值相同");paint();}),
+        button("预览影响",async()=>{previewed=await api(base+"/preview","POST",{parameters:draft});say(previewed.changed?"":"与当前生效值相同");paint();},"ui-button ui-button--primary admin-button"),
       );
       header.append(intro,actions);
+      const kRegime=metric("当前档位","exit-kpi-regime"),kVersion=metric("生效版本","exit-kpi-version"),kPositions=metric("持仓","exit-kpi-positions"),kPending=metric("待生效","exit-kpi-pending");
+      kRegime.value.textContent=REGIME_NAMES[data.regime]||data.regime||"—";
+      kVersion.value.textContent="v"+data.active.version;
+      kPositions.value.textContent=data.positions+" 只";
+      kPending.value.textContent=data.scheduled?"v"+data.scheduled.version:"无";
+      kPending.value.classList.toggle("pending",Boolean(data.scheduled));
+      const kpis=el("div",undefined,"admin-metrics du-kpis");kpis.dataset.testid="exit-kpis";kpis.append(kRegime.box,kVersion.box,kPositions.box,kPending.box);
       lower=el("div",undefined,"exit-thresholds-lower");lower.append(previewCard(),submitCard());
-      root.replaceChildren(header,message,...statusCards(),editor(),lower,historyCard());
+      root.replaceChildren(header,message,kpis,statusCards(),editor(),lower,historyCard(),caliberFold());
     }
 
     async function load() {

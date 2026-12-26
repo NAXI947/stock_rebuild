@@ -816,36 +816,36 @@ body.page-trades {
     repeating-linear-gradient(0deg, rgba(120,100,70,.03) 0 1px, transparent 1px 4px),
     var(--background);
 }
-:is(body.page-overview, body.page-trades) .shell-body, :is(body.page-overview, body.page-trades) .shell-main { background: transparent }
-:is(body.page-overview, body.page-trades) .shell-main { padding: 24px 30px 36px }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-body, :is(body.page-overview, body.page-trades, body.page-status) .shell-main { background: transparent }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-main { padding: 24px 30px 36px }
 /* 顶栏：报纸刊头，双线压底 */
-:is(body.page-overview, body.page-trades) .shell-top { background: var(--paper); border-bottom: 3px double var(--line) }
-:is(body.page-overview, body.page-trades) .shell-brand { font-family: var(--display); font-weight: 700; letter-spacing: .02em; color: var(--ink) }
-:is(body.page-overview, body.page-trades) .shell-module-switch { border: 1px solid var(--line); border-radius: 2px }
-:is(body.page-overview, body.page-trades) .shell-module-switch button.active { background: var(--ink); color: var(--paper) }
-:is(body.page-overview, body.page-trades) .shell-session .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(156,91,33,.14) }
-:is(body.page-overview, body.page-trades) .shell-freshness { color: var(--muted) }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-top { background: var(--paper); border-bottom: 3px double var(--line) }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-brand { font-family: var(--display); font-weight: 700; letter-spacing: .02em; color: var(--ink) }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-module-switch { border: 1px solid var(--line); border-radius: 2px }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-module-switch button.active { background: var(--ink); color: var(--paper) }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-session .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(156,91,33,.14) }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-freshness { color: var(--muted) }
 /* 侧边栏：墨色 + 赭石活动指示 */
-:is(body.page-overview, body.page-trades) .shell-side { background: #26221a; border-right: 1px solid #1a1712; color: #d8cdb8 }
-:is(body.page-overview, body.page-trades) .shell-side-title { color: #c9bda6; font-family: var(--display); letter-spacing: .2em }
-:is(body.page-overview, body.page-trades) .shell-nav-group { color: #a89a82; border-top-color: rgba(216,205,184,.16) }
-:is(body.page-overview, body.page-trades) .shell-nav button { color: #d8cdb8; border-radius: 2px }
-:is(body.page-overview, body.page-trades) .shell-nav button:hover { background: #332d23; color: #f3ecdd }
-:is(body.page-overview, body.page-trades) .shell-nav button[aria-current="page"] { background: #3a332a; color: #f6efe2; font-weight: 600; box-shadow: inset 3px 0 0 var(--accent) }
-:is(body.page-overview, body.page-trades) .shell-nav button .picks-nav-icon { color: #b3a68e; opacity: .75 }
-:is(body.page-overview, body.page-trades) .shell-nav button[aria-current="page"] .picks-nav-icon { color: var(--accent-line); opacity: 1 }
-:is(body.page-overview, body.page-trades) .shell-environment { background: rgba(246,239,226,.06); border-color: rgba(216,205,184,.16); color: #b3a68e }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-side { background: #26221a; border-right: 1px solid #1a1712; color: #d8cdb8 }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-side-title { color: #c9bda6; font-family: var(--display); letter-spacing: .2em }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-nav-group { color: #a89a82; border-top-color: rgba(216,205,184,.16) }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-nav button { color: #d8cdb8; border-radius: 2px }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-nav button:hover { background: #332d23; color: #f3ecdd }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-nav button[aria-current="page"] { background: #3a332a; color: #f6efe2; font-weight: 600; box-shadow: inset 3px 0 0 var(--accent) }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-nav button .picks-nav-icon { color: #b3a68e; opacity: .75 }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-nav button[aria-current="page"] .picks-nav-icon { color: var(--accent-line); opacity: 1 }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-environment { background: rgba(246,239,226,.06); border-color: rgba(216,205,184,.16); color: #b3a68e }
 /* 衬线标题 */
-:is(body.page-overview, body.page-trades) .shell-main h1 { font-family: var(--display); font-size: 30px; font-weight: 700; line-height: 1.25; letter-spacing: .02em }
-:is(body.page-overview, body.page-trades) .shell-main h2 { font-family: var(--display); font-size: 19px; font-weight: 700; letter-spacing: .02em }
-:is(body.page-overview, body.page-trades) .shell-main h3 { font-family: var(--display); font-size: 14px; font-weight: 700 }
-:is(body.page-overview, body.page-trades) .eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: .28em; color: var(--accent-deep); margin-bottom: 7px }
-:is(body.page-overview, body.page-trades) .page-conclusion { font-size: 16px; font-weight: 600; color: var(--ink); margin-top: 9px }
-:is(body.page-overview, body.page-trades) .status-badge { border-radius: 2px; border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-deep); font-weight: 600 }
-:is(body.page-overview, body.page-trades) .status-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent) }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-main h1 { font-family: var(--display); font-size: 30px; font-weight: 700; line-height: 1.25; letter-spacing: .02em }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-main h2 { font-family: var(--display); font-size: 19px; font-weight: 700; letter-spacing: .02em }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-main h3 { font-family: var(--display); font-size: 14px; font-weight: 700 }
+:is(body.page-overview, body.page-trades, body.page-status) .eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: .28em; color: var(--accent-deep); margin-bottom: 7px }
+:is(body.page-overview, body.page-trades, body.page-status) .page-conclusion { font-size: 16px; font-weight: 600; color: var(--ink); margin-top: 9px }
+:is(body.page-overview, body.page-trades, body.page-status) .status-badge { border-radius: 2px; border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-deep); font-weight: 600 }
+:is(body.page-overview, body.page-trades, body.page-status) .status-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent) }
 /* 控件方角 */
-:is(body.page-overview, body.page-trades) .shell-main :is(button, input, select) { border-radius: 2px }
-:is(body.page-overview, body.page-trades) .card { border-radius: 2px; box-shadow: none; border-color: var(--line) }
+:is(body.page-overview, body.page-trades, body.page-status) .shell-main :is(button, input, select) { border-radius: 2px }
+:is(body.page-overview, body.page-trades, body.page-status) .card { border-radius: 2px; box-shadow: none; border-color: var(--line) }
 /* KPI 条：细线分栏，衬线大数字 */
 body.page-overview .kpi-strip { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 2px; overflow: hidden; margin-bottom: 16px }
 body.page-overview .kpi-strip .card { border: 0; border-left: 1px solid var(--line-soft); border-radius: 0; box-shadow: none; margin: 0; padding: 16px 20px 15px; background: transparent }
@@ -853,7 +853,7 @@ body.page-overview .kpi-strip .card:first-child { border-left: 0; background: li
 body.page-overview .kpi-strip .card > .muted { font-size: 11px; font-weight: 600; letter-spacing: .12em; color: var(--muted) }
 body.page-overview .kpi-strip .metric { font-family: var(--display); font-size: 34px; font-weight: 700; line-height: 1.15; color: var(--ink); margin-top: 3px }
 /* 风控/异常横幅独立成色（梅紫） */
-:is(body.page-overview, body.page-trades) .alert-banner { border-color: var(--plum-line); border-left: 3px solid var(--plum); background: var(--plum-soft); color: #7a2f52; border-radius: 2px }
+:is(body.page-overview, body.page-trades, body.page-status) .alert-banner { border-color: var(--plum-line); border-left: 3px solid var(--plum); background: var(--plum-soft); color: #7a2f52; border-radius: 2px }
 /* 五轮矩阵：顶部墨线 + sticky 表头 */
 body.page-overview .round-card { position: relative; overflow: hidden }
 body.page-overview .round-card::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--ink) }
@@ -917,14 +917,14 @@ body.page-overview .qmt-positions td:last-child { min-width: 96px }
 body.page-overview .timeline-table td:nth-child(-n+2) { white-space: nowrap; min-width: 84px }
 body.page-overview .timeline-table td:last-child { min-width: 170px }
 /* 长标识截断 + 复制 */
-:is(body.page-overview, body.page-trades) .id-chip .id-text { font-family: var(--mono); font-size: 10.5px; color: var(--slate); max-width: 190px }
-:is(body.page-overview, body.page-trades) .id-copy { border-radius: 2px }
+:is(body.page-overview, body.page-trades, body.page-status) .id-chip .id-text { font-family: var(--mono); font-size: 10.5px; color: var(--slate); max-width: 190px }
+:is(body.page-overview, body.page-trades, body.page-status) .id-copy { border-radius: 2px }
 /* 折叠的口径与技术字段 */
-:is(body.page-overview, body.page-trades) .tech-fold { border-radius: 2px; border-color: var(--line) }
-:is(body.page-overview, body.page-trades) .tech-fold > summary { display: flex; align-items: center; gap: 10px; padding: 13px 18px }
-:is(body.page-overview, body.page-trades) .tech-fold > summary::after { margin-left: auto; color: var(--accent-deep); font-weight: 600 }
-:is(body.page-overview, body.page-trades) .tech-fold[open] > summary { border-bottom: 1px solid var(--line-soft) }
-:is(body.page-overview, body.page-trades) .tech-fold > .fold-body { padding: 18px }
+:is(body.page-overview, body.page-trades, body.page-status) .tech-fold { border-radius: 2px; border-color: var(--line) }
+:is(body.page-overview, body.page-trades, body.page-status) .tech-fold > summary { display: flex; align-items: center; gap: 10px; padding: 13px 18px }
+:is(body.page-overview, body.page-trades, body.page-status) .tech-fold > summary::after { margin-left: auto; color: var(--accent-deep); font-weight: 600 }
+:is(body.page-overview, body.page-trades, body.page-status) .tech-fold[open] > summary { border-bottom: 1px solid var(--line-soft) }
+:is(body.page-overview, body.page-trades, body.page-status) .tech-fold > .fold-body { padding: 18px }
 @media (max-width: 1100px) {
   body.page-overview .kpi-strip { grid-template-columns: repeat(2,minmax(0,1fr)) }
   body.page-overview .kpi-strip .card:nth-child(3) { border-left: 0 }
@@ -973,4 +973,46 @@ body.page-trades .tech-fold .fold-body > p { margin-bottom: 10px; line-height: 1
   .shell-main .filter-controls input[type="search"],
   .shell-main .filter-controls input[type="text"],
   .shell-main .filter-controls select { width: 100% }
+}
+
+/* ============ 运行状态页专属：纳入同一套纸感令牌，KPI 细线分栏、折叠层、表格不折行 ============ */
+/* 与轮动与机会 / 实盘记账一致；主色不用松石绿。仅 body.page-status 生效，不影响未改造页面。 */
+body.page-status {
+  --brand: #23201a; --brand-dark: #7a4e22; --brand-light: #f3e7d3;
+  --paper: #faf6ee; --background: #ece3d2; --ink: #23201a; --muted: #6b6252; --line: #d8cdb8;
+  --up: #b3341f; --down: #2f7d4f;
+  background:
+    radial-gradient(1100px 380px at 16% -80px, rgba(156,91,33,.06), transparent 72%),
+    repeating-linear-gradient(0deg, rgba(120,100,70,.03) 0 1px, transparent 1px 4px),
+    var(--background);
+}
+/* 四张核心 KPI 细线分栏，衬线大数字；首卡赭石渐层。 */
+body.page-status .kpi-grid { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 2px; overflow: hidden; margin-bottom: 16px }
+body.page-status .kpi-grid .kpi-card { border: 0; border-left: 1px solid var(--line-soft); border-radius: 0; box-shadow: none; margin: 0; padding: 16px 20px 15px; background: transparent }
+body.page-status .kpi-grid .kpi-card:first-child { border-left: 0; background: linear-gradient(180deg,var(--accent-soft),var(--paper)) }
+body.page-status .kpi-value { font-family: var(--display); font-size: 27px; font-weight: 700; line-height: 1.2; letter-spacing: .01em }
+body.page-status .kpi-label { font-size: 11px; font-weight: 600; letter-spacing: .1em; color: var(--muted) }
+/* 状态短词成色：异常梅紫、待核验琥珀；就绪/关闭保持中性，红绿只用于涨跌盈亏。 */
+body.page-status .kpi-value.abnormal { color: var(--plum) }
+body.page-status .kpi-value.pending { color: var(--amber) }
+body.page-status .status-badge.badge-abnormal { border-color: var(--plum-line); background: var(--plum-soft); color: #7a2f52 }
+body.page-status .status-badge.badge-abnormal::before { background: var(--plum) }
+body.page-status .status-badge.badge-pending { border-color: var(--amber-line); background: var(--amber-soft); color: var(--amber) }
+body.page-status .status-badge.badge-pending::before { background: var(--amber) }
+/* 折叠内宽表：数字与操作列不折行 + 合理 min-width，横向滚动兜底。 */
+body.page-status .status-table thead th { white-space: nowrap; background: var(--paper-deep); border-bottom: 3px double var(--line) }
+body.page-status .status-table td { vertical-align: top }
+body.page-status .status-table td:first-child { white-space: nowrap; min-width: 96px }
+body.page-status .status-table .numeric { min-width: 84px }
+body.page-status .status-table td:last-child { white-space: nowrap; min-width: 96px }
+body.page-status .status-table .state { white-space: nowrap }
+/* 口径与技术字段折叠内的键值表 */
+body.page-status .tech-fold table { max-width: 620px }
+body.page-status .tech-fold td:first-child { color: var(--muted); white-space: nowrap; width: 132px }
+body.page-status .tech-fold .fold-body > p { margin-bottom: 10px; line-height: 1.7 }
+body.page-status .tech-fold .tech-fold { margin-bottom: 12px }
+@media (max-width: 1100px) {
+  body.page-status .kpi-grid { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  body.page-status .kpi-grid .kpi-card:nth-child(3) { border-left: 0 }
+  body.page-status .kpi-grid .kpi-card:nth-child(n+3) { border-top: 1px solid var(--line-soft) }
 }

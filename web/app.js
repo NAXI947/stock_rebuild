@@ -340,6 +340,7 @@ async function navigate(page, {reuseView = false} = {}) {
   // 「轮动与机会」独占纸感研报视觉；离开即恢复其余页面的默认外观。
   document.body?.classList.toggle("page-overview",page==="overview");
   document.body?.classList.toggle("page-trades",page==="trades");
+  document.body?.classList.toggle("page-status",page==="status");
   for (const node of document.querySelectorAll("[data-page]")) {
     if (node.dataset.page===page) node.setAttribute("aria-current","page"); else node.removeAttribute("aria-current");
   }
@@ -2617,60 +2618,154 @@ async function renderTrades({auto = false} = {}) {
 async function renderRuntimeStatus() {
   const data = await api(apiRoot+"/status");
   if (!state.token || state.page!=="status") return;
-  const disk = data.temporary;
-  const worker = data.worker;
-  const storage = card("临时目录");
-  storage.append(table(["范围","受管用量","条目","上次回收","回收条目","失败"],[["应用全局",disk]].map(([name,info])=>[
+  const news = await api(apiRoot+"/news-windows").catch(() => null);
+  if (!state.token || state.page!=="status") return;
+  const disk = data.temporary, worker = data.worker, latest = data.octop;
+  const rounds = data.rounds || [], deliveries = data.deliveries || [], notifications = data.notifications || [];
+  const gib = n => n == null ? "—" : (n / (1024**3)).toFixed(2)+" GiB";
+  const switchWord = value => value == null ? "待核验" : value ? "启用" : "关闭";
+  const switchTone = value => value == null ? "pending" : value ? "ready" : "off";
+
+  // 第一层：一行结论 + 短状态徽标。异常（暂停/失败/磁盘不足）独立成色，worker 缺失为待核验，其余就绪。
+  const failedRounds = rounds.filter(r=>r.state==="FAILED");
+  const failedDeliveries = deliveries.filter(r=>r.state==="FAILED");
+  const failedNotifications = notifications.filter(r=>r.state==="FAILED");
+  const lowDisk = disk?.filesystem_free_bytes != null && disk?.minimum_free_bytes != null
+    && disk.filesystem_free_bytes < disk.minimum_free_bytes;
+  const paused = !!data.paused;
+  const abnormal = paused || lowDisk || failedRounds.length || failedDeliveries.length || failedNotifications.length;
+  const badgeText = abnormal ? "异常" : !worker ? "待核验" : "就绪";
+  const badgeTone = abnormal ? "abnormal" : !worker ? "pending" : "ready";
+  const conclusion = paused ? "维护已暂停，调度与投递停止"
+    : lowDisk ? "临时盘空间不足，导出已受限"
+    : failedRounds.length || failedDeliveries.length || failedNotifications.length ? "有轮次或投递失败，请展开排障"
+    : !worker ? "未收到 worker 状态，开关待核验"
+    : "五轮调度就绪，行情与投递正常";
+  const head = elt("div",undefined,"head"), copy = elt("div");
+  copy.append(elt("p","系统管理 · 运行状态","eyebrow"),elt("h1","运行状态"));
+  const concl = elt("p",undefined,"page-conclusion"); concl.dataset.testid="status-conclusion";
+  const badge = elt("span",badgeText,"status-badge badge-"+badgeTone); badge.dataset.testid="status-badge";
+  concl.append(elt("span",conclusion),badge);
+  copy.append(concl);
+  head.append(copy,button("刷新",renderRuntimeStatus));
+
+  // 9 项指标收成 4 项核心 KPI；其余 5 项下沉到「其余开关」折叠。
+  const maintenanceCard = kpiCard("维护状态",paused?"已暂停":"正常",{tone:paused?"abnormal":"",
+    subNodes:[elt("span",paused?"调度与投递已停止":"调度与投递运行中")]});
+  maintenanceCard.dataset.testid="status-kpi-maintenance";
+  const hermesCard = kpiCard("Hermes 五轮",switchWord(worker?.hermes_schedule),{tone:!worker?"pending":"",
+    subNodes:[elt("span",worker?"worker 观测 "+time(worker.observed_at):"未收到 worker 状态")]});
+  hermesCard.dataset.testid="status-kpi-hermes";
+  const collectionCard = kpiCard("共享行情采集",switchWord(worker?.official_collection),{tone:!worker?"pending":""});
+  collectionCard.dataset.testid="status-kpi-collection";
+  const diskCard = kpiCard("临时盘可用",gib(disk?.filesystem_free_bytes),{tone:lowDisk?"abnormal":"",
+    subNodes:[elt("span","总容量 "+gib(disk?.filesystem_total_bytes))]});
+  diskCard.dataset.testid="status-kpi-disk";
+  const kpiGrid = elt("div",undefined,"kpi-grid"); kpiGrid.dataset.testid="status-kpis";
+  kpiGrid.append(maintenanceCard,hermesCard,collectionCard,diskCard);
+  const blocks = [head,kpiGrid];
+
+  // 异常/风控横幅独立成色（梅紫），不与灰字口径混排。
+  const alerts = [];
+  if (paused) alerts.push("维护已暂停");
+  if (failedRounds.length) alerts.push("轮次失败 "+failedRounds.length);
+  if (failedDeliveries.length) alerts.push("投递失败 "+failedDeliveries.length);
+  if (failedNotifications.length) alerts.push("待投递失败 "+failedNotifications.length);
+  if (lowDisk) alerts.push("临时盘低于最低保留");
+  if (!worker) alerts.push("未收到 worker 状态");
+  if (alerts.length) {
+    const banner = elt("div",undefined,"alert-banner"); banner.dataset.testid="status-alerts";
+    const list = elt("div",undefined,"alert-banner-list");
+    list.append(pill("待排障","warn"),elt("strong",alerts.length+" 项异常"),elt("span",alerts.join(" · "),"muted"));
+    banner.append(list);
+    blocks.push(banner);
+  }
+
+  const roundTones = {PUBLISHED:"ready",RUNNING:"pending",FAILED:"abnormal",MISSING:"off"};
+  const deliveryTones = {SENT:"ready",NOT_QUEUED:"off",PENDING:"pending",SENDING:"pending",FAILED:"abnormal"};
+  const fold = (testid,summaryText,open=false) => {
+    const node = elt("details",undefined,"tech-fold"); node.dataset.testid=testid; node.open=open;
+    const body = elt("div",undefined,"fold-body");
+    node.append(elt("summary",summaryText),body);
+    return {node,body};
+  };
+
+  // 第二层 · 调度（默认展开）：常规轮次 + 近期轮次 + 后续轮次 + OCTOP 排障。
+  const schedule = fold("status-fold-schedule","调度与轮次",true);
+  schedule.body.append(elt("p","常规轮次 "+(data.schedule?.slots || []).join(" · ")+"（北京时间）","muted"));
+  const roundsTable = table(["交易日","轮次","状态","错误"],rounds.map(r=>[
+    fmt.date(r.trade_date),r.slot,statusDot(roundStates[r.state] || statusName(r.state),roundTones[r.state] ?? "off"),r.error
+  ]),"暂无轮次记录");
+  roundsTable.classList.add("status-table"); roundsTable.dataset.testid="status-rounds-table";
+  schedule.body.append(roundsTable);
+  schedule.body.append(table(["交易日","轮次","计划时间"],(data.schedule?.upcoming || []).map(r=>[
+    fmt.date(r.trade_date),r.slot,time(r.planned_at)
+  ]),"日历尚无后续轮次"));
+  schedule.body.append(table(["项目","当前记录"],[
+    ["报告发布时间",time(latest?.published_at)],
+    ["报告编号",idNode(latest?.report_id)],
+    ["最近轮次失败",latest?.last_failure
+      ? [latest.last_failure.trade_date,latest.last_failure.slot,latest.last_failure.error].join(" · ") : "暂无"],
+  ],"暂无 OCTOP 记录"));
+
+  // 投递折叠（默认收起）：最近报告投递 + 待处理通知。
+  const delivery = fold("status-fold-delivery","报告投递");
+  const deliveriesTable = table(["目标","最近报告","排版","本次投递","本次接收","最近一次接收","错误"],deliveries.map(r=>{
+    const qq = r.target==="octop";
+    return [qq?"QQ":r.target==="redis"?"Redis":r.target,idNode(r.report_id),
+      qq && r.state!=="NOT_QUEUED" ? qqFormatStates[r.format_state] : null,
+      r.report_id ? statusDot(qqDeliveryLabel(r),deliveryTones[r.state] ?? "off") : "暂无报告",
+      time(r.delivered_at),time(r.last_sent_at),deliveryErrors[r.error] || r.error];
+  }),"暂无报告投递记录");
+  deliveriesTable.classList.add("status-table");
+  delivery.body.append(deliveriesTable);
+  delivery.body.append(table(["待处理目标","状态","条数"],notifications.map(r=>[
+    r.target==="octop"?"QQ":r.target,statusDot(deliveryStates[r.state] || statusName(r.state),deliveryTones[r.state] ?? "off"),r.count
+  ]),"暂无待投递或失败记录"));
+
+  // 磁盘折叠（默认收起）：临时目录受管用量与服务占用。
+  const storage = fold("status-fold-disk","临时目录与磁盘");
+  storage.body.append(table(["范围","受管用量","条目","上次回收","回收条目","失败"],[["应用全局",disk]].map(([name,info])=>[
     name,info?.managed_bytes==null?null:(info.managed_bytes/(1024**2)).toFixed(2)+" MiB",
     info?.managed_entries,time(info?.last_cleanup?.at),info?.last_cleanup?.removed,
     info?.last_cleanup?.error || info?.usage_error || info?.last_cleanup?.failed,
   ])));
-  storage.append(table(["服务","占用（MiB）","条目"],Object.entries(disk?.services??{}).map(([role,info])=>[
+  storage.body.append(table(["服务","占用（MiB）","条目"],Object.entries(disk?.services??{}).map(([role,info])=>[
     role,(info.bytes/(1024**2)).toFixed(2),info.entries,
   ])));
-  const gib = n => n == null ? "—" : (n / (1024**3)).toFixed(2)+" GiB";
-  const enabled = value => value == null ? "未收到运行状态" : value ? "启用" : "关闭";
-  const rounds = card("近期轮次"), delivery = card("最近报告的投递"), schedule = card("定时任务");
-  const octop = card("OCTOP 研判与排障"), latest = data.octop;
-  octop.append(table(["项目","当前记录"],[
-    ["模型配置来源",latest?.model_expert ?? "最近报告未记录专家"],
-    ["最近研判模型",latest?.configured_model],
-    ["报告发布时间",time(latest?.published_at)],
-    ["报告编号",latest?.report_id],
-    ["最近轮次失败",latest?.last_failure
-      ? [latest.last_failure.trade_date,latest.last_failure.slot,latest.last_failure.error].join(" · ") : "暂无"],
-    ["QQ 通道","my-stock 私聊"],
-  ],"暂无 OCTOP 记录"));
-  octop.append(elt("p","默认模型在 OCTOP 的 my-stock 专家设置中修改。工作台显示最近实际用于研判的模型。","muted"));
-  schedule.append(elt("p","Stock V4 worker 调度五轮，调用 OCTOP 研判并保存报告。","muted"));
-  schedule.append(elt("p","常规轮次 "+(data.schedule?.slots || []).join(" · ")+"（北京时间）","muted"));
-  if (worker) schedule.append(elt("p","Worker 状态更新 "+time(worker.observed_at),"muted"));
-  schedule.append(table(["交易日","轮次","计划时间"],(data.schedule?.upcoming || []).map(r=>[
-    r.trade_date,r.slot,time(r.planned_at)
-  ]),"日历尚无后续轮次"));
-  rounds.append(table(["交易日","轮次","状态","错误"],data.rounds.map(r=>[
-    r.trade_date,r.slot,roundStates[r.state] || statusName(r.state),r.error
-  ]),"暂无轮次记录"));
-  delivery.append(table(["目标","最近报告","排版","本次投递","本次接收","最近一次接收","错误"],(data.deliveries || []).map(r=>{
-    const qq = r.target==="octop";
-    return [qq?"QQ":r.target==="redis"?"Redis":r.target,r.report_id,
-      qq && r.state!=="NOT_QUEUED" ? qqFormatStates[r.format_state] : null,
-      r.report_id ? qqDeliveryLabel(r) : "暂无报告",time(r.delivered_at),time(r.last_sent_at),deliveryErrors[r.error] || r.error];
-  }),"暂无报告投递记录"));
-  delivery.append(table(["待处理目标","状态","条数"],data.notifications.map(r=>[
-    r.target==="octop"?"QQ":r.target,deliveryStates[r.state] || statusName(r.state),r.count
-  ]),"暂无待投递或失败记录"));
-  $("screen").replaceChildren(title("运行状态","调度、投递和临时目录",button("刷新",renderRuntimeStatus)),
-    metrics([["维护状态",data.paused?"已暂停":"正常"],["Hermes 五轮",enabled(worker?.hermes_schedule)],
-      ["共享行情采集",enabled(worker?.official_collection)],["个股研究报价",enabled(worker?.stock_research)],
-      ["QQ 项目通知",enabled(worker?.qq_push)],["Findesk IOPV",enabled(worker?.findesk_iopv)],
-      ["临时盘可用",gib(disk?.filesystem_free_bytes)],["应用临时预算",gib(disk?.budget_bytes)],
-      ["文件系统硬配额",disk?disk.hard_limit?"已确认":"按应用预算":"—"]]),
-    schedule,octop,rounds,delivery,storage);
-  const news = await api(apiRoot+"/news-windows").catch(() => null);
-  if (!state.token || state.page!=="status") return;
+
+  // 新闻折叠（默认收起）：窗口 / 时效 / 热度三卡。
   const names = Object.fromEntries((state.view?.sectors || []).map(s=>["kaipanla:"+s.kaipanla_plate_id,s.sector_name]));
-  $("screen").append(...newsOpsCards(news, sid => names[sid] || String(sid).replace("kaipanla:","")));
+  const newsFold = fold("status-fold-news","新闻窗口与热度");
+  newsFold.body.append(...newsOpsCards(news, sid => names[sid] || String(sid).replace("kaipanla:","")));
+  blocks.push(schedule.node,delivery.node,storage.node,newsFold.node);
+
+  // 第四层：口径与技术字段（其余开关 + 模型/版本技术字段 + 方法学说明），长 ID 截断可复制。
+  const caliber = elt("details",undefined,"tech-fold"); caliber.dataset.testid="status-caliber";
+  const caliberBody = elt("div",undefined,"fold-body");
+  const other = elt("details",undefined,"tech-fold"); other.dataset.testid="status-other-switches";
+  const otherBody = elt("div",undefined,"fold-body");
+  otherBody.append(table(["开关","状态"],[
+    ["个股研究报价",statusDot(switchWord(worker?.stock_research),switchTone(worker?.stock_research))],
+    ["QQ 项目通知",statusDot(switchWord(worker?.qq_push),switchTone(worker?.qq_push))],
+    ["Findesk IOPV",statusDot(switchWord(worker?.findesk_iopv),switchTone(worker?.findesk_iopv))],
+    ["应用临时预算",gib(disk?.budget_bytes)],
+    ["文件系统硬配额",disk?disk.hard_limit?"已确认":"按应用预算":"—"],
+  ]));
+  other.append(elt("summary","其余开关"),otherBody);
+  caliberBody.append(other);
+  caliberBody.append(table(["项目","当前值"],[
+    ["模型配置来源",latest?.model_expert ?? "最近报告未记录专家"],
+    ["最近研判模型",latest?.configured_model ?? "—"],
+    ["QQ 通道","my-stock 私聊"],
+  ]));
+  caliberBody.append(
+    elt("p","Stock V4 worker 调度五轮，调用 OCTOP 研判并保存报告。","muted"),
+    elt("p","默认模型在 OCTOP 的 my-stock 专家设置中修改。工作台显示最近实际用于研判的模型。","muted"),
+  );
+  caliber.append(elt("summary","口径与技术字段"),caliberBody);
+  blocks.push(caliber);
+  $("screen").replaceChildren(...blocks);
 }
 
 // News plan P1-P3: what the AI queue and the shadow rule draft earned over the following sessions.

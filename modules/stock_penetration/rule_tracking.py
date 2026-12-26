@@ -7,11 +7,14 @@ Strictly read-only with zero external provider HTTP/SDK calls. Mirrors
 - Exit threshold basis comes causally from ``exit_parameter_sets`` / ``v22_accounts``
   using ``_parameters_at``, ``_revision_at``, and ``_holding_day_schedule`` (zero lookahead).
 """
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
+from concurrent.futures import Future
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
+from hashlib import sha256
 import json
+from threading import Lock
 from urllib.parse import parse_qs
 
 from modules.strategy_hermes import ratchet_v22 as exits
@@ -589,6 +592,69 @@ def _summarize_track(items):
     )
 
 
+class _TrackingCache:
+    """Bounded process-local results. Never hold the lock during a simulation."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._ready = OrderedDict()
+        self._pending = {}
+
+    def get(self, key, compute):
+        with self._lock:
+            body = self._ready.get(key)
+            if body is not None:
+                self._ready.move_to_end(key)
+            else:
+                pending = self._pending.get(key)
+                owner = pending is None
+                if owner:
+                    pending = self._pending[key] = Future()
+        if body is not None:
+            return json.loads(body)
+        if not owner:
+            return json.loads(pending.result())
+        try:
+            result = compute()
+            # Page and export remove different fields. Never share mutable rows.
+            body = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()
+            with self._lock:
+                if len(body) <= 4 * 1024 * 1024:
+                    self._ready[key] = body
+                    if len(self._ready) > 8:
+                        self._ready.popitem(last=False)
+            pending.set_result(body)
+            return result
+        except BaseException as exc:
+            pending.set_exception(exc)
+            raise
+        finally:
+            with self._lock:
+                del self._pending[key]
+
+
+_results = _TrackingCache()
+
+
+def _tracking_state(account):
+    """Ignore live marks and balances. Only strategy revisions are read from trade history."""
+    if not account:
+        return {}
+    state = {key: account.get(key) for key in (
+        "capital", "execution_rules", "parameters", "parameters_version", "parameter_history",
+        "strategy_revision", "revision_history",
+    )}
+    if state["revision_history"]:
+        # Preserve _revision_at's first-seen order for historical revision IDs.
+        def revisions(rows):
+            return [{"strategy_revision": row["strategy_revision"]} for row in rows if row.get("strategy_revision")]
+
+        state["orders"] = revisions(account.get("orders", ()))
+        state["positions"] = dict(enumerate(revisions(account.get("positions", {}).values())))
+        state["closed_cycles"] = revisions(account.get("closed_cycles", ()))
+    return state
+
+
 def _compute(ledger, calendar, query_string="", *, now=None):
     now = (now or datetime.now(CHINA)).astimezone(CHINA)
     start, end, mode, strategy_version = _parse_query(query_string, now.date())
@@ -599,9 +665,7 @@ def _compute(ledger, calendar, query_string="", *, now=None):
         if not _has(conn, "stk_pen_runs"):
             return dict(status="NOT_ENABLED", range=dict(start=start, end=end), mode=mode, label_version=EVAL_VERSION)
 
-        state = read_live_account(conn, ledger.ns) or {}
-        capital = decimal(state["capital"]) if state.get("capital") else STANDARD_CAPITAL
-        etf_exec = execution_rules(state) if state else ExecutionRules("etf_default")
+        state = _tracking_state(read_live_account(conn, ledger.ns))
         days = set(day_set)
         if _has(conn, "supplier_trade_calendar"):
             days |= {d.isoformat() for (d,) in conn.execute(
@@ -648,7 +712,6 @@ def _compute(ledger, calendar, query_string="", *, now=None):
         run_by_id = {r["id"]: r for r in runs}
         run_ids = sorted(run_by_id)
 
-        signals_by_run = defaultdict(list)
         cands_by_run = defaultdict(list)
         picks_by_run = defaultdict(dict)
         entries_by_run = defaultdict(list)
@@ -657,12 +720,6 @@ def _compute(ledger, calendar, query_string="", *, now=None):
         exits_by_run = defaultdict(list)
 
         if run_ids:
-            for rid, sid, phase, is_p, rsn in conn.execute(
-                "SELECT run_id, sector_id, phase, is_primary, reason FROM stk_pen_signals WHERE ns=%s AND run_id=ANY(%s) ORDER BY sector_id",
-                (ledger.ns, run_ids),
-            ).fetchall():
-                signals_by_run[rid].append(dict(sector_id=sid, phase=phase, is_primary=is_p, reason=rsn))
-
             for row in conn.execute(
                 """SELECT run_id, stock_code, board_type, weight_rank, weight, frozen_quote, eligible,
                           primary_filter_reason, filter_reasons, g, pen, f_score, q_score, pure_rank, fused_rank
@@ -764,6 +821,28 @@ def _compute(ledger, calendar, query_string="", *, now=None):
         stock_bars = _load_stock_bars(conn, needed, stock_codes) if needed and stock_codes else {}
         etf_bars = co.load_bars(ledger, needed, etf_codes) if needed and etf_codes else {}
 
+    # Fingerprint the actual inputs rather than just the latest run: backfills,
+    # revised exits and corrected bars can all change a previously read date.
+    inputs = dict(
+        state=state, param_sets=param_sets, days=days, series=series, runs=runs,
+        cands_by_run=cands_by_run, picks_by_run=picks_by_run, entries_by_run=entries_by_run,
+        gates_by_run=gates_by_run, fallbacks_by_run=fallbacks_by_run, exits_by_run=exits_by_run,
+        stock_bars=stock_bars, etf_bars=etf_bars, session_windows=session_windows, sched_horizon=sched_horizon,
+    )
+    digest = sha256(json.dumps(inputs, sort_keys=True, default=str, ensure_ascii=False,
+                               separators=(",", ":")).encode()).digest()
+    key = (ledger.ns, start, end, mode, strategy_version, digest)
+    data = _results.get(key, lambda: _evaluate(**inputs))
+    # Current parameters can take effect between requests without a DB write.
+    data["thresholds"] = _threshold_snapshot(state, param_sets, data.pop("versions_used"), now)
+    data.update(observed_at=now.isoformat(), range=dict(start=start, end=end), mode=mode)
+    return data
+
+
+def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_run, entries_by_run,
+              gates_by_run, fallbacks_by_run, exits_by_run, stock_bars, etf_bars, session_windows, sched_horizon):
+    capital = decimal(state["capital"]) if state.get("capital") else STANDARD_CAPITAL
+    etf_exec = execution_rules(state) if state else ExecutionRules("etf_default")
     # Helpers for causal market regime & threshold schedules.
     regime_cache = {}
 
@@ -1307,18 +1386,13 @@ def _compute(ledger, calendar, query_string="", *, now=None):
         for k in ("_impact", "_t1", "_eval", "_entry_primary"):
             ev.pop(k, None)
     events.sort(key=lambda e: e["at"], reverse=True)
-    thresholds = _threshold_snapshot(state, param_sets, versions_used, now)
-
     return dict(
         status="OK",
-        observed_at=now.isoformat(),
-        range=dict(start=start, end=end),
-        mode=mode,
+        versions_used=sorted(versions_used),
         label_version=EVAL_VERSION,
         touch_rule=dict(target=str(TOUCH_TARGET), stop=str(TOUCH_STOP), sessions=TOUCH_SESSIONS),
         sim_capital=str(capital),
         direct_supplier_requests=0,
-        thresholds=thresholds,
         agreement=agreement,
         tracks=tracks_out,
         by_bucket=by_bucket_out,

@@ -4,6 +4,8 @@
 
 ## 1. 版本与口径
 
+**个股交易规则追踪的读取路径**。API 在数据库读取结束后按运行空间、查询条件和实际输入摘要复用四轨模拟与归因结果。同一进程中相同输入的并发请求共用一次计算。进程内最多保存 8 份结果，单份序列化后超过 4 MiB 时仅返回给当次请求及并发等待者。失败后允许重试。页面和导出共享结果，当前参数和观察时间逐次生成。实现见 [rule_tracking.py](../modules/stock_penetration/rule_tracking.py)，更新条件见[刷新方式](candidate-validation.md#个股交易规则追踪的刷新方式)。
+
 **独立研究模块（不参与实盘交易）**：`modules/stock_penetration/` 实现 ETF 穿透个股与 T+1 选股验证系统（`strategy_version='v1.4'`，数据库迁移 `0031.sql`，物理表前缀 `stk_pen_`）。研究模块严格只读主链路已提交数据，零直接供应商请求；通过公共采集层（`stage2/penetration_collect.py`、`market_bootstrap.normalize_tickflow_depth_five`）按需求合并采集五档盘口与日级/盘中状态源，经独立 `stk_pen_outbox` 向 `<ns>:market:stream` 投递 `topic=datasets / dataset=stock-penetration` 更新通知，并由只读接口 `/api/v2/workspace/stock-penetration/*`（含 `/rule-tracking` 与 `/rule-tracking/export`）与工作台「个股穿透验证」「个股交易规则追踪」页展示。`consumer.py` 在 `STK_PEN_FIXED=true` 时每轮自动回放补齐近 30 日未处理历史报告（`mode='REPLAY'`），并按日补齐 Tushare `stock_st`/`suspend_d`。四项阶段开关 `STK_PEN_ENABLED`、`STK_PEN_SAMPLING`、`STK_PEN_FIXED`、`STK_PEN_EXIT_REPLAY` 默认全部 `false`。工作台研究导航按「市场与板块」「基础信息」「大盘-板块-ETF穿透-个股穿透」三组归类，原「研判对比」「实盘记账」更名为「ETF交易规则追踪」「ETF穿透实盘记账」。原 ETF 模拟账户、实盘跟单、QMT 桥接和 `v225-20261225` 策略规则保持不变。
 
 | 项目 | 现行值或行为 |

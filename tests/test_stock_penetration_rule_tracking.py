@@ -1,10 +1,12 @@
 """Unit & PostgreSQL tests for stock penetration rule tracking (4-track comparison + 18-rule attribution)."""
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 import json
 import os
+from threading import Event
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -20,6 +22,35 @@ FORBIDDEN_IMPORTS = {"requests", "httpx", "tushare", "websockets", "urllib.reque
 
 
 class RuleTrackingPureTest(unittest.TestCase):
+    def test_cache_coalesces_concurrent_reads_and_retries_errors(self):
+        cache = rt._TrackingCache()
+        entered, release = Event(), Event()
+
+        def compute():
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return {"rows": [1]}
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(cache.get, "a", compute)
+            self.assertTrue(entered.wait(5))
+            second = pool.submit(cache.get, "a", lambda: self.fail("duplicate evaluation"))
+            release.set()
+            first.result()["rows"].clear()
+            self.assertEqual(second.result(), {"rows": [1]})
+        with self.assertRaises(ValueError):
+            cache.get("b", lambda: int("bad"))
+        self.assertEqual(cache.get("b", lambda: {"ok": True}), {"ok": True})
+
+    def test_live_marks_do_not_invalidate_revision_inputs(self):
+        position = dict(strategy_revision={"id": "old"}, last_price="11")
+        account = dict(revision_history=[{"id": "new"}], positions={"ABC": position})
+        original = rt._tracking_state(account)
+        position["last_price"] = "12"
+        self.assertEqual(original, rt._tracking_state(account))
+        position["strategy_revision"] = {"id": "other"}
+        self.assertNotEqual(original, rt._tracking_state(account))
+
     def test_schedule_matches_daily_repricing_across_regime_and_version_changes(self):
         days = [f"2026-12-{d:02}" for d in (14, 15, 16, 17, 18, 21, 22, 23)]
         regimes = dict.fromkeys(days, "RANGE_ROTATION")
@@ -267,7 +298,21 @@ class RuleTrackingPostgresTest(unittest.TestCase):
             self.assertEqual(len(cutoffs), len(set(cutoffs)))
             lookup.reset_mock()
             exp = rt.export_rule_tracking(self.ledger, days, query, now=now)
-            self.assertEqual([call.args[2] for call in lookup.call_args_list], cutoffs)
+            lookup.assert_not_called()  # Export shares the page's simulation.
+            exp["rounds"][0]["slot"] = "edited"
+            again = rt.export_rule_tracking(self.ledger, days, query, now=now)
+            self.assertNotEqual(again["rounds"][0]["slot"], "edited")
+            earlier = rt.read_rule_tracking(self.ledger, days, query, now=now.replace(hour=8))
+            self.assertEqual(earlier["thresholds"]["active_version"], 1)
+            self.assertEqual(res["thresholds"]["active_version"], 2)
+            lookup.assert_not_called()
+            # A correction to an existing row must invalidate even with the same run IDs.
+            with self.ledger._connect() as conn, conn.transaction():
+                conn.execute("UPDATE stk_pen_candidates SET g=0.075 WHERE ns=%s AND stock_code='601166.SH'",
+                             (self.ns,))
+            changed = rt.read_rule_tracking(self.ledger, days, query, now=now)
+            self.assertTrue(lookup.called)
+            self.assertNotEqual(changed["impacts"]["events"], res["impacts"]["events"])
         self.assertEqual(res["status"], "OK")
         self.assertEqual(res["direct_supplier_requests"], 0)
         self.assertEqual(res["agreement"]["primary_runs"], 1)  # FORWARD deduped REPLAY.

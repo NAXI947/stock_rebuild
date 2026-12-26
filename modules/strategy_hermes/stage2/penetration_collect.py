@@ -1,8 +1,8 @@
 """Shared collector adapter fulfilling stk_pen_demands and status observations.
 
 All external HTTP calls live here (never inside modules/stock_penetration).
-Shares TickFlow/Tushare credentials, rate limits, and RequestLog budgets with
-the rest of the worker, and commits immutable observations + Outbox atomically.
+Uses the worker credentials and bounded demand attempts. Observations and Outbox
+commit atomically.
 """
 from datetime import datetime
 from decimal import Decimal
@@ -26,6 +26,11 @@ from .market_bootstrap import (
 )
 from .market_snapshots import LIVE_ETFS, read_snapshot
 from .tushare_transport import post_json as tushare_post_json
+
+# CN Pro published modes: https://backend.tickflow.org/v1/plans-detail
+# POST /instruments allows 1000 symbols per the TickFlow OpenAPI.
+BATCH_SIZE = {"INSTRUMENT": 1000, "DEPTH": 100, "KLINE_1M": 100}
+QUOTE_SYMBOL_LIMIT = 100
 
 LOG = logging.getLogger(__name__)
 SYMBOL_RE = re.compile(r"[0-9]{6}\.(?:SH|SZ)\Z")
@@ -272,15 +277,20 @@ class SharedPenetrationCollector:
         return batch_id, obs_list
 
     def _fetch_quotes(self, symbols, trade_date_str):
+        pool = len(symbols) > QUOTE_SYMBOL_LIMIT
+        scope = {"universes": ["CN_Equity_A", "CN_ETF"]} if pool else {"symbols": symbols}
         req = Request(
             TICKFLOW_URL,
             method="POST",
-            data=encode({"symbols": symbols}).encode(),
+            data=encode(scope).encode(),
             headers=dict(self._headers()),
         )
         self.stats["physical_requests"] += 1
         body = fetch(req, timeout=15)
         received = datetime.now(CHINA)
+        if pool:
+            wanted = set(symbols)
+            body = {"data": [q for q in body["data"] if q.get("symbol") in wanted]}
         rows, issues = normalize_tickflow(body, symbols, received, stock_universe=True)
         batch_id = fingerprint(["tickflow", "quotes", symbols, body])
         obs_list = []
@@ -335,8 +345,8 @@ class SharedPenetrationCollector:
     def _fetch_klines_1m(self, symbols, trade_date_str):
         base_url = TICKFLOW_URL.removesuffix("/quotes") + "/klines/batch?"
         merged_data = {}
-        for i in range(0, len(symbols), 15):
-            chunk = symbols[i : i + 15]
+        for i in range(0, len(symbols), BATCH_SIZE["KLINE_1M"]):
+            chunk = symbols[i : i + BATCH_SIZE["KLINE_1M"]]
             url = base_url + urlencode(
                 {"symbols": ",".join(chunk), "period": "1m", "adjust": "none", "count": "245"}, safe=","
             )
@@ -422,21 +432,21 @@ class SharedPenetrationCollector:
                             SELECT 1 FROM stk_pen_observations o WHERE o.ns=e.ns AND o.symbol=e.symbol
                             AND o.trade_date=%s AND o.dataset='INSTRUMENT' AND o.quality='VALID')
                         ORDER BY e.symbol""", (ns,sorted(symbols),day)).fetchall()]
-                for start in range(0, len(needed), 15):
+                for start in range(0, len(needed), BATCH_SIZE["INSTRUMENT"]):
                     if paused():
                         return
                     try:
-                        batch, items = self._fetch_instruments(needed[start:start+15], day.isoformat())
+                        batch, items = self._fetch_instruments(needed[start:start+BATCH_SIZE["INSTRUMENT"]], day.isoformat())
                         batches.append(batch)
                         observations.extend(items)
                     except Exception as exc:
                         self.stats["failures"] += 1
                         LOG.warning("Instrument batch failed: %s", type(exc).__name__)
-            for start in range(0, len(missing), 15):
+            for start in range(0, len(missing), BATCH_SIZE["KLINE_1M"]):
                 if paused():
                     break
                 try:
-                    batch, items = self._fetch_klines_1m(missing[start:start+15], day.isoformat())
+                    batch, items = self._fetch_klines_1m(missing[start:start+BATCH_SIZE["KLINE_1M"]], day.isoformat())
                     batches.append(batch)
                     observations.extend(items)
                 except Exception as exc:
@@ -547,11 +557,14 @@ class SharedPenetrationCollector:
             ("QUOTE", self._fetch_quotes, remaining_quote_syms),
             ("DEPTH", self._fetch_depth, symbols),
         ):
-            for offset in range(0,len(syms),15):
+            if not syms:
+                continue
+            size = len(syms) if field_name == "QUOTE" else BATCH_SIZE[field_name]
+            for offset in range(0, len(syms), size):
                 if paused() or datetime.now(CHINA) >= deadline_at:
                     break
                 try:
-                    bid, obs_list = fn(syms[offset:offset+15], trade_date_str)
+                    bid, obs_list = fn(syms[offset:offset+size], trade_date_str)
                     batches.append(bid)
                     collected.extend(obs_list)
                 except Exception as exc:

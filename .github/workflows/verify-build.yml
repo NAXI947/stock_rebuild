@@ -83,6 +83,7 @@ jobs:
           node --check web/etf-mapping.js
           node --check web/etf-collection.js
           node --check web/exit-thresholds.js
+          node --check web/stock-exit-thresholds.js
           node --check web/stock-penetration.js
           node --check web/template-layout.js
           node --test tests/test_data_coverage_ui.mjs

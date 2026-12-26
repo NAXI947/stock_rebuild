@@ -149,6 +149,20 @@ class StockPenetrationStoreTest(unittest.TestCase):
             quote.assert_called_once_with(["B","C"],day.isoformat())
             depth.assert_called_once_with(["B","C"],day.isoformat())
 
+    def test_large_quotes_one_pool_request(self):
+        import json
+        from unittest.mock import patch
+        from modules.strategy_hermes.stage2 import penetration_collect as pc
+        collector = pc.SharedPenetrationCollector(self.ledger, None)
+        symbols = [f"{600000+i}.SH" for i in range(101)]
+        with (patch.object(collector,"_headers",return_value=[]),
+              patch.object(pc,"fetch",return_value={"data":[{"symbol":"510300.SH"},{"symbol":symbols[0]}]}) as fetch,
+              patch.object(pc,"normalize_tickflow",return_value=([],{})) as normalize):
+            collector._fetch_quotes(symbols,"2026-12-25")
+            self.assertEqual(fetch.call_count,1)
+            self.assertEqual(json.loads(fetch.call_args.args[0].data),{"universes":["CN_Equity_A","CN_ETF"]})
+            self.assertEqual(normalize.call_args.args[0]["data"],[{"symbol":symbols[0]}])
+
     def test_A03_migration_0031_tables_and_cross_ns_or_cross_run_constraints(self):
         with self.ledger._connect() as conn:
             rev = conn.execute("SELECT revision FROM schema_revisions WHERE revision='0031'").fetchone()

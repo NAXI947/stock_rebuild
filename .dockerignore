@@ -18,6 +18,7 @@
 !web/data-updates.js
 !web/data-updates.css
 !web/exit-thresholds.js
+!web/stock-exit-thresholds.js
 !web/template-layout.js
 !web/template-layout.css
 !tests/

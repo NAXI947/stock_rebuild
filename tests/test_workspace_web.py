@@ -96,7 +96,7 @@ class WorkspaceWebTest(unittest.TestCase):
 
     def cleanup(self):
         with self.ledger._connect() as conn:
-            for name in ("left_right_backfill_requests","left_right_backfill_jobs",
+            for name in ("stk_pen_outbox","stk_pen_exit_parameter_sets","left_right_backfill_requests","left_right_backfill_jobs",
                          "actual_trades","round_tasks","outbox","latest","events","rule_versions","runs"):
                 conn.execute(f"DELETE FROM {name} WHERE ns=%s",(self.ns,))
 
@@ -123,6 +123,29 @@ class WorkspaceWebTest(unittest.TestCase):
         self.assertEqual(len(json.loads(body)["template"]),3)
         self.assertEqual(self.request("POST",route+"/preview",dict(parameters={}))[0],400)
         self.assertEqual(self.request("GET","/stock-exit-thresholds.js",auth=False)[0],200)
+
+    def test_stock_threshold_save_reload_and_cancel(self):
+        self.app = application(self.ledger,self.token,calendar=["2099-01-05"])
+        route = API+"/stock-exit-thresholds"
+        def read():
+            return json.loads(self.request("GET",route)[1])
+        draft = read()["template"]
+        draft["MAINBOARD"]["BEAR_DEFENSE"]["sl"] = "0.042500"
+        status, raw = self.request("POST",route+"/preview",dict(parameters=draft))
+        self.assertEqual(status,200,raw)
+        self.assertIsNone(read()["pending"])
+        status, raw = self.request("POST",route,dict(parameters=draft,reason="调测保存",
+                                                    preview_id=json.loads(raw)["preview_id"]))
+        self.assertEqual(status,201,raw)
+        version = json.loads(raw)["version"]
+        saved = read()
+        self.assertIsNone(saved["current"])
+        self.assertEqual(saved["pending"]["version"],version)
+        self.assertEqual(saved["pending"]["reason"],"调测保存")
+        self.assertEqual(float(saved["pending"]["parameters"]["MAINBOARD"]["BEAR_DEFENSE"]["sl"]),0.0425)
+        self.assertEqual(self.request("POST",route+"/cancel",dict(version=version))[0],200)
+        self.assertIsNone(read()["pending"])
+        self.assertEqual(read()["history"][0]["status"],"CANCELLED")
 
     def test_public_shell_private_data_and_empty_source(self):
         status, raw = self.request("GET","/",auth=False)

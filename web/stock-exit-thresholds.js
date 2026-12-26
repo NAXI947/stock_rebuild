@@ -11,7 +11,7 @@ window.renderStockExitThresholds = async function({screen, api, apiRoot, isCurre
     return node;
   };
   const root = el("div","","admin-page data-updates-page exit-thresholds-page");
-  const notice = el("p","","shell-note");
+  const notice = el("p","","exit-submit-hint");
   notice.setAttribute("role","status");
   let busy=false, data, revision=0;
   function button(label, fn) {
@@ -22,7 +22,7 @@ window.renderStockExitThresholds = async function({screen, api, apiRoot, isCurre
       busy=true;
       notice.textContent="";
       try { await fn(); }
-      catch(e) { notice.textContent=e.message; }
+      catch(e) { notice.textContent=e.message; notice.scrollIntoView?.({block:"nearest"}); }
       finally { busy=false; }
     });
     return b;
@@ -61,9 +61,45 @@ window.renderStockExitThresholds = async function({screen, api, apiRoot, isCurre
     const active=data.current?.parameters || data.template;
     root.replaceChildren(el("h1","个股止盈止损门限"),
       el("p","研究验证 · 未接入实盘　当前 "+version(data.current)+"　待生效 "+version(data.pending)+" "+(data.pending?.effective_date||"")),
-      el("p","交易日 08:55 前预约当日生效，09:00 起由个股任务应用。已入场样本沿用原版本。保本增幅 0.3%，T+1 14:50 时间退出，受阻追踪至 T+3。","muted"),notice);
+      el("p","交易日 08:55 前预约当日生效，09:00 起由个股任务应用。已入场样本沿用原版本。保本增幅 0.3%，T+1 14:50 时间退出，受阻追踪至 T+3。","muted"));
     const editor=card("按板别与档位设置百分比（%）");
     const rows=[];
+    const reason=el("input","","exit-threshold-reason"), check=el("input"), label=el("label","","exit-threshold-confirm");
+    reason.name="reason"; reason.placeholder="修改原因（必填，最多 300 字）"; reason.maxLength=300;
+    check.type="checkbox"; check.name="confirm";
+    const confirmation=el("span");
+    label.append(check,confirmation);
+    let reviewed=null;
+    const submit=button("提交新门限",async()=>{
+      if (!reviewed) throw Error("请先预览影响");
+      if (!reason.value.trim()) throw Error("请填写修改原因");
+      if (!check.checked) throw Error("请勾选确认");
+      const date=reviewed.effective_date;
+      const inputs=[...rows.flatMap(row=>row.slice(2)),reason,check,submit];
+      inputs.forEach(input=>input.disabled=true);
+      let saved;
+      try {
+        saved=await api(base,"POST",{parameters:draft,reason:reason.value.trim(),preview_id:reviewed.preview_id});
+      } finally {
+        inputs.forEach(input=>input.disabled=false);
+        invalidate();
+      }
+      const message="已保存 v"+saved.version+"，计划于 "+date+" 09:00 起生效";
+      try { await load(); }
+      catch { throw Error(message+"。重新读取失败，请刷新页面核对"); }
+      notice.textContent=message;
+      notice.scrollIntoView?.({block:"nearest"});
+    });
+    submit.className+=" ui-button--primary";
+    function invalidate(){
+      reviewed=null;
+      check.checked=false;
+      check.disabled=submit.disabled=true;
+      confirmation.textContent="我已核对预览，确认提交";
+      preview.replaceChildren();
+      notice.textContent="请先预览影响，再填写修改原因并勾选确认。";
+    }
+    invalidate();
     for (const [b,board] of Object.entries(boards)) {
       for (const [r,regime] of Object.entries(regimes)) {
         rows.push([board,regime,...Object.keys(fields).map(k=>{
@@ -77,7 +113,7 @@ window.renderStockExitThresholds = async function({screen, api, apiRoot, isCurre
             draft[b][r][k]=/^\d{1,2}(\.\d{1,4})?$/.test(raw)?(Number(raw)/100).toFixed(6):null;
             input.classList.toggle("is-changed",Number(draft[b][r][k])!==Number(active[b][r][k]));
             revision++;
-            preview.replaceChildren();
+            invalidate();
           });
           return input;
         })]);
@@ -87,7 +123,8 @@ window.renderStockExitThresholds = async function({screen, api, apiRoot, isCurre
       button("恢复当前值",()=>paint(active)),button("填入个股模板",()=>paint(data.template)),
       button("预览影响",async()=>{
         const id=++revision;
-        preview.replaceChildren();
+        invalidate();
+        notice.textContent="正在预览…";
         const p=await api(base+"/preview","POST",{parameters:draft});
         if (id!==revision || !isCurrent()) return;
         const changes=[];
@@ -95,24 +132,22 @@ window.renderStockExitThresholds = async function({screen, api, apiRoot, isCurre
           if (Number(c.old[k])!==Number(c.new[k]))
             changes.push([boards[c.board],regimes[c.regime],fields[k],pct(c.old[k]),pct(c.new[k]),c.before+" → "+c.after]);
         }
-        const reason=el("input"), check=el("input"), label=el("label");
-        reason.placeholder="填写调整原因"; reason.maxLength=300;
-        check.type="checkbox";
-        label.append(check,el("span","确认预约 "+p.effective_date+(p.replacing?"，替换 v"+p.replacing:"")));
+        confirmation.textContent="我已核对预览，确认预约 "+p.effective_date+(p.replacing?"，替换 v"+p.replacing:"");
         preview.append(el("p",changes.length?"公式示例按成本 100、峰值 106 计算":"与待生效值、当前值或初始模板一致"),
           table(["板别","档位","参数","原值 %","新值 %","示例保护线"],changes),
           el("p",p.samples?.length?"假设按草稿与已存峰值试算，最多显示 30 笔，缺行情显示空值":"暂无可试算的持仓样本"),
           table(["标的","版本","成本","峰值","最新价","行情时间","原线","试算线"],(p.samples||[]).map(s=>
-            [s.symbol,"v"+s.version,s.cost,s.peak,s.mark,s.at,s.before,s.after])),reason,label,
-          button("提交预约",async()=>{
-            if (id!==revision || !check.checked || !reason.value.trim()) throw Error("请重新核对预览、填写原因并确认");
-            await api(base,"POST",{parameters:draft,reason:reason.value.trim(),preview_id:p.preview_id});
-            await load();
-          }));
+            [s.symbol,"v"+s.version,s.cost,s.peak,s.mark,s.at,s.before,s.after])));
+        reviewed=p;
+        check.disabled=submit.disabled=false;
+        notice.textContent="预览已完成，请填写修改原因并勾选确认后提交。";
+        preview.scrollIntoView?.({block:"nearest"});
       }),preview);
+    card("提交").append(notice,reason,label,submit);
     if (data.pending) editor.append(button("撤销待生效版本",async()=>{
       await api(base+"/cancel","POST",{version:data.pending.version});
       await load();
+      notice.textContent="已撤销待生效版本";
     }));
     const stats=card("分钟退出统计");
     stats.append(data.stats?.length?table(["版本","模式","板别","档位","退出数","胜率 %","平均净收益 %","待验证"],data.stats.map(s=>

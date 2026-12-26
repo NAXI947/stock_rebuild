@@ -150,7 +150,7 @@ test("a scheduled version turns the header pending and shows in the KPI strip",a
   assert.equal(pending.children[1].textContent,"v1");
   assert.ok(pending.children[1].className.includes("pending"));
 });
-test("个股独立页面编辑九组参数，重新编辑即使预览失效", async()=>{
+test("个股门限常驻提交区、预览失效、确认保存与回读", async()=>{
   const window={}, screen=new Node("div"), calls=[];
   vm.runInNewContext(readFileSync(new URL("../web/stock-exit-thresholds.js",import.meta.url),"utf8"),
     {window,document:{createElement:tag=>new Node(tag)}});
@@ -160,20 +160,42 @@ test("个股独立页面编辑九组参数，重新编辑即使预览失效", as
     for(const r of Object.keys(PARAMS))
       template[b][r]={sl:"0.04",gain1:"0.025",trail1:"0.02",gain2:"0.05",trail2:"0.015",limit_up_break:"0.015"};
   }
+  let pending=null;
   const api=async(path,method,body)=>{
     calls.push([path,method,structuredClone(body)]);
-    return method?{changes:[],preview_id:"p",effective_date:"2026-12-28"}:{template,history:[]};
+    if(method==="POST" && path==="/api/stock-exit-thresholds"){
+      pending={version:1,parameters:body.parameters,effective_date:"2026-12-28"};
+      return {version:1};
+    }
+    return method?{changes:[],preview_id:"p",effective_date:"2026-12-28"}:{template,history:[],pending};
   };
   await window.renderStockExitThresholds({screen,api,apiRoot:"/api",isCurrent:()=>true});
-  assert.equal(walk(screen,n=>n.tagName==="input").length,54);
+  assert.equal(walk(screen,n=>n.className.includes("exit-threshold-input")).length,54);
+  const submit=byText(screen,"提交新门限"), check=byName(screen,"confirm");
+  assert.ok(submit.disabled && check.disabled);
   const field=byName(screen,"MAINBOARD.BULL_OFFENSE.sl");
   field.value="4.25";
   await field.fire("input");
   await byText(screen,"预览影响").fire("click");
   assert.equal(calls[1][0],"/api/stock-exit-thresholds/preview");
   assert.equal(calls[1][2].parameters.MAINBOARD.BULL_OFFENSE.sl,"0.042500");
-  assert.ok(byText(screen,"提交预约"));
+  assert.equal(submit.disabled,false);
+  await submit.fire("click");
+  assert.match(screen.textContent,/请填写修改原因/);
+  byName(screen,"reason").value="测试保存";
+  await submit.fire("click");
+  assert.match(screen.textContent,/请勾选确认/);
+  check.checked=true;
   await field.fire("input");
-  assert.equal(byText(screen,"提交预约"),undefined);
+  assert.ok(submit.disabled && !check.checked);
   assert.equal(calls.length,2);
+  await byText(screen,"预览影响").fire("click");
+  check.checked=true;
+  await submit.fire("click");
+  assert.equal(calls[3][2].preview_id,"p");
+  assert.equal(calls[3][2].reason,"测试保存");
+  assert.equal(calls.length,5);
+  assert.match(screen.textContent,/已保存 v1/);
+  assert.match(screen.textContent,/待生效 v1/);
+  assert.equal(byName(screen,"MAINBOARD.BULL_OFFENSE.sl").value,"4.25");
 });

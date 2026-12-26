@@ -324,6 +324,7 @@ function logout() {
   Object.assign(state,{token:"",page:"overview",view:null,viewFetchedAt:0,draft:null,editor:null,parent:null,mode:"auto",compareDraftIds:[],autoPeriod:"recent"});
   Object.assign(tradesUI,{tab:"positions",fillQ:"",fillSource:"ALL",fillFee:"UNCONFIRMED",fillPage:1,fillPageSize:20,syncState:null,closedPeriod:"all"});
   $("workspace").hidden=true; $("screen").replaceChildren(); $("login").hidden=false; $("logout").hidden=true;
+  document.body?.classList.add("page-login");
   $("login-form").reset(); $("freshness").textContent=""; $("login-status").textContent="";
 }
 async function refresh() {
@@ -359,6 +360,8 @@ async function navigate(page, {reuseView = false} = {}) {
   document.body?.classList.toggle("page-exit-thresholds",page==="exit-thresholds");
   document.body?.classList.toggle("page-etf-mapping",page==="etf-mapping");
   document.body?.classList.toggle("page-stock-penetration",page==="stock-penetration");
+  document.body?.classList.toggle("page-stock-rule-tracking",page==="stock-rule-tracking");
+  document.body?.classList.toggle("page-login",false);
   for (const node of document.querySelectorAll("[data-page]")) {
     if (node.dataset.page===page) node.setAttribute("aria-current","page"); else node.removeAttribute("aria-current");
   }

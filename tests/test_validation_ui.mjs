@@ -183,3 +183,21 @@ test("validation page shares the paper research tokens",()=>{
   assert.ok(/--down:\s*#2f7d4f/.test(block),"负绿");
   assert.ok(cssText.includes("body.page-validation .restriction-fold"),"限制折叠按页作用域");
 });
+
+test("navigate scopes paper theme to stock-rule-tracking; logout restores the login paper scope",async()=>{
+  const page=harness(respond);
+  page.context.window.renderStockRuleTracking=async({screen})=>screen.replaceChildren();
+  await page.context.navigate("stock-rule-tracking");
+  assert.ok(page.document.body.className.includes("page-stock-rule-tracking"));
+  assert.ok(!page.document.body.className.includes("page-validation"));
+  assert.ok(!page.document.body.className.includes("page-login"));
+  page.context.window.renderDataUpdates=async({screen})=>screen.replaceChildren();
+  await page.context.navigate("data-updates");
+  assert.ok(!page.document.body.className.includes("page-stock-rule-tracking"));
+  // logout 会调用 login-form.reset()；harness 节点补一个空实现。
+  page.document.getElementById("login-form").reset=()=>{};
+  page.context.logout();
+  assert.ok(page.document.body.className.includes("page-login"));
+  assert.equal(page.document.getElementById("login").hidden,false);
+  assert.equal(page.document.getElementById("workspace").hidden,true);
+});

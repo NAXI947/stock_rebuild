@@ -312,3 +312,107 @@ test("detail keeps 四轨锁榜 expanded, folds the other 3 tables, clocks becom
   const chip = findAll(gateFold, (n) => n.className && n.className.includes("id-chip")).find((n) => n.children[0].title === "STK_PASS_NORMAL");
   assert.ok(chip);
 });
+
+// === 个股交易规则追踪：纸感四层结构（结论 + 徽标 + ≤4 KPI；口径下沉；表格 ≤7 列；风控独立成色） ===
+const srtTrack = (extra = {}) => ({
+  all: {samples: 2, decided: 2, target_first: "0.5000", stop_first: "0.2500", t1_up: "0.5000", mean_t1_close: "0.0050", mean_eval_return: "0.0040", mean_3d_max: "0.0200", mean_3d_min: "-0.0100", ...extra},
+  fillable: {samples: 1}, daily: [],
+});
+const srtFixture = () => ({
+  status: "OK",
+  range: {start: "2026-12-01", end: "2026-12-25"},
+  thresholds: {
+    active_version: 1, strategy_revision_id: "v225-20261225", versions_used: [1],
+    regimes: {BEAR_DEFENSE: {stop: ["1.0", "0.025", "0.05"], arm: ["0.5", "0.01", "0.02"], target: ["1.0", "0.02", "0.05"], drawdown: ["0.7", "0.01", "0.03"], stagnant_days: 3, stagnant_return: "0.005", max_days: 5}},
+  },
+  agreement: {primary_runs: 2, ranked_runs: 2, pure_fused_same: 1, top_weight_fused_same: 0},
+  tracks: {
+    ETF: {...srtTrack(), daily: [{trade_date: "2026-12-24", all_mean: "0.0020", eval_mean: "0.0010", fillable_mean: "0.0020"}, {trade_date: "2026-12-25", all_mean: "0.0080", eval_mean: "0.0070", fillable_mean: "0.0080"}]},
+    TOP_WEIGHT: srtTrack(), PURE: srtTrack({target_first: "1.0000"}), FUSED: srtTrack({target_first: "1.0000"}),
+  },
+  by_bucket: {MID: {samples: 4, decided: 4, target_first: "0.7500", stop_first: "0.2500", mean_t1_close: "0.0110", mean_eval_return: "0.0090"}},
+  impacts: {
+    categories: [
+      {id: "CHASE_QUOTE_SCORING", label: "盘中禁追高与报价时效", catalog_rules: 4, active_rules: 1, triggers: 1, decided: 1, positive_count: 1, negative_count: 0, net_impact_cny: "150.50", verdict: "AVOIDED_RISK"},
+      {id: "EXIT_HOLD", label: "动态退出与跌停受阻", catalog_rules: 5, active_rules: 1, triggers: 1, decided: 1, positive_count: 0, negative_count: 1, net_impact_cny: "-30.00", verdict: "MISSED_PROFIT"},
+    ],
+    totals: {catalog_rules: 18, active_rules: 2, triggers: 2, unique_triggers: 2, decided: 2, positive_count: 1, negative_count: 1, neutral_count: 0, pending_count: 0, entry_net_impact_cny: "150.50", r2_net_impact_cny: "0.00", dynamic_exit_net_impact_cny: "0.00", exit_hold_net_impact_cny: "-30.00", total_net_impact_cny: "120.50"},
+    rules: [
+      {rule_id: "STK_CHASE_GAIN_HARD", category: "CHASE_QUOTE_SCORING", category_label: "盘中禁追高与报价时效", name: "锁榜前盘中涨幅超限硬剔除", condition: "主板涨幅 >7%", mechanism: "ENTRY_BLOCK", diagnostic: false, live_status_label: "尚未接入", triggers: 1, unique_targets: 1, decided: 1, positive_count: 1, negative_count: 0, mean_t1_return: "-0.0120", mean_eval_return: "-0.0150", net_impact_cny: "150.50", verdict: "AVOIDED_RISK"},
+      {rule_id: "STK_EXIT_HOLD_LIMIT", category: "EXIT_HOLD", category_label: "动态退出与跌停受阻", name: "跌停待出延迟卖出", condition: "跌停无卖盘", mechanism: "EXIT_HOLD", diagnostic: false, live_status_label: "尚未接入", triggers: 1, unique_targets: 1, decided: 1, positive_count: 0, negative_count: 1, mean_t1_return: "-0.0200", mean_eval_return: "-0.0300", net_impact_cny: "-30.00", verdict: "MISSED_PROFIT"},
+    ],
+    events: [
+      {trade_date: "2026-12-25", slot: "10:35", rule_id: "STK_CHASE_GAIN_HARD", category: "CHASE_QUOTE_SCORING", etf: "512800.SH", symbol: "600036.SH", regime: "BEAR_DEFENSE", stage: "锁榜前禁追高", detail: "盘中涨幅超禁追高上限", ref_price: "38.500", t1_return: "-0.0120", eval_return: "-0.0150", touch_first: "STOP", rule_impact_cny: "150.50", dedup_primary: true, verdict: "AVOIDED_RISK"},
+      {trade_date: "2026-12-25", slot: "13:05", rule_id: "STK_EXIT_HOLD_LIMIT", category: "EXIT_HOLD", etf: "512800.SH", symbol: "000001.SZ", regime: "BEAR_DEFENSE", stage: "跌停待出", detail: "跌停无卖盘延迟卖出", ref_price: "10.000", t1_return: "-0.0200", eval_return: "-0.0300", touch_first: "EXIT_PENDING_LIMIT_DOWN", rule_impact_cny: "-30.00", dedup_primary: false, verdict: "MISSED_PROFIT"},
+    ],
+  },
+});
+async function openSrt() {
+  const {screen, context} = loadPage();
+  await context.window.renderStockRuleTracking({screen, apiRoot: "/api/v2/workspace", isCurrent: () => true, api: async () => srtFixture()});
+  return {screen, context};
+}
+const srtCols = (screen, id) => byTestId(screen, id).children[0].children[0].children[0].children.length;
+
+test("srt paper header: ≤30-char conclusion + badge + four KPIs; long intro and threshold basis sink into folds", async () => {
+  const {screen} = await openSrt();
+  const concl = byTestId(screen, "srt-conclusion");
+  assert.ok(concl.textContent.length <= 30, concl.textContent);
+  assert.equal(concl.textContent, "四轨一致 1/2 · 净贡献 +120.50");
+  const badge = byTestId(screen, "srt-badge");
+  assert.equal(badge.textContent, "就绪");
+  assert.ok(!badge.className.includes("badge-abnormal"));
+  assert.equal(byTestId(screen, "srt-kpis").children.length, 4);
+  assert.equal(byTestId(screen, "srt-impacts-kpis").children.length, 4);
+  const caliber = byTestId(screen, "srt-caliber");
+  assert.equal(caliber.tagName, "details");
+  assert.ok(!caliber.open);
+  assert.ok(caliber.textContent.includes("参照「ETF交易规则追踪」口径"));
+  assert.ok(caliber.textContent.includes("双边 30bp"));
+  const impactsCaliber = byTestId(screen, "srt-impacts-caliber");
+  assert.equal(impactsCaliber.tagName, "details");
+  assert.ok(impactsCaliber.textContent.includes("当前因果门限底座 · 门限 v1 · 策略 v225-20261225"));
+  const restriction = byTestId(screen, "srt-restriction-fold");
+  assert.equal(restriction.tagName, "details");
+  assert.ok(!restriction.open);
+  assert.ok(restriction.textContent.includes("+120.50"));
+});
+
+test("srt keeps every table within seven columns (four-track diff stays three)", async () => {
+  const {screen} = await openSrt();
+  assert.equal(srtCols(screen, "srt-diff-table"), 3);
+  assert.equal(srtCols(screen, "srt-track-table"), 7);
+  assert.equal(srtCols(screen, "srt-bucket-table"), 7);
+  assert.equal(srtCols(screen, "srt-rule-table"), 7);
+  assert.equal(srtCols(screen, "srt-event-table"), 7);
+});
+
+test("srt colors: risk verdict independent plum, numbers red-up/green-down, dedup note folded into impact cell", async () => {
+  const {screen} = await openSrt();
+  const danger = findAll(screen, (n) => n.className && n.className.includes("sp-pill") && n.textContent === "净丢失利润")[0];
+  assert.ok(danger, "MISSED_PROFIT verdict pill exists");
+  assert.ok(danger.className.includes("sp-pill-danger"), "风控负向独立梅紫");
+  const up = findAll(screen, (n) => n.className && n.className.includes("sp-up") && n.textContent === "+150.50")[0];
+  assert.ok(up, "正值正红");
+  const down = findAll(screen, (n) => n.className && n.className.includes("sp-down") && n.textContent === "-30.00")[0];
+  assert.ok(down, "负值负绿");
+  const kpiMetric = findAll(byTestId(screen, "srt-kpis"), (n) => n.tagName === "strong" && n.textContent === "+120.50")[0];
+  assert.ok(kpiMetric.className.includes("sp-up"), "置顶净贡献用涨跌色");
+  assert.ok(screen.textContent.includes("同日重复·未累加"));
+  assert.ok(screen.textContent.includes("600036.SH"));
+});
+
+test("srt and login share the paper research tokens scoped by body class", () => {
+  const cssText = readFileSync(new URL("../web/style.css", import.meta.url), "utf8");
+  const tokenBlock = cssText.split(":is(body.page-data-updates")[1].split("}")[0];
+  assert.ok(tokenBlock.includes("body.page-stock-rule-tracking"), "个股交易规则追踪纳入纸感令牌");
+  assert.ok(tokenBlock.includes("body.page-login"), "登录页纳入纸感令牌");
+  assert.ok(/--paper:\s*#faf6ee/.test(tokenBlock), "暖纸底");
+  assert.ok(/--up:\s*#b3341f/.test(tokenBlock), "正红");
+  assert.ok(/--down:\s*#2f7d4f/.test(tokenBlock), "负绿");
+  assert.ok(cssText.includes("body.page-login .login-panel"), "登录卡片按页作用域");
+  assert.ok(cssText.includes("body.page-login #login-status:not(:empty)"), "登录错误独立成色");
+  const spCss = readFileSync(new URL("../web/stock-penetration.css", import.meta.url), "utf8");
+  assert.ok(spCss.includes(":is(body.page-stock-penetration, body.page-stock-rule-tracking)"), "两页共用 sp-* 纸感规则");
+  assert.ok(spCss.includes("body.page-stock-rule-tracking .sp-restriction-fold"), "限制折叠按页作用域");
+});

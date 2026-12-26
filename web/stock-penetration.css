@@ -182,74 +182,74 @@
   color: #059669;
 }
 
-/* ============ 纸感研报（研究侧最后一批）：仅 body.page-stock-penetration 生效 ============ */
+/* ============ 纸感研报（研究侧最后一批）：个股穿透验证 / 个股交易规则追踪两页生效 ============ */
 /* 赭石就绪 / 琥珀待办 / 梅紫风控；红绿只留给涨跌盈亏。共用令牌与衬线标题见 style.css 纸感段。 */
 /* 门禁横幅：风控独立梅紫，放行赭石；方角细线 */
-body.page-stock-penetration .sp-gate-card {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-gate-card {
   border-radius: 2px;
   border-color: var(--accent-line);
   border-left: 3px solid var(--accent);
   background: var(--accent-soft);
 }
-body.page-stock-penetration .sp-gate-card.sp-gate-ok {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-gate-card.sp-gate-ok {
   border-color: var(--accent-line);
   border-left-color: var(--accent);
   background: var(--accent-soft);
 }
-body.page-stock-penetration .sp-gate-card.sp-gate-warn {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-gate-card.sp-gate-warn {
   border-color: var(--plum-line);
   border-left-color: var(--plum);
   background: var(--plum-soft);
 }
-body.page-stock-penetration .sp-gate-card.sp-gate-warn h2 {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-gate-card.sp-gate-warn h2 {
   color: #7a2f52;
 }
-body.page-stock-penetration .sp-gate-head {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-gate-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
 }
-body.page-stock-penetration .sp-gate-head h2 {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-gate-head h2 {
   margin: 0;
 }
-body.page-stock-penetration .sp-gate-pills {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-gate-pills {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 12px;
 }
 /* 状态短签：方角印章，颜色 + 短词 */
-body.page-stock-penetration .sp-pill {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-pill {
   border-radius: 2px;
   border: 1px solid var(--line);
   background: var(--paper-deep);
   color: var(--muted);
   font-weight: 600;
 }
-body.page-stock-penetration .sp-pill-ok {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-pill-ok {
   border-color: var(--accent-line);
   background: var(--accent-soft);
   color: var(--accent-deep);
 }
-body.page-stock-penetration .sp-pill-warn {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-pill-warn {
   border-color: var(--amber-line);
   background: var(--amber-soft);
   color: var(--amber);
 }
-body.page-stock-penetration .sp-pill-info {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-pill-info {
   border-color: #c9d8f0;
   background: #e8f0fb;
   color: var(--phase-new);
 }
-body.page-stock-penetration .sp-pill-danger {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-pill-danger {
   border-color: var(--plum-line);
   background: var(--plum-soft);
   color: #7a2f52;
 }
 /* KPI 条：细线分栏衬线大数字（共用 .kpi-strip），提示行与异常成色 */
-body.page-stock-penetration .kpi-strip .card > small {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .kpi-strip .card > small {
   display: block;
   font-size: 11px;
   color: var(--muted);
@@ -257,24 +257,24 @@ body.page-stock-penetration .kpi-strip .card > small {
   line-height: 1.5;
   letter-spacing: 0;
 }
-body.page-stock-penetration .kpi-strip .metric.abnormal {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .kpi-strip .metric.abnormal {
   color: var(--plum);
 }
-body.page-stock-penetration .kpi-strip .metric.pending {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .kpi-strip .metric.pending {
   color: var(--amber);
 }
 /* 表格：双线压底表头，细线行分隔 */
-body.page-stock-penetration .table-scroll {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .table-scroll {
   overflow: auto;
   border: 1px solid var(--line-soft);
   border-radius: 2px;
 }
-body.page-stock-penetration .table-scroll table {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .table-scroll table {
   width: 100%;
   border-collapse: collapse;
   font-size: 12px;
 }
-body.page-stock-penetration .table-scroll thead th {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .table-scroll thead th {
   background: var(--paper-deep);
   border-bottom: 3px double var(--line);
   color: var(--muted);
@@ -282,36 +282,36 @@ body.page-stock-penetration .table-scroll thead th {
   padding: 10px 12px;
   white-space: nowrap;
 }
-body.page-stock-penetration .table-scroll td {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .table-scroll td {
   padding: 10px 12px;
   border-top: 1px solid var(--line-soft);
   vertical-align: top;
 }
-body.page-stock-penetration .table-scroll tbody tr:hover {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .table-scroll tbody tr:hover {
   background: var(--paper-deep);
 }
 /* 单元格主次行与四轨首选 */
-body.page-stock-penetration .sp-primary {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-primary {
   display: block;
   font-weight: 600;
   color: var(--ink);
 }
-body.page-stock-penetration .sp-sub {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-sub {
   display: block;
   margin-top: 2px;
   font-size: 11px;
   color: var(--muted);
 }
-body.page-stock-penetration .sp-picks-cell {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-picks-cell {
   display: grid;
   gap: 2px;
 }
-body.page-stock-penetration .sp-picks-cell .sp-sub {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-picks-cell .sp-sub {
   margin-top: 0;
   font-family: var(--mono);
 }
 /* 详情：状态行 + 截点/首见/锁榜/截止短词 tooltip */
-body.page-stock-penetration .sp-detail-status {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-detail-status {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -319,13 +319,13 @@ body.page-stock-penetration .sp-detail-status {
   margin-top: 10px;
   font-size: 12px;
 }
-body.page-stock-penetration .sp-clocks {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-clocks {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin: 10px 0;
 }
-body.page-stock-penetration .sp-clock {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-clock {
   display: inline-flex;
   align-items: baseline;
   gap: 5px;
@@ -336,25 +336,75 @@ body.page-stock-penetration .sp-clock {
   font-size: 12px;
   cursor: help;
 }
-body.page-stock-penetration .sp-clock b {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-clock b {
   color: var(--muted);
   font-weight: 600;
 }
-body.page-stock-penetration .sp-clock-val {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-clock-val {
   font-family: var(--mono);
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
-body.page-stock-penetration .sp-detail-card .tech-fold {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-detail-card .tech-fold {
   margin-top: 12px;
 }
-body.page-stock-penetration .sp-head {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-head {
   align-items: flex-start;
 }
 /* 数值负绿正红：收益均值用涨跌色，与纸感令牌一致 */
-body.page-stock-penetration .sp-up {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-up {
   color: var(--up);
 }
-body.page-stock-penetration .sp-down {
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-down {
   color: var(--down);
 }
+
+/* ============ 个股交易规则追踪专属：主次同格、分类卡、四轨曲线、限制折叠 ============ */
+/* 主次同格：宽表收列后主值 + 短注堆叠；涨跌色只用于数值。 */
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-cell {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  line-height: 1.4;
+}
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-cell .sp-primary.sp-up { color: var(--up); }
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-cell .sp-primary.sp-down { color: var(--down); }
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-cell .sp-sub.sp-up { color: var(--up); font-weight: 600; }
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .sp-cell .sp-sub.sp-down { color: var(--down); font-weight: 600; }
+/* KPI 净贡献用涨跌色（覆盖 .kpi-strip .metric 的墨色）。 */
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .kpi-strip .metric.sp-up { color: var(--up); }
+:is(body.page-stock-penetration, body.page-stock-rule-tracking) .kpi-strip .metric.sp-down { color: var(--down); }
+/* 分类卡：方角印章，赭石选中，风控负向结论独立梅紫（sp-pill-danger）。 */
+body.page-stock-rule-tracking .sp-cat-card {
+  border-radius: 2px;
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--paper) 70%, #fff);
+}
+body.page-stock-rule-tracking .sp-cat-card:hover { border-color: var(--accent-line); }
+body.page-stock-rule-tracking .sp-cat-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+body.page-stock-rule-tracking .sp-cat-head strong { font-family: var(--display); }
+body.page-stock-rule-tracking .sp-cat-val { font-family: var(--display); letter-spacing: 0; }
+/* 四轨曲线：母 ETF 板岩 / 权重琥珀 / 纯榜相位蓝 / 融合赭石；红绿只留给涨跌。 */
+body.page-stock-rule-tracking .sp-line-etf { background: var(--quiet); }
+body.page-stock-rule-tracking .sp-line-tw { background: var(--amber); }
+body.page-stock-rule-tracking .sp-line-pure { background: var(--phase-new); }
+body.page-stock-rule-tracking .sp-line-fused { background: var(--accent); }
+body.page-stock-rule-tracking .sp-svg-etf { stroke: var(--quiet); }
+body.page-stock-rule-tracking .sp-svg-tw { stroke: var(--amber); }
+body.page-stock-rule-tracking .sp-svg-pure { stroke: var(--phase-new); }
+body.page-stock-rule-tracking .sp-svg-fused { stroke: var(--accent); }
+body.page-stock-rule-tracking .sp-chart-wrap .validation-chart line { stroke: var(--line-soft); }
+body.page-stock-rule-tracking .sp-chart-wrap .validation-chart line[stroke-width="1.2"] { stroke: var(--quiet); }
+body.page-stock-rule-tracking .sp-chart-wrap .validation-chart text { fill: var(--muted); }
+/* 限制规则整块折叠：summary 带净贡献短签，展开后才是口径 / 指标 / 分类 / 规则 / 逐笔。 */
+body.page-stock-rule-tracking .sp-restriction-fold > summary { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+body.page-stock-rule-tracking .sp-restriction-fold > summary b { margin-left: auto; font-family: var(--display); font-size: 16px; }
+body.page-stock-rule-tracking .sp-restriction-fold > summary::after { margin-left: 8px; }
+body.page-stock-rule-tracking .sp-restriction-body { display: grid; gap: 14px; }
+body.page-stock-rule-tracking .sp-restriction-body .sp-kpi-strip { margin-bottom: 0; }
+body.page-stock-rule-tracking .sp-restriction-body .tech-fold table { max-width: 760px; }
+body.page-stock-rule-tracking .sp-restriction-body .tech-fold td:first-child { color: var(--muted); white-space: nowrap; width: 132px; }

@@ -303,6 +303,53 @@ test("login, overview reuse, and initial WS snapshot deduplicate /overview reque
   assert.equal(overviewCalls,3);
 });
 
+test("login failure keeps the token cleared and shows a friendly Chinese error without entering the workspace",async()=>{
+  const nodes=new Map();
+  const submitBtn=new Element("button",null);
+  const makeNode=(tag,id)=>{
+    const el=new Element(tag,document);
+    if (id==="login-form") {
+      const tokenInput=new Element("input",document);
+      tokenInput.name="token"; tokenInput.value="bad-tok";
+      el.elements={token:tokenInput};
+      el.querySelector=()=>submitBtn;
+      el.reset=()=>{};
+    }
+    return el;
+  };
+  const document={
+    createElement(tag){return new Element(tag,this);},
+    createTextNode(text){const node=this.createElement("#text");node.textContent=text;return node;},
+    getElementById(id){if(!nodes.has(id))nodes.set(id,makeNode("div",id));return nodes.get(id);},
+    querySelectorAll(){return [];},
+    querySelector(){return null;},
+  };
+  document.body=document.createElement("body");
+  const fetch=async(url)=>{
+    if (url==="/api/v2/workspace/overview") return {ok:false,json:async()=>({error:"AUTH_REQUIRED"})};
+    return {ok:true,json:async()=>({})};
+  };
+  const scheduled=[];
+  const context=vm.createContext({
+    window:{},document,Node:Element,Intl,Date,URL,URLSearchParams,fetch,
+    setTimeout:(fn)=>scheduled.push(fn),clearTimeout:()=>{},
+    location:{href:"http://127.0.0.1/",protocol:"http:"},
+  });
+  vm.runInContext(readFileSync(new URL("../web/app.js",import.meta.url),"utf8"),context);
+  document.getElementById("login").hidden=false;
+  document.getElementById("workspace").hidden=true;
+
+  await nodes.get("login-form").dispatch("submit",{currentTarget:nodes.get("login-form")});
+  await settle();
+  // 校验与提交逻辑不变：令牌清空、停留登录页、按钮恢复可用，错误为中文友好文案。
+  assert.equal(nodes.get("login-status").textContent,"访问令牌无效");
+  assert.equal(vm.runInContext("state.token",context),"");
+  assert.equal(nodes.get("login").hidden,false);
+  assert.equal(nodes.get("workspace").hidden,true);
+  assert.equal(submitBtn.disabled,false);
+  assert.ok(!document.body.className.includes("page-overview"));
+});
+
 const byTestId=(root,id)=>walk(root,node=>node.dataset&&node.dataset.testid===id)[0];
 const headColumns=(root,testid)=>{const wrap=byTestId(root,testid);const table=wrap.children[0];return table.children[0].children[0].children.length;};
 

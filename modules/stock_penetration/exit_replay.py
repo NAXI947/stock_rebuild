@@ -497,6 +497,9 @@ def _json(val):
 
 def replay_due_exits(ledger, calendar_days, *, now=None, exit_policy_version=EXIT_POLICY_VERSION, limit=50):
     """Persist sim_exits & exit_events from already-stored 1m bars. Zero external requests."""
+    from .exit_thresholds import params
+    from modules.strategy_hermes.stage2 import market_regime
+
     ns = ledger.ns
     now_dt = (now or datetime.now(CHINA)).astimezone(CHINA)
     ordered_days = sorted({str(d) for d in calendar_days})
@@ -505,11 +508,16 @@ def replay_due_exits(ledger, calendar_days, *, now=None, exit_policy_version=EXI
     with ledger._connect() as conn, conn.transaction():
         rows = conn.execute(
             """SELECT e.id, e.run_id, e.symbol, e.entry_price, e.roundtrip_bps, e.rule_ref,
-                      r.trade_date, c.board_type
+                      r.trade_date, c.board_type, e.decision_at, p.version, p.parameters
                FROM stk_pen_entries e
                JOIN stk_pen_runs r ON r.ns = e.ns AND r.id = e.run_id
                LEFT JOIN stk_pen_candidates c ON c.ns = e.ns AND c.run_id = e.run_id AND c.stock_code = e.symbol
-               WHERE e.ns = %s AND e.status = 'FILLABLE' AND e.asset_type = 'STOCK'
+               LEFT JOIN LATERAL (
+                   SELECT version, parameters FROM stk_pen_exit_parameter_sets p
+                   WHERE p.ns=e.ns AND p.applied_at <= e.decision_at
+                   ORDER BY p.applied_at DESC, p.version DESC LIMIT 1
+               ) p ON true
+               WHERE e.decision_at <= %s AND e.ns = %s AND e.status = 'FILLABLE' AND e.asset_type = 'STOCK'
                  AND NOT EXISTS (
                      SELECT 1 FROM stk_pen_sim_exits s
                      WHERE s.ns = e.ns AND s.entry_id = e.id AND s.exit_policy_version = %s
@@ -517,20 +525,35 @@ def replay_due_exits(ledger, calendar_days, *, now=None, exit_policy_version=EXI
                  )
                ORDER BY r.trade_date ASC, e.id ASC
                LIMIT %s""",
-            (ns, exit_policy_version, limit),
+            (now_dt, ns, exit_policy_version, limit),
         ).fetchall()
 
-        for entry_id, run_id, symbol, entry_px, bps, rule_ref, t_date, board_type in rows:
+        regimes = {}
+        for entry_id, run_id, symbol, entry_px, bps, rule_ref, t_date, board_type, decision, version, raw_params in rows:
             t_str = t_date.isoformat() if isinstance(t_date, date) else str(t_date)
             later_days = [d for d in ordered_days if d > t_str][:EXIT_TRUNCATE_OPEN_DAYS]
             if not later_days or not board_type or board_type not in ("MAINBOARD", "CHINEXT", "STAR"):
                 continue
 
+            cfg = regime = None
+            if version is not None:
+                previous = [d for d in ordered_days if d < t_str]
+                if not previous:
+                    continue
+                key = (previous[-1], decision)
+                if key not in regimes:
+                    regimes[key] = market_regime.classify(
+                        market_regime.stored_series(conn, at=decision), previous[-1], "DUAL")
+                if regimes[key]["flags"]:
+                    continue
+                regime = regimes[key]["market_regime"]
+                cfg = params(_json(raw_params)[board_type][regime])
             obs_rows = conn.execute(
                 """SELECT trade_date, batch_id, payload FROM stk_pen_observations
-                   WHERE ns = %s AND symbol = %s AND dataset = 'KLINE_1M' AND trade_date = ANY(%s::date[])
+                   WHERE ns = %s AND symbol = %s AND dataset = 'KLINE_1M' AND trade_date = ANY(%s::date[]) AND available_at <= %s
+                     AND source_at<=received_at AND received_at<=available_at AND quality='VALID'
                    ORDER BY trade_date ASC, available_at DESC, batch_id DESC""",
-                (ns, symbol, later_days),
+                (ns, symbol, later_days, now_dt),
             ).fetchall()
             bars_by_day = {}
             batches = []
@@ -540,15 +563,17 @@ def replay_due_exits(ledger, calendar_days, *, now=None, exit_policy_version=EXI
                     continue
                 bars_by_day[ds] = (_json(raw) or {}).get("bars") or []
                 batches.append(bid)
-            all_bars = [b for ds in later_days for b in bars_by_day.get(ds, ())]
+            all_bars = [b for ds in later_days for b in bars_by_day.get(ds, ())
+                        if b.get("bar_at") and moment(b["bar_at"]) <= now_dt]
 
-            # Daily limits from stored INSTRUMENT observations (or entry rule_ref fallback for T+1 only).
+            # Never substitute entry-day limits for a later trading session.
             daily_limits = {}
             inst_rows = conn.execute(
                 """SELECT DISTINCT ON (trade_date) trade_date, payload FROM stk_pen_observations
-                   WHERE ns = %s AND symbol = %s AND dataset = 'INSTRUMENT' AND trade_date = ANY(%s::date[])
+                   WHERE ns = %s AND symbol = %s AND dataset = 'INSTRUMENT' AND trade_date = ANY(%s::date[]) AND available_at <= %s
+                     AND source_at<=received_at AND received_at<=available_at AND quality='VALID'
                    ORDER BY trade_date ASC, available_at DESC, batch_id DESC""",
-                (ns, symbol, later_days),
+                (ns, symbol, later_days, now_dt),
             ).fetchall()
             for d_val, raw in inst_rows:
                 ds = d_val.isoformat() if isinstance(d_val, date) else str(d_val)
@@ -556,11 +581,13 @@ def replay_due_exits(ledger, calendar_days, *, now=None, exit_policy_version=EXI
                 daily_limits[ds] = {"limit_up": payload.get("limit_up"), "limit_down": payload.get("limit_down")}
 
             sim = simulate_exit(
-                entry_price=entry_px, board_type=board_type, trade_date=t_str,
+                entry_price=entry_px, board_type=board_type, trade_date=t_str, params=cfg,
                 window_days=later_days, raw_bars=all_bars, daily_limits=daily_limits,
                 roundtrip_bps=Decimal(str(bps)) if bps is not None else STOCK_ROUNDTRIP_BPS,
             )
-            src_hash = fingerprint([entry_id, batches, daily_limits, sim["exit_status"], str(sim["exit_price"])])
+            src_hash = fingerprint([entry_id, version, regime, sim["params_hash"], batches, daily_limits,
+                                    sim["exit_status"], str(sim["exit_price"]), str(sim["last_bar_at"]),
+                                    str(sim["trigger_at"]), str(sim["line"]), str(sim["peak"])])
             prev = conn.execute(
                 "SELECT revision, source_hash FROM stk_pen_sim_exits WHERE ns=%s AND entry_id=%s AND exit_policy_version=%s ORDER BY revision DESC LIMIT 1",
                 (ns, entry_id, exit_policy_version),
@@ -576,9 +603,9 @@ def replay_due_exits(ledger, calendar_days, *, now=None, exit_policy_version=EXI
                        last_bar_at, trigger_at, trigger_reason, flags, exit_status,
                        blocked_reason, blocked_since, exit_at, exit_trade_date, price_source,
                        exit_price, exit_ret_net, last_mark, last_mark_ret_net, time_exit_control,
-                       source_hash, available_at
+                       source_hash, available_at, stock_version, stock_regime
                    ) VALUES (%s,%s,%s,%s::date,%s,%s,%s,%s,%s::date,%s::date,%s,%s,%s,%s,%s,%s,%s::jsonb,%s,
-                             %s,%s::date,%s,%s::date,%s,%s,%s,%s,%s,%s::jsonb,%s,%s)
+                             %s,%s::date,%s,%s::date,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s)
                    RETURNING id""",
                 (
                     ns, entry_id, run_id, t_str, exit_policy_version, next_rev,
@@ -589,7 +616,7 @@ def replay_due_exits(ledger, calendar_days, *, now=None, exit_policy_version=EXI
                     sim["price_source"], sim["exit_price"], sim["exit_ret_net"],
                     sim["last_mark"], sim["last_mark_ret_net"],
                     encode(sim["time_exit_control"]) if sim["time_exit_control"] is not None else None,
-                    src_hash, now_dt,
+                    src_hash, now_dt, version, regime,
                 ),
             ).fetchone()[0]
             for ev in sim["events"]:
@@ -604,5 +631,8 @@ def replay_due_exits(ledger, calendar_days, *, now=None, exit_policy_version=EXI
                         encode(ev.get("flags") or []), ev["status"], encode(ev.get("evidence_ref") or {}),
                     ),
                 )
+            from .sampling import _emit_outbox
+            _emit_outbox(conn, ns, f"stock-sim-exit:{sim_id}", run_id, now_dt,
+                         {"entry_id": entry_id, "stock_version": version, "status": sim["exit_status"]})
             created += 1
     return {"sim_exits_written": created}

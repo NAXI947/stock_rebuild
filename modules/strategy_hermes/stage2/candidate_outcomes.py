@@ -191,7 +191,7 @@ def project(ledger, *, limit=ROUNDS_PER_TICK):
 
 # ---------------------------------------------------------------- daily bars
 
-def load_bars(ledger, days, codes):
+def load_bars(ledger, days, codes, *, as_of=None):
     """Stored TickFlow daily bars of the candidate ETFs as ``{day: {etf: bar}}``.
 
     A session is present once the latest product batch covers it. An ETF without a row on such a
@@ -204,15 +204,16 @@ def load_bars(ledger, days, codes):
     with ledger._connect() as conn:
         latest = conn.execute(
             """SELECT scope->>'end_date', collected_at FROM supplier_market_batches
-               WHERE provider=%s AND endpoint=%s ORDER BY collected_at DESC, batch_id DESC LIMIT 1""",
-            (PROVIDER, DAILY)).fetchone()
+               WHERE provider=%s AND endpoint=%s AND (%s::timestamptz IS NULL OR collected_at<=%s)
+               ORDER BY collected_at DESC, batch_id DESC LIMIT 1""",
+            (PROVIDER, DAILY, as_of, as_of)).fetchone()
         if not latest or not latest[0] or len(latest[0]) != 8:
             return {}
         rows = conn.execute(
             """SELECT DISTINCT ON (scope->>'ts_code') scope->>'ts_code', body FROM supplier_market_batches
-               WHERE provider=%s AND endpoint=%s AND collected_at>=%s AND scope->>'ts_code'=ANY(%s)
+               WHERE provider=%s AND endpoint=%s AND collected_at>=%s AND collected_at<=%s AND scope->>'ts_code'=ANY(%s)
                ORDER BY scope->>'ts_code', collected_at DESC, batch_id DESC""",
-            (PROVIDER, DAILY, latest[1] - timedelta(days=BAR_LOOKBACK_DAYS), codes)).fetchall()
+            (PROVIDER, DAILY, latest[1] - timedelta(days=BAR_LOOKBACK_DAYS), latest[1], codes)).fetchall()
     covered = f"{latest[0][:4]}-{latest[0][4:6]}-{latest[0][6:]}"
     result = {day: {} for day in days if day <= covered}
     for code, body in rows:

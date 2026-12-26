@@ -42,3 +42,9 @@ ETF 历史统计（`etf_statistics_daily/adj`，来源 TickFlow）也不走本�
 python -B -m unittest discover -s tests -p 'test_data_updates*.py' -v
 node --check web/data-updates.js
 ```
+
+## 个股行情复用
+
+原 worker 中的 [consumer](../modules/stock_penetration/consumer.py) 在前向模式读取最多 20 个到期的 MAIN/R2 窗口。公共 [TickFlow 采集器](../modules/strategy_hermes/stage2/penetration_collect.py) 对同交易日、同时开放的需求逐窗检查已存报价与五档配对，再复用符合时间条件的 ETF 快照。证券资料单独去重。剩余标的按接口取并集，按每批 15 个拆分。15 是程序分批值。采样沿用每需求 6 次上限和 3 秒退避。每笔仍按本窗口选取第一对有效行情。报价与盘口源时间最多相差 5 秒，接收延迟最多 10 秒。结算使用采集提交后的数据库时钟。
+
+盘后按交易日合并最多 10 个 KLINE_T1 需求，复用已存有效未复权 1 分钟数据。只对缺失标的重试，最多 3 次，退避 60 秒。当日合约资料可按需补取，旧交易日不能套用今日证券资料。固定标尺只为当天到期的可买样本新增分钟线需求。旧 PARTIAL 参考记录在有更新的分钟线或个股日线时重新进入队列。回放、页面、导出和重连均不直接访问供应商。存储与通知同事务提交，Redis 投递沿用原通道。无新定时器、线程或 WebSocket。

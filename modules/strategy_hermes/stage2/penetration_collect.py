@@ -334,9 +334,7 @@ class SharedPenetrationCollector:
 
     def _fetch_klines_1m(self, symbols, trade_date_str):
         base_url = TICKFLOW_URL.removesuffix("/quotes") + "/klines/batch?"
-        received = datetime.now(CHINA)
         merged_data = {}
-        chunk_batches = []
         for i in range(0, len(symbols), 15):
             chunk = symbols[i : i + 15]
             url = base_url + urlencode(
@@ -345,11 +343,11 @@ class SharedPenetrationCollector:
             req = Request(url, headers=dict(self._headers()))
             self.stats["physical_requests"] += 1
             body = fetch(req, timeout=20)
-            chunk_batches.append(body)
             part = body.get("data") or {}
             if isinstance(part, dict):
                 merged_data.update(part)
-        batch_id = fingerprint(["tickflow", "klines_1m", trade_date_str, symbols, len(merged_data), sorted(merged_data.keys())])
+        received = datetime.now(CHINA)
+        batch_id = fingerprint(["tickflow", "klines_1m", trade_date_str, merged_data])
         obs_list = []
         for sym in symbols:
             series = merged_data.get(sym)
@@ -359,7 +357,7 @@ class SharedPenetrationCollector:
             bars = []
             for i, ts_ms in enumerate(ts_list):
                 dt = moment(instant(ts_ms, received, milliseconds=True))
-                if dt.date().isoformat() != trade_date_str:
+                if dt > received or dt.date().isoformat() != trade_date_str:
                     continue
                 bars.append({
                     "bar_at": dt.isoformat(),
@@ -390,42 +388,124 @@ class SharedPenetrationCollector:
             })
         return batch_id, obs_list
 
-    def fulfill_demand(self, demand_id):
-        """Fetch missing datasets outside DB transactions, then commit observations + Outbox atomically."""
+    def fulfill_klines(self, ids, *, paused):
+        """Merge compatible end-of-day requests, retry only missing symbols."""
+        ns = self.ledger.ns
+        groups = {}
         with self.ledger._connect() as conn:
-            row = conn.execute(
-                """SELECT id, report_fk, purpose, window_id, trade_date, symbols, fields,
-                          not_before, deadline_at, status, attempts
-                   FROM stk_pen_demands WHERE ns=%s AND id=%s""",
-                (self.ledger.ns, demand_id),
-            ).fetchone()
-        if not row:
-            return {"status": "NOT_FOUND"}
-        d_id, report_fk, purpose, win_id, t_date, raw_syms, raw_fields, not_before, deadline_at, status, attempts = row
-        if status in ("SETTLED", "DONE"):
-            return {"status": "ALREADY_DONE"}
-        now_mono = monotonic()
-        if purpose in ("MAIN", "R2"):
-            if status == "LATE" or datetime.now(CHINA) >= deadline_at.astimezone(CHINA) or attempts >= 6:
-                return {"status": "EXPIRED_OR_CAPPED"}
-            if now_mono < self._demand_retry_after.get(d_id, 0.0):
-                return {"status": "BACKOFF"}
-            self._demand_retry_after[d_id] = now_mono + 3.0
-        elif purpose == "KLINE_T1":
-            if attempts >= 3 or now_mono < self._demand_retry_after.get(d_id, 0.0):
-                return {"status": "BACKOFF_OR_CAPPED"}
-            self._demand_retry_after[d_id] = now_mono + 60.0
-        trade_date_str = t_date.isoformat()
-        symbols = sorted(set(json.loads(raw_syms) if isinstance(raw_syms, (str, bytes)) else (raw_syms or [])))
-        fields = list(json.loads(raw_fields) if isinstance(raw_fields, (str, bytes)) else (raw_fields or []))
-        if not symbols:
-            return {"status": "EMPTY"}
+            rows = conn.execute("""SELECT id,trade_date,symbols FROM stk_pen_demands
+                WHERE ns=%s AND id=ANY(%s) AND purpose='KLINE_T1' AND status='PENDING'
+                AND attempts<3 AND not_before<=clock_timestamp() ORDER BY id""", (ns, ids)).fetchall()
+        for key, day, raw in rows:
+            if monotonic() >= self._demand_retry_after.get(key, 0):
+                groups.setdefault(day, {})[key] = set(json.loads(raw) if isinstance(raw, str) else raw)
+        for day, requests in groups.items():
+            if paused():
+                return
+            symbols = set.union(*requests.values())
+            with self.ledger._connect() as conn:
+                present = {r[0] for r in conn.execute("""SELECT DISTINCT symbol FROM stk_pen_observations
+                    WHERE ns=%s AND trade_date=%s AND dataset='KLINE_1M' AND quality='VALID'
+                    AND symbol=ANY(%s) AND available_at<=clock_timestamp()
+                    AND source_at<=received_at AND received_at<=available_at
+                    AND payload->>'period'='1m' AND payload->>'adjust'='none'""",
+                    (ns, day, sorted(symbols))).fetchall()}
+            missing = sorted(symbols - present)
+            self.stats["cache_hits"] += len(present)
+            batches, observations = [], []
+            # TickFlow instruments are current-day metadata. Never relabel them for old sessions.
+            if day == datetime.now(CHINA).date():
+                with self.ledger._connect() as conn:
+                    needed = [r[0] for r in conn.execute("""SELECT DISTINCT e.symbol
+                        FROM stk_pen_entries e WHERE e.ns=%s AND e.asset_type='STOCK'
+                        AND e.status='FILLABLE' AND e.symbol=ANY(%s) AND NOT EXISTS (
+                            SELECT 1 FROM stk_pen_observations o WHERE o.ns=e.ns AND o.symbol=e.symbol
+                            AND o.trade_date=%s AND o.dataset='INSTRUMENT' AND o.quality='VALID')
+                        ORDER BY e.symbol""", (ns,sorted(symbols),day)).fetchall()]
+                for start in range(0, len(needed), 15):
+                    if paused():
+                        return
+                    try:
+                        batch, items = self._fetch_instruments(needed[start:start+15], day.isoformat())
+                        batches.append(batch)
+                        observations.extend(items)
+                    except Exception as exc:
+                        self.stats["failures"] += 1
+                        LOG.warning("Instrument batch failed: %s", type(exc).__name__)
+            for start in range(0, len(missing), 15):
+                if paused():
+                    break
+                try:
+                    batch, items = self._fetch_klines_1m(missing[start:start+15], day.isoformat())
+                    batches.append(batch)
+                    observations.extend(items)
+                except Exception as exc:
+                    self.stats["failures"] += 1
+                    LOG.warning("Minute batch failed: %s", type(exc).__name__)
+            stopped = paused()
+            with self.ledger._connect() as conn, conn.transaction():
+                for obs in observations:
+                    if obs["dataset"] == "KLINE_1M":
+                        present.add(obs["symbol"])
+                    _save_observation(conn, ns, obs)
+                if observations:
+                    _emit_dataset_outbox(conn, ns, "minutes:"+fingerprint(batches), min(requests),
+                                         datetime.now(CHINA), {"batches": batches, "demands": sorted(requests)})
+                for key, wanted in requests.items():
+                    if stopped and not wanted <= present:
+                        continue
+                    conn.execute("""UPDATE stk_pen_demands SET attempts=attempts+1,
+                        status=CASE WHEN %s THEN 'DONE' WHEN attempts>=2 THEN 'FAILED' ELSE 'PENDING' END,
+                        shared_demand_ref=%s WHERE ns=%s AND id=%s AND status='PENDING'""",
+                        (wanted <= present, fingerprint(batches), ns, key))
+                    self._demand_retry_after[key] = monotonic()+60
 
+    def fulfill_intraday(self, ids, *, paused):
+        """Union only already-open MAIN/R2 windows. Each window is settled separately."""
+        from modules.stock_penetration import MAX_RECEIVE_LATENCY_SECONDS, MAX_QUOTE_BOOK_SKEW_SECONDS
+        from modules.stock_penetration.entry import select_first_valid_pair
+        from modules.stock_penetration.sampling import _fetch_obs_for_window
+
+        ns = self.ledger.ns
+        now = datetime.now(CHINA)
+        with self.ledger._connect() as conn:
+            rows = conn.execute("""SELECT id,report_fk,symbols,fields,not_before,deadline_at
+                FROM stk_pen_demands WHERE ns=%s AND id=ANY(%s) AND trade_date=%s
+                AND purpose IN ('MAIN','R2') AND status='PENDING' AND attempts<6
+                AND not_before<%s AND deadline_at>%s ORDER BY deadline_at,id LIMIT 20""",
+                (ns,ids,now.date(),now,now)).fetchall()
+            allowed = [r for r in rows if self._demand_retry_after.get(r[0],0)<=monotonic()]
+            if not allowed or paused():
+                return {"status":"NO_DUE_DEMAND"}
+            wanted, instruments = set(), set()
+            for key, _, raw, fields, start, end in allowed:
+                syms = set(json.loads(raw) if isinstance(raw,str) else raw)
+                if "INSTRUMENT" in (json.loads(fields) if isinstance(fields,str) else fields):
+                    instruments.update(syms)
+                for sym in syms - wanted:
+                    quotes, books = _fetch_obs_for_window(conn,ns,now.date().isoformat(),sym,start,now)
+                    if select_first_valid_pair(quotes,books,start,now)[2]:
+                        wanted.add(sym)
+                    else:
+                        self.stats["cache_hits"] += 1
+            if instruments:
+                instruments.difference_update(r[0] for r in conn.execute("""SELECT DISTINCT symbol
+                    FROM stk_pen_observations WHERE ns=%s AND dataset='INSTRUMENT' AND trade_date=%s
+                    AND symbol=ANY(%s) AND quality='VALID' AND available_at<=%s""",
+                    (ns,now.date(),sorted(instruments),now)).fetchall())
+        demand_ids = [r[0] for r in allowed]
+        for key in demand_ids:
+            self._demand_retry_after[key] = monotonic()+3
+        d_id, report_fk = allowed[0][:2]
+        not_before = max(r[4] for r in allowed)
+        deadline_at = min(r[5] for r in allowed)
+        trade_date_str = now.date().isoformat()
+        symbols = sorted(wanted)
         collected = []
         batches = []
         # Reuse already-committed LIVE_ETFS snapshot quotes if they fall strictly inside (not_before, deadline_at].
         remaining_quote_syms = list(symbols)
-        if "QUOTE" in fields:
+        if symbols:
             try:
                 with self.ledger._connect() as conn:
                     live = read_snapshot(conn, self.ledger.ns, LIVE_ETFS)
@@ -437,7 +517,8 @@ class SharedPenetrationCollector:
                         if not q:
                             continue
                         s_at = moment(q["observed_at"])
-                        if not_before < s_at <= deadline_at and recv <= deadline_at:
+                        if (not_before < s_at <= recv <= now and (recv-s_at).total_seconds() <= MAX_RECEIVE_LATENCY_SECONDS
+                                and (now-s_at).total_seconds() < MAX_QUOTE_BOOK_SKEW_SECONDS):
                             reused.append({
                                 "batch_id": live["snapshot_id"],
                                 "dataset": "QUOTE",
@@ -456,37 +537,26 @@ class SharedPenetrationCollector:
                             remaining_quote_syms.remove(sym)
                             self.stats["cache_hits"] += 1
                     collected.extend(reused)
-            except Exception:
-                pass
-
-        missing_inst_syms = list(symbols)
-        if "INSTRUMENT" in fields:
-            with self.ledger._connect() as conn:
-                existing_inst = {
-                    r[0]
-                    for r in conn.execute(
-                        """SELECT DISTINCT symbol FROM stk_pen_observations
-                           WHERE ns=%s AND dataset='INSTRUMENT' AND trade_date=%s::date AND symbol=ANY(%s)""",
-                        (self.ledger.ns, trade_date_str, symbols),
-                    ).fetchall()
-                }
-            missing_inst_syms = [s for s in symbols if s not in existing_inst]
+                    if reused:
+                        batches.append(live["snapshot_id"])
+            except (KeyError, ValueError, TypeError):
+                LOG.warning("Invalid shared ETF quote snapshot")
 
         for field_name, fn, syms in (
-            ("INSTRUMENT", self._fetch_instruments, missing_inst_syms),
+            ("INSTRUMENT", self._fetch_instruments, sorted(instruments)),
             ("QUOTE", self._fetch_quotes, remaining_quote_syms),
             ("DEPTH", self._fetch_depth, symbols),
-            ("KLINE_1M", self._fetch_klines_1m, symbols),
         ):
-            if field_name not in fields or not syms:
-                continue
-            try:
-                bid, obs_list = fn(syms, trade_date_str)
-                batches.append(bid)
-                collected.extend(obs_list)
-            except Exception as exc:
-                self.stats["failures"] += 1
-                LOG.warning("Penetration %s fetch failed: %s", field_name, type(exc).__name__)
+            for offset in range(0,len(syms),15):
+                if paused() or datetime.now(CHINA) >= deadline_at:
+                    break
+                try:
+                    bid, obs_list = fn(syms[offset:offset+15], trade_date_str)
+                    batches.append(bid)
+                    collected.extend(obs_list)
+                except Exception as exc:
+                    self.stats["failures"] += 1
+                    LOG.warning("Penetration %s fetch failed: %s", field_name, type(exc).__name__)
 
         # T2 atomic commit: observations + Outbox together.
         stored = 0
@@ -501,16 +571,9 @@ class SharedPenetrationCollector:
                     conn, self.ledger.ns,
                     f"obs:{d_id}:{fingerprint(batches)[:16]}",
                     report_fk, now_db,
-                    {"demand_id": d_id, "batches": batches, "stored": stored},
+                    {"demand_ids": demand_ids, "batches": batches, "stored": stored},
                 )
-            if purpose == "KLINE_T1" and (stored > 0 or attempts + 1 >= 3):
-                conn.execute(
-                    "UPDATE stk_pen_demands SET status='DONE', shared_demand_ref=%s, attempts=attempts+1 WHERE ns=%s AND id=%s",
-                    (",".join(batches)[:200] if batches else None, self.ledger.ns, d_id),
-                )
-            else:
-                conn.execute(
-                    "UPDATE stk_pen_demands SET shared_demand_ref=%s, attempts=attempts+1 WHERE ns=%s AND id=%s",
-                    (",".join(batches)[:200] if batches else None, self.ledger.ns, d_id),
-                )
+            conn.execute("""UPDATE stk_pen_demands SET shared_demand_ref=%s,attempts=attempts+1
+                WHERE ns=%s AND id=ANY(%s) AND status='PENDING'""",
+                (fingerprint(batches),ns,demand_ids))
         return {"status": "COLLECTED", "stored": stored, "batches": batches}

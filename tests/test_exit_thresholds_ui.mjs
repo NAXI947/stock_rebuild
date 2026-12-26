@@ -150,3 +150,30 @@ test("a scheduled version turns the header pending and shows in the KPI strip",a
   assert.equal(pending.children[1].textContent,"v1");
   assert.ok(pending.children[1].className.includes("pending"));
 });
+test("个股独立页面编辑九组参数，重新编辑即使预览失效", async()=>{
+  const window={}, screen=new Node("div"), calls=[];
+  vm.runInNewContext(readFileSync(new URL("../web/stock-exit-thresholds.js",import.meta.url),"utf8"),
+    {window,document:{createElement:tag=>new Node(tag)}});
+  const template={};
+  for(const b of ["MAINBOARD","CHINEXT","STAR"]){
+    template[b]={};
+    for(const r of Object.keys(PARAMS))
+      template[b][r]={sl:"0.04",gain1:"0.025",trail1:"0.02",gain2:"0.05",trail2:"0.015",limit_up_break:"0.015"};
+  }
+  const api=async(path,method,body)=>{
+    calls.push([path,method,structuredClone(body)]);
+    return method?{changes:[],preview_id:"p",effective_date:"2026-12-28"}:{template,history:[]};
+  };
+  await window.renderStockExitThresholds({screen,api,apiRoot:"/api",isCurrent:()=>true});
+  assert.equal(walk(screen,n=>n.tagName==="input").length,54);
+  const field=byName(screen,"MAINBOARD.BULL_OFFENSE.sl");
+  field.value="4.25";
+  await field.fire("input");
+  await byText(screen,"预览影响").fire("click");
+  assert.equal(calls[1][0],"/api/stock-exit-thresholds/preview");
+  assert.equal(calls[1][2].parameters.MAINBOARD.BULL_OFFENSE.sl,"0.042500");
+  assert.ok(byText(screen,"提交预约"));
+  await field.fire("input");
+  assert.equal(byText(screen,"提交预约"),undefined);
+  assert.equal(calls.length,2);
+});

@@ -195,6 +195,10 @@
       : `P3-B 动态退出回放：${stageLabel((met.exit_replay || {}).status)}`;
     wrap.append(el("p", `${fixedInfo} · ${exitInfo}`, "muted sp-note"));
 
+    const returns=met.exit_replay?.exit_ret_net;
+    if (returns) wrap.append(el("p",returns.count
+      ? `个股分钟退出 · 已退出 ${returns.count} 笔 · 平均净收益 ${fmtPct(returns.mean)} · 胜率 ${fmtPct(returns.positive_rate)}`
+      : "个股分钟退出待验证，旧记录与待退出记录不计收益。","muted"));
     const revs = met.by_account_revision || [];
     if (revs.length) {
       wrap.append(el("h3", "按账户修订分区的红灯归因"));
@@ -435,7 +439,7 @@
 
   window.stockPenetrationReload = () => spUI.reload && spUI.reload();
 
-  // === 个股交易规则追踪（参照 ETF交易规则追踪，以三档止盈止损门限为因果底座） ===
+  // === 个股交易规则追踪（参照 ETF交易规则追踪，母 ETF 使用 ETF 门限，个股只计可买且有独立门限版本的分钟退出） ===
   const srtUI = {
     start: "",
     end: "",
@@ -547,7 +551,7 @@
     const rev = thresholds.strategy_revision_id ? " · 策略 " + thresholds.strategy_revision_id : "";
     const used = thresholds.versions_used || [];
     const multi = used.length > 1 ? "（区间涉及门限 " + used.map((v) => "v" + v).join(" / ") + "，各笔按当时生效版本计算）" : "";
-    wrap.append(el("p", "当前因果门限底座 · " + ver + rev + multi, "muted sp-note"));
+    wrap.append(el("p", "ETF 日线诊断门限 · " + ver + rev + multi, "muted sp-note"));
     const fmt = (arr, sign = "") => arr ? (sign + (Number(arr[1]) * 100).toFixed(2) + "%–" + (Number(arr[2]) * 100).toFixed(2) + "%（" + arr[0] + "×ATR）") : "—";
     const rows = ["BEAR_DEFENSE", "RANGE_ROTATION", "BULL_OFFENSE"]
       .filter((k) => thresholds.regimes[k])
@@ -570,9 +574,9 @@
   function srtChartSection(data, reloadFn) {
     const box = el("section", undefined, "card sp-section");
     const head = el("div", undefined, "sp-detail-head");
-    head.append(el("h2", "四轨累计收益对比"));
+    head.append(el("h2", "四轨日均收益累加（非账户净值）"));
     const tabs = el("div", undefined, "sp-controls");
-    for (const [k, lbl] of [["all_mean", "全部主样本 T+1"], ["eval_mean", "三档门限模拟净收益"], ["fillable_mean", "仅 FILLABLE"]]) {
+    for (const [k, lbl] of [["all_mean", "全部主样本 T+1"], ["eval_mean", "门限模拟净收益"], ["fillable_mean", "仅 FILLABLE"]]) {
       const b = el("button", lbl, srtUI.series === k ? "primary" : "");
       b.type = "button";
       b.setAttribute("aria-pressed", String(srtUI.series === k));
@@ -596,14 +600,13 @@
     const series = SRT_TRACKS.map(([key, label, swatchCls, lineCls]) => {
       const byDay = Object.fromEntries((((tracks[key] || {}).daily) || []).map((d) => [d.trade_date, d]));
       let total = 0;
-      let seen = false;
       const points = days.map((day) => {
         const val = byDay[day] ? byDay[day][field] : null;
         if (val !== null && val !== undefined) {
           total += Number(val);
-          seen = true;
+          return {day, total, daily: val};
         }
-        return seen ? {day, total, daily: val} : null;
+        return null;
       });
       return {key, label, swatchCls, lineCls, points};
     });
@@ -627,7 +630,7 @@
       legend.append(item);
     }
 
-    const svg = srtSvg("svg", {viewBox: `0 0 ${width} ${height}`, role: "img", class: "validation-chart", "aria-label": "个股穿透四轨累计收益"});
+    const svg = srtSvg("svg", {viewBox: `0 0 ${width} ${height}`, role: "img", class: "validation-chart", "aria-label": "个股穿透四轨日均收益累加"});
     for (const tick of (lo < 0 && hi > 0 ? [lo, 0, hi] : [lo, (lo + hi) / 2, hi])) {
       svg.append(srtSvg("line", {x1: pad.l, x2: width - pad.r, y1: y(tick), y2: y(tick), stroke: tick === 0 ? "#94a3b8" : "#e2e8f0", "stroke-width": tick === 0 ? 1.2 : 1}));
       const tNode = srtSvg("text", {x: pad.l - 6, y: y(tick) + 4, "text-anchor": "end", fill: "#64748b", "font-size": 10});
@@ -643,10 +646,15 @@
       }
     });
     for (const s of series) {
-      const pts = s.points.map((p, i) => (p ? `${x(i)},${y(p.total)}` : null)).filter(Boolean);
-      if (pts.length > 1) {
-        svg.append(srtSvg("polyline", {points: pts.join(" "), fill: "none", "stroke-width": 2, class: s.lineCls}));
-      }
+      let segment = [];
+      [...s.points,null].forEach((p,i)=>{
+        if (p) segment.push(`${x(i)},${y(p.total)}`);
+        else {
+          if (segment.length>1) svg.append(srtSvg("polyline",{points:segment.join(" "),fill:"none","stroke-width":2,class:s.lineCls}));
+          if (segment.length===1) svg.append(srtSvg("circle",{cx:x(i-1),cy:y(s.points[i-1].total),r:2,class:s.lineCls}));
+          segment=[];
+        }
+      });
     }
     const wrap = el("div", undefined, "sp-chart-wrap");
     wrap.append(legend, svg);
@@ -676,7 +684,7 @@
     // 长说明、门限版本与底座表统一下沉到嵌套口径折叠。
     const caliber = techFold("口径与技术字段", "srt-impacts-caliber");
     caliber.body.append(
-      el("p", "覆盖母基信号与上游门禁、范围/状态/流动性、盘中禁追高与报价时效、五档盘口与 R2 回退、动态退出与跌停受阻五大类 18 项规则。因果同步「系统管理 → 止盈止损门限」，按个股板块涨跌幅及最小委托单位模拟净收益（双边 30bp）。正值表示少亏或保利，负值表示少赚或扩大回撤。", "muted")
+      el("p", "覆盖母基信号与上游门禁、范围/状态/流动性、盘中禁追高与报价时效、五档盘口与 R2 回退、动态退出与跌停受阻五大类 18 项规则。母 ETF 日线估算仅作对照。个股门限按入场版本结算，未成交、未退出和旧版缺少证据的样本留空。正值表示少亏或保利，负值表示少赚或扩大回撤。", "muted")
     );
     const basis = srtThresholdBasis(data.thresholds);
     if (basis) caliber.body.append(basis);
@@ -824,7 +832,7 @@
         ];
       });
 
-      const ruleTable = makeTable(["限制规则与触发条件", "触发（去重）", "正向 vs 负向", "T+1 / 评估期均值", "去重净贡献（元）", "评估结论", "明细"], ruleRows, "当前筛选条件下没有限制规则");
+      const ruleTable = makeTable(["限制规则与触发条件", "触发（去重）", "正向 vs 负向", "T+1 / 评估期均值", "去重估算净贡献（元）", "评估结论", "明细"], ruleRows, "当前筛选条件下没有限制规则");
       ruleTable.dataset.testid = "srt-rule-table";
       const eventTable = makeTable(["日期 / 轮次", "限制规则", "标的 / 母基", "触发详情 / 档位", "T+1 / 参考价", "评估涨跌 / 触线", "单笔影响 / 结论"], eventRows, "当前筛选条件下暂无触发记录");
       eventTable.dataset.testid = "srt-event-table";
@@ -930,7 +938,7 @@
       const copy = el("div");
       const concl = el("p", undefined, "page-conclusion");
       const conclText = el("span", data.status === "NOT_ENABLED" ? "研究模块未启用"
-        : `四轨一致 ${ag.pure_fused_same ?? 0}/${ag.primary_runs ?? 0} · 净贡献 ${srtSignedCny(t.total_net_impact_cny)}`);
+        : `两榜同股 ${ag.pure_fused_same ?? 0}/${ag.pure_fused_pairs ?? 0} · 净贡献 ${srtSignedCny(t.total_net_impact_cny)}`);
       conclText.dataset.testid = "srt-conclusion";
       const badge = el("span", data.status === "NOT_ENABLED" ? "未启用" : "就绪",
         "status-badge" + (data.status === "NOT_ENABLED" ? " badge-pending" : ""));
@@ -952,8 +960,8 @@
       for (const [label, value, sub, tone] of [
         ["融合右侧榜先止盈率", fusedAll.target_first == null ? "—" : fmtPct(fusedAll.target_first), `主样本 ${fusedAll.samples ?? 0} · 已判定 ${fusedAll.decided ?? 0} · T+1 均值 ${srtSignedPct(fusedAll.mean_t1_close)}`, ""],
         ["纯穿透评分榜先止盈率", pureAll.target_first == null ? "—" : fmtPct(pureAll.target_first), `主样本 ${pureAll.samples ?? 0} · 已判定 ${pureAll.decided ?? 0} · T+1 均值 ${srtSignedPct(pureAll.mean_t1_close)}`, ""],
-        ["四轨选股一致性", `${ag.pure_fused_same ?? 0} / ${ag.primary_runs ?? 0}`, `纯榜=融合 ${ag.pure_fused_same ?? 0} · 权重=融合 ${ag.top_weight_fused_same ?? 0} · 已锁榜 ${ag.ranked_runs ?? 0}`, ""],
-        ["去重净贡献（元）", srtSignedCny(t.total_net_impact_cny), `入场 ${srtSignedCny(t.entry_net_impact_cny)} · R2 ${srtSignedCny(t.r2_net_impact_cny)} · 动态退出 ${srtSignedCny(t.dynamic_exit_net_impact_cny)} · 跌停受阻 ${srtSignedCny(t.exit_hold_net_impact_cny)}`, srtTone(t.total_net_impact_cny)],
+        ["纯榜与融合榜同股率", `${ag.pure_fused_same ?? 0} / ${ag.pure_fused_pairs ?? 0}`, `纯榜=融合 ${ag.pure_fused_same ?? 0} · 权重=融合 ${ag.top_weight_fused_same ?? 0} · 已锁榜 ${ag.ranked_runs ?? 0}`, ""],
+        ["去重估算净贡献（元）", srtSignedCny(t.total_net_impact_cny), `入场 ${srtSignedCny(t.entry_net_impact_cny)} · R2 ${srtSignedCny(t.r2_net_impact_cny)} · 动态退出 ${srtSignedCny(t.dynamic_exit_net_impact_cny)} · 跌停受阻 ${srtSignedCny(t.exit_hold_net_impact_cny)}`, srtTone(t.total_net_impact_cny)],
       ]) {
         const c = el("section", undefined, "card");
         c.append(el("span", label, "muted"), el("strong", value, "metric" + (tone ? " " + tone : "")), el("small", sub, "muted"));
@@ -980,12 +988,12 @@
           a.target_first == null ? "—" : fmtPct(a.target_first),
           a.stop_first == null ? "—" : fmtPct(a.stop_first),
           srtStack(a.t1_up == null ? "—" : fmtPct(a.t1_up), srtSignedPct(a.mean_t1_close), "", srtTone(a.mean_t1_close)),
-          el("span", srtSignedPct(a.mean_eval_return), srtTone(a.mean_eval_return)),
+          srtStack(srtSignedPct(a.mean_eval_return), "有效 "+(a.eval_count??0)+" 笔", srtTone(a.mean_eval_return)),
           srtStack(srtSignedPct(a.mean_3d_max), srtSignedPct(a.mean_3d_min), srtTone(a.mean_3d_max), srtTone(a.mean_3d_min)),
         ];
       });
       const trackCard = el("section", undefined, "card sp-section");
-      const trackTable = makeTable(["轨道", "样本 / FILLABLE", "先止盈", "先止损", "T+1 收涨 / 均值", "门限模拟均值", "3日最高 / 最低"], trackRows, "暂无四轨数据");
+      const trackTable = makeTable(["轨道", "样本 / FILLABLE", "三日先达 +2.2%", "三日先达 −2.0%", "T+1 收涨 / 均值", "门限模拟均值", "3日最高 / 最低"], trackRows, "暂无四轨数据");
       trackTable.dataset.testid = "srt-track-table";
       trackCard.append(el("h2", "按选股轨道对比（全部主样本 / FILLABLE）"), trackTable);
 
@@ -996,12 +1004,12 @@
           SRT_BUCKETS[k], b.samples ?? 0, b.decided ?? 0,
           b.target_first == null ? "—" : fmtPct(b.target_first),
           b.stop_first == null ? "—" : fmtPct(b.stop_first),
+          b.t1_up == null ? "—" : fmtPct(b.t1_up),
           el("span", srtSignedPct(b.mean_t1_close), srtTone(b.mean_t1_close)),
-          el("span", srtSignedPct(b.mean_eval_return), srtTone(b.mean_eval_return)),
         ];
       });
       if (bktRows.length) {
-        const bktTable = makeTable(["涨幅分桶", "样本", "已判定", "先止盈", "先止损", "T+1 均值", "门限模拟均值"], bktRows, "暂无分桶数据");
+        const bktTable = makeTable(["涨幅分桶", "样本", "已判定", "三日先达 +2.2%", "三日先达 −2.0%", "T+1 收涨率", "T+1 均值"], bktRows, "暂无分桶数据");
         bktTable.dataset.testid = "srt-bucket-table";
         trackCard.append(el("h3", "按当日涨幅分桶（合格前 15 候选）"), bktTable);
       }
@@ -1009,7 +1017,7 @@
       // 第四层：口径与技术字段（长说明、成本口径、查询区间统一下沉）。
       const caliber = techFold("口径与技术字段", "srt-caliber");
       caliber.body.append(
-        el("p", "参照「ETF交易规则追踪」口径，以三档止盈止损门限为因果底座，跟踪个股穿透四轨选股对比与 18 项交易限制规则盈亏影响（双边 30bp）。"),
+        el("p", "参照「ETF交易规则追踪」口径，母 ETF 使用 ETF 门限，个股只计可买且有独立门限版本的分钟退出，跟踪个股穿透四轨选股对比与 18 项交易限制规则盈亏影响（费率按入场记录）。"),
         el("p", "累计值为每日平均收益率之和，用于比较四条选股轨道的相对表现；个股口径计双边 30bp 交易成本。"),
         el("p", `查询区间 ${(data.range && data.range.start) || "—"} ~ ${(data.range && data.range.end) || "—"} · 模式 ${srtUI.mode}。`, "muted")
       );

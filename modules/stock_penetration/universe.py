@@ -297,7 +297,8 @@ def load_status_as_of(conn, ns, trade_date_str, symbols, as_of, *, active_at=Non
                   source_at, received_at, available_at, coverage_batch_id, completeness, raw_ref
            FROM stk_pen_status_observations
            WHERE ns = %s AND trade_date = %s::date
-             AND (available_at <= %s OR source IN ('tushare:stock_st', 'tushare:suspend_d'))
+             AND available_at <= %s AND received_at <= available_at
+             AND (source_at IS NULL OR source_at <= received_at)
              AND (symbol = '*' OR symbol = ANY(%s::text[]))
            ORDER BY available_at ASC, revision ASC, id ASC""",
         (ns, trade_date_str, as_of, symbols),
@@ -315,7 +316,7 @@ def load_status_as_of(conn, ns, trade_date_str, symbols, as_of, *, active_at=Non
         v_to_dt = _safe_moment(v_to) if v_to is not None else None
         active = (v_from_dt <= check_dt) and (v_to_dt is None or check_dt <= v_to_dt)
         if stype == "COVERAGE" and sym == "*":
-            if comp == "COMPLETE":
+            if comp == "COMPLETE" and active:
                 if source == "tushare:stock_st":
                     daily_st_cov = True
                     coverage_refs["daily_st"] = cov_batch

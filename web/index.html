@@ -16,6 +16,7 @@
   <script src="/etf-mapping.js" defer></script>
   <script src="/etf-collection.js" defer></script>
   <script src="/exit-thresholds.js" defer></script>
+  <script src="/stock-exit-thresholds.js" defer></script>
   <script src="/stock-penetration.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
@@ -60,7 +61,8 @@
           <button type="button" data-page="etf-collection"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3ZM4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6" /></svg><span>ETF 数据采集</span></button>
           <button type="button" data-page="etf-mapping"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h7v5H3zM14 6h7v5h-7zM14 14h7v5h-7zM6.5 11v5.5H14M10 8.5h4" /></svg><span>ETF 映射与白名单</span></button>
           <p class="shell-nav-group">策略参数</p>
-          <button type="button" data-page="exit-thresholds"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M14 4v6M8 14v6" /></svg><span>止盈止损门限</span></button>
+          <button type="button" data-page="exit-thresholds"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M14 4v6M8 14v6" /></svg><span>ETF止盈止损门限</span></button>
+          <button type="button" data-page="stock-exit-thresholds"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M14 4v6M8 14v6" /></svg><span>个股止盈止损门限</span></button>
           <button type="button" data-page="status"><svg class="picks-nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg><span>运行状态</span></button>
       </nav>
       <div class="shell-note shell-environment"><span id="environment">调测工作台</span></div>

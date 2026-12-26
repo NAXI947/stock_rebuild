@@ -119,15 +119,15 @@ def _daily_json(daily):
     }
 
 
-def _load_stock_daily(conn, symbol, target_day_str):
+def _load_stock_daily(conn, symbol, target_day_str, as_of):
     if conn.execute("SELECT to_regclass('supplier_daily_bars')").fetchone()[0] is None:
         return None
     row = conn.execute(
         """SELECT d.open, d.high, d.low, d.close, d.pre_close, d.batch_id, b.collected_at
            FROM supplier_daily_bars d JOIN supplier_batches b ON b.batch_id = d.batch_id
-           WHERE d.code = %s AND d.trade_date = %s::date
+           WHERE d.code = %s AND d.trade_date = %s::date AND b.collected_at<=%s
            ORDER BY b.collected_at DESC LIMIT 1""",
-        (symbol, target_day_str),
+        (symbol, target_day_str, as_of),
     ).fetchone()
     if row is None:
         return None
@@ -138,14 +138,14 @@ def _load_stock_daily(conn, symbol, target_day_str):
     }
 
 
-def _load_etf_daily(conn, symbol, target_day_str):
+def _load_etf_daily(conn, symbol, target_day_str, as_of):
     if conn.execute("SELECT to_regclass('supplier_market_batches')").fetchone()[0] is None:
         return None
     rows = conn.execute(
         """SELECT batch_id, body, collected_at FROM supplier_market_batches
-           WHERE provider='tickflow' AND endpoint='etf_statistics_daily' AND scope->>'ts_code'=%s
+           WHERE provider='tickflow' AND endpoint='etf_statistics_daily' AND scope->>'ts_code'=%s AND collected_at<=%s
            ORDER BY collected_at DESC, batch_id DESC LIMIT 3""",
-        (symbol,),
+        (symbol, as_of),
     ).fetchall()
     for batch_id, body, collected_at in rows:
         for row in (_json(body) or {}).get("rows") or ():
@@ -159,16 +159,16 @@ def _load_etf_daily(conn, symbol, target_day_str):
     return None
 
 
-def _has_corp_action_change(conn, asset_type, symbol, trade_date_str, target_day_str):
+def _has_corp_action_change(conn, asset_type, symbol, trade_date_str, target_day_str, as_of):
     """Detect adj_factor change between T and T+1; returns True when comparability is unverified."""
     if asset_type == "STOCK":
         if conn.execute("SELECT to_regclass('supplier_lr_features')").fetchone()[0] is None:
             return False
         rows = conn.execute(
-            """SELECT trade_date, body->>'adj_factor'
-               FROM supplier_lr_features
-               WHERE api='adj_factor' AND code=%s AND trade_date IN (%s::date, %s::date)""",
-            (symbol, trade_date_str, target_day_str),
+            """SELECT f.trade_date, f.body->>'adj_factor'
+               FROM supplier_lr_features f JOIN supplier_market_batches b ON b.batch_id=f.batch_id
+               WHERE b.collected_at<=%s AND f.api='adj_factor' AND f.code=%s AND f.trade_date IN (%s::date, %s::date)""",
+            (as_of, symbol, trade_date_str, target_day_str),
         ).fetchall()
         vals = {r[0].isoformat(): _dec(r[1]) for r in rows}
     else:
@@ -176,9 +176,9 @@ def _has_corp_action_change(conn, asset_type, symbol, trade_date_str, target_day
             return False
         row = conn.execute(
             """SELECT body FROM supplier_market_batches
-               WHERE provider='tickflow' AND endpoint='etf_statistics_adj' AND scope->>'ts_code'=%s
+               WHERE provider='tickflow' AND endpoint='etf_statistics_adj' AND scope->>'ts_code'=%s AND collected_at<=%s
                ORDER BY collected_at DESC, batch_id DESC LIMIT 1""",
-            (symbol,),
+            (symbol, as_of),
         ).fetchone()
         if not row:
             return False
@@ -192,12 +192,13 @@ def _has_corp_action_change(conn, asset_type, symbol, trade_date_str, target_day
     return False
 
 
-def _load_minute_bars(conn, ns, symbol, target_day_str):
+def _load_minute_bars(conn, ns, symbol, target_day_str, as_of):
     rows = conn.execute(
         """SELECT batch_id, payload FROM stk_pen_observations
            WHERE ns = %s AND dataset = 'KLINE_1M' AND symbol = %s AND trade_date = %s::date
+           AND available_at<=%s AND source_at<=received_at AND received_at<=available_at
            ORDER BY available_at DESC, batch_id DESC LIMIT 1""",
-        (ns, symbol, target_day_str),
+        (ns, symbol, target_day_str, as_of),
     ).fetchone()
     if not rows:
         return None, []
@@ -206,13 +207,13 @@ def _load_minute_bars(conn, ns, symbol, target_day_str):
     return batch_id, payload.get("bars") or []
 
 
-def _is_halted_on_day(conn, ns, symbol, target_day_str):
+def _is_halted_on_day(conn, ns, symbol, target_day_str, as_of):
     rows = conn.execute(
         """SELECT status_type, status_value FROM stk_pen_status_observations
            WHERE ns = %s AND trade_date = %s::date AND symbol = %s
-             AND status_type IN ('SUSPEND', 'INTRADAY_HALT', 'RESUME')
+             AND available_at<=%s AND status_type IN ('SUSPEND', 'INTRADAY_HALT', 'RESUME')
            ORDER BY valid_from DESC, revision DESC LIMIT 5""",
-        (ns, target_day_str, symbol),
+        (ns, target_day_str, symbol, as_of),
     ).fetchall()
     for stype, sval in rows:
         if stype == "RESUME" and sval in ("R", "RESUMED", "TRUE", "1"):
@@ -295,7 +296,7 @@ def compute_outcome_payload(
     }
 
 
-def backfill_fixed_outcomes(ledger, calendar_days, *, now=None, label_version=LABEL_VERSION, limit=100):
+def backfill_fixed_outcomes(ledger, calendar_days, *, now=None, label_version=LABEL_VERSION, limit=100, enqueue=True):
     """T4: backfill due stk_pen_outcomes (FILLABLE entries) and stk_pen_reference_returns."""
     ns = ledger.ns
     now_dt = (now or datetime.now(CHINA)).astimezone(CHINA)
@@ -329,11 +330,11 @@ def backfill_fixed_outcomes(ledger, calendar_days, *, now=None, label_version=LA
             due_at = datetime.combine(date.fromisoformat(target_day), time(15, 30, 0), tzinfo=CHINA)
             if now_dt < due_at:
                 continue
-            halted = _is_halted_on_day(conn, ns, symbol, target_day)
-            corp = _has_corp_action_change(conn, asset_type, symbol, t_str, target_day)
-            daily = _load_stock_daily(conn, symbol, target_day) if asset_type == "STOCK" else _load_etf_daily(conn, symbol, target_day)
-            min_batch, min_bars = _load_minute_bars(conn, ns, symbol, target_day)
-            if not min_bars and not halted:
+            halted = _is_halted_on_day(conn, ns, symbol, target_day, now_dt)
+            corp = _has_corp_action_change(conn, asset_type, symbol, t_str, target_day, now_dt)
+            daily = _load_stock_daily(conn, symbol, target_day, now_dt) if asset_type == "STOCK" else _load_etf_daily(conn, symbol, target_day, now_dt)
+            min_batch, min_bars = _load_minute_bars(conn, ns, symbol, target_day, now_dt)
+            if enqueue and not min_bars and not halted and not corp and target_day == today_str:
                 kline_demands.setdefault((target_day, report_fk), set()).add(symbol)
             min_info = extract_minute_anchors(min_bars, target_day)
             past_grace = len(_open_days_after(calendar_days, target_day, today_str)) >= FILL_BACKFILL_MAX_OPEN_DAYS
@@ -386,9 +387,20 @@ def backfill_fixed_outcomes(ledger, calendar_days, *, now=None, label_version=LA
                        AND r2.target_day = rr.target_day AND r2.label_version = rr.label_version
                  )
                  AND rr.status NOT IN ('CONFIRMED', 'FINAL_GAP', 'HALTED_T1', 'CORP_ACTION_REVIEW')
-               ORDER BY rr.target_day ASC, rr.id ASC
+                 AND rr.target_day <= %s::date
+                 AND (rr.status <> 'PARTIAL' OR EXISTS (
+                     SELECT 1 FROM stk_pen_observations obs
+                     WHERE obs.ns=rr.ns AND obs.symbol=rr.symbol AND obs.trade_date=rr.target_day
+                       AND obs.dataset='KLINE_1M' AND obs.available_at>rr.available_at
+                       AND obs.available_at<=%s AND obs.quality='VALID'
+                 ) OR EXISTS (
+                     SELECT 1 FROM supplier_batches b JOIN supplier_daily_bars d ON d.batch_id=b.batch_id
+                     WHERE d.code=rr.symbol AND d.trade_date=rr.target_day
+                       AND b.collected_at>rr.available_at AND b.collected_at<=%s
+                 ))
+               ORDER BY (rr.status='PARTIAL'), rr.target_day DESC, rr.id ASC
                LIMIT %s""",
-            (ns, label_version, limit * 2),
+            (ns, label_version, today_str, now_dt, now_dt, limit * 2),
         ).fetchall()
 
         for (rr_id, run_id, t_date, symbol, asset_type, target_date, fpx, fg, bucket,
@@ -398,10 +410,10 @@ def backfill_fixed_outcomes(ledger, calendar_days, *, now=None, label_version=LA
             due_at = datetime.combine(date.fromisoformat(tgt_str), time(15, 30, 0), tzinfo=CHINA)
             if now_dt < due_at:
                 continue
-            halted = _is_halted_on_day(conn, ns, symbol, tgt_str)
-            corp = _has_corp_action_change(conn, asset_type, symbol, t_str, tgt_str)
-            daily = _load_stock_daily(conn, symbol, tgt_str) if asset_type == "STOCK" else _load_etf_daily(conn, symbol, tgt_str)
-            min_batch, min_bars = _load_minute_bars(conn, ns, symbol, tgt_str)
+            halted = _is_halted_on_day(conn, ns, symbol, tgt_str, now_dt)
+            corp = _has_corp_action_change(conn, asset_type, symbol, t_str, tgt_str, now_dt)
+            daily = _load_stock_daily(conn, symbol, tgt_str, now_dt) if asset_type == "STOCK" else _load_etf_daily(conn, symbol, tgt_str, now_dt)
+            min_batch, min_bars = _load_minute_bars(conn, ns, symbol, tgt_str, now_dt)
             min_info = extract_minute_anchors(min_bars, tgt_str)
             past_grace = len(_open_days_after(calendar_days, tgt_str, today_str)) >= FILL_BACKFILL_MAX_OPEN_DAYS
 

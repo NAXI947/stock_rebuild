@@ -27,7 +27,7 @@ class StockPenetrationStoreTest(unittest.TestCase):
 
     def cleanup(self):
         tables = (
-            "stk_pen_exit_events", "stk_pen_sim_exits", "stk_pen_outcomes",
+            "stk_pen_exit_parameter_sets", "stk_pen_exit_events", "stk_pen_sim_exits", "stk_pen_outcomes",
             "stk_pen_reference_returns", "stk_pen_outbox", "stk_pen_fallbacks",
             "stk_pen_picks", "stk_pen_entries", "stk_pen_demands", "stk_pen_gates",
             "stk_pen_memberships", "stk_pen_candidates", "stk_pen_priors",
@@ -37,6 +37,117 @@ class StockPenetrationStoreTest(unittest.TestCase):
         with self.ledger._connect() as conn, conn.transaction():
             for tbl in tables:
                 conn.execute(f"DELETE FROM {tbl} WHERE ns = ANY(%s)", ([self.ns_a, self.ns_b],))
+
+    def test_replay_has_no_provider_or_parameter_side_effects(self):
+        from datetime import datetime
+        from unittest.mock import Mock
+        from modules.stock_penetration import PenetrationSwitches, exit_thresholds as t
+        from modules.stock_penetration.consumer import StockPenetrationConsumer
+        days = ["2026-12-24","2026-12-25"]
+        now = datetime.fromisoformat("2026-12-24T08:00:00+08:00")
+        body = dict(parameters=t.template())
+        preview = t.handle(self.ledger, days, "preview", body, now=now)
+        t.handle(self.ledger, days, "schedule", dict(body, reason="test", preview_id=preview["preview_id"]), now=now)
+        collector = Mock()
+        worker = StockPenetrationConsumer(self.ledger, days, collector=collector,
+            switches=PenetrationSwitches(enabled=True, sampling=True, fixed=True, exit_replay=True))
+        worker.tick(now=now.replace(hour=16),mode="REPLAY")
+        self.assertEqual(collector.mock_calls, [])
+        self.assertIsNone(t.handle(self.ledger,days,"read",{})["current"])
+
+    def test_stock_parameter_lifecycle(self):
+        from datetime import datetime
+        from modules.stock_penetration import exit_thresholds as t
+        at = datetime.fromisoformat("2026-12-24T08:54:00+08:00")
+        days = ["2026-12-24", "2026-12-25"]
+        def call(action, **body):
+            return t.handle(self.ledger, days, action, body, now=at)
+        draft = t.template()
+        with self.assertRaises(t.ThresholdError):
+            call("preview", parameters={"RANGE_ROTATION": {}})
+        bad = t.template()
+        bad["STAR"]["BULL_OFFENSE"]["gain2"] = "0.001"
+        with self.assertRaises(t.ThresholdError):
+            call("preview", parameters=bad)
+        with self.assertRaises(t.ThresholdError):
+            t.handle(self.ledger, [], "preview", dict(parameters=draft), now=at)
+        def proposal():
+            p = call("preview", parameters=draft)
+            return dict(parameters=draft, reason="testing", preview_id=p["preview_id"])
+        arg = proposal()
+        self.assertEqual(call("schedule", **arg), call("schedule", **arg))
+        with self.assertRaises(t.ThresholdError):
+            call("schedule", **dict(arg, reason="stale"))
+        call("schedule", **proposal())
+        call("cancel", version=2)
+        call("schedule", **proposal())
+        t.apply_due(self.ledger, days, at)
+        self.assertIsNone(call("read")["current"])
+        t.apply_due(self.ledger, days, at.replace(hour=9, minute=1))
+        self.assertEqual(call("read")["current"]["version"], 3)
+        self.assertEqual(t.effective_date(days, at.replace(minute=55)), days[1])
+        with self.ledger._connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM stk_pen_outbox WHERE ns=%s",
+                                          (self.ns_a,)).fetchone()[0], 6)
+
+    def test_minute_union_and_partial_retry(self):
+        from unittest.mock import patch
+        from datetime import datetime, timezone
+        from modules.strategy_hermes.stage2.penetration_collect import SharedPenetrationCollector
+        collector = SharedPenetrationCollector(self.ledger, None)
+        with self.ledger._connect() as conn:
+            rep = conn.execute("""INSERT INTO stk_pen_reports
+                (ns,report_id,strategy_version,mode,trade_date,slot,first_seen_at,input_hash,status)
+                VALUES (%s,'batch','v1.4','FORWARD','2026-12-25','10:35',now(),'h','LOCKED')
+                RETURNING id""", (self.ns_a,)).fetchone()[0]
+            ids = [conn.execute("""INSERT INTO stk_pen_demands
+                (ns,report_fk,purpose,window_id,trade_date,symbols,fields,not_before,deadline_at,requested_at,status)
+                VALUES (%s,%s,'KLINE_T1',%s,'2026-12-25',%s::jsonb,'["KLINE_1M"]',
+                  now()-interval '1 hour',now(),now(),'PENDING') RETURNING id""",
+                (self.ns_a, rep, str(i), syms)).fetchone()[0]
+                for i, syms in enumerate(['["A","B"]','["B","C"]'])]
+        now = datetime.now(timezone.utc)
+        items = [dict(batch_id="test",dataset="KLINE_1M",symbol=s,trade_date="2026-12-25",
+                      source_at=now,received_at=now,available_at=now,provider="tickflow",unit="CNY_SHARES",
+                      quality="VALID",payload_hash="t",payload=dict(period="1m",adjust="none",bars=[{}]))
+                 for s in "AB"]
+        with patch.object(collector, "_fetch_klines_1m", side_effect=[("test",items),("empty",[])]) as fetch:
+            collector.fulfill_klines(ids, paused=lambda:False)
+            collector._demand_retry_after.clear()
+            collector.fulfill_klines(ids, paused=lambda:False)
+            self.assertEqual([c.args[0] for c in fetch.call_args_list], [["A","B","C"],["C"]])
+
+    def test_intraday_union_and_cached_pair(self):
+        from unittest.mock import patch
+        from datetime import datetime
+        from modules.strategy_hermes.stage2.penetration_collect import SharedPenetrationCollector, CHINA
+        collector = SharedPenetrationCollector(self.ledger, None)
+        day = datetime.now(CHINA).date()
+        with self.ledger._connect() as conn:
+            rep = conn.execute("""INSERT INTO stk_pen_reports
+                (ns,report_id,strategy_version,mode,trade_date,slot,first_seen_at,input_hash,status)
+                VALUES (%s,'shared','v1.4','FORWARD',%s,'10:35',now(),'h','LOCKED')
+                RETURNING id""", (self.ns_a,day)).fetchone()[0]
+            ids = [conn.execute("""INSERT INTO stk_pen_demands
+                (ns,report_fk,purpose,window_id,trade_date,symbols,fields,not_before,deadline_at,requested_at,status)
+                VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,
+                  now()-interval '10 seconds',now()+interval '20 seconds',now(),'PENDING') RETURNING id""",
+                (self.ns_a,rep,kind,kind,day,syms,fields)).fetchone()[0]
+                for kind,syms,fields in [('MAIN','["A","B"]','["QUOTE","DEPTH","INSTRUMENT"]'),
+                                         ('R2','["B","C"]','["QUOTE","DEPTH"]')]]
+            for dataset in ("QUOTE","DEPTH"):
+                conn.execute("""INSERT INTO stk_pen_observations
+                    (ns,batch_id,dataset,symbol,trade_date,source_at,received_at,available_at,
+                     provider,unit,quality,payload_hash,payload)
+                    VALUES (%s,'cached',%s,'A',%s,now(),now(),now(),'tickflow','CNY',
+                            'VALID','t','{}')""", (self.ns_a,dataset,day))
+        with (patch.object(collector,"_fetch_instruments",return_value=("i",[])) as inst,
+              patch.object(collector,"_fetch_quotes",return_value=("q",[])) as quote,
+              patch.object(collector,"_fetch_depth",return_value=("d",[])) as depth):
+            collector.fulfill_intraday(ids,paused=lambda:False)
+            inst.assert_called_once_with(["A","B"],day.isoformat())
+            quote.assert_called_once_with(["B","C"],day.isoformat())
+            depth.assert_called_once_with(["B","C"],day.isoformat())
 
     def test_A03_migration_0031_tables_and_cross_ns_or_cross_run_constraints(self):
         with self.ledger._connect() as conn:

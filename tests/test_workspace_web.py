@@ -115,6 +115,15 @@ class WorkspaceWebTest(unittest.TestCase):
         return dict(request_id="request-"+day,etf="512480.SH",side="BUY",price_cny="0.81",quantity=100,
                     fees_cny="0",executed_at=day+"T10:00:00+08:00") | values
 
+    def test_stock_parameters_without_etf_account(self):
+        route = API+"/stock-exit-thresholds"
+        self.assertEqual(self.request("GET",route,auth=False)[0],401)
+        status, body = self.request("GET",route)
+        self.assertEqual(status,200)
+        self.assertEqual(len(json.loads(body)["template"]),3)
+        self.assertEqual(self.request("POST",route+"/preview",dict(parameters={}))[0],400)
+        self.assertEqual(self.request("GET","/stock-exit-thresholds.js",auth=False)[0],200)
+
     def test_public_shell_private_data_and_empty_source(self):
         status, raw = self.request("GET","/",auth=False)
         self.assertEqual(status,200)

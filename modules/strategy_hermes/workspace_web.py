@@ -41,6 +41,7 @@ ASSETS = {"":("index.html","text/html"), "/":("index.html","text/html"),
           "/etf-mapping.css":("etf-mapping.css","text/css"),
           "/etf-collection.js":("etf-collection.js","text/javascript"),
           "/etf-collection.css":("etf-collection.css","text/css"),
+          "/stock-exit-thresholds.js":("stock-exit-thresholds.js","text/javascript"),
           "/exit-thresholds.js":("exit-thresholds.js","text/javascript"),
           "/stock-penetration.js":("stock-penetration.js","text/javascript"),
           "/stock-penetration.css":("stock-penetration.css","text/css"),
@@ -490,6 +491,23 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
         _body(env,allowed=set())
         body,created=request_report(ledger)
         return (202 if created else 200),{"request":body}
+    stock_base = API + "/stock-exit-thresholds"
+    if path in (stock_base, stock_base+"/preview", stock_base+"/cancel"):
+        from modules.stock_penetration import exit_thresholds as stock
+        routes = {
+            ("GET", stock_base): ("read", set()),
+            ("POST", stock_base+"/preview"): ("preview", {"parameters"}),
+            ("POST", stock_base): ("schedule", {"parameters", "reason", "preview_id"}),
+            ("POST", stock_base+"/cancel"): ("cancel", {"version"}),
+        }
+        if (method, path) not in routes:
+            raise APIError(405, "METHOD_NOT_ALLOWED")
+        action, fields = routes[method, path]
+        try:
+            body = _body(env, allowed=fields) if fields else {}
+            return 201 if action == "schedule" else 200, stock.handle(ledger, calendar, action, body)
+        except stock.ThresholdError as exc:
+            raise APIError(exc.status, exc.code) from None
     if path in (API+"/exit-thresholds",API+"/exit-thresholds/preview",API+"/exit-thresholds/cancel"):
         from . import exit_thresholds
         try:

@@ -154,7 +154,7 @@ class RuleTrackingPostgresTest(unittest.TestCase):
     def cleanup(self):
         with self.ledger._connect() as conn, conn.transaction():
             for tbl in (
-                "stk_pen_exit_events", "stk_pen_sim_exits", "stk_pen_outcomes",
+                "stk_pen_exit_parameter_sets", "stk_pen_exit_events", "stk_pen_sim_exits", "stk_pen_outcomes",
                 "stk_pen_reference_returns", "stk_pen_outbox", "stk_pen_fallbacks",
                 "stk_pen_picks", "stk_pen_entries", "stk_pen_demands", "stk_pen_gates",
                 "stk_pen_memberships", "stk_pen_candidates", "stk_pen_priors",
@@ -322,15 +322,74 @@ class RuleTrackingPostgresTest(unittest.TestCase):
         events = res["impacts"]["events"]
         by_rule = {e["rule_id"]: e for e in events}
         self.assertIn("STK_CHASE_GAIN_HARD", by_rule)
-        # Causal check: event on 2026-12-25 uses v1, never v2 (effective 2026-12-29).
-        self.assertEqual(by_rule["STK_CHASE_GAIN_HARD"]["parameters_version"], 1)
-        self.assertGreater(Decimal(by_rule["STK_CHASE_GAIN_HARD"]["rule_impact_cny"]), 0)
+        # ETF parameters never price a blocked individual stock.
+        self.assertIsNone(by_rule["STK_CHASE_GAIN_HARD"]["parameters_version"])
+        self.assertIsNone(by_rule["STK_CHASE_GAIN_HARD"]["rule_impact_cny"])
+        self.assertIsNone(by_rule["STK_R2_FALLBACK_SWITCH"]["rule_impact_cny"])
         self.assertEqual(by_rule["STK_AT_LIMIT_UP_FROZEN"]["touch_first"], "UNFILLABLE")
         self.assertEqual(by_rule["STK_AT_LIMIT_UP_FROZEN"]["rule_impact_cny"], "0.00")
         self.assertIn("STK_EXIT_STOP_AND_TRAIL", by_rule)
-        self.assertGreater(Decimal(by_rule["STK_EXIT_STOP_AND_TRAIL"]["rule_impact_cny"]), 0)
+        self.assertIsNone(by_rule["STK_EXIT_STOP_AND_TRAIL"]["rule_impact_cny"])
         self.assertIn("STK_EXIT_LIMIT_DOWN_BLOCK", by_rule)
-        self.assertLess(Decimal(by_rule["STK_EXIT_LIMIT_DOWN_BLOCK"]["rule_impact_cny"]), 0)
+        self.assertIsNone(by_rule["STK_EXIT_LIMIT_DOWN_BLOCK"]["rule_impact_cny"])
 
         self.assertEqual(len(exp["rounds"]), 1)
         self.assertEqual(len(exp["picks"]), 4)
+
+        # Frozen entry with a tighter stock stop. A later version cannot change this exit.
+        from modules.stock_penetration import exit_thresholds as stock, exit_replay
+        for day, sl in (("2026-12-25", "0.02"), ("2026-12-28", "0.08")):
+            when = datetime.fromisoformat(day+"T08:00:00+08:00")
+            values = stock.template()
+            values["MAINBOARD"]["RANGE_ROTATION"]["sl"] = sl
+            body = dict(parameters=values)
+            preview = stock.handle(self.ledger, days, "preview", body, now=when)
+            stock.handle(self.ledger, days, "schedule", dict(body, reason="test",
+                         preview_id=preview["preview_id"]), now=when)
+            stock.apply_due(self.ledger, days, when.replace(hour=9))
+        with self.ledger._connect() as conn:
+            bars = [dict(bar_at=f"2026-12-28T09:{minute}:00+08:00", open="9.79", low="9.75",
+                         high="9.89", close="9.80") for minute in (31,32)]
+            conn.execute("""INSERT INTO stk_pen_observations
+                (ns,batch_id,dataset,symbol,trade_date,source_at,received_at,available_at,
+                 provider,unit,quality,payload_hash,payload)
+                VALUES (%s,'min1','KLINE_1M','600036.SH','2026-12-28','2026-12-28 09:32+08',
+                        '2026-12-28 09:33+08','2026-12-28 09:34+08','tickflow','CNY_SHARES',
+                        'VALID','min1',%s::jsonb)""", (self.ns,json.dumps(dict(bars=bars))))
+        with patch.object(rt.market_regime,"classify",return_value=dict(flags=[],market_regime="RANGE_ROTATION")):
+            early = datetime.fromisoformat("2026-12-28T09:33:59+08:00")
+            exit_replay.replay_due_exits(self.ledger, days, now=early)
+            self.assertFalse(stock.handle(self.ledger, days, "read", {})["stats"][0]["closed"])
+            # Minute bars alone cannot demonstrate an executable sale without the limit.
+            exit_replay.replay_due_exits(self.ledger, days, now=now)
+            self.assertFalse(stock.handle(self.ledger, days, "read", {})["stats"][0]["closed"])
+            with self.ledger._connect() as conn:
+                conn.execute("""INSERT INTO stk_pen_observations
+                    (ns,batch_id,dataset,symbol,trade_date,source_at,received_at,available_at,
+                     provider,unit,quality,payload_hash,payload)
+                    VALUES (%s,'instrument','INSTRUMENT','600036.SH','2026-12-28','2026-12-28 09:00+08',
+                            '2026-12-28 09:00+08','2026-12-28 09:00+08','tickflow','CNY',
+                            'VALID','limit',%s::jsonb)""", (self.ns,json.dumps(dict(limit_down="9",limit_up="11"))))
+            exit_replay.replay_due_exits(self.ledger, days, now=now)
+        stats = stock.handle(self.ledger, days, "read", {})["stats"]
+        self.assertEqual((stats[0]["version"],stats[0]["closed"]), (1,1))
+        after = rt.export_rule_tracking(self.ledger, days, query, now=now)
+        pure = next(x for x in after["picks"] if x["track"] == "PURE")
+        self.assertEqual(pure["parameters_version"], 1)
+        self.assertEqual(Decimal(pure["eval_return"]), Decimal(stats[0]["mean"]).quantize(Decimal("0.000001")))
+        from tools.monthly_book import stock_exit_sheet, write_xlsx
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from zipfile import ZipFile
+        from xml.etree import ElementTree
+        with self.ledger._connect() as conn:
+            sheet = stock_exit_sheet(conn,self.ns,"2026-12-01","2027-01-01")
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"stock.xlsx"
+            write_xlsx(path,[sheet])
+            with ZipFile(path) as book:
+                xml = ElementTree.fromstring(book.read("xl/worksheets/sheet1.xml"))
+            self.assertEqual(xml.find(".//{*}c[@r='E2']/{*}v").text, "1")
+            value = xml.find(".//{*}c[@r='M2']")
+            self.assertEqual(value.get("s"), "2")
+            self.assertEqual(Decimal(value.find("{*}v").text),Decimal(stats[0]["mean"]))

@@ -1,6 +1,6 @@
 "use strict";
 
-// 止盈止损门限: edit the three-regime exit thresholds of the simulated account that the live chain
+// ETF止盈止损门限: edit the three-regime exit thresholds of the simulated account that the live chain
 // follows. A submitted table waits as scheduled and the worker applies it at the next 09:00 premarket.
 (function () {
   const REGIMES = [["BEAR_DEFENSE","弱势防御"],["RANGE_ROTATION","震荡轮动"],["BULL_OFFENSE","强势进攻"]];
@@ -226,7 +226,7 @@
         verdictBadge.textContent="生效中";verdictBadge.className="status-badge";
       }
       concl.append(conclText,verdictBadge);
-      intro.append(el("p","系统管理 · 策略参数","admin-page__eyebrow"),el("h1","止盈止损门限"),concl);
+      intro.append(el("p","系统管理 · 策略参数","admin-page__eyebrow"),el("h1","ETF止盈止损门限"),concl);
       actions.append(
         button("恢复为当前生效值",()=>{draft=clone(data.active.parameters);previewed=null;paint();}),
         button("填入代码默认值",()=>{draft=clone(data.defaults);previewed=null;paint();}),
@@ -248,7 +248,7 @@
       const next=await api(base);
       if (!live()) return;
       data=next;
-      if (!data.available) { root.replaceChildren(el("h1","止盈止损门限"),el("p","策略账户尚未初始化。","admin-empty")); return; }
+      if (!data.available) { root.replaceChildren(el("h1","ETF止盈止损门限"),el("p","策略账户尚未初始化。","admin-empty")); return; }
       draft=clone(data.scheduled ? data.scheduled.parameters : data.active.parameters);
       previewed=null;
       paint();

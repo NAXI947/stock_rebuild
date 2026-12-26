@@ -1500,6 +1500,21 @@ def write_xlsx(path, sheets):
         tmp.unlink(missing_ok=True)
 
 
+def stock_exit_sheet(pg, ns, first, stop):
+    stock_rows = pg.execute("""SELECT DISTINCT ON (s.entry_id,s.exit_policy_version)
+        s.trade_date::text,r.mode,e.symbol,s.entry_id,s.stock_version,s.stock_regime,s.board_type,
+        e.entry_price,e.roundtrip_bps,s.trigger_reason,s.exit_status,s.exit_price,
+        CASE WHEN s.exit_status='EXITED_SIM' THEN s.exit_ret_net END,
+        s.params_hash,s.available_at::text
+        FROM stk_pen_sim_exits s JOIN stk_pen_entries e ON e.ns=s.ns AND e.id=s.entry_id
+        JOIN stk_pen_runs r ON r.ns=s.ns AND r.id=s.run_id
+        WHERE s.ns=%s AND s.trade_date>=%s AND s.trade_date<%s AND s.stock_version IS NOT NULL
+        ORDER BY s.entry_id,s.exit_policy_version,s.revision DESC""",(ns,first,stop)).fetchall()
+    if stock_rows:
+        return ("个股分钟退出",["入场日","模式","标的","入场编号","个股版本","档位","板别",
+            "成本","往返费率(bp)","触发原因","状态","退出价格","净收益","参数摘要","可用时间"],stock_rows,{12})
+
+
 def export_month(pg, db, ns, month, output, *, start_day=None):
     """Replace the generated draft atomically. Store manually signed copies separately."""
     first=date.fromisoformat(month+"-01")
@@ -1576,6 +1591,9 @@ def export_month(pg, db, ns, month, output, *, start_day=None):
         ("周月踏空汇总",["范围","周期起点","大类","板块","板块代码","触发次数"],grouped,set()),
         ("决策与签核",["项目","判据 / 签核项","状态"],checks,set()),("填报口径",["项目","说明"],notes,set()),
         ("入场门禁拦截明细",GUARD_HEAD,guards,{7,8,9,10,11,14,15,17,18,19,20,23,24,25,26,28})]
+    stock_sheet = stock_exit_sheet(pg, ns, first, stop)
+    if stock_sheet:
+        sheets.append(stock_sheet)
     write_xlsx(output,sheets)
     return dict(month=month,cycles=len(cycles),fills=len(fills),eligible_exits=len(exits),guard_rows=len(guards),
                 sector_rows=len(main),

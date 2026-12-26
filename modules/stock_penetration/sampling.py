@@ -574,6 +574,8 @@ def settle_demand(ledger, demand_id, *, decision_at=None, force_finalize=False):
         trade_date_str = trade_date.isoformat() if isinstance(trade_date, date) else str(trade_date)
         not_before_dt = not_before.astimezone(CHINA)
         deadline_dt = deadline_at.astimezone(CHINA)
+        if now_db < not_before_dt:
+            return {"status": "WAITING", "demand_id": d_id}
         symbols = _json(raw_syms) or []
         expired = now_db >= deadline_dt or force_finalize or d_status == "LATE"
 
@@ -631,11 +633,11 @@ def settle_demand(ledger, demand_id, *, decision_at=None, force_finalize=False):
         # Check evidence availability before finalizing.
         eval_results = {}
         still_waiting = False
-        status_report = load_status_as_of(conn, ns, trade_date_str, symbols, now_db)
-        rule_map = load_instrument_rules(conn, ns, trade_date_str, symbols, now_db)
+        status_report = load_status_as_of(conn, ns, trade_date_str, symbols, min(now_db, deadline_dt))
+        rule_map = load_instrument_rules(conn, ns, trade_date_str, symbols, min(now_db, deadline_dt))
 
         for sym in symbols:
-            quotes, books = _fetch_obs_for_window(conn, ns, trade_date_str, sym, not_before_dt, deadline_dt)
+            quotes, books = _fetch_obs_for_window(conn, ns, trade_date_str, sym, not_before_dt, min(now_db, deadline_dt))
             q_obs, b_obs, p_err = select_first_valid_pair(quotes, books, not_before_dt, deadline_dt)
             if p_err is not None and not expired:
                 still_waiting = True

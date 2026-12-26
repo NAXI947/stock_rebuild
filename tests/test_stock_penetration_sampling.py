@@ -383,6 +383,9 @@ class StockPenetrationIntegrationTest(unittest.TestCase):
                 conn, self.ns, "2026-12-25", ["600036.SH", "601166.SH"],
                 datetime.fromisoformat("2026-12-25T10:35:00+08:00"),
             )
+            before = load_status_as_of(conn, self.ns, "2026-12-25", ["600036.SH"],
+                                       datetime.fromisoformat("2026-12-25T09:19:59+08:00"))
+            self.assertFalse(before["gate_passed"])
             self.assertTrue(st_check["gate_passed"])
             self.assertTrue(st_check["intraday_halt_ignored"])
             self.assertTrue(st_check["per_symbol"]["600036.SH"]["known_halted"])

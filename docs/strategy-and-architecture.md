@@ -1,16 +1,18 @@
 # 板块穿透 ETF 实盘策略 v1.3（现行策略与系统架构）
 
-**实盘 v1.3** 在 v1.2 的基础上收敛尾盘红灯双轨制：策略修订 `v225-20261225` 将全五轮（`09:35 / 10:35 / 13:05 / 14:05 / 14:30`）统一纳入盘中红灯禁买（`late_slots=[]`），成交前再核验红灯，并在 `allocate()` 中排除切换前 `sys_risk_at_open=true` 的历史未跟仓位占用；同时在工作台移除「回测工作台」和模拟舱展示，「研判对比」旧规则对齐实盘并同步三档止盈止损门限（因果无未来函数），「实盘记账」新增 FIFO 闭合胜率与盈亏比。止盈止损门限版本仍为 1，数据库迁移仍为 `0030`。镜像提交号、发布时间和修订的实际生效时刻见[变更记录](strategy-architecture-changelog.md)。本文只描述现行实现，历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。策略规则变化时更新本文版本号并在变更记录登记；只在工作台调整门限数值时由系统按版本记录。
+**实盘 v1.3** 在 v1.2 的基础上收敛尾盘红灯双轨制：策略修订 `v225-20261225` 将全五轮（`09:35 / 10:35 / 13:05 / 14:05 / 14:30`）统一纳入盘中红灯禁买（`late_slots=[]`），成交前再核验红灯，并在 `allocate()` 中排除切换前 `sys_risk_at_open=true` 的历史未跟仓位占用；同时在工作台移除「回测工作台」和模拟舱展示，「研判对比」旧规则对齐实盘并同步三档ETF止盈止损门限（因果无未来函数），「实盘记账」新增 FIFO 闭合胜率与盈亏比。ETF止盈止损门限版本仍为 1，数据库迁移仍为 `0030`。镜像提交号、发布时间和修订的实际生效时刻见[变更记录](strategy-architecture-changelog.md)。本文只描述现行实现，历次变更见[策略与架构变更记录](strategy-architecture-changelog.md)。策略规则变化时更新本文版本号并在变更记录登记；只在工作台调整门限数值时由系统按版本记录。
 
 ## 1. 版本与口径
 
+**个股研究门限与 ETF 独立存储。** 工作台两个入口分别使用 `stk_pen_exit_parameter_sets` 和 `exit_parameter_sets`。个股配置按运行空间、板别和档位管理。前向 worker 在交易日 09:00 后检查预约，实际应用时间决定新入场版本。个股按决策时可见的上一交易日指数序列计算档位。门限与分钟退出变更写入同事务 Outbox。个股页面消费共享广播，没有独立行情连接。见[个股研究门限](stock-exit-thresholds.md)和[采集约束](data-updates.md#个股行情复用)。
+
 **个股交易规则追踪的读取路径**。API 在数据库读取结束后按运行空间、查询条件和实际输入摘要复用四轨模拟与归因结果。同一进程中相同输入的并发请求共用一次计算。进程内最多保存 8 份结果，单份序列化后超过 4 MiB 时仅返回给当次请求及并发等待者。失败后允许重试。页面和导出共享结果，当前参数和观察时间逐次生成。实现见 [rule_tracking.py](../modules/stock_penetration/rule_tracking.py)，更新条件见[刷新方式](candidate-validation.md#个股交易规则追踪的刷新方式)。
 
-**独立研究模块（不参与实盘交易）**：`modules/stock_penetration/` 实现 ETF 穿透个股与 T+1 选股验证系统（`strategy_version='v1.4'`，数据库迁移 `0031.sql`，物理表前缀 `stk_pen_`）。研究模块严格只读主链路已提交数据，零直接供应商请求；通过公共采集层（`stage2/penetration_collect.py`、`market_bootstrap.normalize_tickflow_depth_five`）按需求合并采集五档盘口与日级/盘中状态源，经独立 `stk_pen_outbox` 向 `<ns>:market:stream` 投递 `topic=datasets / dataset=stock-penetration` 更新通知，并由只读接口 `/api/v2/workspace/stock-penetration/*`（含 `/rule-tracking` 与 `/rule-tracking/export`）与工作台「个股穿透验证」「个股交易规则追踪」页展示。`consumer.py` 在 `STK_PEN_FIXED=true` 时每轮自动回放补齐近 30 日未处理历史报告（`mode='REPLAY'`），并按日补齐 Tushare `stock_st`/`suspend_d`。四项阶段开关 `STK_PEN_ENABLED`、`STK_PEN_SAMPLING`、`STK_PEN_FIXED`、`STK_PEN_EXIT_REPLAY` 默认全部 `false`。工作台研究导航按「市场与板块」「基础信息」「大盘-板块-ETF穿透-个股穿透」三组归类，原「研判对比」「实盘记账」更名为「ETF交易规则追踪」「ETF穿透实盘记账」。原 ETF 模拟账户、实盘跟单、QMT 桥接和 `v225-20261225` 策略规则保持不变。
+**独立研究模块（不参与实盘交易）**：`modules/stock_penetration/` 实现 ETF 穿透个股与 T+1 选股验证系统（`strategy_version='v1.4'`，数据库迁移 `0031.sql`、`0032.sql`，物理表前缀 `stk_pen_`）。研究模块严格只读主链路已提交数据，零直接供应商请求；通过公共采集层（`stage2/penetration_collect.py`、`market_bootstrap.normalize_tickflow_depth_five`）按需求合并采集五档盘口与日级/盘中状态源，经独立 `stk_pen_outbox` 向 `<ns>:market:stream` 投递 `topic=datasets / dataset=stock-penetration` 更新通知，并由只读接口 `/api/v2/workspace/stock-penetration/*`（含 `/rule-tracking` 与 `/rule-tracking/export`）与工作台「个股穿透验证」「个股交易规则追踪」页展示。`consumer.py` 在 `STK_PEN_FIXED=true` 时每轮自动回放补齐近 30 日未处理历史报告（`mode='REPLAY'`），仅使用截点前已可用的 ST 与停复牌资料。四项阶段开关 `STK_PEN_ENABLED`、`STK_PEN_SAMPLING`、`STK_PEN_FIXED`、`STK_PEN_EXIT_REPLAY` 默认全部 `false`。工作台研究导航按「市场与板块」「基础信息」「大盘-板块-ETF穿透-个股穿透」三组归类，原「研判对比」「实盘记账」更名为「ETF交易规则追踪」「ETF穿透实盘记账」。原 ETF 模拟账户、实盘跟单、QMT 桥接和 `v225-20261225` 策略规则保持不变。
 
 | 项目 | 现行值或行为 |
 | --- | --- |
-| 实盘策略版本 | **v1.3**：策略修订 `v225-20261225`（切换后的首个交易日 09:00 盘前生效），止盈止损门限版本 1（2026-12-09 生效）。v1.2 为 `v224-20261217`，v1.1 为 `v223-20261216`，v1.0 为 `v222-20261214`。开仓订单绑定当时的修订、费用规则和来源证据，持仓按绑定的修订退出。 |
+| 实盘策略版本 | **v1.3**：策略修订 `v225-20261225`（切换后的首个交易日 09:00 盘前生效），ETF止盈止损门限版本 1（2026-12-09 生效）。v1.2 为 `v224-20261217`，v1.1 为 `v223-20261216`，v1.0 为 `v222-20261214`。开仓订单绑定当时的修订、费用规则和来源证据，持仓按绑定的修订退出。 |
 | 模拟账户 | `stock-v4:prod:baseline`，`MODEL_EVALUATION_RULE=hermes_signal_cycle_v2_2`，参考本金 `C=50,000.00` 元，多个 ETF 共用一个现金账本。准入、档位、预算和止盈止损都在这里计算。 |
 | 实盘 | `hermes-live-follow` 以 `full_auto` 跟随 2026-12-07 09:00 之后开仓的模拟周期，按资金比例换算份额下单，不另算止盈止损，见第 7 节。QMT 下单模型 `HSHM-2.0.4`。 |
 | 市场与 ETF | `REGIME_MODE=DUAL`，`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`。五轮使用 OCTOP，研判事实协议 `scoped-facts-v2`。 |
@@ -269,7 +271,7 @@ A     = 实测 ATR20，缺失时用 4.2 的回退值
 
 开仓时按当日档位和该 ETF 的 `A` 算出四条线，与高浮盈门槛、滞涨和持有上限一起保存在持仓上（`pos.lines`），比率最多保存 12 位小数。代码内置的默认表（门限版本 0）只用于未配置门限的账户和[六格边界测试](../tests/test_v22_fallback_table.py)，见 `ratchet_v22.PARAMETERS`。
 
-账户实际使用的门限保存在账户的 `parameters`，在工作台「系统管理 → 止盈止损门限」修改：
+账户实际使用的门限保存在账户的 `parameters`，在工作台「系统管理 → ETF止盈止损门限」修改：
 
 - **版本与生效**：每次提交一份完整的三档表，存为 `exit_parameter_sets` 中按账户命名空间编号的版本（迁移 `0029`），状态依次为待生效、生效中、已被替换或已撤销。交易日 08:55 前提交的当天生效，之后提交的在下一交易日生效；生效前可以撤销，再次提交会替换待生效版本。worker 在生效日 09:00 的盘前事件里，与当天档位一起在同一个账户事务中应用，版本号记入 `parameters_version`。
 - **已有持仓直接重算**：硬止损价 = `成本 × (1 − 新 stop)`，放宽和收紧都直接采用，隔夜复核已抬到 `成本 × 0.995` 的不低于该值；已启用的移动止盈按 `峰值 × (1 − 新回撤)` 重算；已启用的保本价不变；新的保本、首次止盈门槛从开盘后的行情起判断；已经完成的减半不重复。生效当天用新表按当天档位重算，不与旧线取较小值；之后每天的盘前重算照旧只收紧（6.12）。待卖订单不受影响。

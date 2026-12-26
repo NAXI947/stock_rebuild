@@ -190,7 +190,7 @@ test("renderStockRuleTracking renders 4-track table, causal thresholds, 18-rule 
           BEAR_DEFENSE: {stop: ["1.0", "0.025", "0.05"], arm: ["0.5", "0.01", "0.02"], target: ["1.0", "0.02", "0.05"], drawdown: ["0.7", "0.01", "0.03"], stagnant_days: 3, stagnant_return: "0.005", max_days: 5},
         },
       },
-      agreement: {primary_runs: 2, ranked_runs: 2, pure_fused_same: 1, top_weight_fused_same: 0},
+      agreement: {primary_runs: 3, ranked_runs: 2, pure_fused_pairs: 2, pure_fused_same: 1, top_weight_fused_same: 0},
       tracks: {
         ETF: {all: {samples: 2, decided: 2, target_first: "0.5000", stop_first: "0.5000", t1_up: "0.5000", mean_t1_close: "0.0050", mean_eval_return: "0.0040", mean_3d_max: "0.0200", mean_3d_min: "-0.0100"}, fillable: {samples: 1}, daily: [{trade_date: "2026-12-24", all_mean: "0.0020", eval_mean: "0.0010", fillable_mean: "0.0020"}, {trade_date: "2026-12-25", all_mean: "0.0080", eval_mean: "0.0070", fillable_mean: "0.0080"}]},
         TOP_WEIGHT: {all: {samples: 2, decided: 2, target_first: "0.5000", stop_first: "0.0000", t1_up: "0.5000", mean_t1_close: "0.0060", mean_eval_return: "0.0050", mean_3d_max: "0.0250", mean_3d_min: "-0.0100"}, fillable: {samples: 1}, daily: []},
@@ -218,7 +218,7 @@ test("renderStockRuleTracking renders 4-track table, causal thresholds, 18-rule 
     }),
   });
   const text = screen.textContent;
-  assert.ok(text.includes("当前因果门限底座 · 门限 v1 · 策略 v225-20261225"));
+  assert.ok(text.includes("ETF 日线诊断门限 · 门限 v1 · 策略 v225-20261225"));
   assert.ok(text.includes("融合右侧榜"));
   assert.ok(text.includes("锁榜前盘中涨幅超限硬剔除"));
   assert.ok(text.includes("+120.50"));
@@ -325,7 +325,7 @@ const srtFixture = () => ({
     active_version: 1, strategy_revision_id: "v225-20261225", versions_used: [1],
     regimes: {BEAR_DEFENSE: {stop: ["1.0", "0.025", "0.05"], arm: ["0.5", "0.01", "0.02"], target: ["1.0", "0.02", "0.05"], drawdown: ["0.7", "0.01", "0.03"], stagnant_days: 3, stagnant_return: "0.005", max_days: 5}},
   },
-  agreement: {primary_runs: 2, ranked_runs: 2, pure_fused_same: 1, top_weight_fused_same: 0},
+  agreement: {primary_runs: 3, ranked_runs: 2, pure_fused_pairs: 2, pure_fused_same: 1, top_weight_fused_same: 0},
   tracks: {
     ETF: {...srtTrack(), daily: [{trade_date: "2026-12-24", all_mean: "0.0020", eval_mean: "0.0010", fillable_mean: "0.0020"}, {trade_date: "2026-12-25", all_mean: "0.0080", eval_mean: "0.0070", fillable_mean: "0.0080"}]},
     TOP_WEIGHT: srtTrack(), PURE: srtTrack({target_first: "1.0000"}), FUSED: srtTrack({target_first: "1.0000"}),
@@ -358,7 +358,7 @@ test("srt paper header: ≤30-char conclusion + badge + four KPIs; long intro an
   const {screen} = await openSrt();
   const concl = byTestId(screen, "srt-conclusion");
   assert.ok(concl.textContent.length <= 30, concl.textContent);
-  assert.equal(concl.textContent, "四轨一致 1/2 · 净贡献 +120.50");
+  assert.equal(concl.textContent, "两榜同股 1/2 · 净贡献 +120.50");
   const badge = byTestId(screen, "srt-badge");
   assert.equal(badge.textContent, "就绪");
   assert.ok(!badge.className.includes("badge-abnormal"));
@@ -371,7 +371,7 @@ test("srt paper header: ≤30-char conclusion + badge + four KPIs; long intro an
   assert.ok(caliber.textContent.includes("双边 30bp"));
   const impactsCaliber = byTestId(screen, "srt-impacts-caliber");
   assert.equal(impactsCaliber.tagName, "details");
-  assert.ok(impactsCaliber.textContent.includes("当前因果门限底座 · 门限 v1 · 策略 v225-20261225"));
+  assert.ok(impactsCaliber.textContent.includes("ETF 日线诊断门限 · 门限 v1 · 策略 v225-20261225"));
   const restriction = byTestId(screen, "srt-restriction-fold");
   assert.equal(restriction.tagName, "details");
   assert.ok(!restriction.open);

@@ -297,6 +297,9 @@ async function api(path, method="GET", body) {
   catch { throw new Error("服务返回了无法解析的响应，请稍后重试"); }
   if (!response.ok) {
     const errors={AUTH_REQUIRED:"访问令牌无效",QUEUE_FULL:"回测队列已满",FILL_REQUEST_CONFLICT:"此请求编号对应另一笔成交",
+      INVALID_STOCK_PARAMETERS:"请完整填写九组门限。各项须大于 0、低于 100%，二级启动须高于一级。",
+      STALE_STOCK_PREVIEW:"版本或生效日期已变化，请重新预览",STALE_STOCK_VERSION:"待生效版本已变化，请刷新页面",
+      TRADING_CALENDAR_EXHAUSTED:"缺少后续交易日历，暂时无法预约",INVALID_REASON:"请填写 1 至 300 字的调整原因",
       INVALID_REQUEST:"请核对字段、时间与数值格式",WORKSPACE_UNAVAILABLE:"调测数据库暂不可用",
       NO_LOCAL_HISTORY:"所选区间暂无已保存的可用报价",HISTORY_RANGE_TOO_LARGE:"请缩短查询区间",
       FILL_NOT_FOUND:"未找到对应的成交记录",
@@ -357,7 +360,7 @@ async function navigate(page, {reuseView = false} = {}) {
   document.body?.classList.toggle("page-validation",page==="validation");
   document.body?.classList.toggle("page-data-updates",page==="data-updates"||page==="collections");
   document.body?.classList.toggle("page-etf-collection",page==="etf-collection");
-  document.body?.classList.toggle("page-exit-thresholds",page==="exit-thresholds");
+  document.body?.classList.toggle("page-exit-thresholds",(page==="exit-thresholds" || page==="stock-exit-thresholds"));
   document.body?.classList.toggle("page-etf-mapping",page==="etf-mapping");
   document.body?.classList.toggle("page-stock-penetration",page==="stock-penetration");
   document.body?.classList.toggle("page-stock-rule-tracking",page==="stock-rule-tracking");
@@ -367,9 +370,10 @@ async function navigate(page, {reuseView = false} = {}) {
   }
   if (page==="trades") await renderTrades();
   else if (page==="status") await renderRuntimeStatus();
-  else if (page==="exit-thresholds") {
+  else if (page==="exit-thresholds" || page==="stock-exit-thresholds") {
     const token=state.token;
-    await window.renderExitThresholds({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page===page});
+    const renderThresholds=page==="stock-exit-thresholds"?window.renderStockExitThresholds:window.renderExitThresholds;
+    await renderThresholds({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page===page});
   }
   else if (page==="validation") await renderValidation();
   else if (page==="stock-penetration") {
@@ -3231,7 +3235,7 @@ function restrictionImpactsCard(impacts) {
   summary.append(elt("b",fmtSignedDecimal(t.total_net_impact_cny)+" 元","numeric "+toneOf(t.total_net_impact_cny)));
   // 600 字方法学、门限底座与覆盖口径统一下沉到嵌套口径折叠。
   const {fold:caliberFold,body:caliberBody} = techFold("口径与技术字段","restriction-caliber");
-  caliberBody.append(elt("p","覆盖盘中红灯、大盘档位容量、趋势与禁追高、选基准入与去重、盘口撤单、卖出确认及实盘跟单五大类限制。入场拦截取决策时刻的最新报价，因果同步「系统管理 → 止盈止损门限」（仅取事件当时及各持仓日 09:00 盘前已生效版本、入场前 20 日 ATR 及前收盘大盘档位，杜绝未来函数与过拟合），逐日模拟硬止损、保本止盈、目标减半、移动止盈、滞涨退出、持有上限（含强势豁免）及账户佣金滑点；同日稍后已买入同一标的时只计延迟入场价差；涨停无卖盘、停牌和陈旧盘口记不可成交（0 元），同日双触记持平（0 元）。档位持仓与仓位上限按 5 只 / 90% 本金封顶维护只读影子槽位池（排除 v225 前红灯未跟单旧仓位），仅将受档位压降留空的可用额度计入限仓净贡献，超出封顶容量的候选对比同期在持组合收益。红灯提前卖出优先对比同一周期随后基础线卖出价，无后续成交时对比 T+1 收盘价；转弱延迟卖出对比周期后续实际出场价。次数、均值与净贡献统一按同日同标的首次触发去重统计（正值表示少亏或保利，负值表示少赚或扩大回撤）。","muted"));
+  caliberBody.append(elt("p","覆盖盘中红灯、大盘档位容量、趋势与禁追高、选基准入与去重、盘口撤单、卖出确认及实盘跟单五大类限制。入场拦截取决策时刻的最新报价，因果同步「系统管理 → ETF止盈止损门限」（仅取事件当时及各持仓日 09:00 盘前已生效版本、入场前 20 日 ATR 及前收盘大盘档位，杜绝未来函数与过拟合），逐日模拟硬止损、保本止盈、目标减半、移动止盈、滞涨退出、持有上限（含强势豁免）及账户佣金滑点；同日稍后已买入同一标的时只计延迟入场价差；涨停无卖盘、停牌和陈旧盘口记不可成交（0 元），同日双触记持平（0 元）。档位持仓与仓位上限按 5 只 / 90% 本金封顶维护只读影子槽位池（排除 v225 前红灯未跟单旧仓位），仅将受档位压降留空的可用额度计入限仓净贡献，超出封顶容量的候选对比同期在持组合收益。红灯提前卖出优先对比同一周期随后基础线卖出价，无后续成交时对比 T+1 收盘价；转弱延迟卖出对比周期后续实际出场价。次数、均值与净贡献统一按同日同标的首次触发去重统计（正值表示少亏或保利，负值表示少赚或扩大回撤）。","muted"));
   const basisPanel = thresholdBasisPanel(impacts.thresholds);
   if (basisPanel) caliberBody.append(basisPanel);
   caliberBody.append(elt("p","前置板块保留（strength-retention-v1，每轮最多保留 30 个方向）与深度研判名单（最多 10 个板块）属于板块级研究范围筛选，上表覆盖全部落到具体 ETF 或持仓周期的 21 项交易限制。","muted validation-note"));
@@ -3590,6 +3594,8 @@ async function connectMarketStream(generation = marketStream.generation) {
       if (typeof value.cursor==="string") marketStream.cursor=value.cursor;
       const shouldRefresh = value.type==="update"
         || (value.type==="snapshot" && (Boolean(value.reset) || (prevCursor!=="0-0" && value.cursor!==prevCursor)));
+      if (value.type==="update" && ["stock-penetration","stock-rule-tracking"].includes(state.page)
+          && (value.data?.topic!=="datasets" || value.data?.dataset!=="stock-penetration")) return;
       if (shouldRefresh) refreshFromStream();
     });
     socket.addEventListener("close",()=>{

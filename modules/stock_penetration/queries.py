@@ -434,11 +434,14 @@ def read_coverage(ledger, query_string=""):
             (ledger.ns,),
         ).fetchall()
         status_cov_rows = conn.execute(
-            """SELECT source, completeness, count(*)
-               FROM stk_pen_status_observations
-               WHERE ns=%s AND status_type='COVERAGE' AND symbol='*'
-               GROUP BY source, completeness""",
-            (ledger.ns,),
+            f"""WITH days AS (SELECT DISTINCT trade_date FROM stk_pen_reports WHERE {' AND '.join(where_r)}),
+                latest AS (SELECT DISTINCT ON (s.trade_date, s.source) s.source,s.completeness
+                    FROM stk_pen_status_observations s JOIN days USING(trade_date)
+                    WHERE s.ns=%s AND s.status_type='COVERAGE' AND s.symbol='*'
+                    ORDER BY s.trade_date,s.source,s.available_at DESC,s.revision DESC,s.id DESC)
+                SELECT source,completeness,count(*),(SELECT count(*) FROM days)
+                FROM latest GROUP BY source,completeness""",
+            (*args, ledger.ns),
         ).fetchall()
 
     r2_map = {st: cnt for st, cnt in r2_rows}
@@ -446,10 +449,11 @@ def read_coverage(ledger, query_string=""):
     r2_settled = r2_map.get("SETTLED", 0)
     r2_late = r2_map.get("LATE", 0)
     outbox_map = {st: {"count": cnt, "last_delivered_at": _ts_str(ts)} for st, cnt, ts in outbox_rows}
-    cov_summary = [{"source": src, "completeness": comp, "batches": cnt} for src, comp, cnt in status_cov_rows]
-    daily_st_ok = any(x["source"] == "tushare:stock_st" and x["completeness"] == "COMPLETE" for x in cov_summary)
-    daily_sus_ok = any(x["source"] == "tushare:suspend_d" and x["completeness"] == "COMPLETE" for x in cov_summary)
-    intraday_ok = any(x["source"].startswith("intraday:") and x["completeness"] == "COMPLETE" for x in cov_summary)
+    cov_summary = [{"source": src, "completeness": comp, "batches": cnt} for src, comp, cnt, total in status_cov_rows]
+    day_count = status_cov_rows[0][3] if status_cov_rows else 0
+    daily_st_ok = any(x["source"] == "tushare:stock_st" and x["completeness"] == "COMPLETE" and x["batches"] == day_count for x in cov_summary)
+    daily_sus_ok = any(x["source"] == "tushare:suspend_d" and x["completeness"] == "COMPLETE" and x["batches"] == day_count for x in cov_summary)
+    intraday_ok = any(x["source"].startswith("intraday:") and x["completeness"] == "COMPLETE" and x["batches"] == day_count for x in cov_summary)
 
     return {
         "status": "OK",
@@ -495,8 +499,10 @@ def read_metrics(ledger, query_string=""):
         {"trade_date", "start", "end", "mode", "strategy_version", "account_revision", "as_of"},
     )
     switches = PenetrationSwitches.from_env()
-    where = ["r.ns = %s", "r.is_primary = true"]
-    args = [ledger.ns]
+    cutoff = moment(params["as_of"]) if "as_of" in params else datetime.now(CHINA)
+    where = ["r.ns = %s", "r.is_primary = true", """EXISTS (SELECT 1 FROM stk_pen_reports rep
+        WHERE rep.ns=r.ns AND rep.id=r.report_fk AND COALESCE(rep.ranked_at,rep.first_seen_at)<=%s)"""]
+    args = [ledger.ns,cutoff]
     if "trade_date" in params:
         where.append("r.trade_date = %s::date")
         args.append(params["trade_date"])
@@ -536,21 +542,21 @@ def read_metrics(ledger, query_string=""):
 
         if run_ids:
             p_rows = conn.execute(
-                """SELECT p.run_id, p.track, p.symbol, p.entry_id,
+                """SELECT p.run_id, p.track, p.symbol, e.id,
                           e.status, e.reason, e.quote_source_at, e.book_source_at, e.slippage_bps
                    FROM stk_pen_picks p
-                   LEFT JOIN stk_pen_entries e ON e.ns=p.ns AND e.id=p.entry_id
+                   LEFT JOIN stk_pen_entries e ON e.ns=p.ns AND e.id=p.entry_id AND e.decision_at<=%s
                    WHERE p.ns=%s AND p.run_id=ANY(%s)""",
-                (ledger.ns, run_ids),
+                (cutoff, ledger.ns, run_ids),
             ).fetchall()
             entry_ids = sorted({r[3] for r in p_rows if r[3] is not None})
             if entry_ids:
                 for eid, n_open, n_0935, n_1000, n_close, mfe, mae, st in conn.execute(
                     """SELECT DISTINCT ON (entry_id) entry_id, net_open, net_0935, net_1000, net_close, mfe, mae, status
                        FROM stk_pen_outcomes
-                       WHERE ns=%s AND entry_id=ANY(%s)
+                       WHERE ns=%s AND entry_id=ANY(%s) AND available_at<=%s
                        ORDER BY entry_id, revision DESC""",
-                    (ledger.ns, entry_ids),
+                    (ledger.ns, entry_ids, cutoff),
                 ).fetchall():
                     outcomes_by_entry[eid] = {
                         "net_open": n_open, "net_0935": n_0935, "net_1000": n_1000,
@@ -570,9 +576,9 @@ def read_metrics(ledger, query_string=""):
                 """SELECT DISTINCT ON (run_id, symbol, target_day, label_version)
                           run_id, symbol, asset_type, bucket, eligible, ret_close, ret_low
                    FROM stk_pen_reference_returns
-                   WHERE ns=%s AND run_id=ANY(%s)
+                   WHERE ns=%s AND run_id=ANY(%s) AND available_at<=%s
                    ORDER BY run_id, symbol, target_day, label_version, revision DESC""",
-                (ledger.ns, run_ids),
+                (ledger.ns, run_ids, cutoff),
             ).fetchall()
             etf_ref = {(r[0], r[1]): r[5] for r in rr if r[2] == "ETF"}
             run_etf = {r[0]: r[5] for r in runs}
@@ -585,8 +591,8 @@ def read_metrics(ledger, query_string=""):
 
             raw_gates = conn.execute(
                 """SELECT run_id, layer, account_revision, reason_group
-                   FROM stk_pen_gates WHERE ns=%s AND run_id=ANY(%s)""",
-                (ledger.ns, run_ids),
+                   FROM stk_pen_gates WHERE ns=%s AND run_id=ANY(%s) AND observed_at<=%s""",
+                (ledger.ns, run_ids, cutoff),
             ).fetchall()
             groups_by_run = defaultdict(set)
             for rid, layer, acct_rev, rg in raw_gates:
@@ -619,15 +625,15 @@ def read_metrics(ledger, query_string=""):
                 ex_rows = conn.execute(
                     """SELECT DISTINCT ON (entry_id, exit_policy_version) exit_status, exit_ret_net, blocked_reason
                        FROM stk_pen_sim_exits
-                       WHERE ns=%s AND run_id=ANY(%s)
+                       WHERE ns=%s AND run_id=ANY(%s) AND stock_version IS NOT NULL AND available_at<=%s
                        ORDER BY entry_id, exit_policy_version, revision DESC""",
-                    (ledger.ns, run_ids),
+                    (ledger.ns, run_ids, cutoff),
                 ).fetchall()
                 counts = defaultdict(int)
                 rets = []
                 for est, eret, br in ex_rows:
                     counts[est] += 1
-                    if eret is not None:
+                    if est == "EXITED_SIM" and eret is not None:
                         rets.append(eret)
                 exit_summary = {
                     "status": "OK" if ex_rows else "PENDING",

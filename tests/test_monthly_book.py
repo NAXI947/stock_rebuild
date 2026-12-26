@@ -28,6 +28,8 @@ class PG:
         self.state=state
 
     def execute(self,sql,params=None):
+        if "FROM stk_pen_sim_exits" in sql:
+            return Rows([])
         if "SELECT body FROM v22_accounts" in sql:
             return Rows([(self.state,)])
         if "FROM v22_quotes" in sql:

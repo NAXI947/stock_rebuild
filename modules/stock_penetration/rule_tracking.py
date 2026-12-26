@@ -4,8 +4,8 @@ Strictly read-only with zero external provider HTTP/SDK calls. Mirrors
 ``modules.strategy_hermes.restriction_impacts`` conventions:
 - ``rule_impact_cny > 0`` means the rule brought a gain (avoided loss / preserved profit).
 - ``rule_impact_cny < 0`` means the rule had a cost (missed profit / larger drawdown).
-- Exit threshold basis comes causally from ``exit_parameter_sets`` / ``v22_accounts``
-  using ``_parameters_at``, ``_revision_at``, and ``_holding_day_schedule`` (zero lookahead).
+- ETF comparisons use the simulated ETF account. Stock returns come from entry-linked
+  minute exits with a stock version, independent of ETF threshold revisions.
 """
 from collections import Counter, OrderedDict, defaultdict
 from concurrent.futures import Future
@@ -49,7 +49,7 @@ from modules.strategy_hermes.v22_views import read_live_account
 
 from . import TRACKS
 
-EVAL_VERSION = "stk-pen-rule-tracking-v1"
+EVAL_VERSION = "stk-pen-rule-tracking-v2"
 STANDARD_CAPITAL = Decimal("50000.00")
 # 30 bps round-trip cost for A-share stocks (7.5 bps fee + 7.5 bps slippage per side).
 STOCK_RULES = ExecutionRules(
@@ -114,7 +114,7 @@ CATALOG = (
     _rule("STK_STATUS_OR_PRICE_LIMIT_GAP", "UNIVERSE_BOARD_STATUS", "状态源未就绪或无常规涨跌幅剔除",
           "STATUS_UNKNOWN 或 NO_NORMAL_PRICE_LIMIT 导致无法确认交易限制",
           "ENTRY_BLOCK"),
-    _rule("STK_ADV5_LIQUIDITY", "UNIVERSE_BOARD_STATUS", "近 5 日均额低于 3,000 万元剔除",
+    _rule("STK_ADV5_LIQUIDITY", "UNIVERSE_BOARD_STATUS", "近 5 日均额低于 2 亿元剔除",
           "ADV5_BELOW_THRESHOLD 或 ADV5_DATA_MISSING（严格取 T-5..T-1 五个交易日）",
           "ENTRY_BLOCK"),
     _rule("STK_CHASE_GAIN_HARD", "CHASE_QUOTE_SCORING", "锁榜前盘中涨幅超限硬剔除",
@@ -166,7 +166,7 @@ REASON_TEXT = {
     "EXCLUDED_HALTED": "停牌剔除",
     "STATUS_UNKNOWN": "状态源缺失未就绪",
     "NO_NORMAL_PRICE_LIMIT": "无常规涨跌幅限制",
-    "ADV5_BELOW_THRESHOLD": "ADV5 < 3,000 万元",
+    "ADV5_BELOW_THRESHOLD": "ADV5 < 2 亿元",
     "ADV5_DATA_MISSING": "ADV5 缺 5 日完整日线",
     "CHASE_GAIN_EXCEEDED": "盘中涨幅超禁追高上限",
     "AT_LIMIT_UP": "冻结时刻已涨停",
@@ -257,16 +257,16 @@ def _parse_query(query_string, today):
     return start, end, mode, out.get("strategy_version")
 
 
-def _load_stock_bars(conn, days, codes):
+def _load_stock_bars(conn, days, codes, as_of):
     """Load stock daily bars from global ``supplier_daily_bars`` into {day: {code: row}}."""
     if not days or not codes or not _has(conn, "supplier_daily_bars"):
         return {}
     rows = conn.execute(
         """SELECT d.trade_date::text, d.code, d.open::text, d.high::text, d.low::text,
                   d.close::text, d.pre_close::text
-           FROM supplier_daily_bars d
-           WHERE d.trade_date = ANY(%s::date[]) AND d.code = ANY(%s::text[])""",
-        (sorted(set(days)), sorted(set(codes))),
+           FROM supplier_daily_bars d JOIN supplier_batches b ON b.batch_id=d.batch_id
+           WHERE b.collected_at<=%s AND d.trade_date = ANY(%s::date[]) AND d.code = ANY(%s::text[])""",
+        (as_of, sorted(set(days)), sorted(set(codes))),
     ).fetchall()
     out = defaultdict(dict)
     for d_str, code, o, h, l, c, pc in rows:
@@ -586,6 +586,7 @@ def _summarize_track(items):
         stop_first=_text(Decimal(stops) / d, Decimal("0.0001")) if d else None,
         t1_up=_text(Decimal(t1_up) / len(t1_vals), Decimal("0.0001")) if t1_vals else None,
         mean_t1_close=_mean(t1_vals),
+        eval_count=sum(x["eval_return"] is not None for x in items),
         mean_eval_return=_mean([x["eval_return"] for x in items]),
         mean_3d_max=_mean([x["m3_max"] for x in items]),
         mean_3d_min=_mean([x["m3_min"] for x in items]),
@@ -672,7 +673,7 @@ def _compute(ledger, calendar, query_string="", *, now=None):
                 "SELECT DISTINCT cal_date FROM supplier_trade_calendar WHERE exchange='SSE' AND is_open"
             ).fetchall()}
         days = sorted(days)
-        series = market_regime.stored_series(conn) if _has(conn, "supplier_market_batches") else {}
+        series = market_regime.stored_series(conn, at=now) if _has(conn, "supplier_market_batches") else {}
 
         param_sets = []
         if _has(conn, "exit_parameter_sets"):
@@ -742,15 +743,16 @@ def _compute(ledger, calendar, query_string="", *, now=None):
 
             for row in conn.execute(
                 """SELECT id, run_id, window_id, symbol, purpose, asset_type, status, reason,
-                          ask1, entry_price, frozen_last, decision_at
-                   FROM stk_pen_entries WHERE ns=%s AND run_id=ANY(%s) ORDER BY id""",
-                (ledger.ns, run_ids),
+                          ask1, entry_price, frozen_last, decision_at, quote_source_at, book_source_at
+                   FROM stk_pen_entries WHERE ns=%s AND run_id=ANY(%s) AND decision_at<=%s ORDER BY id""",
+                (ledger.ns, run_ids, now),
             ).fetchall():
                 entries_by_run[row[1]].append(dict(
                     id=row[0], run_id=row[1], window_id=row[2], symbol=row[3], purpose=row[4],
                     asset_type=row[5], status=row[6], reason=row[7],
                     ask1=_dec(row[8]), entry_price=_dec(row[9]), frozen_last=_dec(row[10]),
                     decision_at=row[11].astimezone(CHINA) if row[11] else None,
+                    quote_source_at=row[12], book_source_at=row[13],
                 ))
 
             for rid, layer, rg, raw_code in conn.execute(
@@ -762,8 +764,8 @@ def _compute(ledger, calendar, query_string="", *, now=None):
             for row in conn.execute(
                 """SELECT run_id, track, trigger_reason, activated_at, r2_symbol, etf_symbol,
                           r2_entry_id, paired_etf_entry_id, status
-                   FROM stk_pen_fallbacks WHERE ns=%s AND run_id=ANY(%s)""",
-                (ledger.ns, run_ids),
+                   FROM stk_pen_fallbacks WHERE ns=%s AND run_id=ANY(%s) AND activated_at<=%s""",
+                (ledger.ns, run_ids, now),
             ).fetchall():
                 fallbacks_by_run[row[0]].append(dict(
                     run_id=row[0], track=row[1], trigger_reason=row[2],
@@ -773,22 +775,22 @@ def _compute(ledger, calendar, query_string="", *, now=None):
                 ))
 
             for row in conn.execute(
-                """SELECT DISTINCT ON (s.entry_id, s.exit_policy_version)
+                """SELECT DISTINCT ON (s.entry_id)
                           s.run_id, s.entry_id, e.symbol, s.board_type, s.trade_date::text,
                           s.trigger_at, s.trigger_reason, s.exit_status, s.blocked_reason,
-                          s.flags, s.exit_ret_net, s.time_exit_control, s.last_mark_ret_net
+                          s.flags, s.exit_ret_net, s.time_exit_control, s.last_mark_ret_net, s.stock_version, s.stock_regime
                    FROM stk_pen_sim_exits s
                    JOIN stk_pen_entries e ON e.ns=s.ns AND e.id=s.entry_id
-                   WHERE s.ns=%s AND s.run_id=ANY(%s)
-                   ORDER BY s.entry_id, s.exit_policy_version, s.revision DESC""",
-                (ledger.ns, run_ids),
+                   WHERE s.ns=%s AND s.run_id=ANY(%s) AND s.available_at<=%s
+                   ORDER BY s.entry_id, (s.stock_version IS NOT NULL) DESC, s.available_at DESC, s.revision DESC, s.id DESC""",
+                (ledger.ns, run_ids, now),
             ).fetchall():
                 exits_by_run[row[0]].append(dict(
                     run_id=row[0], entry_id=row[1], symbol=row[2], board_type=row[3] or "MAINBOARD",
                     trade_date=row[4], trigger_at=row[5].astimezone(CHINA) if row[5] else None,
                     trigger_reason=row[6], exit_status=row[7], blocked_reason=row[8],
                     flags=_json(row[9]) or [], exit_ret_net=_dec(row[10]),
-                    time_exit_control=_json(row[11]) or {}, last_mark_ret_net=_dec(row[12]),
+                    time_exit_control=_json(row[11]) or {}, last_mark_ret_net=_dec(row[12]), stock_version=row[13], stock_regime=row[14],
                 ))
 
         # Load daily bars for all referenced stocks & parent ETFs.
@@ -818,8 +820,8 @@ def _compute(ledger, calendar, query_string="", *, now=None):
 
         stock_codes = {c["stock_code"] for cl in cands_by_run.values() for c in cl}
         etf_codes = {r["etf"] for r in runs}
-        stock_bars = _load_stock_bars(conn, needed, stock_codes) if needed and stock_codes else {}
-        etf_bars = co.load_bars(ledger, needed, etf_codes) if needed and etf_codes else {}
+        stock_bars = _load_stock_bars(conn, needed, stock_codes, now) if needed and stock_codes else {}
+        etf_bars = co.load_bars(ledger, needed, etf_codes, as_of=now) if needed and etf_codes else {}
 
     # Fingerprint the actual inputs rather than just the latest run: backfills,
     # revised exits and corrected bars can all change a previously read date.
@@ -875,6 +877,9 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
     versions_used = set()
 
     def resolve_thresholds(symbol, day_s, at_dt, asset_type, board_type):
+        if asset_type == "STOCK":
+            # Stock exits must be read from the entry-linked minute ledger only.
+            return None, None, None, None, None, None, stock_bars
         regime = regimes_of(day_s)
         if regime not in exits.PARAMETERS:
             regime = "RANGE_ROTATION"
@@ -901,7 +906,12 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
     @lru_cache(maxsize=4096)
     def eval_stock_or_etf(symbol, ref, day_s, at_dt, asset_type, board_type, budget):
         ver, regime, atr_raw, lines, lim, sched, bars = resolve_thresholds(symbol, day_s, at_dt, asset_type, board_type)
-        rules = etf_exec if asset_type == "ETF" else STOCK_RULES
+        if asset_type == "STOCK":
+            touch = _touch_outcome(ref, day_s, symbol, session_windows[day_s], bars)
+            pending = dict(t1=touch["t1"], eval_return=None, impact=None, touch_first=None,
+                           verdict="PENDING", amount=budget)
+            return ver, regime, atr_raw, lines, pending, touch
+        rules = etf_exec
         sim = _stock_entry_outcome(
             ref, day_s, symbol, session_windows[day_s], bars, budget=budget,
             asset_type=asset_type, board_type=board_type, exec_rules=rules,
@@ -918,7 +928,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
     track_fillable = {t: [] for t in TRACKS}
     bucket_rows = defaultdict(list)
     daily_acc = {t: defaultdict(lambda: {"all": [], "eval": [], "fill": []}) for t in TRACKS}
-    agreement = {"primary_runs": 0, "ranked_runs": 0, "pure_fused_same": 0, "top_weight_fused_same": 0}
+    agreement = {"primary_runs": 0, "ranked_runs": 0, "pure_fused_pairs": 0, "pure_fused_same": 0, "top_weight_fused_same": 0}
     export_rounds = []
     export_picks = []
 
@@ -936,8 +946,10 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
         budget = _standard_budget(capital, regimes_of(day_s))
 
         syms = {t: (picks.get(t) or {}).get("symbol") for t in TRACKS}
-        if syms["PURE"] and syms["FUSED"] and syms["PURE"] == syms["FUSED"]:
-            agreement["pure_fused_same"] += 1
+        if syms["PURE"] and syms["FUSED"]:
+            agreement["pure_fused_pairs"] += 1
+            if syms["PURE"] == syms["FUSED"]:
+                agreement["pure_fused_same"] += 1
         if syms["TOP_WEIGHT"] and syms["FUSED"] and syms["TOP_WEIGHT"] == syms["FUSED"]:
             agreement["top_weight_fused_same"] += 1
 
@@ -966,6 +978,14 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             else:
                 ref = _dec((c_info["frozen_quote"] if c_info else {}).get("price_cny"))
             ver, regime, atr_raw, lines, sim, touch = eval_stock_or_etf(sym, ref, day_s, at_dt, atype, btype, budget)
+            if not is_etf:
+                result = next((x for x in exits_by_run.get(rid, ()) if ent and x["entry_id"] == ent["id"]), None)
+                ver = result["stock_version"] if result else None
+                regime = result["stock_regime"] if result else None
+                realized = result["exit_ret_net"] if (is_fillable and ver and result["exit_status"] == "EXITED_SIM") else None
+                sim = dict(sim, eval_return=realized)
+            elif not is_fillable:
+                sim = dict(sim, eval_return=None)
             item = dict(
                 touch=touch["touch"], t1=touch["t1"], eval_return=sim["eval_return"],
                 m3_max=touch["m3_max"], m3_min=touch["m3_min"],
@@ -1038,27 +1058,31 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
     events = []
 
     def add_event(rule_id, r, symbol, *, asset_type="STOCK", board_type="MAINBOARD",
-                  stage, reason, detail, ref=None, fallback_ref=None, unfillable=False,
+                  stage, reason, detail, ref=None, unfillable=False,
                   fixed_eval=None, fixed_t1=None, fixed_impact=None, fixed_touch=None,
-                  compare_price=None, budget_override=None):
+                  compare_price=None, budget_override=None, stock_exit=None):
         rule = RULES[rule_id]
         day_s = r["trade_date"]
         at_dt = r["cutoff"] or r["reported_at"] or moment(f"{day_s}T{r['slot']}:00+08:00")
         budget = budget_override or _standard_budget(capital, regimes_of(day_s))
-        if fixed_impact is not None or fixed_eval is not None:
+        if stock_exit is not None or fixed_impact is not None or fixed_eval is not None or rule_id == "STK_R2_FALLBACK_SWITCH":
             ver, regime, atr_raw, lines, _, _, _ = resolve_thresholds(symbol, day_s, at_dt, asset_type, board_type)
             impact = money(fixed_impact) if fixed_impact is not None else (
                 money(budget * fixed_eval) if fixed_eval is not None else None
             )
-            t1_val = fixed_t1 if fixed_t1 is not None else fixed_eval
+            if stock_exit is not None:
+                ver, regime = stock_exit["stock_version"], stock_exit["stock_regime"]
+                atr_raw = lines = None
+                impact = fixed_impact if ver else None
+            t1_val = fixed_t1
             ev_val = fixed_eval
             touch_first = fixed_touch
             verdict = _signed_verdict(impact)
             amt = budget
-            use_ref = _dec(ref) or _dec(fallback_ref)
+            use_ref = _dec(ref)
         elif unfillable:
             ver, regime, atr_raw, lines, _, _, bars = resolve_thresholds(symbol, day_s, at_dt, asset_type, board_type)
-            use_ref = _dec(ref) or _dec(fallback_ref)
+            use_ref = _dec(ref)
             later = co.sessions_after(days, day_s, 1)
             bar = (bars.get(later[0]) or {}).get(symbol) if later else None
             t1_val = Decimal(bar["close"]) / use_ref - 1 if bar and use_ref and use_ref > 0 else None
@@ -1068,7 +1092,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             verdict = "NEUTRAL"
             amt = budget
         else:
-            use_ref = _dec(ref) or _dec(fallback_ref)
+            use_ref = _dec(ref)
             ver, regime, atr_raw, lines, sim, touch = eval_stock_or_etf(
                 symbol, use_ref, day_s, at_dt, asset_type, board_type, budget
             )
@@ -1146,31 +1170,30 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             reasons = c["filter_reasons"] or ([c["primary_filter_reason"]] if c["primary_filter_reason"] else [])
             rsn = c["primary_filter_reason"] or (reasons[0] if reasons else "UNKNOWN")
             ref = _dec(c["frozen_quote"].get("price_cny"))
-            fb_ref = _dec((stock_bars.get(day_s) or {}).get(c["stock_code"], {}).get("close"))
             detail = REASON_TEXT.get(rsn, rsn)
             if rsn == "OUT_OF_SCOPE":
                 add_event("STK_OUT_OF_SCOPE", r, c["stock_code"], board_type=c["board_type"],
-                          stage="范围过滤", reason=rsn, detail=detail, ref=ref, fallback_ref=fb_ref)
+                          stage="范围过滤", reason=rsn, detail=detail, ref=ref)
             elif rsn in ("EXCLUDED_ST", "EXCLUDED_HALTED"):
                 add_event("STK_ST_OR_HALTED", r, c["stock_code"], board_type=c["board_type"],
-                          stage="状态过滤", reason=rsn, detail=detail, ref=ref, fallback_ref=fb_ref,
+                          stage="状态过滤", reason=rsn, detail=detail, ref=ref,
                           unfillable=(rsn == "EXCLUDED_HALTED"))
             elif rsn in ("STATUS_UNKNOWN", "NO_NORMAL_PRICE_LIMIT"):
                 add_event("STK_STATUS_OR_PRICE_LIMIT_GAP", r, c["stock_code"], board_type=c["board_type"],
-                          stage="状态/涨跌幅门禁", reason=rsn, detail=detail, ref=ref, fallback_ref=fb_ref)
+                          stage="状态/涨跌幅门禁", reason=rsn, detail=detail, ref=ref)
             elif rsn in ("ADV5_BELOW_THRESHOLD", "ADV5_DATA_MISSING"):
                 add_event("STK_ADV5_LIQUIDITY", r, c["stock_code"], board_type=c["board_type"],
-                          stage="流动性过滤", reason=rsn, detail=detail, ref=ref, fallback_ref=fb_ref)
+                          stage="流动性过滤", reason=rsn, detail=detail, ref=ref)
             elif rsn == "CHASE_GAIN_EXCEEDED":
                 g_pct = f"（当前 {c['g'] * 100:+.2f}%）" if c["g"] is not None else ""
                 add_event("STK_CHASE_GAIN_HARD", r, c["stock_code"], board_type=c["board_type"],
-                          stage="锁榜前禁追高", reason=rsn, detail=detail + g_pct, ref=ref, fallback_ref=fb_ref)
+                          stage="锁榜前禁追高", reason=rsn, detail=detail + g_pct, ref=ref)
             elif rsn == "AT_LIMIT_UP":
                 add_event("STK_AT_LIMIT_UP_FROZEN", r, c["stock_code"], board_type=c["board_type"],
-                          stage="锁榜前涨停", reason=rsn, detail=detail, ref=ref, fallback_ref=fb_ref, unfillable=True)
+                          stage="锁榜前涨停", reason=rsn, detail=detail, ref=ref, unfillable=True)
             elif rsn.startswith("STOCK_QUOTE_") or rsn == "STOCK_ETF_SKEW_EXCEEDED":
                 add_event("STK_QUOTE_STALE_OR_INVALID", r, c["stock_code"], board_type=c["board_type"],
-                          stage="报价时效校验", reason=rsn, detail=detail, ref=ref, fallback_ref=fb_ref)
+                          stage="报价时效校验", reason=rsn, detail=detail, ref=None)
 
         # Diagnostic soft penalty: eligible candidate with pen > 0 whose unpenalized score exceeds #1.
         eligible = [c for c in cands_by_run.get(rid, ()) if c["eligible"]]
@@ -1208,6 +1231,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
                           stage="P2 五档采样", reason=rsn, detail=detail, ref=ref,
                           unfillable=(rsn == "NO_ASK"))
             elif rsn in ("LATE", "STALE", "DATA_MISSING"):
+                ref = None
                 add_event("STK_P2_DATA_OR_TIMING_FAULT", r, ent["symbol"], board_type=btype,
                           stage="P2 五档采样", reason=rsn, detail=detail, ref=ref)
 
@@ -1221,19 +1245,23 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             c_r2 = cmap.get(r2_e["symbol"])
             btype = c_r2["board_type"] if c_r2 else "MAINBOARD"
             at_dt = r["cutoff"] or moment(f"{day_s}T{r['slot']}:00+08:00")
-            r2_ref = r2_e["entry_price"] or r2_e["frozen_last"]
-            _, _, _, _, r2_sim, _ = eval_stock_or_etf(r2_e["symbol"], r2_ref, day_s, at_dt, "STOCK", btype, budget)
-            etf_ref_px = (etf_e["entry_price"] if etf_e and etf_e["entry_price"] else etf_ref)
+            r2_ref = r2_e["entry_price"] if r2_e["status"] == "FILLABLE" else None
+            from .entry import pair_source_skew_ok
+            result = next((x for x in exits_by_run.get(rid, ()) if x["entry_id"] == r2_e["id"]), None)
+            r2_return = (result["exit_ret_net"] if result and result["stock_version"]
+                         and result["exit_status"] == "EXITED_SIM" and r2_ref and pair_source_skew_ok(r2_e, etf_e)
+                         else None)
+            etf_ref_px = (etf_e["entry_price"] if etf_e and etf_e["status"] == "FILLABLE" else None)
             _, _, _, _, etf_sim, _ = eval_stock_or_etf(r["etf"], etf_ref_px, day_s, at_dt, "ETF", "MAINBOARD", budget)
             diff_ret = None
             diff_imp = None
-            if r2_sim["eval_return"] is not None and etf_sim["eval_return"] is not None:
-                diff_ret = r2_sim["eval_return"] - etf_sim["eval_return"]
+            if r2_return is not None and etf_sim["eval_return"] is not None:
+                diff_ret = r2_return - etf_sim["eval_return"]
                 diff_imp = money(budget * diff_ret)
             add_event("STK_R2_FALLBACK_SWITCH", r, r2_e["symbol"], board_type=btype,
                       stage="R2 备选切换", reason=fb["trigger_reason"],
                       detail=f"{fb['track']} 首选 {fb['trigger_reason']} 切换 R2 {r2_e['symbol']} vs 母基 {r['etf']}",
-                      ref=r2_ref, fixed_eval=diff_ret, fixed_t1=r2_sim["t1"], fixed_impact=diff_imp,
+                      ref=r2_ref, fixed_eval=diff_ret, stock_exit=result, fixed_impact=diff_imp,
                       fixed_touch="R2_SWITCH" if diff_ret is not None else None, budget_override=budget)
 
         # 5. P3-B dynamic exits & limit-down blocks.
@@ -1246,10 +1274,10 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             )
             if is_ld_block:
                 ctrl_ret = _dec((ex["time_exit_control"] or {}).get("exit_ret_net"))
-                ret_now = ex["exit_ret_net"] if ex["exit_ret_net"] is not None else ex["last_mark_ret_net"]
+                ret_now = ex["exit_ret_net"] if ex["exit_status"] == "EXITED_SIM" else None
                 diff_imp = money(budget * (ret_now - ctrl_ret)) if (ret_now is not None and ctrl_ret is not None) else None
                 add_event("STK_EXIT_LIMIT_DOWN_BLOCK", r, ex["symbol"], board_type=ex["board_type"],
-                          stage="P3-B 跌停受阻", reason=ex["exit_status"],
+                          stock_exit=ex, stage="P3-B 跌停受阻", reason=ex["exit_status"],
                           detail=f"出场状态 {ex['exit_status']}，受阻 {ex['blocked_reason'] or '—'}",
                           fixed_eval=ret_now, fixed_impact=diff_imp, fixed_touch=ex["exit_status"],
                           budget_override=budget)
@@ -1259,7 +1287,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
                 diff_ret = (ex_ret - ctrl_ret) if (ex_ret is not None and ctrl_ret is not None) else None
                 diff_imp = money(budget * diff_ret) if diff_ret is not None else None
                 add_event("STK_EXIT_STOP_AND_TRAIL", r, ex["symbol"], board_type=ex["board_type"],
-                          stage="P3-B 动态退出", reason=ex["trigger_reason"],
+                          stock_exit=ex, stage="P3-B 动态退出", reason=ex["trigger_reason"],
                           detail=f"{ex['trigger_reason']} 净收益 {_text(ex_ret * 100, Decimal('0.01')) if ex_ret is not None else '—'}% vs 14:50 {_text(ctrl_ret * 100, Decimal('0.01')) if ctrl_ret is not None else '—'}%",
                           fixed_eval=diff_ret, fixed_impact=diff_imp, fixed_touch=ex["trigger_reason"],
                           budget_override=budget)
@@ -1299,6 +1327,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             pending_count=cnt["PENDING"],
             positive_rate=_text(Decimal(cnt["AVOIDED_RISK"]) / decided, Decimal("0.0001")) if decided else None,
             mean_t1_return=_mean([e["_t1"] for e in primary]),
+            eval_count=sum(e["_eval"] is not None for e in primary),
             mean_eval_return=_mean([e["_eval"] for e in primary]),
             net_impact_cny=_text(money(imp)),
             verdict=None if not priced else _signed_verdict(money(imp)),

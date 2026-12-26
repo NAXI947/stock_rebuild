@@ -37,10 +37,9 @@ class StockPenetrationConsumer:
                     (self.ledger.ns, now_dt),
                 ).fetchall()
             ]
-        for kid in k_ids:
-            if self.paused():
-                break
-            self.collector.fulfill_demand(kid)
+        if k_ids and not self.paused():
+            self.collector.fulfill_klines(k_ids, paused=self.paused)
+
 
     def tick(self, *, now=None, mode="FORWARD", max_reports=5):
         sw = self.switches
@@ -57,14 +56,18 @@ class StockPenetrationConsumer:
             return self.last_status
 
         now_dt = (now or datetime.now(CHINA)).astimezone(CHINA)
+        from .exit_thresholds import apply_due
+        if mode == "FORWARD" and not self.paused():
+            apply_due(self.ledger, self.calendar_days, now_dt, live_clock=now is None)
         today_str = now_dt.date().isoformat()
+        forward = mode == "FORWARD"
         reports_locked = 0
         demands_settled = 0
         fixed_result = {"outcomes_updated": 0, "reference_returns_updated": 0}
         exit_result = {"sim_exits_written": 0}
 
         # Ensure daily Tushare stock_st + suspend_d coverage is present before locking today's reports.
-        if self.collector is not None and today_str in self.calendar_days and now_dt.time() >= time(9, 10):
+        if forward and self.collector is not None and today_str in self.calendar_days and now_dt.time() >= time(9, 10):
             self.collector.ensure_daily_status(today_str)
 
         # P1: scan and lock pending PUBLISHED reports.
@@ -74,27 +77,28 @@ class StockPenetrationConsumer:
             if self.paused():
                 break
             res = accept_and_lock_report(
-                self.ledger, item["report_id"], mode=mode, enable_sampling=sw.p2_active,
+                self.ledger, item["report_id"], mode=mode, enable_sampling=forward and sw.p2_active,
                 calendar_override=self.calendar_days,
             )
             if res.get("status") in ("LOCKED", "ISOLATED"):
                 reports_locked += 1
 
         # P2: fulfill pending demands via injected shared collector, then settle entries.
-        if sw.p2_active and not self.paused():
+        if forward and sw.p2_active and not self.paused():
             with self.ledger._connect() as conn:
                 due_demands = conn.execute(
                     """SELECT id, purpose, status, deadline_at FROM stk_pen_demands
-                       WHERE ns=%s AND status IN ('PENDING', 'LATE') AND purpose IN ('MAIN', 'R2')
+                       WHERE ns=%s AND status IN ('PENDING', 'LATE') AND purpose IN ('MAIN', 'R2') AND not_before <= %s
                        ORDER BY deadline_at ASC, id ASC LIMIT 20""",
-                    (self.ledger.ns,),
+                    (self.ledger.ns, now_dt),
                 ).fetchall()
+            open_ids = [key for key, _, state, end in due_demands if state=="PENDING" and end>now_dt]
+            if open_ids and self.collector is not None and not self.paused():
+                self.collector.fulfill_intraday(open_ids, paused=self.paused)
             for demand_id, purpose, d_status, deadline_at in due_demands:
                 if self.paused():
                     break
-                if self.collector is not None and d_status == "PENDING" and now_dt < deadline_at.astimezone(CHINA):
-                    self.collector.fulfill_demand(demand_id)
-                res = settle_demand(self.ledger, demand_id, decision_at=now_dt)
+                res = settle_demand(self.ledger, demand_id, decision_at=now_dt if now else None)
                 if res.get("status") == "SETTLED":
                     demands_settled += 1
 
@@ -113,19 +117,18 @@ class StockPenetrationConsumer:
                 for item in hist_pending:
                     if self.paused():
                         break
-                    if self.collector is not None:
-                        self.collector.ensure_daily_status(item["trade_date"])
                     res = accept_and_lock_report(
                         self.ledger, item["report_id"], mode="REPLAY", enable_sampling=False,
                         calendar_override=self.calendar_days,
                     )
                     if res.get("status") in ("LOCKED", "ISOLATED"):
                         reports_locked += 1
-                self._fulfill_due_klines(now_dt)
-                fixed_result = backfill_fixed_outcomes(self.ledger, self.calendar_days, now=now_dt, limit=400)
-                if fixed_result.get("kline_demands", 0) > 0 and self.collector is not None and not self.paused():
+                if forward:
                     self._fulfill_due_klines(now_dt)
-                    fixed_result = backfill_fixed_outcomes(self.ledger, self.calendar_days, now=now_dt, limit=400)
+                fixed_result = backfill_fixed_outcomes(self.ledger, self.calendar_days, now=now_dt, limit=400, enqueue=forward)
+                if forward and fixed_result.get("kline_demands", 0) > 0 and self.collector is not None and not self.paused():
+                    self._fulfill_due_klines(now_dt)
+                    fixed_result = backfill_fixed_outcomes(self.ledger, self.calendar_days, now=now_dt, limit=400, enqueue=forward)
 
             # P3-B: dynamic exit replay on stored 1m bars (off until STK_PEN_EXIT_REPLAY=true).
             if sw.p3_exit_active and not self.paused():

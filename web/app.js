@@ -3,7 +3,7 @@
 const apiRoot = "/api/v2/workspace";
 const OVERVIEW_REUSE_MS = 15000;
 const state = {token: "", page: "overview", view: null, viewFetchedAt: 0, draft: null, editor: null, parent: null, mode: "auto", timer: null, compareDraftIds: [], autoPeriod: "recent"};
-const tradesUI = {tab: "positions", fillQ: "", fillSource: "ALL", fillFee: "ALL", fillPage: 1, fillPageSize: 20, syncState: null, closedPeriod: "all"};
+const tradesUI = {tab: "positions", fillQ: "", fillSource: "ALL", fillFee: "UNCONFIRMED", fillPage: 1, fillPageSize: 20, syncState: null, closedPeriod: "all"};
 const panoramaUI = {reload:null, token:"", data:null, slot:null};
 const sectorEtfUI = {request:0, timer:null, reload:null, kind:"sectors", q:"", sort:"return_desc", page:1};
 const lrDefaults = () => ({min_left:70,min_right_gain:3,max_ma20_distance:0.10});
@@ -314,7 +314,7 @@ function logout() {
   Object.assign(lrUI,{request:lrUI.request+1,timer:null,family:"RIGHT",trade_date:"",q:"",page:1,structure_mode:"ALL",parameters:lrDefaults()});
   Object.assign(hotUI,{request:hotUI.request+1,timer:null,days:"5",limit:"10",q:"",selected:"",selectedDay:"",metric:"strength_raw",data:null,reload:null});
   Object.assign(state,{token:"",page:"overview",view:null,viewFetchedAt:0,draft:null,editor:null,parent:null,mode:"auto",compareDraftIds:[],autoPeriod:"recent"});
-  Object.assign(tradesUI,{tab:"positions",fillQ:"",fillSource:"ALL",fillFee:"ALL",fillPage:1,fillPageSize:20,syncState:null,closedPeriod:"all"});
+  Object.assign(tradesUI,{tab:"positions",fillQ:"",fillSource:"ALL",fillFee:"UNCONFIRMED",fillPage:1,fillPageSize:20,syncState:null,closedPeriod:"all"});
   $("workspace").hidden=true; $("screen").replaceChildren(); $("login").hidden=false; $("logout").hidden=true;
   $("login-form").reset(); $("freshness").textContent=""; $("login-status").textContent="";
 }
@@ -339,6 +339,7 @@ async function navigate(page, {reuseView = false} = {}) {
   state.page=page;
   // 「轮动与机会」独占纸感研报视觉；离开即恢复其余页面的默认外观。
   document.body?.classList.toggle("page-overview",page==="overview");
+  document.body?.classList.toggle("page-trades",page==="trades");
   for (const node of document.querySelectorAll("[data-page]")) {
     if (node.dataset.page===page) node.setAttribute("aria-current","page"); else node.removeAttribute("aria-current");
   }
@@ -1927,14 +1928,15 @@ function estimateFeePreview(side, priceText, qtyValue, rules) {
   return total.toFixed(2);
 }
 
+// 状态用颜色 + 短词（就绪/待核验/异常/中性各自成色），与灰字口径分开。
 const RECON_META = {
-  MATCHED:["一致","ok"],
-  TARGET_UNKNOWN:["目标待核对","muted"],
-  RED_LIGHT_SKIPPED:["红灯未跟","muted"],
-  TARGET_DIFF:["目标偏差","warn"],
-  LEDGER_DIFF:["账本偏差","danger"],
-  T1_LOCKED:["暂无可卖","info"],
-  NO_SNAPSHOT:["无快照","muted"],
+  MATCHED:["一致","ready"],
+  TARGET_UNKNOWN:["待核对","pending"],
+  RED_LIGHT_SKIPPED:["红灯未跟","off"],
+  TARGET_DIFF:["目标偏差","abnormal"],
+  LEDGER_DIFF:["账本偏差","abnormal"],
+  T1_LOCKED:["暂无可卖","pending"],
+  NO_SNAPSHOT:["无快照","off"],
 };
 function formatFeeSummary(rules) {
   const rate = Number(rules.etf_commission_rate);
@@ -2020,7 +2022,7 @@ function showExitDetail(modal, r, sync) {
     facts([["策略采样价",exitPrice(v.price)],["策略成本",exitPrice(v.strategy_cost)],["券商成本",exitPrice(r.qmt_unit_cost)],
       ["成本差（券商 − 策略）",fmtSignedDecimal(costGap,6)],["峰值 / 峰值涨幅",exitPrice(v.peak_price)+" / "+fractionPct(v.peak_return_ratio)],
       ["ATR20",v.atr_missing ? "原始值缺失" : fractionPct(v.atr20)]]),
-    exitBadges(r,sync),lines,
+    exitSummary(r,sync),lines,
     elt("p","价差为线价减策略采样价，幅度以采样价为分母。正值在采样价上方，负值在下方。","muted"),
     facts([["持有交易日 / 上限",days(v.elapsed_trade_days)+" / "+days(v.max_days)],
       ["滞涨检查",days(v.stagnant_days)+" 起低于 "+fractionPct(v.stagnant_return)],
@@ -2225,78 +2227,50 @@ async function renderTrades({auto = false} = {}) {
     note("已预填 "+bf.etf+" 补录参数，请核对成交时间、价格与费用后点击保存");
   };
 
-  // 1. Page header + action buttons + single-line sync status strip
-  const headActions=elt("div",undefined,"toolbar");
-  headActions.append(
-    button("+ 录入成交",()=>{requestId=null;openDialog(entryModal.dialog);code.focus();},"primary"),
-    button("费率设置",()=>openDialog(feeModal.dialog)),
-    button("刷新",()=>renderTrades()),
-  );
-  const pageHeader=title("ETF穿透实盘记账","QMT 只读持仓同步、三方对账与费用核销",headActions);
-
-  const syncDotCls=qmtSync?.sync_state==="LIVE_ONLINE"?"dot-online":qmtSync?.sync_state==="LIVE_STALE"?"dot-stale":qmtSync?.sync_state==="MARKET_CLOSED"?"dot-closed":"dot-off";
-  const statusStrip=elt("div",undefined,"status-strip");
-  const s1=elt("span",undefined,"status-strip-item");
-  s1.append(elt("span",undefined,"status-dot "+syncDotCls),elt("strong",syncStateText(qmtSync)));
-  const s2=elt("span",undefined,"status-strip-item");
-  s2.append(elt("span","账户"),elt("strong",snap ? (snap.account_alias+(snap.account_tail?"（尾号 "+snap.account_tail+"）":"")) : "未连接"));
-  statusStrip.append(s1,elt("span","|","status-strip-sep"),s2);
-  if (snap && qmtSync?.sync_state!=="MARKET_CLOSED") {
-    const sTime=elt("span",undefined,"status-strip-item");
-    sTime.append(elt("span","快照"),elt("strong",time(snap.snapshot_at),"numeric"));
-    statusStrip.append(elt("span","|","status-strip-sep"),sTime);
-  }
-  const s3=elt("span",undefined,"status-strip-item");
-  s3.append(elt("span","冻结资金"),elt("strong",decimalText(snap?.cash_frozen ?? "0")+" 元","numeric"));
-  const s4=elt("span",undefined,"status-strip-item");
-  s4.append(elt("span","费率"),elt("strong",formatFeeSummary(rules)));
-  const s5=elt("span",undefined,"status-strip-item");
-  const loadedAt=new Intl.DateTimeFormat("zh-CN",{timeZone:"Asia/Shanghai",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date());
-  s5.append(elt("span","自动刷新 "+tradesRefreshDelay()/1000+" 秒"),elt("strong","更新于 "+loadedAt,"numeric"));
-  statusStrip.append(elt("span","|","status-strip-sep"),s3,elt("span","|","status-strip-sep"),s4,elt("span","|","status-strip-sep"),s5);
-
-  // 2. Actionable anomaly alert banner (only when deviations/missing buys/unconfirmed fees exist)
+  // 1. 页头：一行结论 + 短状态徽标 + 操作按钮。运维信息（冻结资金/费率/自动刷新/更新时间/账户尾号）下沉到「运行信息」折叠。
+  const floatVal=ps.qmt_float_profit_cny;
+  const realizedVal=ps.ledger_realized_pnl_cny ?? data.summary?.realized_pnl_cny;
+  const totalPnlVal=ps.total_pnl_cny ?? (floatVal!=null && realizedVal!=null ? (Number(floatVal)+Number(realizedVal)).toFixed(2) : (floatVal ?? realizedVal));
+  const posPct=ps.strategy_position_ratio_pct;
+  const cp=ps.closed_performance || data.summary?.closed_performance || null;
+  const totalFeesVal=ps.total_fees_cny ?? data.summary?.total_fees_cny ?? "0";
   const diffRows=reconList.filter(r=>r.status==="TARGET_DIFF" || r.status==="LEDGER_DIFF" || r.ledger_issue);
   const targetDiffCount=ps.target_diff_count ?? reconList.filter(r=>r.status==="TARGET_DIFF").length;
   const ledgerIssueCount=data.summary?.incomplete_count ?? reconList.filter(r=>r.ledger_issue).length;
   const ledgerDiffCount=ps.ledger_diff_count ?? reconList.filter(r=>r.status==="LEDGER_DIFF").length;
   const unconfirmedCount=ps.unconfirmed_fee_count ?? data.summary?.unconfirmed_fee_count ?? 0;
   const firstBackfill=reconList.find(r=>r.suggested_backfill)?.suggested_backfill;
+  const totalAlerts=targetDiffCount+ledgerDiffCount+ledgerIssueCount+unconfirmedCount;
+  const loadedAt=new Intl.DateTimeFormat("zh-CN",{timeZone:"Asia/Shanghai",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date());
 
-  const blocks=[pageHeader,statusStrip];
-  const alertMsgs=[];
-  if (targetDiffCount) alertMsgs.push(targetDiffCount+" 只与跟单目标存在偏差");
-  if (ledgerDiffCount) alertMsgs.push(ledgerDiffCount+" 只存在账本偏差");
-  if (ledgerIssueCount) alertMsgs.push(ledgerIssueCount+" 只缺历史买入成本");
-  if (unconfirmedCount) alertMsgs.push(unconfirmedCount+" 笔成交待核销费用");
+  const headActions=elt("div",undefined,"toolbar");
+  headActions.append(
+    button("+ 录入成交",()=>{requestId=null;openDialog(entryModal.dialog);code.focus();},"primary"),
+    button("费率设置",()=>openDialog(feeModal.dialog)),
+    button("刷新",()=>renderTrades()),
+  );
+  const conclusion=totalPnlVal!=null
+    ? "实盘总盈亏 "+fmtSignedDecimal(totalPnlVal)+" 元"+(totalAlerts?"，"+totalAlerts+" 项待处理":"，账实一致")
+    : (totalAlerts?totalAlerts+" 项待处理":"暂无实盘持仓");
+  const badgeText={LIVE_ONLINE:"在线",LIVE_STALE:"盘中延时",MARKET_CLOSED:"休市"}[qmtSync?.sync_state] || "未同步";
+  const pageHeader=elt("div",undefined,"head"), headCopy=elt("div");
+  headCopy.append(elt("p","ETF穿透 · 三方对账","eyebrow"),elt("h1","ETF穿透实盘记账"));
+  const concl=elt("p",undefined,"page-conclusion"); concl.dataset.testid="trades-conclusion";
+  const badge=elt("span",badgeText,"status-badge"); badge.dataset.testid="trades-badge";
+  concl.append(elt("span",conclusion),badge);
+  headCopy.append(concl);
+  pageHeader.append(headCopy,headActions);
 
   // Predeclare tabs/filters switchers referenced by banner quick actions
   let switchReconTab=()=>{};
   let focusUnconfirmedFills=()=>{};
   let filterFillsByEtf=()=>{};
 
-  if (alertMsgs.length) {
-    const banner=elt("div",undefined,"alert-banner"+((ledgerIssueCount||ledgerDiffCount)?" danger":""));
-    const list=elt("div",undefined,"alert-banner-list");
-    list.append(pill("待处理",(ledgerIssueCount||ledgerDiffCount)?"danger":"warn"),elt("strong",alertMsgs.join(" · ")));
-    const quick=elt("div",undefined,"alert-banner-actions");
-    if (diffRows.length) quick.append(button("仅看偏差 ("+diffRows.length+")",()=>switchReconTab("diff")));
-    if (firstBackfill) quick.append(button("补录 "+firstBackfill.etf,()=>jumpToBackfill(firstBackfill),"primary"));
-    if (unconfirmedCount) quick.append(button("仅看待核销 ("+unconfirmedCount+")",()=>focusUnconfirmedFills()));
-    banner.append(list,quick);
-    blocks.push(banner);
-  }
-
-  // 3. 5 independent KPI cards (including live FIFO closed win rate & payoff ratio)
-  const floatVal=ps.qmt_float_profit_cny;
-  const realizedVal=ps.ledger_realized_pnl_cny ?? data.summary?.realized_pnl_cny;
-  const totalPnlVal=ps.total_pnl_cny ?? (floatVal!=null && realizedVal!=null ? (Number(floatVal)+Number(realizedVal)).toFixed(2) : (floatVal ?? realizedVal));
-  const posPct=ps.strategy_position_ratio_pct;
-  const cp=ps.closed_performance || data.summary?.closed_performance || null;
+  // 2. 四张 KPI：费用并入盈亏卡副行（费用保持中性墨色）；方法学长段移入「口径与技术字段」折叠。
   const closedSwitch=elt("div",undefined,"kpi-switch");
   closedSwitch.setAttribute("role","group");
   const closedVal=elt("strong","—","kpi-value"), closedSub=elt("div",undefined,"kpi-sub");
-  const closedStatCard=elt("section",undefined,"card kpi-card");
+  const closedStatCard=elt("section",undefined,"card kpi-card"); closedStatCard.dataset.testid="trades-kpi-closed";
   const closedHead=elt("div",undefined,"kpi-head");
   closedHead.append(elt("span","闭合胜率与盈亏比","kpi-label"),closedSwitch);
   closedStatCard.append(closedHead,closedVal,closedSub);
@@ -2319,99 +2293,116 @@ async function renderTrades({auto = false} = {}) {
     closedSwitch.append(b);
   }
   paintClosedStat();
-  const kpiGrid=elt("div",undefined,"kpi-grid");
-  kpiGrid.append(
-    kpiCard("策略可用基数（元）",decimalText(ps.strategy_asset_base ?? snap?.strategy_asset_base),{
-      subNodes:[elt("span","总资产 "+decimalText(ps.total_asset ?? snap?.total_asset)+" · 非策略隔离 "+decimalText(ps.non_strategy_market_value ?? snap?.non_strategy_market_value ?? "0"))],
-    }),
-    kpiCard("策略仓位占比",posPct!=null?pct(posPct):"—",{
-      progressPct:posPct,
-      subNodes:[
-        elt("span","持仓市值 "+decimalText(ps.strategy_market_value)),
-        elt("div","可用资金 "+decimalText(ps.cash_available)+(ps.cash_ratio_pct!=null?"（"+pct(ps.cash_ratio_pct)+"）":"")),
-      ],
-    }),
-    kpiCard("实盘总盈亏（元）",fmtSignedDecimal(totalPnlVal),{
-      tone:pnlTone(totalPnlVal),
-      subNodes:[
-        elt("span","浮盈 "),elt("span",fmtSignedDecimal(floatVal),pnlTone(floatVal)),
-        elt("span"," · 已实现 "),elt("span",fmtSignedDecimal(realizedVal),pnlTone(realizedVal)),
-      ],
-    }),
-    kpiCard("累计费用（元）",decimalText(ps.total_fees_cny ?? data.summary?.total_fees_cny ?? "0"),{
-      subNodes:[
-        unconfirmedCount
-          ? elt("span","待核销 "+unconfirmedCount+" 笔（规则估算或未填）","warn")
-          : elt("span","全部成交费用已核实"),
-      ],
-    }),
-    closedStatCard,
-  );
-  blocks.push(kpiGrid);
-  blocks.push(elt("p",
-    "【闭合胜率与盈亏比】按实盘账本 FIFO 完整闭合周期（标的持仓由 0 建仓至清仓归零，且买卖成本与费用完备）净收益统计：闭合胜率 = 盈利周期数 ÷ 已闭合周期数，盈亏比 = 平均单周期净盈利 ÷ 平均单周期净亏损；在途未平仓浮盈亏与缺历史买入成本标的在闭合前不计入。",
-    "muted trades-kpi-note"));
+  const feeSub=elt("div",undefined,"kpi-fee-line");
+  feeSub.append(elt("span","累计费用 "+decimalText(totalFeesVal)+" 元"));
+  feeSub.append(unconfirmedCount?elt("span"," · 待核销 "+unconfirmedCount+" 笔","warn"):elt("span"," · 费用已核实"));
+  const baseCard=kpiCard("策略可用基数（元）",decimalText(ps.strategy_asset_base ?? snap?.strategy_asset_base),{
+    subNodes:[elt("span","总资产 "+decimalText(ps.total_asset ?? snap?.total_asset)+" · 非策略隔离 "+decimalText(ps.non_strategy_market_value ?? snap?.non_strategy_market_value ?? "0"))],
+  });
+  baseCard.dataset.testid="trades-kpi-base";
+  const posCard=kpiCard("策略仓位占比",posPct!=null?pct(posPct):"—",{
+    progressPct:posPct,
+    subNodes:[
+      elt("span","持仓市值 "+decimalText(ps.strategy_market_value)),
+      elt("div","可用资金 "+decimalText(ps.cash_available)+(ps.cash_ratio_pct!=null?"（"+pct(ps.cash_ratio_pct)+"）":"")),
+    ],
+  });
+  posCard.dataset.testid="trades-kpi-position";
+  const pnlCard=kpiCard("实盘总盈亏（元）",fmtSignedDecimal(totalPnlVal),{
+    tone:pnlTone(totalPnlVal),
+    subNodes:[
+      elt("span","浮盈 "),elt("span",fmtSignedDecimal(floatVal),pnlTone(floatVal)),
+      elt("span"," · 已实现 "),elt("span",fmtSignedDecimal(realizedVal),pnlTone(realizedVal)),
+      feeSub,
+    ],
+  });
+  pnlCard.dataset.testid="trades-kpi-pnl";
+  const kpiGrid=elt("div",undefined,"kpi-grid"); kpiGrid.dataset.testid="trades-kpis";
+  kpiGrid.append(baseCard,posCard,pnlCard,closedStatCard);
+
+  // 3. 告警条：数量 + 一键过滤（异常独立成色，不与灰字口径混排）。
+  let alertBanner=null;
+  if (totalAlerts) {
+    alertBanner=elt("div",undefined,"alert-banner"); alertBanner.dataset.testid="trades-alerts";
+    const list=elt("div",undefined,"alert-banner-list");
+    const parts=[];
+    if (targetDiffCount) parts.push("目标偏差 "+targetDiffCount);
+    if (ledgerDiffCount) parts.push("账本偏差 "+ledgerDiffCount);
+    if (ledgerIssueCount) parts.push("缺买入成本 "+ledgerIssueCount);
+    if (unconfirmedCount) parts.push("待核销费用 "+unconfirmedCount);
+    list.append(pill("待处理","warn"),elt("strong",totalAlerts+" 项待处理"),elt("span",parts.join(" · "),"muted"));
+    const quick=elt("div",undefined,"alert-banner-actions");
+    if (diffRows.length) quick.append(button("仅看偏差 ("+diffRows.length+")",()=>switchReconTab("diff")));
+    if (firstBackfill) quick.append(button("补录 "+firstBackfill.etf,()=>jumpToBackfill(firstBackfill),"primary"));
+    if (unconfirmedCount) quick.append(button("仅看待核销 ("+unconfirmedCount+")",()=>focusUnconfirmedFills()));
+    alertBanner.append(list,quick);
+  }
+  const blocks=[pageHeader,kpiGrid];
+  if (alertBanner) blocks.push(alertBanner);
 
   // 4. Unified Strategy Positions & Three-Way Reconciliation Card (with Tabs)
   const reconCard=card("策略实盘持仓与三方对账");
   const reconBar=elt("div",undefined,"filter-bar");
   const reconTabs=elt("div",undefined,"toolbar tabs compact-tabs");
-  const buildReconTable=(items, emptyMsg)=>table(
-    ["ETF / 名称","状态","实盘 vs 跟单目标","QMT 现价 / 成本","策略基础线（元）","市值 / 占比","浮盈 / 收益率","账本核对","操作"],
-    items.map(r=>{
-      const [statusText,statusTone]=RECON_META[r.status] || [r.status,"muted"];
-      const nameNode=cellStack(r.etf,r.name ?? "—");
-      nameNode.className+=" recon-symbol";
-      if (r.exit_indicators) {
-        const detail=button("指标详情",()=>showExitDetail(exitModal,r,qmtSync),"exit-detail");
-        detail.setAttribute("aria-label",r.etf+" 指标详情");
-        nameNode.append(detail);
-      }
-      const stNode=pill(statusText,statusTone);
+  // 7 列：策略基础线并入「指标详情」弹层；风控警告以独立成色短签留在状态列；市值与浮盈合并一列。
+  const buildReconTable=(items, emptyMsg)=>{
+    const t=table(
+      ["ETF / 名称","状态","实盘 vs 跟单目标","现价 / 成本","市值 / 浮盈","账本核对","操作"],
+      items.map(r=>{
+        const [statusText,statusTone]=RECON_META[r.status] || [r.status,"off"];
+        const nameNode=cellStack(r.etf,r.name ?? "—");
+        nameNode.className+=" recon-symbol";
+        if (r.exit_indicators) {
+          const detail=button("指标详情",()=>showExitDetail(exitModal,r,qmtSync),"exit-detail");
+          detail.setAttribute("aria-label",r.etf+" 指标详情");
+          nameNode.append(detail);
+        }
+        const riskBadges=r.exit_indicators ? exitBadges(r,qmtSync) : null;
+        const stNode=cellStack(statusDot(statusText,statusTone), riskBadges && riskBadges.children.length ? riskBadges : null);
 
-      const diffTarget=r.target_minus_qmt;
-      const diffParts=[];
-      if (diffTarget!=null && diffTarget!==0) diffParts.push("差 "+(diffTarget>0?"+":"")+diffTarget+" 份");
-      diffParts.push("可卖 "+String(r.qmt_sellable ?? 0));
-      const shareNode=cellStack(
-        "实盘 "+r.qmt_shares+" / 跟单目标 "+(r.status==="RED_LIGHT_SKIPPED" ? "不跟（红灯期间入场）" : r.target_shares ?? "待核对"),
-        diffParts.join(" · "),
-        {subTone:(diffTarget!=null && diffTarget!==0)?"warn":""},
-      );
-      if (r.follow_ratio!=null) {
-        shareNode.append(elt("small","跟单系数 "+Number(r.follow_ratio).toFixed(4)));
-      }
-
-      const priceNode=cellStack(decimalText(r.qmt_current_price,4),"成本 "+decimalText(r.qmt_unit_cost,4));
-      const exitNode=exitSummary(r,qmtSync);
-      const mvNode=cellStack(decimalText(r.qmt_market_value ?? "0"),pct(r.weight_pct));
-      const pnlNode=cellStack(
-        fmtSignedDecimal(r.qmt_float_profit),
-        r.qmt_return_pct!=null?fmtSignedPct(r.qmt_return_pct):"—",
-        {mainTone:pnlTone(r.qmt_float_profit), subTone:pnlTone(r.qmt_return_pct)},
-      );
-
-      const ledgerCell=elt("div",undefined,"cell-stack");
-      if (r.ledger_issue) {
-        const issuePill=pill(ledgerIssueLabels[r.ledger_issue] || r.ledger_issue,"danger");
-        if (r.ledger_issue_detail) issuePill.title=r.ledger_issue_detail;
-        const rowWrap=elt("div",undefined,"pill-row");
-        rowWrap.append(issuePill);
-        if (r.suggested_backfill) rowWrap.append(button("补录历史买入",()=>jumpToBackfill(r.suggested_backfill)));
-        ledgerCell.append(rowWrap);
-        if (r.ledger_issue_detail) ledgerCell.append(elt("small",r.ledger_issue_detail,"warn"));
-      } else {
-        const diffLedger=r.qmt_minus_ledger!=null && r.qmt_minus_ledger!==0 ? " · 账差 "+(r.qmt_minus_ledger>0?"+":"")+r.qmt_minus_ledger : "";
-        ledgerCell.append(
-          elt("strong","账本 "+String(r.ledger_shares ?? "—")+" 份"+diffLedger,"numeric"),
-          elt("small","成本 "+decimalText(r.ledger_basis_cny)+" · 已实现 "+fmtSignedDecimal(r.ledger_realized_pnl_cny),pnlTone(r.ledger_realized_pnl_cny)),
+        const diffTarget=r.target_minus_qmt;
+        const diffParts=[];
+        if (diffTarget!=null && diffTarget!==0) diffParts.push("差 "+(diffTarget>0?"+":"")+diffTarget+" 份");
+        diffParts.push("可卖 "+String(r.qmt_sellable ?? 0));
+        const shareNode=cellStack(
+          "实盘 "+r.qmt_shares+" / 跟单目标 "+(r.status==="RED_LIGHT_SKIPPED" ? "不跟（红灯期间入场）" : r.target_shares ?? "待核对"),
+          diffParts.join(" · "),
+          {subTone:(diffTarget!=null && diffTarget!==0)?"warn":""},
         );
-      }
+        if (r.follow_ratio!=null) {
+          shareNode.append(elt("small","跟单系数 "+Number(r.follow_ratio).toFixed(4)));
+        }
 
-      const ops=elt("div",undefined,"toolbar");
-      ops.append(button("看成交",()=>filterFillsByEtf(r.etf)));
-      return [nameNode,stNode,shareNode,priceNode,exitNode,mvNode,pnlNode,ledgerCell,ops];
-    }),emptyMsg);
+        const priceNode=cellStack(decimalText(r.qmt_current_price,4),"成本 "+decimalText(r.qmt_unit_cost,4));
+        const mvPnlNode=elt("div",undefined,"cell-stack");
+        mvPnlNode.append(elt("strong",decimalText(r.qmt_market_value ?? "0"),"numeric"));
+        mvPnlNode.append(elt("small","占比 "+pct(r.weight_pct)));
+        mvPnlNode.append(elt("small",fmtSignedDecimal(r.qmt_float_profit)+" · "+(r.qmt_return_pct!=null?fmtSignedPct(r.qmt_return_pct):"—"),pnlTone(r.qmt_float_profit)));
+
+        const ledgerCell=elt("div",undefined,"cell-stack");
+        if (r.ledger_issue) {
+          const issuePill=pill(ledgerIssueLabels[r.ledger_issue] || r.ledger_issue,"danger");
+          if (r.ledger_issue_detail) issuePill.title=r.ledger_issue_detail;
+          const rowWrap=elt("div",undefined,"pill-row");
+          rowWrap.append(issuePill);
+          if (r.suggested_backfill) rowWrap.append(button("补录历史买入",()=>jumpToBackfill(r.suggested_backfill)));
+          ledgerCell.append(rowWrap);
+          if (r.ledger_issue_detail) ledgerCell.append(elt("small",r.ledger_issue_detail,"warn"));
+        } else {
+          const diffLedger=r.qmt_minus_ledger!=null && r.qmt_minus_ledger!==0 ? " · 账差 "+(r.qmt_minus_ledger>0?"+":"")+r.qmt_minus_ledger : "";
+          ledgerCell.append(
+            elt("strong","账本 "+String(r.ledger_shares ?? "—")+" 份"+diffLedger,"numeric"),
+            elt("small","成本 "+decimalText(r.ledger_basis_cny)+" · 已实现 "+fmtSignedDecimal(r.ledger_realized_pnl_cny),pnlTone(r.ledger_realized_pnl_cny)),
+          );
+        }
+
+        const ops=elt("div",undefined,"toolbar");
+        ops.append(button("看成交",()=>filterFillsByEtf(r.etf)));
+        return [nameNode,stNode,shareNode,priceNode,mvPnlNode,ledgerCell,ops];
+      }),emptyMsg,(row,idx)=>{row.dataset.testid="recon-row";row.dataset.status=items[idx].status;});
+    t.classList.add("recon-table");
+    return t;
+  };
 
   const allReconWrap=elt("div");
   allReconWrap.append(buildReconTable(reconList,"暂无策略持仓对账记录"));
@@ -2443,9 +2434,7 @@ async function renderTrades({auto = false} = {}) {
 
   if (tradesUI.tab==="diff" && !diffRows.length) tradesUI.tab="positions";
   if (tradesUI.tab==="closed" && !closedList.length) tradesUI.tab="positions";
-  const exitNote=elt("p","基础线按策略成本计算，距离以刷新时的策略采样价为准。保护线取已启用的最高保护价。点击「指标详情」查看采样时间和价差。","muted exit-note");
   const applyReconTab=()=>{
-    exitNote.hidden=tradesUI.tab==="closed";
     allReconWrap.hidden=tradesUI.tab!=="positions";
     diffReconWrap.hidden=tradesUI.tab!=="diff";
     closedWrap.hidden=tradesUI.tab!=="closed";
@@ -2462,7 +2451,8 @@ async function renderTrades({auto = false} = {}) {
     reconTabs.append(b);
   }
   reconBar.append(reconTabs);
-  reconCard.append(reconBar,exitNote,allReconWrap,diffReconWrap,closedWrap);
+  reconCard.dataset.testid="trades-recon";
+  reconCard.append(reconBar,allReconWrap,diffReconWrap,closedWrap);
   applyReconTab();
   blocks.push(reconCard);
 
@@ -2499,7 +2489,8 @@ async function renderTrades({auto = false} = {}) {
   const fillSearch=input("search","fill_q"); fillSearch.placeholder="搜索 ETF 代码"; fillSearch.value=tradesUI.fillQ;
   const fillSourceSel=select("fill_source",[["ALL","全部来源"],["QMT_SYNC","QMT 同步"],["MANUAL","人工录入"]]);
   fillSourceSel.value=tradesUI.fillSource;
-  const fillFeeSel=select("fill_fee",[["ALL","全部费用状态"],["UNCONFIRMED","仅看待核销"],["CONFIRMED","已核实"]]);
+  // 默认只显示待核销；已核实/全部可切换。
+  const fillFeeSel=select("fill_fee",[["UNCONFIRMED","待核销"],["CONFIRMED","已核实"],["ALL","全部"]]);
   fillFeeSel.value=tradesUI.fillFee;
   const fillPageSizeSel=select("fill_page_size",[["20","20 条/页"],["50","50 条/页"],["999999","全部显示"]]);
   fillPageSizeSel.value=String(tradesUI.fillPageSize);
@@ -2522,27 +2513,31 @@ async function renderTrades({auto = false} = {}) {
     const startIdx=(tradesUI.fillPage-1)*pageSize;
     const pageItems=filtered.slice(startIdx,startIdx+pageSize);
 
-    fillTableWrap.replaceChildren(table(
-      ["时间 / 来源","ETF","方向","价格","份额","成交额（元）","费用（元）","费用状态 / 备注","操作"],
+    // 7 列：ETF 与方向、价格与份额各并一列；费用保持中性墨色。
+    const fillsTable=table(
+      ["时间 / 来源","ETF / 方向","价格 / 份额","成交额（元）","费用（元）","费用状态 / 备注","操作"],
       pageItems.map(r=>{
         const isUnconfirmed=["ESTIMATED","NONE"].includes(r.fee_source);
         const srcCell=cellStack(time(r.executed_at),fillSourceLabels[r.source] || r.source);
+        const etfSide=elt("div",undefined,"cell-stack");
+        etfSide.append(elt("strong",r.etf,"numeric"));
+        etfSide.append(elt("small",actions[r.side] || r.side,r.side==="BUY"?"up":"down"));
+        const priceQty=cellStack(decimalText(r.price_cny),(r.quantity ?? "—")+" 份");
         const feeCell=elt("div",undefined,"cell-stack");
         feeCell.append(pill(feeSourceLabels[r.fee_source] || r.fee_source, isUnconfirmed?"warn":"ok"));
         if (r.fee_note) feeCell.append(elt("small",r.fee_note));
-        const sideNode=elt("strong",actions[r.side] || r.side,r.side==="BUY"?"up":"down");
         return [
           srcCell,
-          r.etf,
-          sideNode,
-          decimalText(r.price_cny),
-          r.quantity ?? "—",
-          decimalText(r.amount_cny),
-          decimalText(r.fees_cny),
+          etfSide,
+          priceQty,
+          elt("strong",decimalText(r.amount_cny),"numeric"),
+          elt("strong",decimalText(r.fees_cny),"numeric"),
           feeCell,
           button(r.fee_source==="MANUAL_CONFIRMED"?"修改费用":"核销费用",()=>openAdjust(r),isUnconfirmed?"primary":undefined),
         ];
-      }),"暂无匹配的成交记录"));
+      }),"暂无匹配的成交记录",(row,idx)=>{row.dataset.testid="fill-row";row.dataset.feeSource=pageItems[idx].fee_source;});
+    fillsTable.classList.add("fills-table");
+    fillTableWrap.replaceChildren(fillsTable);
 
     if (!filtered.length) {
       fillPager.replaceChildren(elt("span","共 0 笔成交"));
@@ -2559,8 +2554,8 @@ async function renderTrades({auto = false} = {}) {
   };
 
   const resetFills=()=>{
-    tradesUI.fillQ=""; tradesUI.fillSource="ALL"; tradesUI.fillFee="ALL"; tradesUI.fillPage=1;
-    fillSearch.value=""; fillSourceSel.value="ALL"; fillFeeSel.value="ALL";
+    tradesUI.fillQ=""; tradesUI.fillSource="ALL"; tradesUI.fillFee="UNCONFIRMED"; tradesUI.fillPage=1;
+    fillSearch.value=""; fillSourceSel.value="ALL"; fillFeeSel.value="UNCONFIRMED";
     renderFillsTable();
   };
   fillSearch.addEventListener("input",()=>{tradesUI.fillQ=fillSearch.value;tradesUI.fillPage=1;renderFillsTable();});
@@ -2574,16 +2569,42 @@ async function renderTrades({auto = false} = {}) {
     fillsCard.scrollIntoView?.({behavior:"smooth",block:"start"});
   };
   filterFillsByEtf=(etfCode)=>{
-    tradesUI.fillQ=etfCode; tradesUI.fillPage=1; fillSearch.value=etfCode;
+    tradesUI.fillQ=etfCode; tradesUI.fillFee="ALL"; tradesUI.fillPage=1;
+    fillSearch.value=etfCode; fillFeeSel.value="ALL";
     renderFillsTable();
     fillsCard.scrollIntoView?.({behavior:"smooth",block:"start"});
   };
 
   fillFilters.append(fillSearch,fillSourceSel,fillFeeSel,fillPageSizeSel,button("重置",resetFills));
   fillBar.append(fillFilters);
+  fillsCard.dataset.testid="trades-fills";
   fillsCard.append(fillBar,fillTableWrap,fillPager);
   renderFillsTable();
-  blocks.push(fillsCard,entryModal.dialog,feeModal.dialog,adjustModal.dialog,exitModal.dialog);
+  blocks.push(fillsCard);
+
+  // 7. 第四层：折叠的「运行信息」与「口径与技术字段」。运维/脱敏信息与方法学长段都收进折叠，不铺在正文。
+  const runInfo=elt("details",undefined,"tech-fold"); runInfo.dataset.testid="trades-runinfo";
+  const runBody=elt("div",undefined,"fold-body");
+  runBody.append(table(["项目","当前值"],[
+    ["同步状态",syncStateText(qmtSync)],
+    ["账户",snap ? (snap.account_alias+(snap.account_tail?"（尾号 "+snap.account_tail+"）":"")) : "未连接"],
+    ["快照时间",snap ? time(snap.snapshot_at) : "—"],
+    ["冻结资金",decimalText(snap?.cash_frozen ?? "0")+" 元"],
+    ["费率",formatFeeSummary(rules)],
+    ["自动刷新",tradesRefreshDelay()/1000+" 秒"],
+    ["更新时间",loadedAt],
+  ],"暂无运行信息"));
+  runInfo.append(elt("summary","运行信息"),runBody);
+
+  const caliber=elt("details",undefined,"tech-fold"); caliber.dataset.testid="trades-caliber";
+  const caliberBody=elt("div",undefined,"fold-body");
+  caliberBody.append(
+    elt("p","【闭合胜率与盈亏比】按实盘账本 FIFO 完整闭合周期（标的持仓由 0 建仓至清仓归零，且买卖成本与费用完备）净收益统计：闭合胜率 = 盈利周期数 ÷ 已闭合周期数，盈亏比 = 平均单周期净盈利 ÷ 平均单周期净亏损；在途未平仓浮盈亏与缺历史买入成本标的在闭合前不计入。","muted"),
+    elt("p","基础线按策略成本计算，距离以刷新时的策略采样价为准。保护线取已启用的最高保护价。点击「指标详情」查看采样时间和价差。","muted"),
+    elt("p","费用口径：佣金 "+formatFeeSummary(rules)+" · 过户费率 "+decimalText(rules.transfer_fee_rate,5)+" · 卖出印花 "+decimalText(rules.stamp_duty_sell_rate,5)+"；规则更新时间 "+(rules.updated_at ? time(rules.updated_at) : "默认实盘口径")+"。只用于同步自动记账估算与录入预填，已核实的历史成交不受影响。","muted"),
+  );
+  caliber.append(elt("summary","口径与技术字段"),caliberBody);
+  blocks.push(runInfo,caliber,entryModal.dialog,feeModal.dialog,adjustModal.dialog,exitModal.dialog);
 
   const scrollY=window.scrollY, tableScroll=auto ? [...screen.querySelectorAll(".table-scroll")].map(n=>n.scrollLeft) : [];
   screen.replaceChildren(...blocks);

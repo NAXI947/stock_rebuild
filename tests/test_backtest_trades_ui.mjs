@@ -180,7 +180,7 @@ test("index.html and overview remove the retired backtest workbench and simulati
   assert.ok(screen.textContent.includes("实盘账户与持仓摘要"));
 });
 
-test("trades page renders anomaly banner, 5 KPIs with closed performance, modal workflows, and fill filters",async()=>{
+test("trades page follows the four-layer paper layout: conclusion + 4 KPIs, 7-column tables, folded run info",async()=>{
   const ov=sampleOverview();
   const tradesResp={
     fee_rules:{etf_commission_rate:"0.00025",etf_min_fee_cny:"0",transfer_fee_rate:"0",stamp_duty_sell_rate:"0",updated_at:null},
@@ -236,19 +236,42 @@ test("trades page renders anomaly banner, 5 KPIs with closed performance, modal 
   assert.ok(!calls.some(c=>c.url.endsWith("/left-right")));
   assert.ok(!screen.textContent.includes("LEFT/RIGHT 盘后参考"));
 
-  // Status strip, anomaly banner, 5 KPIs (including closed win rate & payoff ratio), target diff, non-strategy profit
-  assert.equal(css(screen,"status-strip").length,1);
-  assert.equal(css(screen,"alert-banner").length,1);
-  assert.ok(css(screen,"alert-banner")[0].textContent.includes("1 只与跟单目标存在偏差"));
-  assert.ok(css(screen,"alert-banner")[0].textContent.includes("1 笔成交待核销费用"));
-  assert.equal(css(screen,"kpi-card").length,5);
+  // 第一层：页头一行结论（≤30 字）+ 短徽标 + 4 KPI；运维状态条已下沉到折叠。
+  const tid=id=>screen.querySelector('[data-testid="'+id+'"]');
+  assert.equal(css(screen,"status-strip").length,0);
+  const concl=tid("trades-conclusion");
+  assert.ok(concl.className.includes("page-conclusion"));
+  assert.ok(concl.children[0].textContent.length<=30);
+  assert.ok(concl.children[0].textContent.includes("实盘总盈亏 +540.50 元"));
+  assert.equal(tid("trades-badge").textContent,"在线");
+  assert.equal(css(tid("trades-kpis"),"kpi-card").length,4);
+  for (const id of ["trades-kpi-base","trades-kpi-position","trades-kpi-pnl","trades-kpi-closed"]) assert.ok(tid(id),id);
+  // 费用并入盈亏卡副行，金额保持中性墨色（不着涨跌色）。
+  const pnlCard=tid("trades-kpi-pnl");
+  assert.ok(pnlCard.textContent.includes("累计费用 6.50 元"));
+  assert.ok(pnlCard.textContent.includes("待核销 1 笔"));
+  const feeLine=css(pnlCard,"kpi-fee-line")[0];
+  assert.ok(!feeLine.children[0].className.includes("up")&&!feeLine.children[0].className.includes("down"));
+  // 告警条：数量 + 一键过滤。
+  const alerts=tid("trades-alerts");
+  assert.ok(alerts.className.includes("alert-banner"));
+  assert.ok(alerts.textContent.includes("3 项待处理"));
+  assert.ok(alerts.textContent.includes("目标偏差 1"));
+  assert.ok(alerts.textContent.includes("待核销费用 1"));
+  assert.ok(button(alerts,"仅看偏差 (2)"));
+  assert.ok(button(alerts,"仅看待核销 (1)"));
+  // 闭合胜率与盈亏比 KPI + 周期切换；方法学长段移入「口径与技术字段」折叠。
   assert.ok(screen.textContent.includes("闭合胜率与盈亏比"));
   assert.ok(screen.textContent.includes("75.00%"));
   assert.ok(screen.textContent.includes("盈利 3 / 4 闭合周期 · 盈亏比 2.00"));
-  assert.ok(screen.textContent.includes("【闭合胜率与盈亏比】按实盘账本 FIFO 完整闭合周期"));
+  assert.ok(tid("trades-caliber").textContent.includes("【闭合胜率与盈亏比】按实盘账本 FIFO 完整闭合周期"));
   await button(screen,"近20日").dispatch("click");
   assert.ok(screen.textContent.includes("50.00%"));
   assert.ok(screen.textContent.includes("+540.50"));
+  // 对账表压到 7 列；策略基础线列并入指标详情弹层。
+  const reconTable=css(screen,"recon-table")[0];
+  assert.equal(reconTable.querySelector("thead").rows[0].cells.length,7);
+  assert.ok(!screen.textContent.includes("策略基础线（元）"));
   assert.ok(screen.textContent.includes("差 +5000 份"));
   assert.ok(screen.textContent.includes("实盘 14300 / 跟单目标 14300"));
   assert.ok(screen.textContent.includes("跟单系数 1.5284"));
@@ -256,6 +279,10 @@ test("trades page renders anomaly banner, 5 KPIs with closed performance, modal 
   assert.ok(screen.textContent.includes("实盘 100 / 跟单目标 待核对"));
   assert.ok(!screen.textContent.includes("差 -4900 份"));
   assert.ok(screen.textContent.includes("-35.00"));
+  // 状态用颜色 + 短词：偏差异常色、一致就绪色。
+  const rowByStatus=s=>walk(reconTable,n=>n.tagName==="tr"&&n.dataset.status===s)[0];
+  assert.ok(css(rowByStatus("TARGET_DIFF"),"state-abnormal").length);
+  assert.ok(css(rowByStatus("MATCHED"),"state-ready").length);
 
   // Backfill button opens entry modal with prefilled fields
   await button(screen,"补录历史买入").dispatch("click");
@@ -267,26 +294,38 @@ test("trades page renders anomaly banner, 5 KPIs with closed performance, modal 
   await button(dialogs[0],"取消").dispatch("click");
   assert.equal(dialogs[0].open,false);
 
-  // Fee filter "仅看待核销" filters down to 1 fill, and "核销费用" opens adjust modal
+  // 成交表默认只显示待核销（1 笔），可切换已核实 / 全部；表 ≤7 列。
+  const fillsCard=tid("trades-fills");
+  const fillRows=()=>fillsCard.querySelector("tbody").rows;
+  assert.equal(css(fillsCard,"fills-table")[0].querySelector("thead").rows[0].cells.length,7);
+  assert.equal(fillRows().length,1);
+  assert.ok(fillRows()[0].textContent.includes("515880.SH"));
   const feeSel=named(screen,"fill_fee");
-  feeSel.value="UNCONFIRMED";
-  await feeSel.dispatch("change");
-  const fillsCard=walk(screen,n=>n.tagName==="section"&&n.children[0]?.textContent==="实盘成交明细与费用核销")[0];
-  const fillRows=fillsCard.querySelector("tbody").rows;
-  assert.equal(fillRows.length,1);
-  assert.ok(fillRows[0].textContent.includes("515880.SH"));
+  assert.equal(feeSel.value,"UNCONFIRMED");
+  feeSel.value="CONFIRMED"; await feeSel.dispatch("change");
+  assert.equal(fillRows().length,1);
+  assert.ok(fillRows()[0].textContent.includes("159805.SZ"));
+  feeSel.value="ALL"; await feeSel.dispatch("change");
+  assert.equal(fillRows().length,2);
+  feeSel.value="UNCONFIRMED"; await feeSel.dispatch("change");
 
   await button(fillsCard,"核销费用").dispatch("click");
   assert.equal(dialogs[2].open,true);
   assert.equal(named(dialogs[2],"adj_fees_cny").value,"1.25");
   await button(dialogs[2],"取消").dispatch("click");
 
+  // 运行信息折叠：冻结资金 / 费率 / 自动刷新 / 更新时间 / 账户尾号等脱敏信息。
+  const runInfo=tid("trades-runinfo");
+  assert.equal(runInfo.tagName,"details");
+  assert.equal(runInfo.open,false);
+  for (const text of ["冻结资金","费率","自动刷新","更新时间","尾号 9072"]) assert.ok(runInfo.textContent.includes(text),text);
+
   // Retired "回测周期" jump button must be gone.
   assert.equal(buttons(screen,"回测周期").length,0);
 });
 
 
-test("strategy holdings keep broker and strategy prices separate and open read-only exit details",async()=>{
+test("strategy baseline moves into the exit-detail modal; recon table keeps 7 columns with colored status",async()=>{
   const v={status:"OPEN",strategy_revision_id:"v221-20261210",regime:"RANGE_ROTATION",strategy_cost:"1.236",
     sampled_at:"2026-12-14T10:33:33+08:00",price:"1.259",after_open:true,quote_live:true,
     arm_price:"1.254540",breakeven_price:"1.242180",stop_loss_price:"1.205100",target_price:"1.261956",
@@ -297,14 +336,20 @@ test("strategy holdings keep broker and strategy prices separate and open read-o
   const sync={sync_state:"LIVE_ONLINE",reconciliation:[row,{etf:"515880.SH",qmt_shares:100,status:"TARGET_UNKNOWN"}]};
   const {screen,context,calls}=createHarness(url=>url.endsWith("/qmt-sync")?sync:{summary:{},fills:[]});
   await context.navigate("trades");
-  assert.ok(screen.textContent.includes("周期指标待核对"));
+  // 基础线列并入弹层：正文不再铺策略基础线，但风控短签以独立成色留在状态列。
   assert.equal(buttons(screen,"指标详情").length,1);
-  const summary=css(screen,"exit-summary")[0];
-  for (const text of ["止损 1.205100","保本已激活 1.242180","首次止盈 1.261956","移动止盈未激活","距止盈 0.23%"])
-    assert.ok(summary.textContent.includes(text),text);
+  assert.equal(css(screen,"exit-summary").length,0);
+  const reconTable=css(screen,"recon-table")[0];
+  assert.equal(reconTable.querySelector("thead").rows[0].cells.length,7);
+  assert.ok(screen.textContent.includes("距止盈 0.23%"));
+  assert.ok(css(reconTable,"state-ready").length);
   const requestCount=calls.length;
   await button(screen,"指标详情").dispatch("click");
   const dialog=walk(screen,n=>n.tagName==="dialog"&&n.open)[0];
+  // 策略基础线摘要与逐线价格都收在弹层内。
+  const summary=css(dialog,"exit-summary")[0];
+  for (const text of ["止损 1.205100","保本已激活 1.242180","首次止盈 1.261956","移动止盈未激活","距止盈 0.23%"])
+    assert.ok(summary.textContent.includes(text),text);
   for (const text of ["v221-20261210","策略采样 2026-12-14 10:33:33","策略成本1.236000","券商成本1.240000",
     "+0.004000","1.254540","+0.002956+0.23%","-0.016820-1.34%","T+1 / T+5","T+3 起低于 1.00%"])
     assert.ok(dialog.textContent.includes(text),text);
@@ -351,7 +396,7 @@ test("trades page refreshes itself while open and pauses for dialogs, closed mar
   await context.navigate("trades");
   assert.equal(pending().length,1);
   assert.equal(pending()[0].ms,10000);
-  assert.ok(screen.textContent.includes("自动刷新 10 秒"));
+  assert.ok(screen.querySelector('[data-testid="trades-runinfo"]').textContent.includes("10 秒"));
   assert.ok(screen.textContent.includes("1.2610"));
 
   price="1.300";
@@ -379,7 +424,7 @@ test("trades page refreshes itself while open and pauses for dialogs, closed mar
   await fire();
   assert.equal(syncReads(),reads+1);
   assert.equal(pending()[0].ms,60000);
-  assert.ok(screen.textContent.includes("自动刷新 60 秒"));
+  assert.ok(screen.querySelector('[data-testid="trades-runinfo"]').textContent.includes("60 秒"));
 
   // A failed background read keeps the rendered page and retries.
   const text=screen.textContent, onlineFetch=context.fetch;
@@ -405,6 +450,30 @@ test("a red-light cycle the live account skipped is labelled instead of asking f
   assert.ok(!screen.textContent.includes("模拟持仓"));
   assert.ok(screen.textContent.includes("实盘 100 / 跟单目标 待核对"));
   assert.equal(css(screen,"alert-banner").length,0);
+});
+
+test("navigate scopes the paper theme to the trades page and restores the default on leaving",async()=>{
+  const sync={sync_state:"LIVE_ONLINE",reconciliation:[]};
+  const page=createHarness(url=>url.endsWith("/qmt-sync")?sync:{summary:{},fills:[]});
+  await page.context.navigate("trades");
+  assert.ok(page.document.body.className.includes("page-trades"));
+  assert.ok(!page.document.body.className.includes("page-overview"));
+  page.context.window.renderDataUpdates=async({screen})=>screen.replaceChildren();
+  await page.context.navigate("data-updates");
+  assert.ok(!page.document.body.className.includes("page-trades"));
+});
+
+test("trades page shares the paper research tokens: warm paper, ochre, A-share red-up/green-down",()=>{
+  const cssText=readFileSync(new URL("../web/style.css",import.meta.url),"utf8");
+  const block=cssText.split("body.page-trades {")[1].split("}")[0];
+  assert.ok(/--paper:\s*#faf6ee/.test(block),"暖纸底");
+  assert.ok(/--background:\s*#ece3d2/.test(block));
+  assert.ok(/--up:\s*#b3341f/.test(block),"正红");
+  assert.ok(/--down:\s*#2f7d4f/.test(block),"负绿");
+  assert.ok(!/a7ddd2|1e3a5f/.test(block),"主色不用青绿/藏青");
+  // 主题按页作用域，未改造页面不受影响：默认 :root 仍为藏青主色。
+  const root=cssText.split(":root {")[1].split("}")[0];
+  assert.ok(/--brand:\s*#1e3a5f/.test(root));
 });
 
 test("the comparison page summarizes every trading restriction and drills down into its events", async () => {

@@ -676,27 +676,11 @@ button.turnover-amount:hover { background: transparent; color: var(--brand-dark)
 .restriction-cat-group { font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; color: var(--muted) }
 .restriction-cat-group strong { color: var(--ink); font-weight: 600 }
 .restriction-cat-group.is-pending strong { color: #8a5700 }
-.trades-kpi-note { margin: -4px 0 12px; font-size: 12px; line-height: 1.55 }
 @media (max-width: 600px) {
   .restriction-cat-grid { grid-template-columns: 1fr }
 }
 
 /* 实盘记账紧凑布局与语义系统 */
-.status-strip {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
-  padding: 9px 14px; margin-bottom: 12px;
-  border: 1px solid var(--line); border-radius: 8px; background: var(--paper);
-  font-size: 12px; color: var(--muted);
-}
-.status-strip-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0 }
-.status-strip-item strong { color: var(--ink); font-weight: 600 }
-.status-strip-sep { color: var(--line) }
-.status-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #8aa0ac }
-.status-dot.dot-online { background: #15803d }
-.status-dot.dot-stale { background: #d97706 }
-.status-dot.dot-closed { background: #64748b }
-.status-dot.dot-off { background: #b42318 }
-
 .alert-banner {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px;
   padding: 9px 14px; margin-bottom: 12px; border-radius: 8px;
@@ -761,7 +745,6 @@ button.turnover-amount:hover { background: transparent; color: var(--brand-dark)
 .recon-symbol > strong { white-space: nowrap }
 .recon-symbol .exit-detail { justify-self: start; white-space: nowrap; padding: 3px 8px; font-size: 12px; margin-top: 2px }
 .recon-symbol .exit-detail:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px }
-.exit-note { font-size: 12px; margin: 8px 0; line-height: 1.6 }
 .exit-facts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 174px),1fr)); gap: 12px 16px; margin: 0 }
 .exit-facts dt { font-size: 12px; color: var(--muted) }
 .exit-facts dd { margin: 4px 0 0; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums }
@@ -812,8 +795,8 @@ button.turnover-amount:hover { background: transparent; color: var(--brand-dark)
 .modal-form-full { grid-column: 1 / -1 }
 .modal-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 4px }
 
-/* ============ 纸感研报（方向 A）：仅作用于「轮动与机会」页 ============ */
-/* 暖纸底 / 赭石点缀 / 衬线标题 / 细线分栏 / 方角印章；红绿用于涨跌、盈亏与加强/减弱相位。 */
+/* ============ 纸感研报（方向 A）：按页作用域推广，第一批为「轮动与机会」与「ETF穿透实盘记账」 ============ */
+/* 暖纸底 / 赭石点缀 / 衬线标题 / 细线分栏 / 方角印章；红绿用于涨跌、盈亏与加强/减弱相位。未改造页面不受影响。 */
 body.page-overview {
   --brand: #23201a; --brand-dark: #7a4e22; --brand-light: #f3e7d3;
   --paper: #faf6ee; --background: #ece3d2; --ink: #23201a; --muted: #6b6252; --line: #d8cdb8;
@@ -823,36 +806,46 @@ body.page-overview {
     repeating-linear-gradient(0deg, rgba(120,100,70,.03) 0 1px, transparent 1px 4px),
     var(--background);
 }
-body.page-overview .shell-body, body.page-overview .shell-main { background: transparent }
-body.page-overview .shell-main { padding: 24px 30px 36px }
+/* 实盘记账页纳入同一套令牌（与轮动与机会一致）；主色不用松石绿。 */
+body.page-trades {
+  --brand: #23201a; --brand-dark: #7a4e22; --brand-light: #f3e7d3;
+  --paper: #faf6ee; --background: #ece3d2; --ink: #23201a; --muted: #6b6252; --line: #d8cdb8;
+  --up: #b3341f; --down: #2f7d4f;
+  background:
+    radial-gradient(1100px 380px at 16% -80px, rgba(156,91,33,.06), transparent 72%),
+    repeating-linear-gradient(0deg, rgba(120,100,70,.03) 0 1px, transparent 1px 4px),
+    var(--background);
+}
+:is(body.page-overview, body.page-trades) .shell-body, :is(body.page-overview, body.page-trades) .shell-main { background: transparent }
+:is(body.page-overview, body.page-trades) .shell-main { padding: 24px 30px 36px }
 /* 顶栏：报纸刊头，双线压底 */
-body.page-overview .shell-top { background: var(--paper); border-bottom: 3px double var(--line) }
-body.page-overview .shell-brand { font-family: var(--display); font-weight: 700; letter-spacing: .02em; color: var(--ink) }
-body.page-overview .shell-module-switch { border: 1px solid var(--line); border-radius: 2px }
-body.page-overview .shell-module-switch button.active { background: var(--ink); color: var(--paper) }
-body.page-overview .shell-session .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(156,91,33,.14) }
-body.page-overview .shell-freshness { color: var(--muted) }
+:is(body.page-overview, body.page-trades) .shell-top { background: var(--paper); border-bottom: 3px double var(--line) }
+:is(body.page-overview, body.page-trades) .shell-brand { font-family: var(--display); font-weight: 700; letter-spacing: .02em; color: var(--ink) }
+:is(body.page-overview, body.page-trades) .shell-module-switch { border: 1px solid var(--line); border-radius: 2px }
+:is(body.page-overview, body.page-trades) .shell-module-switch button.active { background: var(--ink); color: var(--paper) }
+:is(body.page-overview, body.page-trades) .shell-session .dot { background: var(--accent); box-shadow: 0 0 0 3px rgba(156,91,33,.14) }
+:is(body.page-overview, body.page-trades) .shell-freshness { color: var(--muted) }
 /* 侧边栏：墨色 + 赭石活动指示 */
-body.page-overview .shell-side { background: #26221a; border-right: 1px solid #1a1712; color: #d8cdb8 }
-body.page-overview .shell-side-title { color: #c9bda6; font-family: var(--display); letter-spacing: .2em }
-body.page-overview .shell-nav-group { color: #a89a82; border-top-color: rgba(216,205,184,.16) }
-body.page-overview .shell-nav button { color: #d8cdb8; border-radius: 2px }
-body.page-overview .shell-nav button:hover { background: #332d23; color: #f3ecdd }
-body.page-overview .shell-nav button[aria-current="page"] { background: #3a332a; color: #f6efe2; font-weight: 600; box-shadow: inset 3px 0 0 var(--accent) }
-body.page-overview .shell-nav button .picks-nav-icon { color: #b3a68e; opacity: .75 }
-body.page-overview .shell-nav button[aria-current="page"] .picks-nav-icon { color: var(--accent-line); opacity: 1 }
-body.page-overview .shell-environment { background: rgba(246,239,226,.06); border-color: rgba(216,205,184,.16); color: #b3a68e }
+:is(body.page-overview, body.page-trades) .shell-side { background: #26221a; border-right: 1px solid #1a1712; color: #d8cdb8 }
+:is(body.page-overview, body.page-trades) .shell-side-title { color: #c9bda6; font-family: var(--display); letter-spacing: .2em }
+:is(body.page-overview, body.page-trades) .shell-nav-group { color: #a89a82; border-top-color: rgba(216,205,184,.16) }
+:is(body.page-overview, body.page-trades) .shell-nav button { color: #d8cdb8; border-radius: 2px }
+:is(body.page-overview, body.page-trades) .shell-nav button:hover { background: #332d23; color: #f3ecdd }
+:is(body.page-overview, body.page-trades) .shell-nav button[aria-current="page"] { background: #3a332a; color: #f6efe2; font-weight: 600; box-shadow: inset 3px 0 0 var(--accent) }
+:is(body.page-overview, body.page-trades) .shell-nav button .picks-nav-icon { color: #b3a68e; opacity: .75 }
+:is(body.page-overview, body.page-trades) .shell-nav button[aria-current="page"] .picks-nav-icon { color: var(--accent-line); opacity: 1 }
+:is(body.page-overview, body.page-trades) .shell-environment { background: rgba(246,239,226,.06); border-color: rgba(216,205,184,.16); color: #b3a68e }
 /* 衬线标题 */
-body.page-overview .shell-main h1 { font-family: var(--display); font-size: 30px; font-weight: 700; line-height: 1.25; letter-spacing: .02em }
-body.page-overview .shell-main h2 { font-family: var(--display); font-size: 19px; font-weight: 700; letter-spacing: .02em }
-body.page-overview .shell-main h3 { font-family: var(--display); font-size: 14px; font-weight: 700 }
-body.page-overview .eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: .28em; color: var(--accent-deep); margin-bottom: 7px }
-body.page-overview .page-conclusion { font-size: 16px; font-weight: 600; color: var(--ink); margin-top: 9px }
-body.page-overview .status-badge { border-radius: 2px; border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-deep); font-weight: 600 }
-body.page-overview .status-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent) }
+:is(body.page-overview, body.page-trades) .shell-main h1 { font-family: var(--display); font-size: 30px; font-weight: 700; line-height: 1.25; letter-spacing: .02em }
+:is(body.page-overview, body.page-trades) .shell-main h2 { font-family: var(--display); font-size: 19px; font-weight: 700; letter-spacing: .02em }
+:is(body.page-overview, body.page-trades) .shell-main h3 { font-family: var(--display); font-size: 14px; font-weight: 700 }
+:is(body.page-overview, body.page-trades) .eyebrow { font-size: 10.5px; font-weight: 700; letter-spacing: .28em; color: var(--accent-deep); margin-bottom: 7px }
+:is(body.page-overview, body.page-trades) .page-conclusion { font-size: 16px; font-weight: 600; color: var(--ink); margin-top: 9px }
+:is(body.page-overview, body.page-trades) .status-badge { border-radius: 2px; border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-deep); font-weight: 600 }
+:is(body.page-overview, body.page-trades) .status-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent) }
 /* 控件方角 */
-body.page-overview .shell-main button, body.page-overview .shell-main input, body.page-overview .shell-main select { border-radius: 2px }
-body.page-overview .card { border-radius: 2px; box-shadow: none; border-color: var(--line) }
+:is(body.page-overview, body.page-trades) .shell-main :is(button, input, select) { border-radius: 2px }
+:is(body.page-overview, body.page-trades) .card { border-radius: 2px; box-shadow: none; border-color: var(--line) }
 /* KPI 条：细线分栏，衬线大数字 */
 body.page-overview .kpi-strip { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 2px; overflow: hidden; margin-bottom: 16px }
 body.page-overview .kpi-strip .card { border: 0; border-left: 1px solid var(--line-soft); border-radius: 0; box-shadow: none; margin: 0; padding: 16px 20px 15px; background: transparent }
@@ -860,7 +853,7 @@ body.page-overview .kpi-strip .card:first-child { border-left: 0; background: li
 body.page-overview .kpi-strip .card > .muted { font-size: 11px; font-weight: 600; letter-spacing: .12em; color: var(--muted) }
 body.page-overview .kpi-strip .metric { font-family: var(--display); font-size: 34px; font-weight: 700; line-height: 1.15; color: var(--ink); margin-top: 3px }
 /* 风控/异常横幅独立成色（梅紫） */
-body.page-overview .alert-banner { border-color: var(--plum-line); border-left: 3px solid var(--plum); background: var(--plum-soft); color: #7a2f52; border-radius: 2px }
+:is(body.page-overview, body.page-trades) .alert-banner { border-color: var(--plum-line); border-left: 3px solid var(--plum); background: var(--plum-soft); color: #7a2f52; border-radius: 2px }
 /* 五轮矩阵：顶部墨线 + sticky 表头 */
 body.page-overview .round-card { position: relative; overflow: hidden }
 body.page-overview .round-card::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--ink) }
@@ -924,18 +917,47 @@ body.page-overview .qmt-positions td:last-child { min-width: 96px }
 body.page-overview .timeline-table td:nth-child(-n+2) { white-space: nowrap; min-width: 84px }
 body.page-overview .timeline-table td:last-child { min-width: 170px }
 /* 长标识截断 + 复制 */
-body.page-overview .id-chip .id-text { font-family: var(--mono); font-size: 10.5px; color: var(--slate); max-width: 190px }
-body.page-overview .id-copy { border-radius: 2px }
+:is(body.page-overview, body.page-trades) .id-chip .id-text { font-family: var(--mono); font-size: 10.5px; color: var(--slate); max-width: 190px }
+:is(body.page-overview, body.page-trades) .id-copy { border-radius: 2px }
 /* 折叠的口径与技术字段 */
-body.page-overview .tech-fold { border-radius: 2px; border-color: var(--line) }
-body.page-overview .tech-fold > summary { display: flex; align-items: center; gap: 10px; padding: 13px 18px }
-body.page-overview .tech-fold > summary::after { margin-left: auto; color: var(--accent-deep); font-weight: 600 }
-body.page-overview .tech-fold[open] > summary { border-bottom: 1px solid var(--line-soft) }
-body.page-overview .tech-fold > .fold-body { padding: 18px }
+:is(body.page-overview, body.page-trades) .tech-fold { border-radius: 2px; border-color: var(--line) }
+:is(body.page-overview, body.page-trades) .tech-fold > summary { display: flex; align-items: center; gap: 10px; padding: 13px 18px }
+:is(body.page-overview, body.page-trades) .tech-fold > summary::after { margin-left: auto; color: var(--accent-deep); font-weight: 600 }
+:is(body.page-overview, body.page-trades) .tech-fold[open] > summary { border-bottom: 1px solid var(--line-soft) }
+:is(body.page-overview, body.page-trades) .tech-fold > .fold-body { padding: 18px }
 @media (max-width: 1100px) {
   body.page-overview .kpi-strip { grid-template-columns: repeat(2,minmax(0,1fr)) }
   body.page-overview .kpi-strip .card:nth-child(3) { border-left: 0 }
   body.page-overview .kpi-strip .card:nth-child(n+3) { border-top: 1px solid var(--line-soft) }
+}
+
+/* ============ 实盘记账页专属：KPI 细线分栏、表格不折行、折叠层 ============ */
+/* 四张 KPI 细线分栏，衬线大数字；首卡赭石渐层，与轮动与机会一致。 */
+body.page-trades .kpi-grid { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 2px; overflow: hidden; margin-bottom: 16px }
+body.page-trades .kpi-grid .kpi-card { border: 0; border-left: 1px solid var(--line-soft); border-radius: 0; box-shadow: none; margin: 0; padding: 16px 20px 15px; background: transparent }
+body.page-trades .kpi-grid .kpi-card:first-child { border-left: 0; background: linear-gradient(180deg,var(--accent-soft),var(--paper)) }
+body.page-trades .kpi-value { font-family: var(--display); font-size: 27px; font-weight: 700; line-height: 1.2; letter-spacing: .01em }
+body.page-trades .kpi-label { font-size: 11px; font-weight: 600; letter-spacing: .1em; color: var(--muted) }
+body.page-trades .kpi-fee-line { color: var(--ink) }
+body.page-trades .kpi-progress { accent-color: var(--accent) }
+/* 对账/成交宽表：数字与操作列不折行 + 合理 min-width，横向滚动兜底。 */
+body.page-trades .recon-table td, body.page-trades .fills-table td { vertical-align: top }
+body.page-trades .recon-table td:first-child, body.page-trades .fills-table td:first-child { white-space: nowrap; min-width: 128px }
+body.page-trades .recon-table .cell-stack > strong, body.page-trades .fills-table .cell-stack > strong { white-space: nowrap; overflow-wrap: normal }
+body.page-trades .recon-table .numeric, body.page-trades .fills-table .numeric { min-width: 84px }
+body.page-trades .recon-table td:last-child, body.page-trades .fills-table td:last-child { white-space: nowrap; min-width: 96px }
+body.page-trades .recon-table thead th, body.page-trades .fills-table thead th { white-space: nowrap; background: var(--paper-deep); border-bottom: 3px double var(--line) }
+/* 状态列风控短签与就绪/异常色词分行，不与灰字口径混排。 */
+body.page-trades .recon-table .state { white-space: nowrap }
+body.page-trades .recon-table .pill-row { margin-top: 3px }
+/* 运行信息折叠内的键值表 */
+body.page-trades .tech-fold table { max-width: 560px }
+body.page-trades .tech-fold td:first-child { color: var(--muted); white-space: nowrap; width: 120px }
+body.page-trades .tech-fold .fold-body > p { margin-bottom: 10px; line-height: 1.7 }
+@media (max-width: 1100px) {
+  body.page-trades .kpi-grid { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  body.page-trades .kpi-grid .kpi-card:nth-child(3) { border-left: 0 }
+  body.page-trades .kpi-grid .kpi-card:nth-child(n+3) { border-top: 1px solid var(--line-soft) }
 }
 .manual-costs-box { padding: 0 12px }
 .manual-costs-box > summary { font-size: 13px; padding: 10px 0 }

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from modules.stock_penetration import rule_tracking as rt
@@ -19,6 +20,35 @@ FORBIDDEN_IMPORTS = {"requests", "httpx", "tushare", "websockets", "urllib.reque
 
 
 class RuleTrackingPureTest(unittest.TestCase):
+    def test_schedule_matches_daily_repricing_across_regime_and_version_changes(self):
+        days = [f"2026-12-{d:02}" for d in (14, 15, 16, 17, 18, 21, 22, 23)]
+        regimes = dict.fromkeys(days, "RANGE_ROTATION")
+        regimes.update(dict.fromkeys(days[3:7], "BULL_OFFENSE"))
+        initial = rt.exits.normalize_parameters(rt.exits.PARAMETERS)
+        changed = dict(initial)
+        changed["BULL_OFFENSE"] = (("1.00", "0.045", "0.060"), *initial["BULL_OFFENSE"][1:])
+        changed = rt.exits.normalize_parameters(changed)
+        versions = [
+            dict(version=1, parameters=initial, effective_date=days[0]),
+            dict(version=2, parameters=changed, effective_date=days[4]),
+        ]
+        expected = {}
+        pos = rt.exits.open_position("1.000000", days[0], regimes[days[0]], "0.020000", "0.10", initial)
+        for day in days[1:]:
+            reset = day == days[4]
+            if reset:
+                rt.exits.apply_parameters(pos, day, regimes[day], changed, 2)
+            else:
+                rt.exits.reprice(pos, day, regimes[day], initial if day < days[4] else changed)
+            expected[day] = dict(lines=dict(pos["lines"]), reset_stop=reset)
+        with patch.object(rt.exits, "reprice", wraps=rt.exits.reprice) as reprice:
+            actual = rt._holding_day_schedule(
+                days[0], regimes[days[0]], Decimal("0.020000"), "0.10", 1, initial, None,
+                {}, versions, days, regimes.get, 7,
+            )
+        self.assertEqual(actual, expected)
+        self.assertEqual([call.args[1] for call in reprice.call_args_list], [days[i] for i in (1, 3, 5, 7)])
+
     def test_no_forbidden_network_imports(self):
         path = Path(rt.__file__)
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -229,7 +259,15 @@ class RuleTrackingPostgresTest(unittest.TestCase):
             )
 
         now = datetime.fromisoformat("2026-12-29T10:00:00+08:00")
-        res = rt.read_rule_tracking(self.ledger, days, "start=2026-12-25&end=2026-12-25&mode=ALL", now=now)
+        query = "start=2026-12-25&end=2026-12-25&mode=ALL"
+        with patch.object(rt, "_parameters_at", wraps=rt._parameters_at) as lookup:
+            res = rt.read_rule_tracking(self.ledger, days, query, now=now)
+            cutoffs = [call.args[2] for call in lookup.call_args_list]
+            self.assertGreater(len(cutoffs), 1)
+            self.assertEqual(len(cutoffs), len(set(cutoffs)))
+            lookup.reset_mock()
+            exp = rt.export_rule_tracking(self.ledger, days, query, now=now)
+            self.assertEqual([call.args[2] for call in lookup.call_args_list], cutoffs)
         self.assertEqual(res["status"], "OK")
         self.assertEqual(res["direct_supplier_requests"], 0)
         self.assertEqual(res["agreement"]["primary_runs"], 1)  # FORWARD deduped REPLAY.
@@ -249,6 +287,5 @@ class RuleTrackingPostgresTest(unittest.TestCase):
         self.assertIn("STK_EXIT_LIMIT_DOWN_BLOCK", by_rule)
         self.assertLess(Decimal(by_rule["STK_EXIT_LIMIT_DOWN_BLOCK"]["rule_impact_cny"]), 0)
 
-        exp = rt.export_rule_tracking(self.ledger, days, "start=2026-12-25&end=2026-12-25&mode=ALL", now=now)
         self.assertEqual(len(exp["rounds"]), 1)
         self.assertEqual(len(exp["picks"]), 4)

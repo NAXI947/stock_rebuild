@@ -366,7 +366,7 @@ def _revision_at(state, at):
 
 
 def _holding_day_schedule(entry_day, regime, atr_raw, limit_ratio, version, parameters, revision, state, param_sets,
-                          days, regimes_of, horizon):
+                          days, regimes_of, horizon, *, parameters_at=None):
     """Exit lines the live account runs on each session after an entry, one premarket at a time.
 
     The position is repriced with the same ``ratchet_v22`` functions as the account: the closed-session regime
@@ -377,15 +377,24 @@ def _holding_day_schedule(entry_day, regime, atr_raw, limit_ratio, version, para
         pos = exits.open_position("1.000000", entry_day, regime, None if atr_raw is None else str(atr_raw),
                                   str(limit_ratio), parameters, revision=revision)
         current, schedule = version, {}
+        last_repriced = None
         for later in co.sessions_after(days, entry_day, horizon):
-            new_version, new_params, _ = _parameters_at(state, param_sets, moment(later + "T09:00:00+08:00"))
+            at = moment(later + "T09:00:00+08:00")
+            new_version, new_params, _ = (
+                parameters_at(at) if parameters_at is not None else _parameters_at(state, param_sets, at)
+            )
             morning = regimes_of(later)
             reset = new_version != current
             if reset:
                 exits.apply_parameters(pos, later, morning, new_params, new_version)
                 current = new_version
-            else:
+                last_repriced = None
+            elif morning != last_repriced:
+                # This schedule only records lines, with no fills or price
+                # updates between mornings. Tightening by the same lines
+                # twice is idempotent. Keep every session and reset flag.
                 exits.reprice(pos, later, morning, new_params)
+                last_repriced = morning
             schedule[later] = dict(lines=dict(pos["lines"]), reset_stop=reset)
         return schedule or None
     except (ValueError, KeyError, TypeError, ArithmeticError, InvalidOperation):

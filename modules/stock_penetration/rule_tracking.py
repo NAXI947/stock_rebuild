@@ -10,6 +10,7 @@ Strictly read-only with zero external provider HTTP/SDK calls. Mirrors
 from collections import Counter, defaultdict
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 import json
 from urllib.parse import parse_qs
 
@@ -745,12 +746,17 @@ def _compute(ledger, calendar, query_string="", *, now=None):
         max_horizon = sched_horizon + ATR_EXEMPT_DAYS
 
         needed_set = set()
+        session_windows = {}
         for day_s in {r["trade_date"] for r in runs}:
             if day_s in closed:
                 needed_set.add(day_s)
-            needed_set.update(d for d in co.sessions_after(days, day_s, max_horizon) if d in closed)
+            future = co.sessions_after(days, day_s, max_horizon)
             prior_days = [d for d in days if d < day_s]
-            needed_set.update(d for d in prior_days[-(20 + ATR_LAG_DAYS + 1):] if d in closed)
+            # Keep unclosed sessions for the simulation's pending/missing-bar
+            # checks, but only load bars already available at this cutoff.
+            window = prior_days[-(20 + ATR_LAG_DAYS + 1):] + future
+            session_windows[day_s] = window
+            needed_set.update(d for d in window if d in closed)
         needed = sorted(needed_set)
 
         stock_codes = {c["stock_code"] for cl in cands_by_run.values() for c in cl}
@@ -770,6 +776,22 @@ def _compute(ledger, calendar, query_string="", *, now=None):
             )
         return regime_cache[day_s]
 
+    # All lookups are scoped to this snapshot. Intraday revisions and parameter
+    # changes must be resolved at the exact cutoff, not just the trading date.
+    @lru_cache(maxsize=1024)
+    def parameters_at(at):
+        return _parameters_at(state, param_sets, at)
+
+    @lru_cache(maxsize=1024)
+    def revision_at(at):
+        rev = _revision_at(state, at)
+        return rev if isinstance(rev, dict) and "fallback_atr" in rev else None
+
+    @lru_cache(maxsize=4096)
+    def measured_atr(symbol, day_s, asset_type):
+        bars = etf_bars if asset_type == "ETF" else stock_bars
+        return _measured_atr20(symbol, day_s, session_windows[day_s], bars)
+
     sched_cache = {}
     versions_used = set()
 
@@ -777,31 +799,36 @@ def _compute(ledger, calendar, query_string="", *, now=None):
         regime = regimes_of(day_s)
         if regime not in exits.PARAMETERS:
             regime = "RANGE_ROTATION"
-        ver, params, _ = _parameters_at(state, param_sets, at_dt)
+        ver, params, _ = parameters_at(at_dt)
         versions_used.add(ver)
         lim = "0.10" if asset_type == "ETF" else _board_spec(board_type)[0]
         bars = etf_bars if asset_type == "ETF" else stock_bars
-        atr_raw = _measured_atr20(symbol, day_s, days, bars)
-        rev = _revision_at(state, at_dt)
-        if not isinstance(rev, dict) or "fallback_atr" not in rev:
-            rev = None
-        lines = exits.levels(regime, str(atr_raw) if atr_raw is not None else None, lim, params, revision=rev)
-        sk = (symbol, day_s, ver, lim)
+        atr_raw = measured_atr(symbol, day_s, asset_type)
+        rev = revision_at(at_dt)
+        # Lines and schedules depend on volatility, not the symbol. Revision
+        # objects belong to the account snapshot and stay alive for this read.
+        sk = (day_s, ver, lim, atr_raw, id(rev))
         if sk not in sched_cache:
-            sched_cache[sk] = _holding_day_schedule(
-                day_s, regime, atr_raw, lim, ver, params, rev, state, param_sets, days, regimes_of, sched_horizon
+            lines = exits.levels(regime, str(atr_raw) if atr_raw is not None else None, lim, params, revision=rev)
+            schedule = _holding_day_schedule(
+                day_s, regime, atr_raw, lim, ver, params, rev, state, param_sets, session_windows[day_s],
+                regimes_of, sched_horizon,
+                parameters_at=parameters_at,
             )
-        return ver, regime, atr_raw, lines, lim, sched_cache[sk], bars
+            sched_cache[sk] = lines, schedule
+        lines, schedule = sched_cache[sk]
+        return ver, regime, atr_raw, lines, lim, schedule, bars
 
+    @lru_cache(maxsize=4096)
     def eval_stock_or_etf(symbol, ref, day_s, at_dt, asset_type, board_type, budget):
         ver, regime, atr_raw, lines, lim, sched, bars = resolve_thresholds(symbol, day_s, at_dt, asset_type, board_type)
         rules = etf_exec if asset_type == "ETF" else STOCK_RULES
         sim = _stock_entry_outcome(
-            ref, day_s, symbol, days, bars, budget=budget,
+            ref, day_s, symbol, session_windows[day_s], bars, budget=budget,
             asset_type=asset_type, board_type=board_type, exec_rules=rules,
             lines=lines, limit_ratio=lim, day_schedule=sched, measured_atr=atr_raw,
         )
-        touch = _touch_outcome(ref, day_s, symbol, days, bars)
+        touch = _touch_outcome(ref, day_s, symbol, session_windows[day_s], bars)
         return ver, regime, atr_raw, lines, sim, touch
 
     entry_by_id = {e["id"]: e for el in entries_by_run.values() for e in el}

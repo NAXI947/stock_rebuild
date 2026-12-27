@@ -2992,7 +2992,7 @@ async function renderRuntimeStatus() {
 }
 
 // News plan P1-P3: what the AI queue and the shadow rule draft earned over the following sessions.
-const validationUI = {start:"", end:"", series:"top", restrictionCat:"ALL", restrictionRule:"", showZeroRules:false, showAllEvents:false};
+const validationUI = {start:"", end:"", series:"top", restrictionCat:"ALL", restrictionRule:"", showZeroRules:false, eventPage: 1, eventSize: 20};
 const VALIDATION_GROUPS = {Q1:"队列第 1", Q2:"队列第 2", Q3:"队列第 3", "Q4+":"队列第 4 及以后"};
 const NEWS_GROUPS = {HEAT_TOP10:"板块新闻热度前 10", HEAT_OTHER:"有正向热度（10 名以后）", NO_HEAT:"无正向热度",
   NO_SNAPSHOT:"当时还没有已发布的新闻窗口"};
@@ -3151,7 +3151,6 @@ function newsCompareTable(news) {
   return node;
 }
 // Full restriction impact view: whether each trading gate avoided a loss or gave up a profit.
-const RESTRICTION_EVENT_LIMIT = 20;
 function restrictionVerdictPill(rule, triggers, decided, verdict) {
   if (!triggers) return pill("区间未触发", "muted");
   if (!decided) return pill("待行情验证", "muted");
@@ -3290,7 +3289,7 @@ function restrictionImpactsCard(impacts) {
       const toggleCat = () => {
         validationUI.restrictionCat = validationUI.restrictionCat === cat.id ? "ALL" : cat.id;
         validationUI.restrictionRule = "";
-        validationUI.showAllEvents = false;
+        validationUI.eventPage = 1;
         paint();
       };
       cardEl.addEventListener("click", toggleCat);
@@ -3332,7 +3331,7 @@ function restrictionImpactsCard(impacts) {
       const btn = button(label, () => {
         validationUI.restrictionCat = id;
         validationUI.restrictionRule = "";
-        validationUI.showAllEvents = false;
+        validationUI.eventPage = 1;
         paint();
       });
       btn.setAttribute("aria-pressed", String(validationUI.restrictionCat === id));
@@ -3346,7 +3345,7 @@ function restrictionImpactsCard(impacts) {
     if (validationUI.restrictionRule) {
       right.append(button("查看全部明细", () => {
         validationUI.restrictionRule = "";
-        validationUI.showAllEvents = false;
+        validationUI.eventPage = 1;
         paint();
       }));
     }
@@ -3367,7 +3366,7 @@ function restrictionImpactsCard(impacts) {
       const detailCell = r.triggers > 0
         ? button(selected ? "收起" : "查看 ("+r.triggers+")", () => {
             validationUI.restrictionRule = selected ? "" : r.rule_id;
-            validationUI.showAllEvents = false;
+            validationUI.eventPage = 1;
             paint();
           })
         : "—";
@@ -3405,19 +3404,13 @@ function restrictionImpactsCard(impacts) {
     const filteredEvents = (impacts.events || []).filter(e =>
       activeRule ? e.rule_id === activeRule.rule_id
         : (validationUI.restrictionCat === "ALL" || e.category === validationUI.restrictionCat));
-    const shownEvents = validationUI.showAllEvents ? filteredEvents : filteredEvents.slice(0, RESTRICTION_EVENT_LIMIT);
     const detailHeading = elt("div",undefined,"card-head-row restriction-detail-head");
     detailHeading.append(
       elt("h3", activeRule
         ? "逐笔明细 · "+activeRule.name+"（"+filteredEvents.length+" 条）"
         : "逐笔限制触发与事后表现明细（"+filteredEvents.length+" 条）")
     );
-    if (filteredEvents.length > RESTRICTION_EVENT_LIMIT) {
-      detailHeading.append(button(
-        validationUI.showAllEvents ? "收起到前 "+RESTRICTION_EVENT_LIMIT+" 条" : "展开全部 "+filteredEvents.length+" 条",
-        () => { validationUI.showAllEvents = !validationUI.showAllEvents; paint(); }
-      ));
-    }
+    const shownEvents = window.ruleEventPage(filteredEvents, validationUI, paint, detailHeading);
     const eventRows = shownEvents.map(e => {
       const rule = ruleMap[e.rule_id];
       const baseEvalSub = TOUCH_LABELS[e.touch_first] || (e.compare_price != null ? "对比价 "+decimalText(e.compare_price,3) : null);
@@ -3466,7 +3459,7 @@ async function renderValidation() {
   start.value = data.range.start; end.value = data.range.end;
   const controls = elt("div",undefined,"actions validation-controls");
   controls.append(start, end, button("查询", async () => {
-    validationUI.start = start.value; validationUI.end = end.value; await renderValidation();
+    validationUI.start = start.value; validationUI.end = end.value; validationUI.eventPage = 1; await renderValidation();
   }, "primary"), button("导出候选明细", () => exportValidation("candidates")),
     button("导出轮次对照", () => exportValidation("rounds")),
     button("导出限制影响", () => exportRestrictionImpacts(impacts)));

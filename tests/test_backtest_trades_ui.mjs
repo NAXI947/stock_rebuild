@@ -95,6 +95,7 @@ function createHarness(responder,overrides={}){
     ...overrides,
   });
   harnessContexts.push(context);
+  vm.runInContext(readFileSync(new URL("../web/stock-penetration.js",import.meta.url),"utf8"),context);
   vm.runInContext(readFileSync(new URL("../web/app.js",import.meta.url),"utf8"),context);
   vm.runInContext('state.token="tok";',context);
   return {context,document,calls,screen:document.getElementById("screen")};

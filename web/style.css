@@ -786,6 +786,8 @@ button.turnover-amount:hover { background: transparent; color: var(--brand-dark)
 .curve-dot-current { r: 4.5; stroke-width: 2 }
 
 .inline-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 10px; margin-top: 8px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted) }
+.rule-event-pager { flex-wrap: wrap; font-size: 13px }
+.rule-event-pager select { width: auto }
 .inline-pager-controls { display: flex; align-items: center; gap: 6px }
 
 .archive-form { margin-bottom: 10px }

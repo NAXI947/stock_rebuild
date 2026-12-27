@@ -347,6 +347,27 @@ const srtFixture = () => ({
     ],
   },
 });
+test("个股逐笔按筛选结果分页，翻页不重复请求", async () => {
+  const {screen, context} = loadPage();
+  const data = srtFixture();
+  data.impacts.events = Array.from({length:51}, (_,i) => ({...data.impacts.events[0],symbol:"标的-"+i+"号"}));
+  let calls = 0;
+  await context.window.renderStockRuleTracking({screen,apiRoot:"/api/v2/workspace",isCurrent:()=>true,
+    api:async()=>{calls++;return data;}});
+  const pager = () => findAll(screen,n=>n.className.includes("rule-event-pager"))[0];
+  const table = () => byTestId(screen,"srt-event-table").textContent;
+  const click = label => findAll(pager(),n=>n.textContent===label)[0].events.click[0]();
+  assert.ok(table().includes("标的-19号") && !table().includes("标的-20号"));
+  click("末页");
+  assert.ok(table().includes("标的-50号") && !table().includes("标的-39号"));
+  const size = pager().children[0];
+  size.value = "50";
+  size.events.change[0]();
+  assert.ok(table().includes("标的-49号") && !table().includes("标的-50号"));
+  click("下一页");
+  assert.ok(table().includes("标的-50号") && !table().includes("标的-49号"));
+  assert.equal(calls,1);
+});
 async function openSrt() {
   const {screen, context} = loadPage();
   await context.window.renderStockRuleTracking({screen, apiRoot: "/api/v2/workspace", isCurrent: () => true, api: async () => srtFixture()});

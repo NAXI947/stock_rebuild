@@ -440,6 +440,43 @@
   window.stockPenetrationReload = () => spUI.reload && spUI.reload();
 
   // === 个股交易规则追踪（参照 ETF交易规则追踪，母 ETF 使用 ETF 门限，个股只计可买且有独立门限版本的分钟退出） ===
+  // 两个交易规则追踪页共用。先筛选再分页，保留完整数据供汇总和导出。
+  window.ruleEventPage = function (events, ui, paint, head) {
+    const pages = Math.max(1, Math.ceil(events.length / ui.eventSize));
+    ui.eventPage = Math.min(ui.eventPage, pages);
+    const page = ui.eventPage;
+    const start = (page - 1) * ui.eventSize;
+    const controls = el("div", undefined, "inline-pager-controls rule-event-pager");
+    const size = el("select");
+    size.setAttribute("aria-label", "逐笔明细每页条数");
+    for (const count of [10, 20, 50]) {
+      const option = el("option", count + " 条/页");
+      option.value = String(count);
+      size.append(option);
+    }
+    size.value = String(ui.eventSize);
+    size.addEventListener("change", () => {
+      ui.eventSize = Number(size.value);
+      ui.eventPage = 1;
+      paint();
+    });
+    function go(label, target) {
+      const btn = el("button", label);
+      btn.type = "button";
+      btn.disabled = target < 1 || target > pages || target === page;
+      btn.addEventListener("click", () => {
+        ui.eventPage = target;
+        paint();
+      });
+      return btn;
+    }
+    controls.append(size, go("首页", 1), go("上一页", page - 1),
+      el("span", "第 " + page + " / " + pages + " 页"),
+      go("下一页", page + 1), go("末页", pages));
+    head.append(controls);
+    return events.slice(start, start + ui.eventSize);
+  };
+
   const srtUI = {
     start: "",
     end: "",
@@ -448,10 +485,9 @@
     cat: "ALL",
     rule: "",
     showZeroRules: true,
-    showAllEvents: false,
+    eventPage: 1, eventSize: 20,
     reload: null,
   };
-  const SRT_EVENT_LIMIT = 50;
   const SRT_REGIMES = {
     BEAR_DEFENSE: "弱势防御",
     RANGE_ROTATION: "震荡轮动",
@@ -719,7 +755,7 @@
         const toggle = () => {
           srtUI.cat = srtUI.cat === cat.id ? "ALL" : cat.id;
           srtUI.rule = "";
-          srtUI.showAllEvents = false;
+          srtUI.eventPage = 1;
           paint();
         };
         cardEl.addEventListener("click", toggle);
@@ -741,7 +777,7 @@
         btn.addEventListener("click", () => {
           srtUI.cat = id;
           srtUI.rule = "";
-          srtUI.showAllEvents = false;
+          srtUI.eventPage = 1;
           paint();
         });
         bar.append(btn);
@@ -758,7 +794,7 @@
         clearBtn.type = "button";
         clearBtn.addEventListener("click", () => {
           srtUI.rule = "";
-          srtUI.showAllEvents = false;
+          srtUI.eventPage = 1;
           paint();
         });
         bar.append(clearBtn);
@@ -776,7 +812,7 @@
           b.type = "button";
           b.addEventListener("click", () => {
             srtUI.rule = sel ? "" : r.rule_id;
-            srtUI.showAllEvents = false;
+            srtUI.eventPage = 1;
             paint();
           });
           return b;
@@ -798,18 +834,9 @@
       const filteredEvents = (imp.events || []).filter((e) =>
         activeRule ? e.rule_id === activeRule.rule_id : (srtUI.cat === "ALL" || e.category === srtUI.cat)
       );
-      const shownEvents = srtUI.showAllEvents ? filteredEvents : filteredEvents.slice(0, SRT_EVENT_LIMIT);
       const detailHead = el("div", undefined, "sp-detail-head sp-section");
       detailHead.append(el("h3", activeRule ? `逐笔明细 · ${activeRule.name}（${filteredEvents.length} 条）` : `逐笔限制触发与事后表现明细（${filteredEvents.length} 条）`));
-      if (filteredEvents.length > SRT_EVENT_LIMIT) {
-        const expBtn = el("button", srtUI.showAllEvents ? `收起到前 ${SRT_EVENT_LIMIT} 条` : `展开全部 ${filteredEvents.length} 条`);
-        expBtn.type = "button";
-        expBtn.addEventListener("click", () => {
-          srtUI.showAllEvents = !srtUI.showAllEvents;
-          paint();
-        });
-        detailHead.append(expBtn);
-      }
+      const shownEvents = window.ruleEventPage(filteredEvents, srtUI, paint, detailHead);
       const eventRows = shownEvents.map((e) => {
         const rule = ruleMap[e.rule_id];
         // 单笔影响与结论同格：数值 + 去重短注 + 结论印章；风控负向独立梅紫。
@@ -901,6 +928,7 @@
         srtUI.start = startIn.value;
         srtUI.end = endIn.value;
         srtUI.mode = modeSel.value;
+        srtUI.eventPage = 1;
         load();
       });
       const expPicksBtn = el("button", "导出四轨明细");

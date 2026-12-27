@@ -49,6 +49,7 @@ function harness(respond){
   const context=vm.createContext({window:{},document,Node:Element,Intl,Date,URLSearchParams,setTimeout,clearTimeout,
     CSS:{escape:value=>String(value)},
     async fetch(url,options){calls.push({url,options});return {ok:true,json:()=>respond(url)};}});
+  vm.runInContext(readFileSync(new URL("../web/stock-penetration.js",import.meta.url),"utf8"),context);
   vm.runInContext(readFileSync(new URL("../web/app.js",import.meta.url),"utf8"),context);
   vm.runInContext('state.token="test-token";state.page="validation"',context);
   return {context,document,calls,root:document.getElementById("screen")};
@@ -152,9 +153,18 @@ test("restriction rule table shows only triggered rules; event table defaults to
   assert.ok(tableOf(page.root,"restriction-rule-table").textContent.includes("震荡档日内最高涨幅禁追高"));
   assert.ok(!tableOf(page.root,"restriction-rule-table").textContent.includes("强势档持仓数量与仓位上限"));
   assert.equal(bodyRows(page.root,"restriction-event-table"),20,"逐笔默认前 20 条");
-  await button(page.root,"展开全部 25 条").dispatch("click");await settle();
-  assert.equal(bodyRows(page.root,"restriction-event-table"),25);
-  assert.ok(button(page.root,"收起到前 20 条"));
+  const pager=()=>css(page.root,"rule-event-pager")[0];
+  assert.ok(button(pager(),"上一页").disabled);
+  await button(pager(),"下一页").dispatch("click");
+  assert.equal(bodyRows(page.root,"restriction-event-table"),5);
+  assert.ok(button(pager(),"下一页").disabled);
+  for (const size of [10,50]) {
+    const select=walk(pager(),n=>n.tagName==="select")[0];
+    select.value=String(size);
+    await select.dispatch("change");
+    assert.equal(bodyRows(page.root,"restriction-event-table"),Math.min(25,size));
+    assert.ok(button(pager(),"首页").disabled);
+  }
 });
 
 test("600-char methodology and threshold basis sink into the nested restriction caliber fold",async()=>{

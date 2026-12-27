@@ -232,7 +232,7 @@ class SharedPenetrationCollector:
             ("x-api-key", tickflow_config(self.tickflow_config_path)),
         )
 
-    def _fetch_instruments(self, symbols, trade_date_str):
+    def _fetch_instruments(self, symbols, trade_date_str, *, timeout=15):
         req = Request(
             TICKFLOW_URL.removesuffix("/quotes") + "/instruments",
             method="POST",
@@ -240,7 +240,7 @@ class SharedPenetrationCollector:
             headers=dict(self._headers()),
         )
         self.stats["physical_requests"] += 1
-        body = fetch(req, timeout=15)
+        body = fetch(req, timeout=timeout)
         received = datetime.now(CHINA)
         batch_id = fingerprint(["tickflow", "instruments", trade_date_str, body])
         obs_list = []
@@ -276,7 +276,7 @@ class SharedPenetrationCollector:
             })
         return batch_id, obs_list
 
-    def _fetch_quotes(self, symbols, trade_date_str):
+    def _fetch_quotes(self, symbols, trade_date_str, *, timeout=15):
         pool = len(symbols) > QUOTE_SYMBOL_LIMIT
         scope = {"universes": ["CN_Equity_A", "CN_ETF"]} if pool else {"symbols": symbols}
         req = Request(
@@ -286,7 +286,7 @@ class SharedPenetrationCollector:
             headers=dict(self._headers()),
         )
         self.stats["physical_requests"] += 1
-        body = fetch(req, timeout=15)
+        body = fetch(req, timeout=timeout)
         received = datetime.now(CHINA)
         if pool:
             wanted = set(symbols)
@@ -314,11 +314,11 @@ class SharedPenetrationCollector:
             })
         return batch_id, obs_list
 
-    def _fetch_depth(self, symbols, trade_date_str):
+    def _fetch_depth(self, symbols, trade_date_str, *, timeout=15):
         url = TICKFLOW_URL.removesuffix("/quotes") + "/depth/batch?" + urlencode({"symbols": ",".join(symbols)}, safe=",")
         req = Request(url, headers=dict(self._headers()))
         self.stats["physical_requests"] += 1
-        body = fetch(req, timeout=15)
+        body = fetch(req, timeout=timeout)
         received = datetime.now(CHINA)
         accepted, issues = normalize_tickflow_depth_five(body, symbols, received)
         batch_id = fingerprint(["tickflow", "depth5", symbols, body])

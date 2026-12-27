@@ -1500,6 +1500,41 @@ def write_xlsx(path, sheets):
         tmp.unlink(missing_ok=True)
 
 
+def stock_dual_sheets(pg, ns, first, stop):
+    """Read the persisted paper journal, keeping experiments and ETF balances separate."""
+    if not pg.execute("SELECT to_regclass('stk_dual_daily')",()).fetchone()[0]:
+        return []
+    days = pg.execute("""SELECT day::text,experiment,track,body FROM stk_dual_daily
+        WHERE ns=%s AND day>=%s AND day<%s ORDER BY day,experiment,track""",(ns,first,stop)).fetchall()
+    if not days:
+        return []
+    daily = []
+    for day,experiment,track,data in days:
+        a = obj(data)
+        daily.append([day,experiment,track,a["regime"],"收盘" if a["closed"] else "盘中",
+                      *[D(a[k]) for k in ("nav","cash","locked","free","gross","realized","fees")],
+                      D(a["nav"])/D(50000)-1,a["positions"],a["orders"],",".join(a["stale"])])
+    rows = pg.execute("""SELECT to_char(occurred_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS.MS'),
+        experiment,track,frame_key,body FROM stk_dual_events WHERE ns=%s
+        AND occurred_at >= (%s::date::timestamp AT TIME ZONE 'Asia/Shanghai')
+        AND occurred_at < (%s::date::timestamp AT TIME ZONE 'Asia/Shanghai')
+        ORDER BY occurred_at,experiment,track,seq""",(ns,first,stop)).fetchall()
+    events = []
+    numeric = ("limit","price","cost","stop","fee","pnl","reserve","released","cash","locked","free")
+    for stamp,experiment,track,key,data in rows:
+        e = obj(data)
+        events.append([stamp,experiment,track,key,e["order"],e.get("replacement"),e.get("report"),
+                       e["code"],e["side"],e["kind"],e["reason"],e.get("regime"),e.get("delay"),
+                       e.get("quantity",e.get("left")),e.get("remaining"),
+                       *[D(e[k]) if e.get(k) is not None else None for k in numeric],
+                       e.get("version"),e.get("book"),e.get("entry_order")])
+    return [("个股双账户净值",["交易日","实验","账户","市场","估值时点","净值","现金","预占","可用","持仓市值",
+                "累计已实现","累计费用","累计净收益率","持股数","在途数","估值待复核"],daily,{12}),
+            ("个股双账户流水",["北京时间","实验","账户","决策帧","订单","递补原订单","报告","股票","方向","事件",
+                "原因","市场","延迟秒","股数","成交后余量","限价","成交价","持仓成本","保护线","费用","已实现",
+                "委托预占","撤余释放","现金","总预占","可用","参数版本","盘口批次","入场订单"],events,set())]
+
+
 def stock_exit_sheet(pg, ns, first, stop):
     stock_rows = pg.execute("""SELECT DISTINCT ON (s.entry_id,s.exit_policy_version)
         s.trade_date::text,r.mode,e.symbol,s.entry_id,s.stock_version,s.stock_regime,s.board_type,
@@ -1594,6 +1629,7 @@ def export_month(pg, db, ns, month, output, *, start_day=None):
     stock_sheet = stock_exit_sheet(pg, ns, first, stop)
     if stock_sheet:
         sheets.append(stock_sheet)
+    sheets.extend(stock_dual_sheets(pg, ns, first, stop))
     write_xlsx(output,sheets)
     return dict(month=month,cycles=len(cycles),fills=len(fills),eligible_exits=len(exits),guard_rows=len(guards),
                 sector_rows=len(main),

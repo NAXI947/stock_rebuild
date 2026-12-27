@@ -28,6 +28,8 @@ class PG:
         self.state=state
 
     def execute(self,sql,params=None):
+        if "to_regclass('stk_dual_daily')" in sql:
+            return Rows([(None,)])
         if "FROM stk_pen_sim_exits" in sql:
             return Rows([])
         if "SELECT body FROM v22_accounts" in sql:
@@ -61,6 +63,28 @@ def makepos(number,closed="2026-12-01T10:00:00+08:00"):
 
 
 class MonthlyBookTest(unittest.TestCase):
+    def test_dual_account_journal_in_workbook(self):
+        class Dual:
+            def execute(self,sql,args):
+                if "to_regclass" in sql:
+                    return Rows([("stk_dual_daily",)])
+                if "FROM stk_dual_daily" in sql:
+                    return Rows([("2026-12-25","A","PURE",dict(regime="RANGE",closed=True,nav="50005",
+                        cash="50005",locked="0",free="50005",gross="0",realized="5",fees="8",positions=0,
+                        orders=0,stale=[]))])
+                return Rows([("2026-12-25","A","PURE","f",dict(order="o",code="600256.SH",
+                    side="SELL",kind="FILL",reason="TIME_EXIT",price="8.3",fee="4.35",free="50005"))])
+        sheets=book.stock_dual_sheets(Dual(),"x",date(2026,12,1),date(2027,1,1))
+        self.assertEqual(sheets[0][2][0][12],Decimal(".0001"))
+        for _,headers,rows,_ in sheets:
+            self.assertEqual(len(headers),len(rows[0]))
+        with TemporaryDirectory() as tmp:
+            out=Path(tmp)/"dual.xlsx"
+            book.write_xlsx(out,sheets)
+            with ZipFile(out) as z:
+                self.assertIn(b"600256.SH",z.read("xl/worksheets/sheet2.xml"))
+                self.assertIn(b"4.35",z.read("xl/worksheets/sheet2.xml"))
+
     def setUp(self):
         self.db=sqlite3.connect(":memory:")
         monthly_daily.init(self.db)

@@ -354,7 +354,7 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
         except ValueError:
             raise APIError(400, "INVALID_VALIDATION_QUERY") from None
     if path == API+"/stock-penetration/runs" or path.startswith(API+"/stock-penetration/runs/") or path in (
-        API+"/stock-penetration/coverage", API+"/stock-penetration/metrics",
+        API+"/stock-penetration/coverage", API+"/stock-penetration/metrics", API+"/stock-penetration/dual",
         API+"/stock-penetration/rule-tracking", API+"/stock-penetration/rule-tracking/export",
     ):
         if method != "GET":
@@ -373,10 +373,15 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
                 if detail is None:
                     raise APIError(404, "RUN_NOT_FOUND")
                 return 200, detail
+            if path == API+"/stock-penetration/dual":
+                from modules.stock_penetration.dual_view import read
+                return 200, read(ledger, qs)
             if path == API+"/stock-penetration/coverage":
-                return 200, sp_queries.read_coverage(ledger, qs)
+                from modules.stock_penetration.dual_view import read
+                return 200, dict(sp_queries.read_coverage(ledger, qs), dual=read(ledger, qs))
             if path == API+"/stock-penetration/rule-tracking":
-                return 200, sp_tracking.read_rule_tracking(ledger, calendar, qs)
+                from modules.stock_penetration.dual_view import read
+                return 200, dict(sp_tracking.read_rule_tracking(ledger, calendar, qs), dual=read(ledger, qs, tracking=True))
             if path == API+"/stock-penetration/rule-tracking/export":
                 return 200, sp_tracking.export_rule_tracking(ledger, calendar, qs)
             return 200, sp_queries.read_metrics(ledger, qs)

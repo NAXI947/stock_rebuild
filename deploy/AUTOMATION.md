@@ -52,6 +52,8 @@ ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE
 | `STOCK_DIRECTION_RETENTION` | 原生轮次方向保留：`on`（默认，按强弱保留至多 30 个板块，未入选的活动方向移出轮动链）、`off`（带入全部活动方向，用于回退）。规则见[现行策略 2.1](../docs/strategy-and-architecture.md#21-冻结输入与发现顺序)。 |
 | `STOCK_NEWS_DISCOVERY` | 新闻发现板块：`shadow`（默认，只在报告中记录新闻热度前列、价格发现未选中的板块）、`on`（把至多 4 个这样的板块加入研判）、`off`（不读新闻）。见[新闻窗口](../docs/news-pipeline.md)。 |
 | `STK_PEN_ENABLED`、`STK_PEN_SAMPLING`、`STK_PEN_FIXED`、`STK_PEN_EXIT_REPLAY` | 个股穿透验证研究模块（`v1.4`）四阶段开关，默认全部 `false`（同步注入 `stock-backend` 与 `stock-worker`）。仅研究用途，不影响实盘交易与模拟账户；状态源放行门仅要求日级 Tushare `stock_st` 与 `suspend_d` 完整（盘中临停覆盖门禁已忽略，显式事件仍生效）。 |
+| `STK_DUAL_MODE` | 默认 `off`。启用依赖实时采集、`STK_PEN_ENABLED=true`、`STK_PEN_SAMPLING=true` 及交易日历。先用 `observe` 记录重排与取数，完成时效和请求核对后使用 `paper`。退出时先用 `drain` 撤剩余买单并继续管理持仓，清仓且无在途后切回 `off`。 |
+| `STK_DUAL_EXPERIMENT` | 默认 `baseline`，1–40 个英文、数字、下划线、点或短横线。后端和 worker 使用相同设置，每个新版本使用新实验名。账本和退出参数跨重启保留。 |
 
 通过 [发布流程](README.md) 带上设置文件后，核对工作台「运行状态」中的 worker 开关、行情源时间和投递状态。在 OCTOP 中核对专用专家、模型及五个任务。数据库的报告回执、Redis 投递和 QQ 投递分别记录。
 

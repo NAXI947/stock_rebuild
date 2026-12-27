@@ -35,6 +35,8 @@ x-backend-environment: &backend-environment
   STK_PEN_SAMPLING: "false"
   STK_PEN_FIXED: "false"
   STK_PEN_EXIT_REPLAY: "false"
+  STK_DUAL_MODE: "off"
+  STK_DUAL_EXPERIMENT: "baseline"
   PYTHONDONTWRITEBYTECODE: "1"
   TZ: Asia/Shanghai
 

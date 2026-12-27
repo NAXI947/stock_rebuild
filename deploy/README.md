@@ -80,3 +80,7 @@ cd /opt/workspace/ci-rig && ./t.sh -m unittest tests.test_live_follow -q    # �
 ```
 
 每次运行 `ci.sh` 都会重建测试库并清空测试 Redis，脚本用文件锁保证同一时间只有一轮。运行期间不要更新被测试的检出。
+
+## 个股双账户发布
+
+使用与应用相同版本的 Compose 和 release.sh，先按本手册执行迁移并确认 0033，再按 [自动化配置](AUTOMATION.md) 同步后端与 worker。双账户默认关闭。observe 阶段核对真实报告首见时效、在途复用与请求回执，paper 阶段检查两户资金和订单。回退前先在同一实验下使用 drain 确认无在途与持仓，再关闭开关并按版本流程回退。保留新增表和回执。

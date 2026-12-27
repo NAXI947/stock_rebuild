@@ -1,4 +1,5 @@
 """Bounded, pausable research consumer lane invoked by the single worker."""
+import logging
 from datetime import datetime, time, timedelta
 from time import monotonic
 
@@ -83,6 +84,8 @@ class StockPenetrationConsumer:
             if res.get("status") in ("LOCKED", "ISOLATED"):
                 reports_locked += 1
 
+        frame_owned = False
+        frame_error = None
         # P2: fulfill pending demands via injected shared collector, then settle entries.
         if forward and sw.p2_active and not self.paused():
             with self.ledger._connect() as conn:
@@ -93,7 +96,16 @@ class StockPenetrationConsumer:
                     (self.ledger.ns, now_dt),
                 ).fetchall()
             open_ids = [key for key, _, state, end in due_demands if state=="PENDING" and end>now_dt]
-            if open_ids and self.collector is not None and not self.paused():
+            if self.collector is not None and not self.paused():
+                from .dual_service import config, tick
+                if config()[0] != "off":
+                    try:
+                        frame_owned = tick(self.ledger, self.collector, self.calendar_days, open_ids, self.paused)
+                    except Exception as exc:
+                        # Do not replay HTTP after a partially submitted shared batch.
+                        frame_owned, frame_error = True, type(exc).__name__
+                        logging.getLogger(__name__).exception("Shadow frame aborted")
+            if open_ids and not frame_owned and self.collector is not None and not self.paused():
                 self.collector.fulfill_intraday(open_ids, paused=self.paused)
             for demand_id, purpose, d_status, deadline_at in due_demands:
                 if self.paused():
@@ -103,7 +115,7 @@ class StockPenetrationConsumer:
                     demands_settled += 1
 
         run_p3 = (now is not None) or (monotonic() >= self._p3_next_due_mono)
-        if run_p3:
+        if run_p3 and (not frame_owned or now_dt.time() >= time(15)):
             if now is None:
                 self._p3_next_due_mono = monotonic() + 60.0
             # P3-A: historical REPLAY backfill (last 30 days) + fixed T+1 outcomes & reference returns.
@@ -137,7 +149,8 @@ class StockPenetrationConsumer:
         self.last_status = {
             "enabled": True,
             "switches": sw.as_dict(),
-            "state": "OK",
+            "state": "DUAL_ERROR" if frame_error else "OK",
+            "dual_error": frame_error,
             "at": now_dt.isoformat(),
             "reports_locked": reports_locked,
             "demands_settled": demands_settled,

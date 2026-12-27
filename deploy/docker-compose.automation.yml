@@ -9,6 +9,8 @@ services:
       STK_PEN_ENABLED: "${STK_PEN_ENABLED:-false}"
       STK_PEN_SAMPLING: "${STK_PEN_SAMPLING:-false}"
       STK_PEN_FIXED: "${STK_PEN_FIXED:-false}"
+      STK_DUAL_MODE: "${STK_DUAL_MODE:-off}"
+      STK_DUAL_EXPERIMENT: "${STK_DUAL_EXPERIMENT:-baseline}"
       STK_PEN_EXIT_REPLAY: "${STK_PEN_EXIT_REPLAY:-false}"
     volumes:
       - type: bind
@@ -43,6 +45,8 @@ services:
       STK_PEN_ENABLED: "${STK_PEN_ENABLED:-false}"
       STK_PEN_SAMPLING: "${STK_PEN_SAMPLING:-false}"
       STK_PEN_FIXED: "${STK_PEN_FIXED:-false}"
+      STK_DUAL_MODE: "${STK_DUAL_MODE:-off}"
+      STK_DUAL_EXPERIMENT: "${STK_DUAL_EXPERIMENT:-baseline}"
       STK_PEN_EXIT_REPLAY: "${STK_PEN_EXIT_REPLAY:-false}"
     volumes:
       - type: bind

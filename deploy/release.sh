@@ -63,6 +63,12 @@ read_automation() {
             STOCK_AUTOMATION_HERMES|STOCK_AUTOMATION_COLLECT|STOCK_AUTOMATION_QQ|STOCK_AUTOMATION_STOCK_RESEARCH|STOCK_AUTOMATION_FINDESK|STK_PEN_ENABLED|STK_PEN_SAMPLING|STK_PEN_FIXED|STK_PEN_EXIT_REPLAY)
                 [[ "$value" == true || "$value" == false ]] || fail 'Automation switches require true or false'
                 ;;
+            STK_DUAL_MODE)
+                [[ "$value" =~ ^(off|observe|paper|drain)$ ]] || fail 'Invalid stock shadow mode'
+                ;;
+            STK_DUAL_EXPERIMENT)
+                [[ "$value" =~ ^[A-Za-z0-9_.-]{1,40}$ ]] || fail 'Invalid stock shadow experiment'
+                ;;
             STOCK_NEWS_DISCOVERY)
                 [[ "$value" == off || "$value" == shadow || "$value" == on ]] ||
                     fail 'News discovery requires off, shadow or on'
@@ -130,6 +136,8 @@ compose() {
         STOCK_LEFT_RIGHT_EOD_CODES=${automation[STOCK_LEFT_RIGHT_EOD_CODES]:-} \
         STOCK_NEWS_DISCOVERY=${automation[STOCK_NEWS_DISCOVERY]:-shadow} \
         STOCK_DIRECTION_RETENTION=${automation[STOCK_DIRECTION_RETENTION]:-on} \
+        STK_DUAL_MODE=${automation[STK_DUAL_MODE]:-off} \
+        STK_DUAL_EXPERIMENT=${automation[STK_DUAL_EXPERIMENT]:-baseline} \
         STK_PEN_ENABLED=${automation[STK_PEN_ENABLED]:-false} \
         STK_PEN_SAMPLING=${automation[STK_PEN_SAMPLING]:-false} \
         STK_PEN_FIXED=${automation[STK_PEN_FIXED]:-false} \

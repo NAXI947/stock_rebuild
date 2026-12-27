@@ -437,3 +437,44 @@ test("srt and login share the paper research tokens scoped by body class", () =>
   assert.ok(spCss.includes(":is(body.page-stock-penetration, body.page-stock-rule-tracking)"), "两页共用 sp-* 纸感规则");
   assert.ok(spCss.includes("body.page-stock-rule-tracking .sp-restriction-fold"), "限制折叠按页作用域");
 });
+
+function dualFixture() {
+  const at="2026-12-25T09:41:11+08:00";
+  const frame={at,key:"report:1:1",report:{slot:"09:35",id:"r",cutoff:"2026-12-25T09:35:11+08:00"},
+    data:{calls:{QUOTE:1},shared:{},cached:{},requests:[],errors:[]},depth:[],regime:"RANGE_ROTATION",
+    valid:1,count:1,initial:1,leaders:{PURE:"601398.SH"}};
+  return {mode:"paper",experiment:"x",accounts:{},frames:[frame],selected:frame.key,
+    ranks:{"601398.SH":{code:"601398.SH",etf:"510230.SH",sources:["510230.SH"],floor:67,
+      PURE_rank:1,FUSED_rank:1,PURE_reason:"SUBMIT",FUSED_reason:"WAIT_DEPTH",E:86,F:79}},
+    comparison:{verdict:"WAIT_SAMPLE",days:1,disagreements:0,tracks:{}},
+    events:[{at,track:"PURE",kind:"FILL",side:"BUY",quantity:600,price:"8.94",code:"601398.SH",order:"o"}]};
+}
+test("动态榜显示共用补采和单户原因，切榜无额外请求",async()=>{
+  const {screen,context}=loadPage();
+  let count=0;
+  const api=async path=>{
+    count++;
+    if(path.includes("/coverage"))return {status:"OK",dual:dualFixture(),status_source_gate:{},funnel:{},r2:{}};
+    return path.includes("/runs")?{items:[]}:penMetrics;
+  };
+  await context.window.renderStockPenetration({screen,apiRoot:"",isCurrent:()=>true,api});
+  const panel=byTestId(screen,"dual-ranking");
+  assert.match(panel.textContent,/报价 1 次/);
+  assert.match(panel.textContent,/报单/);
+  const sel=findAll(panel,n=>n.tagName==="select")[0];
+  sel.value="FUSED";
+  await sel.events.change[0]();
+  assert.match(panel.textContent,/候补待补档/);
+  assert.equal(count,3);
+});
+test("双户逐笔与原四轨区分显示，单次读库",async()=>{
+  const {screen,context}=loadPage();
+  let count=0;
+  const api=async()=>{ count++;return {...srtFixture(),dual:dualFixture()}; };
+  await context.window.renderStockRuleTracking({screen,apiRoot:"",isCurrent:()=>true,api});
+  const panel=byTestId(screen,"dual-tracking");
+  assert.match(panel.textContent,/继续积累样本/);
+  assert.match(panel.textContent,/601398.SH/);
+  assert.match(panel.textContent,/8.94/);
+  assert.equal(count,1);
+});

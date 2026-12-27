@@ -64,7 +64,8 @@ def _fetch_batch(store, config, scope, evidence, cutoff):
     request = Request(TICKFLOW_URL, method="POST", data=encode({"universes": ["CN_Equity_A"]}).encode(),
                       headers={"Content-Type": "application/json", "Accept": "application/json",
                                "User-Agent": "stock-v4-tickflow-client/1.0", "x-api-key": tickflow_config(config)})
-    body = fetch(request, timeout=15)
+    from .feed_reuse import observe
+    body = observe(config, "STOCK", lambda: fetch(request, timeout=15))
     received = datetime.now(CHINA)
     rows, issues = normalize_tickflow(body, None, received, stock_universe=True)
     status = {row["symbol"]: row.get("trading_status") for row in body["data"]}

@@ -245,7 +245,8 @@ def fetch_live_etf_quotes(config_path, now, *, publish=None):
             "x-api-key": tickflow_config(config_path),
         },
     )
-    body = fetch(request, timeout=10, session=TICKFLOW_SESSION)
+    from .feed_reuse import observe
+    body = observe(config_path, "ETF", lambda: fetch(request, timeout=10, session=TICKFLOW_SESSION))
     rows, issues = normalize_tickflow(body, None, now)
     result = {}
     for row in rows:
@@ -277,7 +278,8 @@ def fetch_live_etf_depth(config_path, codes, now):
             "x-api-key": tickflow_config(config_path),
         },
     )
-    raw = fetch(request, timeout=10, session=TICKFLOW_SESSION)
+    from .feed_reuse import observe
+    raw = observe(config_path, "DEPTH", lambda: fetch(request, timeout=10, session=TICKFLOW_SESSION))
     books, _ = normalize_tickflow_depth(raw, codes, now)
     return {row["code"]: row for row in books}
 

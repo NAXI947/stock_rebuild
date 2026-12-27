@@ -264,7 +264,8 @@ def depth_batch(store, config, codes):
     url = TICKFLOW_URL.removesuffix("/quotes") + "/depth/batch?" + urlencode({"symbols": ",".join(codes)}, safe=",")
     request = Request(url, headers={"Accept": "application/json", "x-api-key": tickflow_config(config),
                                    "User-Agent": "stock-v4-tickflow-client/1.0"})
-    raw = fetch(request, timeout=15)
+    from .feed_reuse import observe
+    raw = observe(config, "DEPTH", lambda: fetch(request, timeout=15))
     received = datetime.now(CHINA)
     books, issues = normalize_tickflow_depth(raw, codes, received)
     source = max((row["book_observed_at"] for row in books), default=None)

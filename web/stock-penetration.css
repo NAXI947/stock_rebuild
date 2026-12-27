@@ -408,3 +408,30 @@ body.page-stock-rule-tracking .sp-restriction-body { display: grid; gap: 14px; }
 body.page-stock-rule-tracking .sp-restriction-body .sp-kpi-strip { margin-bottom: 0; }
 body.page-stock-rule-tracking .sp-restriction-body .tech-fold table { max-width: 760px; }
 body.page-stock-rule-tracking .sp-restriction-body .tech-fold td:first-child { color: var(--muted); white-space: nowrap; width: 132px; }
+
+/* 双榜的纸面账户与研究四轨分区。 */
+.dual-panel, .dual-panel .dual-area { display:grid; min-width:0; grid-template-columns:minmax(0,1fr); gap:14px; }
+.dual-panel .dual-bar { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.dual-panel .dual-bar h2 { margin:0; }
+.dual-panel .dual-bar select { width:auto; max-width:100%; }
+.dual-panel .dual-bar .rule-event-pager { margin-left:auto; flex-wrap:wrap; }
+.dual-panel .dual-books { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+.dual-panel .dual-book { display:grid; gap:10px; border:1px solid var(--line); border-top:3px solid var(--phase-new); padding:16px; font-size:13px; }
+.dual-panel .dual-FUSED { border-top-color:var(--accent); }
+.dual-panel .dual-book strong { font:600 16px var(--display); }
+.dual-panel .dual-values, .dual-panel .dual-strip { display:grid; grid-template-columns:repeat(4,auto); gap:10px; font-variant-numeric:tabular-nums; }
+.dual-panel .dual-strip { grid-template-columns:repeat(6,auto); }
+.dual-panel .dual-strip, .dual-panel .dual-note { padding:12px; background:var(--accent-soft); margin:0; }
+.dual-panel .dual-values .sp-primary { font-size:17px; }
+.dual-panel .dual-chosen { color:var(--accent); font-weight:700; }
+.dual-panel .dual-codes { display:block; max-width:560px; white-space:normal; overflow-wrap:anywhere; font-size:12px; }
+.dual-panel .table-scroll { min-width:0; overflow-x:auto; }
+.dual-panel .muted { overflow-wrap:anywhere; font-size:12px; }
+@media (max-width:1100px) {
+  .dual-panel .dual-books { grid-template-columns:minmax(0,1fr); }
+  .dual-panel .dual-strip { grid-template-columns:repeat(3,auto); }
+}
+@media (max-width:620px) {
+  .dual-panel .dual-strip, .dual-panel .dual-values { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .dual-panel .dual-bar .rule-event-pager { margin-left:0; }
+}

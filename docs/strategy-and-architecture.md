@@ -599,3 +599,7 @@ python -B -m unittest discover -s tests -p 'test_market_regime.py' -q
 python -B -m modules.strategy_hermes.runtime smoke --offline
 python -B -m modules.strategy_hermes.stage2.v22_replay --env-file "$PRIVATE_TEST_ENV" --namespace "stock-v4:test:v22:formula-review" "$FROZEN_BUNDLE"
 ```
+
+## 个股双账户前向模拟（dual-v1.1，默认关闭）
+
+[完整方案和运行口径](stock-dual-paper.md)。原 v1.4 锁榜后合并成分，按主权重、相对强度和量价计算 PURE。牛、震荡、熊分别取 25/45/30、35/35/30、45/20/35。FUSED 取 70% PURE 单帧分和 30% 固定 RIGHT。首见起最多 30 秒，五秒重排、连续两帧确认。每户五万元独立占款、成交和退出。同一 worker 处理，迁移 0033 新增独立账本、帧、事件与日结，沿用数据库 Outbox 和 Redis 广播。原四轨和 QMT 交易通道保持隔离。

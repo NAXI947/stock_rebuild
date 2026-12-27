@@ -1,8 +1,8 @@
 """ETF Penetration Stock & T+1 Selection Verification System (v1.4 frozen spec).
 
-Strictly read-only research package: zero direct supplier HTTP/SDK imports, zero
-writes to live ETF account or QMT bridge state. External observations are always
-requested via stk_pen_demands and fulfilled by the shared collector layer.
+Research and optional dual-v1.1 paper portfolios. No direct supplier HTTP/SDK
+imports or writes to live ETF accounts or QMT bridge state. The shared collector
+combines stk_pen_demands with the current decision frame's acquisition plan.
 """
 from dataclasses import dataclass
 from decimal import Decimal

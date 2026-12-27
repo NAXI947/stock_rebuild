@@ -26,7 +26,7 @@ class RequestLog:
         self.new_calls=0
         self._lock = Lock()
 
-    def call(self, source, scope, operation, *, limit):
+    def call(self, source, scope, operation, *, limit, audit=None):
         key=fingerprint(scope)
         identity=(self.run_key,source,key)
         with self.store._connect() as conn, conn.transaction():
@@ -43,14 +43,14 @@ class RequestLog:
                 (self.run_key,source)).fetchone()
             if count>=limit:
                 raise ProbeError("logical collection budget exhausted")
-            conn.execute("""INSERT INTO collection_requests (run_key,source,request_key,status)
-                            VALUES (%s,%s,%s,'STARTED')""",identity)
+            conn.execute("""INSERT INTO collection_requests (run_key,source,request_key,status,result)
+                            VALUES (%s,%s,%s,'STARTED',%s::jsonb)""",(*identity,encode(audit) if audit else None))
         with self._lock:
             self.new_calls+=1
         try:
             result=operation()
         except Exception as exc:
-            self._finish(identity,"FAILED",{"error":type(exc).__name__})
+            self._finish(identity,"FAILED",dict(audit or {},error=type(exc).__name__))
             raise
         self._finish(identity,"SAVED",result)
         return result

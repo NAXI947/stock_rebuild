@@ -54,3 +54,7 @@ python3 deploy/monthly_review_service.py start
 ```
 
 第一条命令适用于当前调测机。后两条命令适用于执行机。已有同名采集器时，使用上面的 `docker exec` 命令操作。要停掉采集器可执行 `docker stop stock-v4-monthly-review`。SQLite 和已生成的月表保存在宿主持久目录。
+
+## 双账户月度核对
+
+当所选区间存在双户日记录时，[monthly_book.stock_dual_sheets](../tools/monthly_book.py) 增加“个股双账户净值”和“个股双账户流水”。按实验、账户、北京时间、决策帧和订单号核对。日结包含累计费用和净值，流水的实际费用与已实现盈亏按成交事件计，报单预占与撤余释放分别记录。跨月卖出通过入场订单号关联。两页均不进入 ETF 汇总。[规则说明](stock-dual-paper.md)。

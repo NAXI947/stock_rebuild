@@ -151,6 +151,10 @@ def detail(row):
         value = {"BREAKEVEN_PROTECT":"OVERLAY_BREAKEVEN","TARGET_PROFIT_REDUCE":"OVERLAY_TARGET_REDUCE",
                  "TRAILING_TAKE_PROFIT":"OVERLAY_TRAILING"}.get(reason)
         return (value,"EXACT") if value else (UNKNOWN,UNKNOWN)
+    if rid == "PRIORITY_DEMOTION_BLOCK":
+        return (reason, "EXACT") if reason else (UNKNOWN, UNKNOWN)
+    if rid in ("SKIP_ADD_EXTREME_PANIC", "T0_CLOSE_RECOVERED_CANCELLED", "SUPERSEDED_BY_STAGED_ADD"):
+        return rid, "EXACT"
     if rid.startswith("LIMIT_") and rid.endswith(("ROTATION","OFFENSE","DEFENSE")):
         return ("CAPACITY_FULL" if row.get("_capacity_full") else "REGIME_CAP_BLOCKED"),"DERIVED"
     return (reason,"EXACT") if reason else (UNKNOWN, UNKNOWN)

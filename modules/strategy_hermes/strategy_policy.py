@@ -23,9 +23,10 @@ def enabled(feature):
 
 def defaults(revision=None):
     revision = revision or {}
+    chase_default = exits.CHASE_GUARD_V226_DEFAULTS if exits.is_v226(revision) else exits.CHASE_GUARD_V224_DEFAULTS
     return dict(caps={reg: dict(slots=n, total=total, single="0.25") for reg,(n,total) in LIMITS.items()},
                 cooldown=MODES[0], band=dict(enabled=True, lower="0.25", upper="0.35"),
-                chase_guard=deepcopy(revision.get("chase_guard", exits.CHASE_GUARD_V224_DEFAULTS)),
+                chase_guard=deepcopy(revision.get("chase_guard", chase_default)),
                 range_ma20=True, red_overlay=True,
                 weak=dict(deepcopy(revision.get("weak_policy", exits.WEAK_POLICY_DEFAULTS)),
                           skip_morning=True, check_price=True))
@@ -85,8 +86,22 @@ def lock(conn, ns):
 
 
 def pending_buy(state):
-    return bool(state.get("queue") or any(o["state"]=="PENDING" and o["action"]=="BUY"
+    return bool(state.get("queue") or any(o["state"]=="PENDING" and o["action"] in ("BUY","ADD")
                                           for o in state.get("orders",[])))
+
+
+def _reserved_total(state, counted):
+    reserved = sum((Decimal(o["budget"]) + Decimal(o.get("staged_add_budget") or "0") for o in state["orders"]
+                    if o["action"]=="BUY" and o["state"]=="PENDING"),Decimal(0))
+    counted_codes = {code for code,p in state["positions"].items() if p in counted}
+    for code in counted_codes:
+        reserved += Decimal(state["positions"][code].get("add_budget") or "0")
+    for o in state["orders"]:
+        if o["action"]=="ADD" and o["state"]=="PENDING":
+            pos = state["positions"].get(o["etf"])
+            if o["etf"] not in counted_codes or pos is None or Decimal(pos.get("add_budget") or "0")==0:
+                reserved += Decimal(o["budget"])
+    return reserved
 
 
 def allocation(state,policy):
@@ -94,7 +109,7 @@ def allocation(state,policy):
     pending = [o for o in state["orders"] if o["action"]=="BUY" and o["state"]=="PENDING"]
     positions = [p for p in state["positions"].values() if not p.get("sys_risk_at_open")]
     used = sum((Decimal(lot["basis"]) for p in positions for lot in p["book"]["lots"]),Decimal(0))
-    reserved = sum((Decimal(o["budget"]) for o in pending),Decimal(0))
+    reserved = _reserved_total(state, positions)
     count = len(positions)+len(pending)
     out = {}
     for name,cap in policy["caps"].items():
@@ -128,12 +143,16 @@ def handle(ledger, action, body, now=None):
             WHERE ns=%s ORDER BY version DESC LIMIT 50""",(ns,)).fetchall()]
         pending = next((r for r in history if r["status"]=="SCHEDULED"),None)
         if action=="read":
+            fixed = dict(exposure="0.15",turnover=5000000,min_room="0.10",
+                         risk=revision.get("sys_risk"),stock="dual-v1.1")
+            if exits.is_v226(revision):
+                fixed.update(priority_guard=revision.get("priority_guard"),
+                             staged_entry=revision.get("staged_entry"),
+                             stop_recovery=revision.get("stop_recovery"))
             return dict(version=version,revision=revision.get("id"),current=active,defaults=defaults(revision),
                         editable=exits.is_v225(revision) and enabled("STRATEGY_POLICY"),
                         compatible=exits.is_v225(revision),simulations=enabled("POLICY_SIMULATIONS"),
-                        scheduled=pending,history=history,
-                        fixed=dict(exposure="0.15",turnover=5000000,min_room="0.10",
-                                   risk=revision.get("sys_risk"),stock="dual-v1.1"))
+                        scheduled=pending,history=history,fixed=fixed)
         if action=="cancel":
             v = body["version"]
             if type(v) is not int:

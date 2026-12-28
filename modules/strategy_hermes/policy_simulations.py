@@ -130,8 +130,15 @@ def supervise(ledger,stop):
 
 def mark(state,gaps):
     cash = D(state["cash"])
-    reserved = sum((D(o["budget"]) for o in state["orders"]
+    reserved = sum((D(o["budget"]) + D(o.get("staged_add_budget") or "0") for o in state["orders"]
                     if o["state"]=="PENDING" and o["action"]=="BUY"),D(0))
+    for code,p in state["positions"].items():
+        reserved += D(p.get("add_budget") or "0")
+    for o in state["orders"]:
+        if o["state"]=="PENDING" and o["action"]=="ADD":
+            pos = state["positions"].get(o["etf"])
+            if pos is None or D(pos.get("add_budget") or "0")==0:
+                reserved += D(o["budget"])
     total = cash
     for code,p in state["positions"].items():
         price = state["quotes"].get(code,{}).get("price_cny")

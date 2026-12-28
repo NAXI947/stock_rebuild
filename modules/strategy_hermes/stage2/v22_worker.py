@@ -416,7 +416,7 @@ class LiveV22Worker:
         if current.get("strategy_revision") == target:
             self.store.pending_revision = None
             return
-        if current.get("queue") or any(o["action"] == "BUY" and o["state"] == "PENDING"
+        if current.get("queue") or any(o["action"] in ("BUY", "ADD") and o["state"] == "PENDING"
                                        for o in current.get("orders", [])):
             LOG.warning("strategy revision %s waits: pending buys remain", target["id"])
             return

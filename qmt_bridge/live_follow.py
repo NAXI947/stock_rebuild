@@ -178,12 +178,18 @@ def _parse_view(position):
     dates = [date.fromisoformat(row["sellable_from"]) for row in lots_in if row.get("sellable_from")]
     release = max(dates).isoformat() if dates and len(dates) == len(lots_in) else None
     buy_px = next((f.get("raw_price") or f.get("price") for f in fills if f.get("action") == "BUY"), None)
+    latest_buy_px = position.get("latest_buy_price") or next(
+        (f.get("raw_price") or f.get("price") for f in reversed(fills) if f.get("action") == "BUY"), buy_px
+    )
     sell_px = next((f.get("raw_price") or f.get("price") for f in reversed(fills) if f.get("action") != "BUY"), None)
     val = position.get("valuation") or {}
     return dict(valid=True, sellable_from=release, key=position.get("id"), symbol=position.get("etf"),
                 status=status,
                 opened_at=position.get("opened_at"), initial=initial, remaining=remaining,
-                buy_price=buy_px, sell_price=sell_px, last_price=val.get("price_cny"),
+                buy_price=buy_px, latest_buy_price=latest_buy_px,
+                tranches=position.get("tranches"),
+                tranche_count=int(position.get("tranche_count") or (1 if initial > 0 else 0)),
+                sell_price=sell_px, last_price=val.get("price_cny"),
                 sys_risk_at_open=position.get("sys_risk_at_open") is True)
 
 
@@ -198,6 +204,8 @@ class LiveLedger:
         cols = {r[1] for r in self.db.execute("pragma table_info(live_cycle)")}
         if "sellable_from" not in cols:
             self.db.execute("alter table live_cycle add column sellable_from text")
+        if "add_done" not in cols:
+            self.db.execute("alter table live_cycle add column add_done integer not null default 0")
         self.db.commit()
 
     def close(self):
@@ -382,12 +390,13 @@ class LiveFollower:
         self.ledger.db.commit()
 
     def _risk_cancels(self, now, risk):
-        """RED: cancel every live buy still in flight. Sells and their cancels are untouched."""
+        """RED: cancel in-flight initial buys (attempt=0). Tranche-2 dip adds and sells stay untouched."""
         out = []
         if not (risk["valid"] and risk["state"] == "RED"):
             return out
         for par in self.ledger.open_parents():
-            if par["side"] == "BUY" and not par["cancel_sent_at"] and not par["cancel_reason"]:
+            if (par["side"] == "BUY" and int(par.get("attempt") or 0) == 0
+                    and not par["cancel_sent_at"] and not par["cancel_reason"]):
                 out.append(self._cancel(now, par, "INTRADAY_SYS_RISK")["control_id"])
         return out
 
@@ -545,7 +554,8 @@ class LiveFollower:
                    (msg["status"], int(bool(msg["is_final"])), max(filled, par["filled"]), msg["revision"],
                     submitted, terminated, par["id"]))
         if msg["is_final"] and par["side"] == "BUY":
-            db.execute("update live_cycle set buy_done=1 where cycle_key=?", (par["cycle_key"],))
+            col = "add_done" if int(par["attempt"] or 0) >= 1 else "buy_done"
+            db.execute(f"update live_cycle set {col}=1 where cycle_key=?", (par["cycle_key"],))
         if msg["is_final"] and msg["status"] in ("CANCELLED", "PARTIAL_CANCELLED"):
             ack_win = int(self.cfg.get("cancel_ack_window_seconds", 45))
             is_external = (
@@ -876,12 +886,15 @@ class LiveFollower:
                                    sell_key=f"{key}|{target}|{day}", snap=snap)
                         busy.add(cyc["symbol"])
 
-        # 4. new buys (the intraday risk light gates buys only)
-        risk_block = None if risk["valid"] and risk["state"] != "RED" else risk["reason"]
-        if risk_block and hb["state"] == "ACTIVE" and in_session(now, "BUY") is not None:
-            report["blocked"].append("BUY:" + risk_block)
+        # 4. new buys and staged tranche-2 adds (normal RED blocks new buys; adds require valid risk snapshot)
+        if not risk["valid"] and hb["state"] == "ACTIVE" and in_session(now, "BUY") is not None:
+            report["blocked"].append("BUY:" + risk["reason"])
         elif hb["state"] == "ACTIVE" and basis["ok"] and in_session(now, "BUY") is not None:
-            self._buys(now, day, views, cycles, busy, basis, snap, report, locked_symbols=locked_symbols)
+            self._adds(now, day, views, cycles, busy, basis, snap, report, locked_symbols=locked_symbols)
+            if risk["state"] == "RED":
+                report["blocked"].append("BUY:" + risk["reason"])
+            else:
+                self._buys(now, day, views, cycles, busy, basis, snap, report, locked_symbols=locked_symbols)
         elif hb["state"] == "ACTIVE" and not basis["ok"]:
             report["blocked"].append("OPENING_CHECK:" + ",".join(basis["reasons"]))
         self._log_state(now, report, hb)
@@ -1071,6 +1084,75 @@ class LiveFollower:
         else:
             chosen = sim_px if sim_px is not None else live_px
         return str(chosen) if chosen is not None else None
+
+    def _adds(self, now, day, views, cycles, busy, basis, snap, report, *, locked_symbols=()):
+        """Follow a simulator tranche-2 staged add (exempt from normal RED; requires valid risk snapshot)."""
+        cfg = self.cfg
+        unit = cfg["trade_unit"]
+        capital = dec(basis["capital"])
+        if capital <= 0:
+            return
+        if (in_session(now, "BUY") - now).total_seconds() < MIN_VALIDITY_SECONDS:
+            return
+        count, spent = self.ledger.day_buys(day)
+        reserved = sum((dec(p["amount"]) for p in self.ledger.open_parents() if p["side"] == "BUY" and p["amount"]),
+                       D(0))
+        cash = dec(snap.get("cash_available") or "0") - reserved
+        for key, cyc in sorted(cycles.items()):
+            if not cyc.get("buy_done") or cyc.get("add_done"):
+                continue
+            view = views.get(key)
+            if not view or view["status"] != "OPEN" or view["initial"] <= int(cyc["sim_initial"]):
+                continue
+            if any(p["side"] == "BUY" and int(p.get("attempt") or 0) >= 1 for p in self.ledger.parents_for(key)):
+                continue
+            try:
+                opened = clock(view["opened_at"])
+            except (ValueError, TypeError):
+                continue
+            if opened.date().isoformat() != day:
+                continue
+            sym = cyc["symbol"]
+            if sym in locked_symbols:
+                report["blocked"].append(f"{sym}: MANUAL_INTERVENTION")
+                continue
+            if not SYMBOL.fullmatch(str(sym)) or sym in busy:
+                continue
+            delta = lots(view["remaining"] * dec(cyc["k"]), unit) - int(cyc["owned"])
+            if delta < unit:
+                continue
+            ref_raw = view.get("latest_buy_price") or view.get("buy_price")
+            if not ref_raw:
+                report["blocked"].append(f"{sym}: NO_SIM_FILL")
+                continue
+            ref = dec(ref_raw)
+            per_share = ref * dec(cfg["max_buy_ratio"]) * (1 + dec(cfg["fee_rate"]))
+            single_cap = capital * dec(cfg["single_cap_ratio"])
+            budget = min(single_cap - int(cyc["owned"]) * per_share,
+                         capital * dec(cfg["daily_buy_ratio"]) - spent, cash)
+            fit = lots(int(budget / per_share), unit) if budget > 0 else 0
+            reason = None
+            if count >= int(cfg["max_daily_buys"]):
+                reason = "FUSE_DAILY_COUNT"
+            elif fit < delta:
+                if (int(cyc["owned"]) + delta) * per_share > single_cap:
+                    reason = "FUSE_SINGLE_CAP"
+                elif fit <= 0:
+                    reason = "NO_CASH"
+                else:
+                    delta = fit
+            if reason:
+                report["blocked"].append(f"{sym}: ADD_{reason}")
+                self.ledger.log(now, "SKIP_ADD", cycle=key, reason=reason, shares=delta)
+                self.ledger.db.commit()
+                continue
+            msg = self._order(now, cyc, "OPEN_BUY", delta, ref, 1)
+            self._emit(now, cyc, msg, 1)
+            report["emitted"].append(msg["client_order_id"])
+            busy.add(sym)
+            count += 1
+            spent += dec(msg["target_amount_cny"])
+            cash -= dec(msg["target_amount_cny"])
 
     def _buys(self, now, day, views, cycles, busy, basis, snap, report, *, locked_symbols=()):
         cfg = self.cfg

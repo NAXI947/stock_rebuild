@@ -25,6 +25,11 @@ REASONS = {
     "SKIP_PRICE_DEVIATION": "价格超出买入区间，已撤单",
     "SKIP_THIN_BOOK": "盘口流动性不足，已撤单",
     "SKIP_LIMIT_UP": "已涨停，放弃买入",
+    "SKIP_PRIORITY_NOT_GIVEN": "未给出明确买入顺位，硬拦截",
+    "SKIP_RATIONALE_CONTRADICTION": "买入顺位理由存在矛盾词，硬拦截",
+    "SKIP_CARRIER_DIVERGENT": "ETF 载体走势与板块背离，硬拦截",
+    "SKIP_PRIORITY_DEMOTED": "弱势档或 09:35 轮次拦截顺位降级/回退",
+    "SKIP_ADD_EXTREME_PANIC": "触发极端恐慌闸门，取消低位企稳加仓",
 }
 
 

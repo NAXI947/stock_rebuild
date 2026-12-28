@@ -71,12 +71,7 @@ def apply(state, event, calendar, dispatch=None):
     elif kind == "cutoff":
         if at.time() < time(14, 55):
             raise ValueError("entry cutoff occurs at 14:55")
-        for o in state["orders"]:
-            if o["action"] == "BUY" and o["state"] == "PENDING":
-                engine.cancel(state, event, o, "SKIP_ENTRY_CUTOFF")
-        for row in state["queue"]:
-            engine.record(state, event, "SKIP_ENTRY_CUTOFF", row["etf"])
-        state["queue"].clear()
+        engine.cutoff(state, event)
     elif kind == "feed":
         if (
             type(event["threshold"]) is not int
@@ -328,7 +323,7 @@ class LiveAccount(_BaseAccount):
         pending_orders = {
             o["etf"]: o
             for o in state.get("orders", [])
-            if o["action"] == "BUY" and o["state"] == "PENDING"
+            if o["action"] in ("BUY", "ADD") and o["state"] == "PENDING"
         }
         if not pending_orders:
             return event

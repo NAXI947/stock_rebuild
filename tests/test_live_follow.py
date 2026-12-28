@@ -778,3 +778,38 @@ class SysRiskTests(Base):
         store._r = Fake()
         self.assertEqual(store.intraday_risk()["state"], "NORMAL")
         self.assertEqual(store._r.keys, ["stock-v4:test:snap:hermes:intraday_risk"])
+
+
+class StagedAddTests(Base):
+    """v226: tranche-2 staged add emits OPEN_BUY attempt=1 and is exempt from normal RED."""
+
+    def test_staged_add_emits_attempt_1_and_exempt_from_normal_red(self):
+        self.positions.append(sim("512480.SH", at(9, 41), 5000, 5000))
+        self.heartbeat(); self.snap()
+        self.go()
+        pid0 = self.pending()[0]["client_order_id"]
+        self.receipt(pid0, "FILLED", filled=self.pending()[0]["target_shares"])
+        self.go()
+        self.assertEqual(self.ledger.cycles()["v22:512480.SH:2026-12-07"]["buy_done"], 1)
+        self.assertEqual(self.ledger.cycles()["v22:512480.SH:2026-12-07"]["add_done"], 0)
+
+        # Normal RED turns on; simulator fills tranche-2 dip add (initial 5000 -> 10000).
+        self.light = "RED"
+        self.positions[0]["book"]["fills"].append(dict(action="BUY", quantity=5000, raw_price="0.985", price="0.985"))
+        self.positions[0]["book"]["lots"].append(dict(remaining=5000, sellable_from="2026-12-08"))
+        self.positions[0]["latest_buy_price"] = "0.985"
+        self.positions[0]["tranche_count"] = 2
+        self.now += timedelta(minutes=35)
+        self.heartbeat(); self.snap()
+        r = self.go()
+        self.assertEqual(len(self.pending()), 1, r)
+        add_order = self.pending()[0]
+        self.assertEqual((add_order["action_type"], add_order["target_shares"], add_order["ref_price"]),
+                         ("OPEN_BUY", 10000, "0.985"))
+        # Normal RED must NOT cancel attempt=1 staged add.
+        self.assertEqual(self.controls(), [])
+        self.receipt(add_order["client_order_id"], "FILLED", filled=add_order["target_shares"])
+        self.go()
+        cyc = self.ledger.cycles()["v22:512480.SH:2026-12-07"]
+        self.assertEqual((cyc["owned"], cyc["buy_done"], cyc["add_done"]), (20000, 1, 1))
+

@@ -8,7 +8,7 @@
 
 首次访问、输入变化或结果被淘汰后，下一次读取会执行模拟。重启 API 会清空内存中的结果。持久数据和历史回放口径保持不变。
 
-> 工作台研究侧边栏已归类为「市场与板块」「基础信息」「大盘-板块-ETF穿透-个股穿透」三组；原「研判对比」更名为「ETF交易规则追踪」，原「实盘记账」更名为「ETF穿透实盘记账」，并新增同口径的「个股交易规则追踪」（`GET /api/v2/workspace/stock-penetration/rule-tracking` 与 `/rule-tracking/export`）。规则变更时须同步更新对应交易规则追踪与离线 EXCEL 对账本：离线 EXCEL 对账本判定止盈止损门限在牛/熊/震荡行情下是否合理，交易规则追踪判定相应规则是否合理。
+> 工作台研究侧边栏已归类为「市场与板块」「基础信息」「大盘-板块-ETF穿透-个股穿透」三组；原「研判对比」更名为「ETF交易规则追踪」，原「实盘记账」更名为「ETF穿透实盘记账」，并新增同口径的「个股交易规则追踪」（`GET /api/v2/workspace/stock-penetration/rule-tracking` 与 `/rule-tracking/export`）。规则变更时须同步更新对应交易规则追踪与离线 EXCEL 对账本：离线 EXCEL 对账本判定止盈止损门限在牛/熊/震荡行情下是否合理，交易规则追踪判定相应规则是否合理。**v226（`restriction-impact-v6`）新增规则**：`PRIORITY_DEMOTION_BLOCK`（顺位硬拦截）、`SKIP_ADD_EXTREME_PANIC`（极端恐慌闸门拦截低位加仓）、`T0_CLOSE_RECOVERED_CANCELLED`（T+0 收盘解锁硬止损）与 `SUPERSEDED_BY_STAGED_ADD`（分批加仓撤销 T+0 硬止损），并在 `rule_dimensions.detail()` 和离线月报 `GUARD_REASONS` 中同步登记；双批次成交自动归入同一闭合周期加权计算。
 
 用来回答“AI 的选择和买入顺位有没有提高胜率”。每轮发布后，程序把「新增」「加强」板块里 AI 选中的 ETF、进入买入队列的 ETF，以及同板块可执行但未选的 ETF（对照组）记下来，再用之后的日线判断它们先触达止盈还是止损。记录在收盘后生成，不经过研判和下单路径。
 

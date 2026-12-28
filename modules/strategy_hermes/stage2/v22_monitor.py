@@ -23,7 +23,7 @@ def snapshot_event(state, event, calendar, dispatch=None):
     for code in sorted(scope(state), key=lambda c: (c not in state["positions"], c)):
         item = engine.active(state, code)
         if code not in quotes:
-            if item and item["action"] == "BUY":
+            if item and item["action"] in ("BUY", "ADD"):
                 if engine.book_covered(event, item):
                     engine.retry_book(state, event, item, "MISSING_QUOTE")
                 engine.allocate(state, event)
@@ -58,7 +58,7 @@ def pending_depth_orders(state, day):
     for order in state["orders"]:
         if order["state"] == "PENDING":
             pos = state["positions"].get(order["etf"])
-            if order["action"] == "BUY" or pos is None or not engine.sale_locked_today(pos["book"], day):
+            if order["action"] in ("BUY", "ADD") or pos is None or not engine.sale_locked_today(pos["book"], day):
                 yield order
 
 

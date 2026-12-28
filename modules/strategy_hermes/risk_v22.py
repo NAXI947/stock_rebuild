@@ -215,8 +215,10 @@ def health(state, event):
         state["paused"] = True
         alert(state, event, "MARKET_FEED_UNAVAILABLE")
         for item in state["orders"]:
-            if item["action"] == "BUY" and item["state"] == "PENDING":
+            if item["action"] in ("BUY", "ADD") and item["state"] == "PENDING":
                 cancel(state, event, item, "SKIP_FEED_PAUSED")
+                if item["action"] == "ADD" and item["etf"] in state["positions"]:
+                    state["positions"][item["etf"]]["add_budget"] = "0.00"
         for c in state["queue"]:
             record(state, event, "SKIP_FEED_PAUSED", c["etf"])
         state["queue"] = []

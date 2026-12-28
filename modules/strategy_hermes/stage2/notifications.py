@@ -13,13 +13,14 @@ from .outbox import DeliveryPermanent, DeliveryUncertain, save_qq_text
 from .penetration import number
 from .stock_research import for_sector
 
-ACTIONS = {"BUY": "买入节点", "REDUCE": "首次转弱减仓", "EXIT": "退潮清仓"}
-# v2 orders say why they were raised; the first six come from a quote, not from a report.
+ACTIONS = {"BUY": "买入节点", "ADD": "分批加仓", "REDUCE": "首次转弱减仓", "EXIT": "退潮清仓"}
+# v2 orders say why they were raised; the first six (and dip add) come from a quote, not from a report.
 EXIT_LABELS = {"STOP_LOSS_HIT": "止损清", "BREAKEVEN_PROTECT": "保本清", "TRAILING_TAKE_PROFIT": "移动止盈清",
                "TIME_EXIT_STAGNANT": "滞涨到期清", "TIME_EXIT_MAX_DAYS": "持有到期清",
                "TARGET_PROFIT_REDUCE": "目标止盈减", "AI_RETREAT": "退潮清", "AI_WEAK_CROSS_DAY_2": "跨日转弱清",
-               "BEAR_EARLY_WEAK_EXIT": "弱势早衰清", "AI_FIRST_WEAK_REDUCE": "转弱减"}
-QUOTE_REASONS = tuple(EXIT_LABELS)[:6]
+               "BEAR_EARLY_WEAK_EXIT": "弱势早衰清", "AI_FIRST_WEAK_REDUCE": "转弱减",
+               "STAGED_DIP_ADD": "低位企稳加仓", "STAGED_CONFIRM_ADD": "确认加仓"}
+QUOTE_REASONS = (*tuple(EXIT_LABELS)[:6], "STAGED_DIP_ADD")
 REGIME_LABELS = {"BULL_OFFENSE": "强势进攻", "RANGE_ROTATION": "震荡轮动", "BEAR_DEFENSE": "弱势防御"}
 
 
@@ -33,12 +34,12 @@ def _node(order, labels):
     code, action, quantity, status = order[:4]
     reason, trigger, target = (*order[7:10], None, None, None)[:3]
     by_quote = reason in QUOTE_REASONS
-    if action == "BUY" and status == "PENDING" and len(order) > 10:
+    if action in ("BUY", "ADD") and status == "PENDING" and len(order) > 10:
         reserved = _reserved_amount(order[10])
-        return " ".join(filter(None, (code, "待买", reserved))), False
+        return " ".join(filter(None, (code, "待买" if action == "BUY" else "待加仓", reserved))), False
     if status == "FILLED" and target is not None:
         quantity = target
-    if action == "BUY" and not quantity:
+    if action in ("BUY", "ADD") and not quantity:
         quantity = None
     text = f"{code} " + EXIT_LABELS.get(reason, labels[action])
     if quantity is not None:
@@ -362,15 +363,15 @@ def _detail_order(report, ranked, orders):
 
 
 def _pending_label(action, eligible, at, last_block=None):
-    if action != "BUY" and eligible is None:
+    if action not in ("BUY", "ADD") and eligible is None:
         return "待交易日历"
-    if action != "BUY" and moment(eligible) > at:
+    if action not in ("BUY", "ADD") and moment(eligible) > at:
         return "待T+1"
     return _quote_wait_label(last_block)
 
 
 def _qq_pending_label(action, eligible, at, last_block, cycle):
-    if action == "BUY":
+    if action in ("BUY", "ADD"):
         return _quote_wait_label(last_block)
     # A partial sale may use any unlocked lot with shares left.
     lots = cycle["book"]["lots"] if cycle else ()
@@ -403,6 +404,7 @@ def _quote_wait_label(last_block):
             "STALE_BOOK": "盘口尚未更新，等待新盘口",
             "PRE_APPROVAL_QUOTE": "当前报价早于产品恢复准入时间，等待恢复后的新报价",
             "PRODUCT_REVIEW_REQUIRED": "产品资料待复核，暂停买入",
+            "WAIT_MORNING_GATE": "等待早盘09:41:15观察窗口结束",
             "INSUFFICIENT_CASH_FOR_SELL_FEE": "卖出费用资金不足"}.get(
                 last_block, ETF_REASONS.get(last_block, "等待节点后新报价"))
 
@@ -865,14 +867,14 @@ def visual_brief_sections(slot, report, orders, *, preview=False, cycles=(), reg
     nodes = []
     for order in orders:
         code, action, quantity, status, eligible, is_new = order[:6]
-        line, by_quote = _node(order, {"BUY": "买入", "REDUCE": "转弱减", "EXIT": "退潮清"})
+        line, by_quote = _node(order, {"BUY": "买入", "ADD": "加仓", "REDUCE": "转弱减", "EXIT": "退潮清"})
         if status == "BELOW_TRADING_UNIT":
             line += " [低于最小单位]"
         elif status == "PENDING":
             pending = _qq_pending_label(action, eligible, at, order[6] if len(order) > 6 else None,
                                         open_positions.get(code))
             line += f" [{pending}]"
-        elif status == "FILLED" and (by_quote or action == "BUY"):
+        elif status == "FILLED" and (by_quote or action in ("BUY", "ADD")):
             line += " [已成交]"
         if by_quote:
             line += "（报价触发）"

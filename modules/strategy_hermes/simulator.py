@@ -206,17 +206,19 @@ def new_book(rules):
     return dict(cash=str(money(decimal(rules.initial_cash))), realized="0.00", lots=[], fills=[])
 
 
-def buy(book, rules, quantity, price, day, next_day, *, actual=None):
+def buy(book, rules, quantity, price, day, next_day, *, previous_amount=0, previous_fee=0, actual=None):
     """Apply only executable shares; all stored amounts are exact decimal strings."""
     with localcontext(PRECISION):
         quantity = integer(quantity)
         if actual is None:
             p = rules.execution_price(price, sell=False)
             amount = money(quantity * p)
-            fee = rules.fee(amount)
+            fee = rules.fee(previous_amount + amount) - previous_fee
         else:
             p = decimal(price)
             amount, fee = actual
+        if fee < 0:
+            raise ValueError("inconsistent cumulative order fee")
         cash = decimal(book["cash"]) - amount - fee
         if cash < 0:
             raise ValueError("INSUFFICIENT_CASH")
@@ -227,7 +229,7 @@ def buy(book, rules, quantity, price, day, next_day, *, actual=None):
         return dict(quantity=quantity, price=str(p), amount=str(amount), fee=str(fee))
 
 
-def affordable(cash, rules, raw, unit):
+def affordable(cash, rules, raw, unit, *, previous_amount=0, previous_fee=0):
     with localcontext(PRECISION):
         p = rules.execution_price(raw, sell=False)
         # Binary search pays the same rounding/fees as the actual buy.
@@ -236,7 +238,7 @@ def affordable(cash, rules, raw, unit):
         while lo < hi:
             n = (lo + hi + 1) // 2
             amount = money(n * unit * p)
-            if amount + rules.fee(amount) <= cash:
+            if amount + max(Decimal(0), rules.fee(previous_amount + amount) - previous_fee) <= cash:
                 lo = n
             else:
                 hi = n - 1

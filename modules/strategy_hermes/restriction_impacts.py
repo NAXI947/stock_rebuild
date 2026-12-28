@@ -83,6 +83,18 @@ CATALOG = (
     _rule("PRIORITY_DEMOTION_UNFILLED", "SELECTION_ADMISSION", "顺位一致性降级致未成交（诊断）",
           "priority-demotion-v1 将未给顺位、缺理由、理由矛盾或载体偏弱的板块降到队尾，且该轮最终未成交；与其他规则样本重叠，单列诊断",
           "ENTRY_BLOCK", True),
+    _rule("PRIORITY_DEMOTION_BLOCK", "SELECTION_ADMISSION", "顺位一致性硬拦截（v226）",
+          "v226 起全局硬拦 PRIORITY_NOT_GIVEN / RATIONALE_CONTRADICTION / CARRIER_DIVERGENT；弱势档与 09:35 轮次拦截所有顺位降级与回退候选",
+          "ENTRY_BLOCK"),
+    _rule("SKIP_ADD_EXTREME_PANIC", "RED_LIGHT", "极端恐慌闸门拦截低位企稳加仓（v226）",
+          "v226 分批低位企稳加仓豁免普通红灯，但在 up_ratio < 0.15 或 limit_down_count >= 50 时拦截/撤单",
+          "ENTRY_BLOCK"),
+    _rule("T0_CLOSE_RECOVERED_CANCELLED", "EXIT_AND_LIVE", "T+0 收盘站回止损线上方解锁（v226）",
+          "v226 14:55 截止时现价 > 止损线×1.005 且 >= VWAP，撤销 T+0 硬止损挂单并恢复日内高点记录",
+          "EXIT_HOLD"),
+    _rule("SUPERSEDED_BY_STAGED_ADD", "EXIT_AND_LIVE", "分批加仓摊薄后撤销 T+0 止损挂单（v226）",
+          "v226 第二批加仓成交摊薄成本后，若现价高于重算后的止损线，自动撤销在途 T+0 WAIT_T1 硬止损挂单",
+          "EXIT_HOLD"),
     _rule("SECTOR_LOWER_RANK", "SELECTION_ADMISSION", "同板块仅取首选代表 ETF",
           "同板块多只候选按已知暴露度、成交额排序只留第 1 名，次选跳过且首选被拒不替补（SECTOR_LOWER_RANK）",
           "ENTRY_BLOCK"),
@@ -113,6 +125,11 @@ RULES = {row["rule_id"]: row for row in CATALOG}
 
 AUDIT_RULES = {
     "SKIP_INTRADAY_SYS_RISK": "RED_EARLY_BLOCK",
+    "SKIP_ADD_EXTREME_PANIC": "SKIP_ADD_EXTREME_PANIC",
+    "SKIP_PRIORITY_NOT_GIVEN": "PRIORITY_DEMOTION_BLOCK",
+    "SKIP_RATIONALE_CONTRADICTION": "PRIORITY_DEMOTION_BLOCK",
+    "SKIP_CARRIER_DIVERGENT": "PRIORITY_DEMOTION_BLOCK",
+    "SKIP_PRIORITY_DEMOTED": "PRIORITY_DEMOTION_BLOCK",
     "SKIP_NON_BULLISH_DAILY_IN_RANGE": "RANGE_NON_BULLISH_DAILY",
     "SKIP_CHASE_DAY_GAIN": "CHASE_DAY_GAIN",
     "SKIP_CHASE_DAY_HIGH": "CHASE_DAY_HIGH",
@@ -163,8 +180,17 @@ REASON_TEXT = {
     "WEAK_CLEARED_LATE_REPAIR": "尾盘修复，清零转弱日", "SKIP_WEAK_T0_LOCKED": "今日买入，T+1 限制卖出",
     "OVERNIGHT_REVIEW_CANCELLED": "隔夜复核走强，撤销卖单", "PRE_ADMISSION_UNREADY": "明选 ETF 配对或准入未就绪",
     "PRIORITY_DEMOTION": "顺位降级后未成交",
+    "SKIP_PRIORITY_NOT_GIVEN": "未给出明确买入顺位，硬拦截",
+    "SKIP_RATIONALE_CONTRADICTION": "买入顺位理由存在矛盾词，硬拦截",
+    "SKIP_CARRIER_DIVERGENT": "ETF 载体走势与板块背离，硬拦截",
+    "SKIP_PRIORITY_DEMOTED": "弱势档或 09:35 轮次拦截顺位降级/回退",
+    "SKIP_ADD_EXTREME_PANIC": "触发极端恐慌闸门，取消低位企稳加仓",
+    "T0_CLOSE_RECOVERED_CANCELLED": "T+0 收盘站回止损线上方且守住均价，解锁硬止损挂单",
+    "SUPERSEDED_BY_STAGED_ADD": "分批加仓摊薄后现价高于新止损线，撤销原 T+0 硬止损",
 }
-EXIT_HOLD_REASONS = set(WEAK_AUDIT_RULES) | {"OVERNIGHT_REVIEW_CANCELLED"}
+EXIT_HOLD_REASONS = set(WEAK_AUDIT_RULES) | {
+    "OVERNIGHT_REVIEW_CANCELLED", "T0_CLOSE_RECOVERED_CANCELLED", "SUPERSEDED_BY_STAGED_ADD",
+}
 
 
 def _dec(value):
@@ -448,6 +474,10 @@ def _rule_live_status(rule_id, revision, policy=None):
     guard = (revision.get("chase_guard") or {}) if known else {}
     if rule_id == "PRIORITY_DEMOTION_UNFILLED":
         return out(False, "仅顺位排尾诊断，未启用硬拦截")
+    if rule_id in ("PRIORITY_DEMOTION_BLOCK", "SKIP_ADD_EXTREME_PANIC",
+                   "T0_CLOSE_RECOVERED_CANCELLED", "SUPERSEDED_BY_STAGED_ADD"):
+        on = not known or exits.is_v226(revision)
+        return out(on, "v226 现行实盘生效" if on else "仅 v226 及以上启用")
     if rule_id == "RED_LATE_LIVE_SKIP":
         if known and exits.is_v221(revision) and sys_risk.get("late_slots"):
             return out(True, "v224 尾盘双轨未跟")
@@ -588,7 +618,7 @@ def _collect(data, start, end, days, regimes_of):
     cancels = Counter()
     buy_cancels = []
     for order in state.get("orders", ()):
-        if order.get("action") == "BUY" and order.get("state") == "CANCELLED":
+        if order.get("action") in ("BUY", "ADD") and order.get("state") == "CANCELLED":
             cancels[(order.get("closed_at"), order.get("etf"), order.get("close_reason"))] += 1
             buy_cancels.append(order)
 
@@ -728,12 +758,15 @@ def _collect(data, start, end, days, regimes_of):
 
     order_by_id = {o["id"]: o for o in state.get("orders", ()) if o.get("id")}
     for order in state.get("orders", ()):
+        cancel_reason = order.get("close_reason")
         if order.get("action") != "BUY" and order.get("state") == "CANCELLED" \
-                and order.get("close_reason") == "OVERNIGHT_REVIEW_CANCELLED":
+                and cancel_reason in ("OVERNIGHT_REVIEW_CANCELLED", "T0_CLOSE_RECOVERED_CANCELLED",
+                                      "SUPERSEDED_BY_STAGED_ADD"):
             at = moment(order.get("closed_at") or order["at"])
             if in_range(at):
-                events.append(_event("WEAK_CONFIRMATION_HOLD", at, order["etf"], stage="持仓卖出确认",
-                                     reason="OVERNIGHT_REVIEW_CANCELLED", detail=REASON_TEXT["OVERNIGHT_REVIEW_CANCELLED"],
+                rule_id = "WEAK_CONFIRMATION_HOLD" if cancel_reason == "OVERNIGHT_REVIEW_CANCELLED" else cancel_reason
+                events.append(_event(rule_id, at, order["etf"], stage="持仓卖出确认",
+                                     reason=cancel_reason, detail=REASON_TEXT[cancel_reason],
                                      regime=regimes_of(at.date().isoformat()), need="bid", mechanism="EXIT_HOLD",
                                      order_target=order.get("target")))
         if order.get("trigger_lines") == "OVERLAY" and order.get("state") == "FILLED":

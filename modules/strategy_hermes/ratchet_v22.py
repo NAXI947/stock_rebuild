@@ -191,6 +191,42 @@ _V225_ID = re.compile(r"v225-(20[0-9]{2})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])
 # round opens a position (late_slots is empty), so the account never holds a cycle the live follower skips.
 SYS_RISK_V225_DEFAULTS = dict(SYS_RISK_DEFAULTS, blocked_slots=["09:35", "10:35", "13:05", "14:05", "14:30"],
                               late_slots=[])
+V226_PREFIX = "v226-"
+_V226_ID = re.compile(r"v226-(20[0-9]{2})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])")
+# OCTOP v2.2.6 (Strategy v1.4): v2.2.5 plus priority demotion hard blocks, 09:41:15 morning fill gate,
+# BEAR_DEFENSE tighter chase guard, 50%+50% staged entry, T+0 close recovery and v226 overnight stop review.
+CHASE_GUARD_V226_DEFAULTS = {
+    "max_day_gain": {"BEAR_DEFENSE": "0.018", "RANGE_ROTATION": "0.020", "BULL_OFFENSE": None},
+    "max_day_high_gain": {"BEAR_DEFENSE": "0.020", "RANGE_ROTATION": "0.020", "BULL_OFFENSE": None},
+}
+PRIORITY_GUARD_V226_DEFAULTS = {
+    "hard_block_reasons": ["PRIORITY_NOT_GIVEN", "RATIONALE_CONTRADICTION", "CARRIER_DIVERGENT"],
+    "strict_block_regimes": ["BEAR_DEFENSE"],
+    "strict_block_slots": ["09:35"],
+    "morning_fill_after": "09:41:15",
+}
+STAGED_ENTRY_V226_DEFAULTS = {
+    "regimes": ["BEAR_DEFENSE"],
+    "tranche_ratios": ["0.50", "0.50"],
+    "min_trading_seconds": 1800,
+    "dip_atr_multiple": "0.45",
+    "dip_floor": "0.010",
+    "dip_cap": "0.018",
+    "rebound_ratio": "0.0035",
+    "stabilize_seconds": 180,
+    "confirm_max_gain_atr_multiple": "0.50",
+    "extreme_panic_up_ratio": "0.15",
+    "extreme_panic_limit_down": 50,
+    "dip_exempt_normal_red": True,
+}
+STOP_RECOVERY_V226_DEFAULTS = {
+    "close_unlock_buffer": "0.005",
+    "close_unlock_require_vwap": True,
+    "overnight_cancel_buffer": "0.005",
+    "overnight_review_deadline": "09:45:00",
+    "overnight_floor_cost_ratio": "0.995",
+    "overnight_floor_stop_buffer": "0.002",
+}
 # Regime one step weaker, used by the read-only RED sell overlay.
 DOWNGRADE = {"BULL_OFFENSE": "RANGE_ROTATION", "RANGE_ROTATION": "BEAR_DEFENSE", "BEAR_DEFENSE": "BEAR_DEFENSE"}
 
@@ -300,33 +336,39 @@ def late_repair_confirmed(quote, at, *, polled_at=None, paused=False, require_vw
     return previous is not None and price >= previous
 
 
+def is_v226(revision):
+    """True for an OCTOP v2.2.6 revision snapshot (account- or order-level)."""
+    return isinstance(revision, dict) and isinstance(revision.get("id"), str) and revision["id"].startswith(V226_PREFIX)
+
+
 def is_v225(revision):
-    """True for an OCTOP v2.2.5 revision snapshot (account- or order-level)."""
-    return isinstance(revision, dict) and isinstance(revision.get("id"), str) and revision["id"].startswith(V225_PREFIX)
+    """True for an OCTOP v2.2.5 or later (v2.2.6 inherits every v2.2.5 rule) revision snapshot."""
+    return (isinstance(revision, dict) and isinstance(revision.get("id"), str)
+            and revision["id"].startswith((V225_PREFIX, V226_PREFIX)))
 
 
 def is_v224(revision):
-    """True for an OCTOP v2.2.4 or later (v2.2.5 inherits every v2.2.4 rule) revision snapshot."""
+    """True for an OCTOP v2.2.4 or later (v2.2.5/v2.2.6 inherit every v2.2.4 rule) revision snapshot."""
     return (isinstance(revision, dict) and isinstance(revision.get("id"), str)
-            and revision["id"].startswith((V224_PREFIX, V225_PREFIX)))
+            and revision["id"].startswith((V224_PREFIX, V225_PREFIX, V226_PREFIX)))
 
 
 def is_v223(revision):
-    """True for an OCTOP v2.2.3 or later (v2.2.4 inherits every v2.2.3 rule) revision snapshot."""
+    """True for an OCTOP v2.2.3 or later (v2.2.4+ inherit every v2.2.3 rule) revision snapshot."""
     return (isinstance(revision, dict) and isinstance(revision.get("id"), str)
-            and revision["id"].startswith((V223_PREFIX, V224_PREFIX, V225_PREFIX)))
+            and revision["id"].startswith((V223_PREFIX, V224_PREFIX, V225_PREFIX, V226_PREFIX)))
 
 
 def is_v222(revision):
-    """True for an OCTOP v2.2.2 or later (v2.2.3 and v2.2.4 inherit every v2.2.2 rule) revision snapshot."""
+    """True for an OCTOP v2.2.2 or later (v2.2.3+ inherit every v2.2.2 rule) revision snapshot."""
     return (isinstance(revision, dict) and isinstance(revision.get("id"), str)
-            and revision["id"].startswith((V222_PREFIX, V223_PREFIX, V224_PREFIX, V225_PREFIX)))
+            and revision["id"].startswith((V222_PREFIX, V223_PREFIX, V224_PREFIX, V225_PREFIX, V226_PREFIX)))
 
 
 def is_v221(revision):
     """True for an OCTOP v2.2.1 or later (every later family inherits the v2.2.1 rules) revision snapshot."""
     return (isinstance(revision, dict) and isinstance(revision.get("id"), str)
-            and revision["id"].startswith((V221_PREFIX, V222_PREFIX, V223_PREFIX, V224_PREFIX, V225_PREFIX)))
+            and revision["id"].startswith((V221_PREFIX, V222_PREFIX, V223_PREFIX, V224_PREFIX, V225_PREFIX, V226_PREFIX)))
 
 
 def _validate_chase_guard(table, defaults=CHASE_GUARD_DEFAULTS):
@@ -425,6 +467,64 @@ def _validate_sys_risk(table):
         raise ValueError("sys_risk slots must split the five rounds")
 
 
+def _validate_priority_guard(table):
+    if not isinstance(table, dict) or set(table) != set(PRIORITY_GUARD_V226_DEFAULTS):
+        raise ValueError("v226 revision requires the complete priority_guard table")
+    for key in ("hard_block_reasons", "strict_block_regimes", "strict_block_slots"):
+        vals = table[key]
+        if not isinstance(vals, list) or any(not isinstance(v, str) or not v for v in vals):
+            raise ValueError("priority_guard list invalid: " + key)
+    if any(r not in PARAMETERS for r in table["strict_block_regimes"]):
+        raise ValueError("priority_guard strict_block_regimes contains unknown regime")
+    if any(s not in _VALID_SLOTS for s in table["strict_block_slots"]):
+        raise ValueError("priority_guard strict_block_slots contains unknown slot")
+    clock = table["morning_fill_after"]
+    if not isinstance(clock, str) or not re.fullmatch(r"09:[3-5][0-9]:[0-5][0-9]", clock):
+        raise ValueError("priority_guard morning_fill_after must be HH:MM:SS in 09:30-09:59")
+
+
+def _validate_staged_entry(table):
+    if not isinstance(table, dict) or set(table) != set(STAGED_ENTRY_V226_DEFAULTS):
+        raise ValueError("v226 revision requires the complete staged_entry table")
+    regimes = table["regimes"]
+    if not isinstance(regimes, list) or any(r not in PARAMETERS for r in regimes):
+        raise ValueError("staged_entry regimes invalid")
+    ratios = table["tranche_ratios"]
+    if (not isinstance(ratios, list) or len(ratios) != 2
+            or any(not isinstance(v, str) or not 0 < decimal(v) < 1 for v in ratios)
+            or sum(decimal(v) for v in ratios) != D("1")):
+        raise ValueError("staged_entry tranche_ratios must be two positive fractions summing to 1")
+    for key in ("min_trading_seconds", "stabilize_seconds", "extreme_panic_limit_down"):
+        if type(table[key]) is not int or not 1 <= table[key] <= 100000:
+            raise ValueError("staged_entry count must be a positive integer: " + key)
+    for key in ("dip_atr_multiple", "dip_floor", "dip_cap", "rebound_ratio",
+                "confirm_max_gain_atr_multiple", "extreme_panic_up_ratio"):
+        v = table[key]
+        if not isinstance(v, str) or not 0 < decimal(v) < 2:
+            raise ValueError("staged_entry ratio invalid: " + key)
+    if decimal(table["dip_cap"]) < decimal(table["dip_floor"]):
+        raise ValueError("staged_entry dip_cap below dip_floor")
+    if type(table["dip_exempt_normal_red"]) is not bool:
+        raise ValueError("staged_entry dip_exempt_normal_red must be bool")
+
+
+def _validate_stop_recovery(table):
+    if not isinstance(table, dict) or set(table) != set(STOP_RECOVERY_V226_DEFAULTS):
+        raise ValueError("v226 revision requires the complete stop_recovery table")
+    for key in ("close_unlock_buffer", "overnight_cancel_buffer", "overnight_floor_stop_buffer"):
+        v = table[key]
+        if not isinstance(v, str) or not 0 <= decimal(v) < D("0.1"):
+            raise ValueError("stop_recovery buffer invalid: " + key)
+    floor_cost = table["overnight_floor_cost_ratio"]
+    if not isinstance(floor_cost, str) or not D("0.9") <= decimal(floor_cost) <= D("1.05"):
+        raise ValueError("stop_recovery overnight_floor_cost_ratio invalid")
+    if type(table["close_unlock_require_vwap"]) is not bool:
+        raise ValueError("stop_recovery close_unlock_require_vwap must be bool")
+    deadline = table["overnight_review_deadline"]
+    if not isinstance(deadline, str) or not re.fullmatch(r"09:[3-5][0-9]:[0-5][0-9]", deadline):
+        raise ValueError("stop_recovery overnight_review_deadline must be HH:MM:SS in 09:30-09:59")
+
+
 def validate_revision(revision):
     if not isinstance(revision, dict) or not isinstance(revision.get("id"), str):
         raise ValueError("unsupported v2.2 strategy revision")
@@ -460,6 +560,20 @@ def validate_revision(revision):
             raise ValueError("v225 revision forbids red-light late_slots")
         _validate_weak_policy(revision["weak_policy"])
         _validate_chase_guard(revision["chase_guard"], CHASE_GUARD_V224_DEFAULTS)
+    elif _V226_ID.fullmatch(revision["id"]):
+        required = {"id", "fallback_atr", "sys_risk", "weak_policy", "chase_guard",
+                    "priority_guard", "staged_entry", "stop_recovery"}
+        if set(revision) != required:
+            raise ValueError("v226 revision requires id, fallback_atr, sys_risk, weak_policy, chase_guard, "
+                             "priority_guard, staged_entry and stop_recovery")
+        _validate_sys_risk(revision["sys_risk"])
+        if revision["sys_risk"]["late_slots"] != []:
+            raise ValueError("v226 revision forbids red-light late_slots")
+        _validate_weak_policy(revision["weak_policy"])
+        _validate_chase_guard(revision["chase_guard"], CHASE_GUARD_V224_DEFAULTS)
+        _validate_priority_guard(revision["priority_guard"])
+        _validate_staged_entry(revision["staged_entry"])
+        _validate_stop_recovery(revision["stop_recovery"])
     else:
         raise ValueError("unsupported v2.2 strategy revision")
     table = revision["fallback_atr"]
@@ -702,7 +816,63 @@ def vwap(quote):
     return avg if previous * D(".5") <= avg <= previous * D("1.5") and low <= avg <= high else None
 
 
-def overnight(order, pos, quote, morning_state, *, received_at=None):
+def dip_threshold(revision, eff_atr):
+    """Dip ratio required before a v226 staged-entry stabilization add may fire."""
+    cfg = revision["staged_entry"]
+    low, high = decimal(cfg["dip_floor"]), decimal(cfg["dip_cap"])
+    return min(high, max(low, decimal(cfg["dip_atr_multiple"]) * decimal(eff_atr)))
+
+
+def reaverage_position(pos, new_cost, *, day, regime, parameters=PARAMETERS, revision=None):
+    """Recompute cost basis and exit lines after a v226 tranche-2 staged add fill."""
+    if not isinstance(new_cost, D):
+        new_cost = D(str(new_cost))
+    if new_cost.as_tuple().exponent < -6:
+        new_cost = new_cost.quantize(D(".000001"))
+    new_cost = decimal(new_cost.normalize())
+    if new_cost <= 0:
+        raise ValueError("invalid re-averaged cost")
+    old = pos["lines"]
+    eff_rev = revision or pos.get("strategy_revision")
+    new = levels(regime, pos["atr"], pos["limit_ratio"], parameters, revision=eff_rev)
+    prior = [pos[k] for k in ("stop_loss_price", "breakeven_price", "trailing_price")]
+    pos["cost"] = stored_decimal(new_cost)
+    pos["lines"] = new
+    pos["peak"] = str(max(decimal(pos["peak"]), new_cost))
+    pos["stop_loss_price"] = stored_decimal(new_cost * (1 - decimal(new["stop"])))
+    if pos.get("trailing_price") is not None:
+        pos["trailing_price"] = stored_decimal(trailing(pos))
+    pos.setdefault("daily", []).append(
+        dict(
+            day=day,
+            kind="STAGED_ADD_REAVERAGE",
+            previous_regime=pos["regime"],
+            regime=regime,
+            before=old,
+            after=new,
+            prices_before=prior,
+            prices_after=[pos[k] for k in ("stop_loss_price", "breakeven_price", "trailing_price")],
+        )
+    )
+
+
+def locked_overnight_stop(pos, revision=None, *, cancel_price=None):
+    """Locked stop floor after an overnight STOP_LOSS_HIT review cancels the exit."""
+    cost = decimal(pos["cost"])
+    old_stop = decimal(pos["stop_loss_price"])
+    if not is_v226(revision):
+        return max(old_stop, cost * D(".995"))
+    cfg = revision["stop_recovery"]
+    stop_floor = old_stop * (1 + decimal(cfg["overnight_floor_stop_buffer"]))
+    cost_floor = cost * decimal(cfg["overnight_floor_cost_ratio"])
+    target = max(old_stop, stop_floor, cost_floor)
+    if cancel_price is not None and target >= decimal(cancel_price):
+        # Never place the locked floor at or above the cancel quote (would immediately re-stop next tick).
+        return max(old_stop, stop_floor)
+    return target
+
+
+def overnight(order, pos, quote, morning_state, *, received_at=None, account_revision=None):
     price, cost = decimal(quote["price_cny"]), decimal(pos["cost"])
     clock = moment(quote["observed_at"]).time()
     reason = order["reason"]
@@ -724,6 +894,23 @@ def overnight(order, pos, quote, morning_state, *, received_at=None):
         and price < trigger * D(".990")
     ):
         return "FILL"
+    effective_rev = account_revision if is_v226(account_revision) else pos.get("strategy_revision")
+    if is_v226(effective_rev) and reason == "STOP_LOSS_HIT":
+        received_clock = moment(received_at or quote["observed_at"]).time()
+        cfg = effective_rev["stop_recovery"]
+        deadline = time.fromisoformat(cfg["overnight_review_deadline"])
+        if pos["cancelled_stop"] or received_clock > deadline:
+            return "FILL"
+        avg = vwap(quote)
+        stop_line = decimal(pos["stop_loss_price"])
+        buf = decimal(cfg["overnight_cancel_buffer"])
+        if (clock >= time(9, 35) and avg is not None and morning_state in ("UP", "HOLD")
+                and price > stop_line * (1 + buf) and price > avg):
+            return "CANCEL"
+        # If the 09:35 report has already arrived with WEAK/EXIT past 09:40, exit promptly instead of waiting to 09:45.
+        if received_clock >= time(9, 40) and morning_state is not None:
+            return "FILL"
+        return "WAIT" if received_clock < deadline else "FILL"
     if pos.get("strategy_revision") and reason == "STOP_LOSS_HIT":
         received_clock = moment(received_at or quote["observed_at"]).time()
         if pos["cancelled_stop"] or received_clock > time(9, 40):

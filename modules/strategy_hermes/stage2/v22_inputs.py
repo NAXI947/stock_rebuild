@@ -86,6 +86,17 @@ def published_event(report, context, regime, atr_by_code, *, strategy_revision=N
                 # Day high of the same frozen quote; ``market_quotes`` is the round's frozen market snapshot.
                 choices[-1]["day_high"] = _day_high((context.get("market_quotes") or {}).get(code),
                                                     options[code]["quote"], cutoff)
+            if policy_contract or exits.is_v226(strategy_revision):
+                demoted_map = octop.get("buy_priority_demoted") or {}
+                notes_map = octop.get("buy_priority_carrier_notes") or {}
+                if sid in demoted_map:
+                    choices[-1]["demotion"] = demoted_map[sid]
+                if isinstance(warnings, dict) and sid in warnings:
+                    choices[-1]["priority_warning"] = warnings[sid]
+                elif isinstance(warnings, (list, tuple, set)) and sid in warnings:
+                    choices[-1]["priority_warning"] = "PRIORITY_WARNING"
+                if code in (notes_map.get(sid) or {}):
+                    choices[-1]["carrier_note"] = notes_map[sid][code]
             if policy_contract:
                 c = choices[-1]
                 c["fact_quality"] = dict(

@@ -18,7 +18,7 @@ worker 只运行模拟账户（`HERMES_EXECUTION_BACKEND` 仅支持 `sim`）。�
 | --- | --- |
 | 策略 | `MODEL_EVALUATION_RULE=v2.2`（也接受全名）、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop` |
 | 正式行情模拟 | 在生产模式启用调度与官方采集，向 worker 提供交易日历、映射、共享快照键、行情供应商配置和 OCTOP transport。由一个 worker 获取同一命名空间的 ETF 采集锁。 |
-| 本金、修订与成本 | 正式账户本金 50,000 元，目标启用修订 `v225-20261225`（全五轮红灯统一禁买并排除历史 `sys_risk_at_open=true` 未跟仓位占用；存量 `v224-20261217`）。新买单绑定万一费率、每单最低 5 元和单边 1 bp 滑点，旧周期保留原费用规则。`MODEL_COSTS_CONFIG` 为空的账户使用毛额。实盘成交和费用由 [QMT 实盘链路](qmt-live-shm.md)另行记账。 |
+| 本金、修订与成本 | 正式账户本金 50,000 元，目标启用修订 `v226-20261229`（基于 `feature/strategy-policy-v11` `0f2c631`：顺位硬拦截、`09:41:15` 早盘成交门控、弱势档 `1.8%/2.0%` 禁追高、`50%+50%` 分批建仓、T+0 `14:55` 收盘解锁及账户级接管存量持仓的 T+1 隔夜复核升级；存量 `v225-20261225`）。新买单及二批加仓按累计金额绑定万一费率、每单最低 5 元和单边 1 bp 滑点，避免二次起收 5 元最低手续费。`MODEL_COSTS_CONFIG` 为空的账户使用毛额。实盘成交和费用由 [QMT 实盘链路](qmt-live-shm.md)另行记账。 |
 | 冻结账户 | `APP_ENV=test`、`FROZEN` 输入、`stock-v4:test:v22:` 前缀。回放文件显式给出本金、日历和事件，也可在既有测试 worker 中通过 `HERMES_V22_TEST_CONFIG` 指定场景。 |
 
 服务入口为 `python -m modules.strategy_hermes.runtime worker` 和 `python -m modules.strategy_hermes.runtime api`。生产开关与私有配置的装配见[自动化运行手册](../deploy/AUTOMATION.md)。配置校验与正式、冻结账户的接线分别见[设置](../modules/strategy_hermes/stage2/settings.py)和 [v2.2 worker](../modules/strategy_hermes/stage2/v22_worker.py)。
@@ -27,6 +27,7 @@ worker 只运行模拟账户（`HERMES_EXECUTION_BACKEND` 仅支持 `sim`）。�
 
 - 按大盘档位设置同时持仓及待买数量、资金使用上限。弱势为 2 只 / 40%，震荡为 3 只 / 70%，强势为 5 只 / 90%。每单预占同时受档位平均额度、本金的 25%、档位剩余额度和扣除已有预占后的现金限制。
 - 买单用参考价和 ATR 检查偏移。可交易、两侧报价有效、价差不高于中间价的 0.25%、交易所盘口卖一总挂单（`ask1_depth_cny`）不少于 2 万元流动性门槛（与账户档位预占额度无关）时，按卖一及账户费用规则算出买得起的整手数。薄盘口分 5 秒复查，首次加三次仍不达标，取消并释放预占。14:55 截止买入。
+- **v226 分批建仓与止损恢复**：`BEAR_DEFENSE` 账户下 `allocate()` 拆出首仓 `50%` 与加仓预占 `50%`（`pos["add_budget"]` 计入 `reserved`、不另占席位）；`account_v22.add_quote` / `book_add_fill` 负责二批加仓与累计手续费均价重算，成交后填单记 `action="BUY", order_action="ADD", tranche=2`，现价高于新止损线时撤消 T+0 `WAIT_T1` 硬止损单（`SUPERSEDED_BY_STAGED_ADD`）。`account_v22.cutoff()` 在 `14:55` 释放未动用 `add_budget` 并执行 T+0 收盘解锁（`T0_CLOSE_RECOVERED_CANCELLED`）。
 - 卖单按买一和可卖批次撮合，保留 T+1、停牌或无买盘的等待原因。14:56:30 起停止新建卖单，14:57 起停止当日卖出撮合。硬止损清仓的 ETF 当日暂停重开。[账户与撮合实现](../modules/strategy_hermes/account_v22.py)
 
 ## 持仓退出

@@ -122,6 +122,64 @@ def active(state, code):
     return next((o for o in reversed(state["orders"]) if o["etf"] == code and o["state"] == "PENDING"), None)
 
 
+def active_order(state, code, actions):
+    return next(
+        (o for o in reversed(state["orders"])
+         if o["etf"] == code and o["state"] == "PENDING" and o["action"] in actions),
+        None,
+    )
+
+
+def pending_add(state, code):
+    return active_order(state, code, ("ADD",))
+
+
+def pending_exit(state, code):
+    return active_order(state, code, ("EXIT", "REDUCE"))
+
+
+def is_v226_account(state):
+    return exits.is_v226(state.get("strategy_revision"))
+
+
+def is_extreme_panic(state, at):
+    """True when same-day sys_risk metrics cross the v226 extreme-panic gate."""
+    rev = state.get("strategy_revision")
+    if not exits.is_v226(rev):
+        return False
+    risk = state.get("sys_risk") or {}
+    if risk.get("trade_date") != moment(at).date().isoformat():
+        return False
+    metrics = risk.get("metrics") or {}
+    cfg = rev["staged_entry"]
+    up = metrics.get("up_ratio")
+    ld = metrics.get("limit_down_count")
+    try:
+        if up is not None and decimal(str(up)) < decimal(cfg["extreme_panic_up_ratio"]):
+            return True
+    except ValueError:
+        pass
+    if type(ld) is int and ld >= cfg["extreme_panic_limit_down"]:
+        return True
+    return False
+
+
+def _reserved_add_budgets(state, counted):
+    """Sum reserved tranche-2 budgets without double-counting pending ADD orders."""
+    total = D(0)
+    counted_codes = set()
+    for code, pos in state["positions"].items():
+        if pos in counted:
+            counted_codes.add(code)
+            total += decimal(pos.get("add_budget") or "0")
+    for o in state["orders"]:
+        if o["action"] == "ADD" and o["state"] == "PENDING":
+            pos = state["positions"].get(o["etf"])
+            if o["etf"] not in counted_codes or pos is None or decimal(pos.get("add_budget") or "0") == 0:
+                total += decimal(o["budget"])
+    return total
+
+
 def v221_account(state):
     return exits.is_v221(state.get("strategy_revision"))
 
@@ -197,8 +255,8 @@ def allocate(state, event):
     counted = [p for p in state["positions"].values() if not (exclude_red and p.get("sys_risk_at_open") is True)]
     occupied = {p["sector"] for p in counted}
     occupied.update(o["candidate"]["sector"] for o in pending)
-    reserved = sum(decimal(o["budget"]) for o in pending)
-    used = sum(decimal(lot["basis"]) for p in counted for lot in p["book"]["lots"])
+    reserved = sum((decimal(o["budget"]) + decimal(o.get("staged_add_budget") or "0") for o in pending), D(0)) + _reserved_add_budgets(state, counted)
+    used = sum((decimal(lot["basis"]) for p in counted for lot in p["book"]["lots"]), D(0))
     count = len(counted) + len(pending)
     while state["queue"]:
         candidate = state["queue"][0]
@@ -236,8 +294,25 @@ def allocate(state, event):
             return
         state["queue"].pop(0)
         booked = budget.quantize(D(".01"), rounding="ROUND_DOWN")
+        extra_order = {}
+        if is_v226_account(state):
+            staged_cfg = state["strategy_revision"]["staged_entry"]
+            if state["regime"] in staged_cfg["regimes"]:
+                first_ratio = decimal(staged_cfg["tranche_ratios"][0])
+                first_budget = (booked * first_ratio).quantize(D(".01"), rounding="ROUND_DOWN")
+                add_budget = (booked - first_budget).quantize(D(".01"), rounding="ROUND_DOWN")
+                if first_budget > 0 and add_budget > 0:
+                    extra_order = dict(staged_add_budget=str(add_budget), tranche=1)
+                    order_budget = first_budget
+                else:
+                    order_budget = booked
+            else:
+                order_budget = booked
+        else:
+            order_budget = booked
         item = order(
-            state, event, code, "BUY", "REPORT_ENTRY", candidate=candidate, budget=str(booked), retries=0
+            state, event, code, "BUY", "REPORT_ENTRY", candidate=candidate, budget=str(order_budget), retries=0,
+            **extra_order,
         )
         if state.get("strategy_revision"):
             item["strategy_revision"] = deepcopy(state["strategy_revision"])
@@ -261,7 +336,7 @@ def record_admitted_sale(state, event, code, reason, price, *, overlay=None):
     """Persist a strategy intent. A later eligible quote drives execution."""
     pos = state["positions"][code]
     action = "REDUCE" if reason in ("TARGET_PROFIT_REDUCE", "AI_FIRST_WEAK_REDUCE") else "EXIT"
-    existing = active(state, code)
+    existing = pending_exit(state, code)
     if existing:
         if existing["action"] == "EXIT" or action == "REDUCE":
             return
@@ -367,7 +442,7 @@ def weak_v221(state, event, code, pos, day):
     new_day = day not in pos["weak_days"]
     count = len(pos["weak_days"]) + new_day
     reason = "AI_WEAK_CROSS_DAY_2" if count >= 2 else None if pos["reduced"] else "AI_FIRST_WEAK_REDUCE"
-    existing = active(state, code)
+    existing = pending_exit(state, code)
     if reason and existing and (existing["action"] == "EXIT" or reason == "AI_FIRST_WEAK_REDUCE"):
         reason = None  # record_admitted_sale would keep the active order unchanged
     if not new_day and not reason:
@@ -463,13 +538,20 @@ def report(state, event, calendar=None):
                 reason = "AI_FIRST_WEAK_REDUCE"
         if reason:
             request_sale(state, event, code, reason, (state["quotes"].get(code) or {}).get("price_cny"))
+        elif (is_v226_account(state) and pos["day"] == day and pos.get("tranche_count", 1) == 1
+              and decimal(pos.get("add_budget") or "0") > 0 and not pending_add(state, code)
+              and not state["paused"] and event["slot"] != "09:35"
+              and moment(event["at"]).time() < time(14, 55)):
+            _maybe_confirm_add(state, event, code, pos, direction)
     for o in state["orders"]:
         if (
             o["state"] == "PENDING"
-            and o["action"] == "BUY"
+            and o["action"] in ("BUY", "ADD")
             and signals.get(o["candidate"]["sector"], {}).get("state") in ("WEAK", "EXIT")
         ):
             cancel(state, event, o, "ENTRY_WITHDRAWN", direction=signals[o["candidate"]["sector"]]["state"])
+            if o["action"] == "ADD" and o["etf"] in state["positions"]:
+                state["positions"][o["etf"]]["add_budget"] = "0.00"
     for old in state["queue"]:
         record(state, event, "SUPERSEDED_REPORT", old["etf"])
     state["queue"] = []
@@ -530,6 +612,8 @@ def report(state, event, calendar=None):
             reason = "SKIP_CHASE_DAY_HIGH"
         elif code in state["positions"] or active(state, code):
             reason = "SKIP_ACTIVE"
+        elif is_v226_account(state) and (block_reason := _v226_priority_block(state, event, row, key(row)[0])):
+            reason = block_reason
         elif code in state["closed"] and moment(event["data_at"]) < moment(state["closed"][code]):
             reason = "SKIP_STALE_REPORT"
         elif state["stopped"].get(code) == day and not allows_reentry(state, event, row, signal, calendar):
@@ -544,6 +628,15 @@ def report(state, event, calendar=None):
                 state["audit"][-1].update(chase_evidence(state, event["at"], high_limit, high_gain, high=day_high))
                 if gain is not None:
                     state["audit"][-1]["day_gain"] = exits.stored_decimal(gain)
+            elif reason in ("SKIP_PRIORITY_NOT_GIVEN", "SKIP_RATIONALE_CONTRADICTION",
+                            "SKIP_CARRIER_DIVERGENT", "SKIP_PRIORITY_DEMOTED"):
+                state["audit"][-1].update(
+                    regime=state["regime"],
+                    slot=event["slot"],
+                    demotion=row.get("demotion"),
+                    carrier_note=row.get("carrier_note"),
+                    priority_warning=row.get("priority_warning"),
+                )
             continue
         if limit is not None and gain is None:
             record(state, event, "CHASE_GAIN_UNKNOWN", code)
@@ -617,6 +710,11 @@ def buy_quote(state, event, o, q, calendar, dispatch=None):
             "late_slots", ())
         if c.get("slot") not in late:
             cancel(state, event, o, "SKIP_INTRADAY_SYS_RISK")
+            return
+    if is_v226_account(state) and c.get("slot") == "09:35":
+        after = time.fromisoformat(state["strategy_revision"]["priority_guard"]["morning_fill_after"])
+        if clock.time() < after or moment(event["at"]).time() < after:
+            o["last_block"] = "WAIT_MORNING_GATE"
             return
     price = decimal(q["price_cny"])
     basis = (
@@ -723,15 +821,252 @@ def book_buy_fill(state, event, o, q, quantity, ask, day, next_day, *, actual=No
         p.update(fast_exit=flagged, sys_risk_at_open=flagged)
     if "fee_version" in o:
         p.update(fee_binding(rules, o["fee_unit"]))
+    if exits.is_v226(revision) or o.get("staged_add_budget"):
+        high_seen = decimal(result["price"])
+        if q.get("high_cny"):
+            try:
+                high_seen = max(high_seen, decimal(q["high_cny"]))
+            except ValueError:
+                pass
+        p.update(
+            tranche_count=1,
+            tranches=[dict(tranche=1, price=result["price"], quantity=result["quantity"],
+                           amount=result["amount"], fee=result["fee"], at=event["at"], reason="REPORT_ENTRY")],
+            first_buy_at=event["at"],
+            first_cost=result["price"],
+            latest_buy_price=result["price"],
+            post_entry_low=result["price"],
+            post_entry_low_at=event["at"],
+            t0_high_seen=str(high_seen),
+            add_budget=o.get("staged_add_budget") or "0.00",
+        )
     state["positions"][code] = p
     finish(state, event, o, result, q)
 
 
-def finish(state, event, o, result, q):
+def _v226_priority_block(state, event, row, fallback_flag):
+    """Hard-block unreliable priority assignments in v226 (strict in BEAR_DEFENSE and 09:35)."""
+    cfg = state["strategy_revision"]["priority_guard"]
+    hard = set(cfg["hard_block_reasons"])
+    demotion = row.get("demotion") or ""
+    prefix = demotion.split(":", 1)[0] if demotion else ""
+    carrier = row.get("carrier_note") or ""
+    warning = row.get("priority_warning") or ""
+    for token_val in (prefix, carrier):
+        if token_val in hard:
+            return "SKIP_" + token_val
+    strict = (state["regime"] in cfg["strict_block_regimes"]
+              or event["slot"] in cfg["strict_block_slots"])
+    if strict and (demotion or warning.startswith("PRIORITY_DEMOTED:") or fallback_flag):
+        return "SKIP_PRIORITY_DEMOTED"
+    return None
+
+
+def _maybe_confirm_add(state, event, code, pos, direction):
+    """Path ② confirmation add on later rounds when market is NORMAL and trend holds."""
+    rev = state["strategy_revision"]
+    staged_cfg = rev["staged_entry"]
+    if state["regime"] not in staged_cfg["regimes"]:
+        return
+    if direction not in ("UP", "HOLD"):
+        return
+    if red(state, event["at"]):
+        return
+    risk = state.get("sys_risk") or {}
+    if risk.get("trade_date") == moment(event["at"]).date().isoformat() and risk.get("state") != "NORMAL":
+        return
+    q = state["quotes"].get(code)
+    if not q or q.get("tradeable") is not True:
+        return
+    avg = exits.vwap(q)
+    price = decimal(q["price_cny"])
+    if avg is None or price < avg:
+        return
+    eff_atr = exits.effective_atr(pos["regime"], pos.get("atr"), pos["limit_ratio"], rev)
+    first_cost = decimal(pos["first_cost"])
+    if price > first_cost * (1 + decimal(staged_cfg["confirm_max_gain_atr_multiple"]) * eff_atr):
+        return
+    policy = state.get("strategy_policy") or {}
+    guard_rev = dict(rev, chase_guard=policy["chase_guard"]) if policy else rev
+    limit, gain = exits.chase_gain(guard_rev, state["regime"], q["price_cny"], q.get("prev_close"))
+    if limit is not None and gain is not None and gain >= limit:
+        return
+    high_limit, high_gain, _ = exits.chase_high(guard_rev, state["regime"], q["price_cny"],
+                                                q.get("high_cny"), q.get("prev_close"))
+    if high_limit is not None and high_gain is not None and high_gain >= high_limit:
+        return
+    item = order(
+        state, event, code, "ADD", "STAGED_CONFIRM_ADD",
+        candidate=dict(etf=code, sector=pos["sector"], at=event["at"], atr=pos.get("atr"),
+                       limit_ratio=pos["limit_ratio"], reference_price=q["price_cny"], report_id=event["id"]),
+        budget=pos["add_budget"], retries=0, tranche=2,
+    )
+    item["strategy_revision"] = deepcopy(rev)
+    record(state, event, "STAGED_CONFIRM_ADD_QUEUED", code, budget=pos["add_budget"])
+
+
+def _maybe_dip_add(state, event, code, pos, q, clock):
+    """Path ① dip-stabilization add (exempt from normal RED, blocked by extreme panic)."""
+    rev = state["strategy_revision"]
+    staged_cfg = rev["staged_entry"]
+    if pos["regime"] not in staged_cfg["regimes"] and state["regime"] not in staged_cfg["regimes"]:
+        return
+    if clock.time() >= time(14, 55) or state["paused"]:
+        return
+    day = clock.date().isoformat()
+    latest = (state.get("latest_direction") or {}).get(code)
+    if latest and latest[0] == day and latest[1] in ("WEAK", "EXIT"):
+        return
+    if is_extreme_panic(state, event["at"]):
+        if pos.get("dip_panic_logged_day") != day:
+            pos["dip_panic_logged_day"] = day
+            record(state, event, "SKIP_ADD_EXTREME_PANIC", code)
+        return
+    if red(state, event["at"]) and not staged_cfg["dip_exempt_normal_red"]:
+        return
+    elapsed = exits.trading_seconds(clock) - exits.trading_seconds(moment(pos["first_buy_at"]))
+    if elapsed < staged_cfg["min_trading_seconds"]:
+        return
+    eff_atr = exits.effective_atr(pos["regime"], pos.get("atr"), pos["limit_ratio"], rev)
+    dip_line = exits.dip_threshold(rev, eff_atr)
+    first_cost = decimal(pos["first_cost"])
+    low = decimal(pos["post_entry_low"])
+    price = decimal(q["price_cny"])
+    if (first_cost - low) / first_cost < dip_line:
+        return
+    if (price - low) / low < decimal(staged_cfg["rebound_ratio"]):
+        return
+    stab = exits.trading_seconds(clock) - exits.trading_seconds(moment(pos["post_entry_low_at"]))
+    if stab < staged_cfg["stabilize_seconds"]:
+        return
+    item = order(
+        state, event, code, "ADD", "STAGED_DIP_ADD",
+        candidate=dict(etf=code, sector=pos["sector"], at=event["at"], atr=pos.get("atr"),
+                       limit_ratio=pos["limit_ratio"], reference_price=q["price_cny"], report_id=None),
+        budget=pos["add_budget"], retries=0, tranche=2,
+    )
+    item["strategy_revision"] = deepcopy(rev)
+    record(state, event, "STAGED_DIP_ADD_QUEUED", code, budget=pos["add_budget"],
+           low=str(low), dip_threshold=exits.stored_decimal(dip_line))
+
+
+def add_quote(state, event, o, q, calendar, dispatch=None):
+    code = o["etf"]
+    pos = state["positions"].get(code)
+    if pos is None:
+        cancel(state, event, o, "SKIP_ENTRY_CUTOFF")
+        return
+    clock = moment(q["observed_at"])
+    day = clock.date().isoformat()
+    if moment(event["at"]).time() >= time(14, 55) or day != pos["day"]:
+        cancel(state, event, o, "SKIP_ENTRY_CUTOFF")
+        pos["add_budget"] = "0.00"
+        return
+    if state["paused"] or clock < moment(o["at"]):
+        return
+    if is_extreme_panic(state, event["at"]):
+        cancel(state, event, o, "SKIP_ADD_EXTREME_PANIC")
+        pos["add_budget"] = "0.00"
+        return
+    latest = (state.get("latest_direction") or {}).get(code)
+    if latest and latest[0] == day and latest[1] in ("WEAK", "EXIT"):
+        cancel(state, event, o, "ENTRY_WITHDRAWN", direction=latest[1])
+        pos["add_budget"] = "0.00"
+        return
+    if red(state, event["at"]):
+        rev = o.get("strategy_revision") or state.get("strategy_revision") or {}
+        exempt = (o["reason"] == "STAGED_DIP_ADD"
+                  and (rev.get("staged_entry") or {}).get("dip_exempt_normal_red", False))
+        if not exempt:
+            cancel(state, event, o, "SKIP_INTRADAY_SYS_RISK")
+            pos["add_budget"] = "0.00"
+            return
+    if o.get("checked") and moment(event["at"]) < moment(o["checked"]) + timedelta(seconds=5):
+        return
+    if not book_covered(event, o):
+        return
+    ask, bid = (decimal(q.get(k) or "0") for k in ("ask1_cny", "bid1_cny"))
+    if q["tradeable"] and ask <= 0 < bid:
+        cancel(state, event, o, "SKIP_LIMIT_UP")
+        pos["add_budget"] = "0.00"
+        return
+    if not q["tradeable"]:
+        block = "HALTED"
+    elif min(ask, bid) <= 0:
+        block = "MISSING_BOOK"
+    elif bid > ask:
+        block = "CROSSED_BOOK"
+    elif (ask - bid) / ((ask + bid) / 2) > MAX_BOOK_SPREAD:
+        block = "SPREAD_TOO_WIDE"
+    elif decimal(q.get("ask1_depth_cny") or "0") < MIN_ASK_DEPTH_CNY:
+        block = "ASK_DEPTH_TOO_LOW"
+    else:
+        block = None
+    if block:
+        retry_book(state, event, o, block)
+        if o["state"] == "CANCELLED":
+            pos["add_budget"] = "0.00"
+        return
+    rules = execution_rules(state, pos)
+    earlier = [f for f in pos["book"]["fills"] if f.get("action") == "BUY"]
+    prev_amt = sum((decimal(f["amount"]) for f in earlier), D(0))
+    prev_fee = sum((decimal(f["fee"]) for f in earlier), D(0))
+    quantity = affordable(decimal(o["budget"]), rules, ask, 100, previous_amount=prev_amt, previous_fee=prev_fee)
+    if quantity == 0:
+        cancel(state, event, o, "BELOW_TRADING_UNIT")
+        pos["add_budget"] = "0.00"
+        return
+    next_day = calendar.next(clock.date())
+    if next_day is None:
+        cancel(state, event, o, "NEXT_TRADING_DAY_UNKNOWN")
+        pos["add_budget"] = "0.00"
+        return
+    if dispatch is not None:
+        dispatch(state, event, o, q, quantity, next_day)
+        return
+    book_add_fill(state, event, o, q, quantity, ask, clock.date(), next_day)
+
+
+def book_add_fill(state, event, o, q, quantity, ask, day, next_day, *, actual=None):
+    code = o["etf"]
+    pos = state["positions"][code]
+    rules = execution_rules(state, pos)
+    book = pos["book"]
+    earlier = [f for f in book["fills"] if f.get("action") == "BUY"]
+    prev_amt = sum((decimal(f["amount"]) for f in earlier), D(0))
+    prev_fee = sum((decimal(f["fee"]) for f in earlier), D(0))
+    book["cash"] = state["cash"]
+    result = buy(book, rules, quantity, ask, day, next_day,
+                 previous_amount=prev_amt, previous_fee=prev_fee, actual=actual)
+    state["cash"] = book.pop("cash")
+    total_qty = shares(book)
+    new_avg = (prev_amt + decimal(result["amount"])) / total_qty
+    exits.reaverage_position(
+        pos, new_avg, day=day.isoformat(), regime=pos["regime"],
+        parameters=state["parameters"], revision=o.get("strategy_revision") or state.get("strategy_revision"),
+    )
+    pos["tranche_count"] = int(pos.get("tranche_count", 1)) + 1
+    pos["latest_buy_price"] = result["price"]
+    pos["add_budget"] = "0.00"
+    pos.setdefault("tranches", []).append(
+        dict(tranche=pos["tranche_count"], price=result["price"], quantity=result["quantity"],
+             amount=result["amount"], fee=result["fee"], at=event["at"], reason=o["reason"])
+    )
+    finish(state, event, o, result, q, action_override="BUY", order_action="ADD", tranche=pos["tranche_count"])
+    # Supersede a pending T+0 WAIT_T1 hard stop if the current price sits above the re-averaged stop floor.
+    stop_order = pending_exit(state, code)
+    if (stop_order and stop_order["reason"] == "STOP_LOSS_HIT"
+            and stop_order.get("stop_triggered_date") == day.isoformat()
+            and decimal(q["price_cny"]) > decimal(pos["stop_loss_price"])):
+        cancel(state, event, stop_order, "SUPERSEDED_BY_STAGED_ADD",
+               new_stop_loss_price=pos["stop_loss_price"], price=q["price_cny"])
+
+
+def finish(state, event, o, result, q, *, action_override=None, order_action=None, tranche=None):
     fill = dict(
         result,
         order_id=o["id"],
-        action=o["action"],
+        action=action_override or o["action"],
         etf=o["etf"],
         at=event["at"],
         data_at=q["observed_at"],
@@ -740,6 +1075,10 @@ def finish(state, event, o, result, q):
         bid_depth_cny=q.get("bid1_depth_cny"),
         ask_depth_cny=q.get("ask1_depth_cny"),
     )
+    if order_action is not None:
+        fill["order_action"] = order_action
+    if tranche is not None:
+        fill["tranche"] = tranche
     source = o if "fee_version" in o else state["positions"][o["etf"]]
     if "fee_version" in source:
         fill.update(fee_version=source["fee_version"], fee_basis=source["fee_basis"])
@@ -788,17 +1127,19 @@ def sell_quote(state, event, o, q, dispatch=None):
             and (not pos.get("strategy_revision") or moment(morning[2]) <= moment(event["at"]))
             else None,
             received_at=event["at"],
+            account_revision=state.get("strategy_revision"),
         )
         if decision == "WAIT":
             return
         if decision == "CANCEL":
             cancel(state, event, o, "OVERNIGHT_REVIEW_CANCELLED")
             if o["reason"] == "STOP_LOSS_HIT":
+                new_floor = exits.locked_overnight_stop(
+                    pos, state.get("strategy_revision"), cancel_price=q["price_cny"]
+                )
                 pos.update(
                     cancelled_stop=True,
-                    stop_loss_price=exits.stored_decimal(
-                        max(decimal(pos["stop_loss_price"]), decimal(pos["cost"]) * D(".995"))
-                    ),
+                    stop_loss_price=exits.stored_decimal(new_floor),
                 )
             elif not v221_position(pos):
                 # v221 keeps the trailing line the base lines already armed (section 5.5).
@@ -890,9 +1231,9 @@ def quote(state, event, calendar, dispatch=None):
                 <= moment(previous.get("book_observed_at") or previous["observed_at"])
             )
         ):
-            o = active(state, code)
-            if event["kind"] == "snapshot" and o and o["action"] == "BUY":
-                if q.get("entry_paused"):
+            o = active_order(state, code, ("BUY", "ADD"))
+            if event["kind"] == "snapshot" and o:
+                if o["action"] == "BUY" and q.get("entry_paused"):
                     o["was_paused"] = True
                     o["last_block"] = q.get("entry_pause_reason") or "PRODUCT_REVIEW_REQUIRED"
                     return
@@ -905,23 +1246,56 @@ def quote(state, event, calendar, dispatch=None):
                     and q.get("book_observed_at")
                     and all(q.get(k) == previous.get(k) for k in fields)
                 ):
-                    buy_quote(state, event, o, q, calendar, dispatch)
+                    if o["action"] == "BUY":
+                        buy_quote(state, event, o, q, calendar, dispatch)
+                    else:
+                        add_quote(state, event, o, q, calendar, dispatch)
                 elif book_covered(event, o):
                     retry_book(state, event, o, "STALE_BOOK")
                 allocate(state, event)
-            elif (event["kind"] == "snapshot" and o and o["action"] != "BUY" and code in state["positions"]
+            elif (event["kind"] == "snapshot" and (o_exit := pending_exit(state, code)) and code in state["positions"]
                   and clock == prior and q["tradeable"] and sale_locked_today(state["positions"][code]["book"], clock.date())):
                 # A skipped book cannot advance the source clock or clear an old WAIT_BID.
-                o["last_block"] = "WAIT_T1"
+                o_exit["last_block"] = "WAIT_T1"
             return
     state["quotes"][code] = q
-    o = active(state, code)
-    if o and o["action"] == "BUY":
-        buy_quote(state, event, o, q, calendar, dispatch)
+    o_buy = active_order(state, code, ("BUY",))
+    if o_buy:
+        buy_quote(state, event, o_buy, q, calendar, dispatch)
         allocate(state, event)
         return
     if code not in state["positions"]:
         return
+    pos = state["positions"][code]
+    if is_v226_account(state) and pos["day"] == clock.date().isoformat() and q.get("tradeable"):
+        px = decimal(q["price_cny"])
+        high_seen = decimal(pos.get("t0_high_seen") or q["price_cny"])
+        if q.get("high_cny"):
+            try:
+                high_seen = max(high_seen, decimal(q["high_cny"]))
+            except ValueError:
+                pass
+        pos["t0_high_seen"] = str(max(high_seen, px))
+        if pos.get("tranche_count", 1) == 1 and decimal(pos.get("add_budget") or "0") > 0:
+            prev_low = decimal(pos.get("post_entry_low") or q["price_cny"])
+            if px < prev_low:
+                pos["post_entry_low"] = str(px)
+                pos["post_entry_low_at"] = event["at"]
+            elif "post_entry_low" not in pos:
+                pos["post_entry_low"] = str(px)
+                pos["post_entry_low_at"] = event["at"]
+    o_add = pending_add(state, code)
+    if o_add:
+        add_quote(state, event, o_add, q, calendar, dispatch)
+        allocate(state, event)
+    elif (is_v226_account(state) and pos["day"] == clock.date().isoformat() and q.get("tradeable")
+          and pos.get("tranche_count", 1) == 1 and decimal(pos.get("add_budget") or "0") > 0):
+        _maybe_dip_add(state, event, code, pos, q, clock)
+        o_add = pending_add(state, code)
+        if o_add:
+            add_quote(state, event, o_add, q, calendar, dispatch)
+            allocate(state, event)
+    o = pending_exit(state, code)
     if not q["tradeable"]:
         if o:
             o["last_block"] = "HALTED"
@@ -930,7 +1304,6 @@ def quote(state, event, calendar, dispatch=None):
         sell_quote(state, event, o, q, dispatch)
         allocate(state, event)
         return
-    pos = state["positions"][code]
     if (
         o
         and o["reason"] == "TARGET_PROFIT_REDUCE"
@@ -956,7 +1329,7 @@ def quote(state, event, calendar, dispatch=None):
                            dict(price=q["price_cny"],lines=lines),lambda x:reason if x else "HOLD")
         if reason and state.get("strategy_policy",{}).get("red_overlay",True):
             request_sale(state, event, code, reason, q["price_cny"], overlay=lines)
-    o = active(state, code)
+    o = pending_exit(state, code)
     if o:
         sell_quote(state, event, o, q, dispatch)
     allocate(state, event)
@@ -985,7 +1358,18 @@ def sys_risk(state, event):
     late_clock = moment(event["at"]).time() >= time(14, 5)
     late_slots = params["late_slots"]
     for item in state["orders"]:
-        if item["action"] != "BUY" or item["state"] != "PENDING":
+        if item["state"] != "PENDING" or item["action"] not in ("BUY", "ADD"):
+            continue
+        if item["action"] == "ADD":
+            rev = item.get("strategy_revision") or state.get("strategy_revision") or {}
+            exempt = (item["reason"] == "STAGED_DIP_ADD"
+                      and (rev.get("staged_entry") or {}).get("dip_exempt_normal_red", False)
+                      and not is_extreme_panic(state, event["at"]))
+            if not exempt:
+                reason = "SKIP_ADD_EXTREME_PANIC" if is_extreme_panic(state, event["at"]) else "SKIP_INTRADAY_SYS_RISK"
+                cancel(state, event, item, reason)
+                if item["etf"] in state["positions"]:
+                    state["positions"][item["etf"]]["add_budget"] = "0.00"
             continue
         if late_clock and (item.get("candidate") or {}).get("slot") in late_slots:
             item["candidate"]["fast_exit"] = True
@@ -1001,6 +1385,44 @@ def sys_risk(state, event):
     state["queue"] = kept
 
 
+def cutoff(state, event):
+    """Apply the 14:55 entry cutoff: cancel pending BUY/ADD, release add_budget, unlock recovered T+0 stops."""
+    day = moment(event["at"]).date().isoformat()
+    for o in state["orders"]:
+        if o["action"] in ("BUY", "ADD") and o["state"] == "PENDING":
+            cancel(state, event, o, "SKIP_ENTRY_CUTOFF")
+    for row in state["queue"]:
+        record(state, event, "SKIP_ENTRY_CUTOFF", row["etf"])
+    state["queue"].clear()
+    for code, pos in state["positions"].items():
+        if "add_budget" in pos and decimal(pos.get("add_budget") or "0") > 0:
+            pos["add_budget"] = "0.00"
+        if not is_v226_account(state) or pos["day"] != day or pos.get("cancelled_stop"):
+            continue
+        stop_order = pending_exit(state, code)
+        if not (stop_order and stop_order["reason"] == "STOP_LOSS_HIT"
+                and stop_order.get("stop_triggered_date") == day):
+            continue
+        q = state["quotes"].get(code)
+        if not q or q.get("tradeable") is not True:
+            continue
+        cfg = state["strategy_revision"]["stop_recovery"]
+        buf = decimal(cfg["close_unlock_buffer"])
+        avg = exits.vwap(q)
+        price = decimal(q["price_cny"])
+        vwap_ok = (not cfg["close_unlock_require_vwap"]) or (avg is not None and price >= avg)
+        if price > decimal(pos["stop_loss_price"]) * (1 + buf) and vwap_ok:
+            cancel(state, event, stop_order, "T0_CLOSE_RECOVERED_CANCELLED",
+                   price=str(price), stop_loss_price=pos["stop_loss_price"],
+                   vwap=str(avg) if avg is not None else None)
+            pos["t0_recovery_unlocked"] = True
+            pos["peak"] = str(max(
+                decimal(pos["peak"]),
+                decimal(pos.get("t0_high_seen") or pos["cost"]),
+                price,
+            ))
+
+
 def switch_revision(state, event):
     """Switch the account to a newer validated revision before the day's premarket (section 4.1)."""
     target = event["revision"]
@@ -1009,7 +1431,7 @@ def switch_revision(state, event):
         raise ValueError("strategy revision switch is not an allowed upgrade")
     if moment(event["at"]).time() >= time(9, 30):
         raise ValueError("strategy revision switches before the open")
-    if state["queue"] or any(o["action"] == "BUY" and o["state"] == "PENDING" for o in state["orders"]):
+    if state["queue"] or any(o["action"] in ("BUY", "ADD") and o["state"] == "PENDING" for o in state["orders"]):
         raise ValueError("strategy revision switch requires no pending buys")
     state["strategy_revision"] = deepcopy(target)
     state.setdefault("revision_history", []).append(

@@ -1,5 +1,13 @@
 # 策略与架构变更记录
 
+## 2026-12-28 · ETF 实盘策略 v1.4（`v226-20261229`，基于 `feature/strategy-policy-v11` `0f2c631`）
+
+在调测分支 `feature/strategy-policy-v11`（`0f2c631`，迁移 `0034`）之上统一开发，避免与策略配置/规则追踪分支分叉冲突：
+1. **修订与参数（`ratchet_v22.py`）**：新增 `V226_PREFIX` / `v226-YYYYMMDD`，将 `is_v221..is_v225` 扩展包含 `V226_PREFIX`；新增 `CHASE_GUARD_V226_DEFAULTS`（弱势档 `1.8% / 2.0%`）、`PRIORITY_GUARD_V226_DEFAULTS`、`STAGED_ENTRY_V226_DEFAULTS`、`STOP_RECOVERY_V226_DEFAULTS` 及 `dip_threshold`、`reaverage_position`、`locked_overnight_stop` 纯函数。
+2. **模拟账户与重放（`account_v22.py`、`simulator.py`、`v22_inputs.py`、`v22_replay.py`）**：顺位硬拦截（全局拦 `PRIORITY_NOT_GIVEN` / `RATIONALE_CONTRADICTION` / `CARRIER_DIVERGENT`；`BEAR_DEFENSE` 与 `09:35` 全拦降级与回退）；`09:35` 买单延迟至 `09:41:15` 成交（保留 `09:30–09:40` 红灯盲区）；`BEAR_DEFENSE` `50%+50%` 两批建仓（路径①低位企稳豁免普通红灯、极端恐慌拦截；路径② `NORMAL` 确认加仓；累计手续费避免重复 5 元最低收费；加仓摊薄后现价高于新止损线撤销 T+0 `WAIT_T1` 硬止损）；`cutoff()` `14:55` 收盘解锁 T+0 硬止损并释放未用 `add_budget`；账户级 `v226` 隔夜复核接管存量 `v225` 持仓（含 `515700.SH`），延迟至 `09:45:00` 复核并安全上移锁死地板。
+3. **协同改造**：`v22_monitor.py`（盘口包含 `ADD`）、`strategy_policy.py`（默认 `v226` 禁追高、`fixed` 只读透出 `v226` 规则表、预占计入 `add_budget`）、`policy_simulations.py`（`mark` 计入 `add_budget`）、`v22_views.py` / `v22_execution_notices.py` / `notifications.py`（批次字段与通知文案）、`qmt_bridge/live_follow.py`（`add_done` 迁移与 `attempt=1` 加仓单，复用 `qmt_bridge_v2` `OPEN_BUY`，零 Windows/QMT 端改动）、`restriction_impacts.py` / `rule_dimensions.py` / `tools/monthly_book.py`（新增 4 项 `v226` 规则归因、子原因与月报拦截原因）。
+4. **文档同步**：更新 [现行策略与架构](strategy-and-architecture.md)、[模拟账户](hermes-simulation-v2_2.md)、[ETF交易规则追踪](candidate-validation.md)、[QMT 实盘链路](qmt-live-shm.md) 和 [策略配置](strategy-policy.md)。
+
 ## 2026-12-28 · v1.1 二审调测与跨月核对
 
 四路相同冷查询原先在快照计算层拒绝两路。现在由 market_stream 与 tracking_broadcast 鉴权后共享在途请求，其他连接释放同步请求线程。沿用既有行情广播和 Outbox，无新增跨客户端历史缓存。ETF 与个股分别三轮四路，均 12/12 成功。400 天 2680 项密集触发和行情、五轮、手动回测、Redis 失败恢复并发时，四路仅执行一次读取与计算，最大 12.288 秒，响应摘要一致。

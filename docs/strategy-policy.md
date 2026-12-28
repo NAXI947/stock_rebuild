@@ -26,7 +26,7 @@ API 和 worker 读取同一套开关。先核对只读阶段账目，再分期�
 
 ## 配置目录与生效
 
-策略作用域为一个 v22 账户命名空间。v225 允许编辑，未预约保持原修订。配置比例使用十进制小数字符串，页面仓位与涨幅使用百分数，偏离带使用 ATR 倍数。
+策略作用域为一个 v22 账户命名空间。v225 及 v226 允许编辑，未预约保持原修订。`v226` 保持既有 7 个可编辑字段结构不变（`validate()`、`rule_dimensions._components()`、`policy_events.py` 与 `web/strategy-policy.js` 零破坏兼容），默认 `chase_guard` 取 `CHASE_GUARD_V226_DEFAULTS`（弱势档 `1.8% / 2.0%`）；新增的 `priority_guard`、`staged_entry`、`stop_recovery` 参数在 `GET /api/v2/workspace/strategy-policy` 的 `fixed` 段只读展示。配置比例使用十进制小数字符串，页面仓位与涨幅使用百分数，偏离带使用 ATR 倍数。`pending_buy()`、`allocation()` 与 `policy_simulations.mark()` 同步计入 `ADD` 在途订单和持仓 `add_budget` 预占（不重复计算）。
 
 | 组别 | 边界与行为 |
 | --- | --- |

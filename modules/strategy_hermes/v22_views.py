@@ -132,7 +132,14 @@ def account_summary(state):
         Decimal(0),
     )
     pending_buys = [o for o in orders if o["action"] == "BUY" and o["state"] == "PENDING"]
-    reserved = sum((decimal(o["budget"]) for o in pending_buys), Decimal(0))
+    reserved = sum((decimal(o["budget"]) + decimal(o.get("staged_add_budget") or "0") for o in pending_buys), Decimal(0))
+    for code, pos in positions.items():
+        reserved += decimal(pos.get("add_budget") or "0")
+    for o in orders:
+        if o["action"] == "ADD" and o["state"] == "PENDING":
+            pos = positions.get(o["etf"])
+            if pos is None or decimal(pos.get("add_budget") or "0") == 0:
+                reserved += decimal(o["budget"])
     pending_orders = [o for o in orders if o["state"] == "PENDING"]
 
     total_realized_dec = sum(
@@ -269,7 +276,7 @@ def report_order_statistics(state, report_id):
             if not block:
                 position = state["positions"].get(order["etf"])
                 day = moment(state.get("last_event_at") or order["at"]).date()
-                locked = order["action"] != "BUY" and position and sale_locked_today(position["book"], day)
+                locked = order["action"] not in ("BUY", "ADD") and position and sale_locked_today(position["book"], day)
                 block = "WAIT_T1" if locked else "WAIT_PRICE"
             blocks[block] += 1
     return dict(total=sum(actions.values()), by_action=dict(actions), by_status=dict(statuses), by_block=dict(blocks))
@@ -347,7 +354,9 @@ def _position_view(code, pos, state, at, days, names, orders):
     elapsed = _elapsed_days(pos["day"], end.date().isoformat(), days)
     lines = pos.get("lines") or {}
     # v221 positions opened under the intraday RED light; the live follower never follows them.
-    risk_flags = {k: pos[k] for k in ("fast_exit", "sys_risk_at_open") if k in pos}
+    risk_flags = {k: pos[k] for k in ("fast_exit", "sys_risk_at_open", "tranche_count", "add_budget",
+                                      "first_buy_at", "first_cost", "latest_buy_price", "tranches",
+                                      "t0_recovery_unlocked") if k in pos}
     pending_reason = None
     if pending:
         overnight = moment(pending["requested_at"]).date() < end.date()
@@ -572,7 +581,7 @@ def qq_orders_and_holdings(state, report_id, prev_report_at, at, days, names=Non
             o.get("last_block"),
             o.get("reason"),
             o.get("trigger_price"),
-            bought.get(o["id"]) if o["action"] == "BUY" else o.get("target"),
+            bought.get(o["id"]) if o["action"] in ("BUY", "ADD") else o.get("target"),
             o.get("budget"),
         ))
     holdings = project_cycles(state, at, days_iso, names, recent_closed=0, recent_cancelled=0)

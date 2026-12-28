@@ -430,11 +430,25 @@ class LiveV22Worker:
         from ..exit_thresholds import due as due_thresholds, mark_applied
 
         with self.source._connect() as conn, conn.transaction():
-            self.store._acquire_locks(conn)
-            change = due_thresholds(conn, self.source.ns, event["at"][:10])
+            from .. import strategy_policy as policies
+            ns = self.source.ns
+            state, _ = policies.lock(conn, ns)
+            if conn.execute("SELECT 1 FROM v22_receipts WHERE ns=%s AND event_id=%s",
+                            (ns, event["id"])).fetchone():
+                previous = conn.execute("SELECT event FROM strategy_journal WHERE ns=%s AND event_id=%s",
+                                        (ns,event["id"])).fetchone()
+                if previous and any(policies._json(previous[0]).get(k)!=v for k,v in event.items()):
+                    raise ValueError("conflicting premarket retry")
+                return state
+            change = due_thresholds(conn, ns, event["at"][:10])
+            policy = policies.due(conn,ns,event["at"][:10],state)
+            if policy:
+                event = dict(event, strategy_policy=policy)
             if change:
                 event = dict(event, exit_parameters=change)
             state = self.store.process_locked(conn, event)
+            if policy:
+                policies.mark_applied(conn, ns, policy["version"],event["at"])
             if change and state.get("parameters_version") == change["version"]:
                 mark_applied(conn, self.source.ns, change["version"], datetime.now(CHINA))
             return state
@@ -457,14 +471,16 @@ class LiveV22Worker:
             inputs = self.source._exit_inputs(db, code, at, cal, rule)
             atr_by_code[code] = {k: v for k, v in inputs.items() if k == "atr20" or k.startswith("atr_")}
         # Use the revision in force on the account; a configured target waits for its premarket switch.
-        revision = (self.store.read_locked(conn) or {}).get("strategy_revision")
+        account = self.store.read_locked(conn) or {}
+        revision = account.get("strategy_revision")
+        contract = bool(account.get("policy_version"))
         daily_by_code = None
-        if is_v221(revision):
+        if contract or is_v221(revision):
             products = context["mapping"]["products"]
             limits = {code: ((products.get(code) or {}).get("rule") or {}).get("price_limit_ratio") for code in codes}
             daily_by_code = stored_daily_closes(conn, codes, cal.days, at, cutoff=context.get("cutoff"), limits=limits)
         event = published_event(report, context, regime, atr_by_code, strategy_revision=revision,
-                                daily_by_code=daily_by_code)
+                                daily_by_code=daily_by_code, policy_contract=contract)
         return self.store.process_locked(conn, event, deferred_notices=deferred_notices)
 
 

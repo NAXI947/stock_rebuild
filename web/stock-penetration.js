@@ -1294,6 +1294,9 @@
 
       const dual = data.dual && srtUI.mode !== "REPLAY" ? [dualPanel(data.dual,true,api,apiRoot)] : [];
       screen.replaceChildren(head, ...dual, kpiGrid, diffCard, srtChartSection(data, load), trackCard, srtImpactsCard(data), caliber.fold);
+      if (window.StrategyPolicy) screen.append(window.StrategyPolicy.dimensions(imp,(from,to)=>{
+        srtUI.start=from;srtUI.end=to;srtUI.eventPage=1;return load();
+      },data.dual));
     };
 
     srtUI.reload = load;

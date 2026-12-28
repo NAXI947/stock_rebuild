@@ -214,7 +214,7 @@ def trading_seconds(at):
     return _AM_CLOSE - _OPEN + min(s, _CLOSE) - _PM_OPEN
 
 
-def weak_confirmation(quote, at, *, polled_at=None, paused=False, diagnostics=None):
+def weak_confirmation(quote, at, *, polled_at=None, paused=False, diagnostics=None, check_price=True):
     """Program price check for a v221 AI WEAK: ``None`` confirms, otherwise the skip reason.
 
     The stored quote must be from the report day, observed no later than the report, tradeable
@@ -250,6 +250,8 @@ def weak_confirmation(quote, at, *, polled_at=None, paused=False, diagnostics=No
         return unavailable("POLL_TIME")
     if trading_seconds(at) - trading_seconds(polled) > WEAK_QUOTE_MAX_AGE:
         return unavailable("STALE")
+    if not check_price:
+        return None
     avg = vwap(quote)
     if avg is not None:
         return None if price < avg else "SKIP_WEAK_ABOVE_VWAP"

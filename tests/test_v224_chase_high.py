@@ -209,6 +209,15 @@ class V224DayHighGuardTests(TestCase):
         ):
             self.assertIsNone(choice(ctx(row))["day_high"], name)
         self.assertNotIn("day_high", choice(ctx(good), V223))
+        projected = published_event(frozen, ctx(good), "RANGE_ROTATION", {},
+                                    strategy_revision=V223, policy_contract=True)
+        facts = projected["choices"][0]
+        self.assertEqual((projected["projection_version"], facts["prev_close"], facts["day_high"]),
+                         (1,"0.913","0.937"))
+        self.assertEqual(facts["daily_trend"]["status"],"UNKNOWN")
+        late = published_event(frozen, ctx(dict(good,observed_at="2026-12-16T13:10:00+08:00")),
+                               "RANGE_ROTATION",{},strategy_revision=V223,policy_contract=True)
+        self.assertEqual(late["choices"][0]["fact_quality"]["day_high"],"MISSING_OR_LATE_HIGH")
         st = engine.account("50000", strategy_revision=deepcopy(V224))
         projected = published_event(frozen, ctx(good), "RANGE_ROTATION", {}, strategy_revision=V224)
         projected["choices"][0]["verified"] = True                             # the fixture product has no admission record

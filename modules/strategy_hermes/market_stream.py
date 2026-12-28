@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from hashlib import sha256
 from http import HTTPStatus
+from io import BytesIO
 import json
 import re
 from secrets import token_hex
@@ -25,6 +26,7 @@ from .ledger import encode
 from .http_capacity import BoundedHTTPServer
 from .manual_api import APIError, QuietHandler, authorized
 from .screen_reader import ScreenReader
+from .tracking_broadcast import ROUTES as TRACKING_ROUTES, TrackingBroadcast
 from .simulator import moment
 from .stage2.inputs import cache_client, read_file
 from .stage2.market_notices import stream_key
@@ -311,6 +313,7 @@ class WorkspaceServer(BoundedHTTPServer):
         self.ws_active = {}
         self.ws_handed_off = set()
         self.read_slots = BoundedSemaphore(4)
+        self.tracking = TrackingBroadcast(self.read_slots)
         self.snapshot_slots = BoundedSemaphore(2)
         self.screen_reader = ScreenReader()
         super().__init__(*args, **kwargs)
@@ -346,7 +349,12 @@ class WorkspaceServer(BoundedHTTPServer):
                 del self.ws_active[connection]
             self.ws_slots.release()
 
+    def close_tracking_peer(self, request):
+        super().shutdown_request(request)
+
     def shutdown_request(self, request):
+        if self.tracking.handed_off(request):
+            return
         with self.ws_lock:
             if request in self.ws_handed_off:
                 self.ws_handed_off.remove(request)
@@ -385,6 +393,28 @@ class WorkspaceHandler(QuietHandler):
             self.upgrade()
             return
         path = self.path.partition("?")[0]
+        env = self.get_environ()
+        env["stock.screen_reader"] = self.server.screen_reader
+        app = self.server.get_app()
+        if (self.command == "GET" and path in TRACKING_ROUTES and self.request_version in ("HTTP/1.0","HTTP/1.1")
+                and len(self.headers.get_all("Authorization", [])) == 1
+                and not self.headers.get("Transfer-Encoding") and self.headers.get("Content-Length","0")=="0"
+                and hasattr(app,"tracking_authorized") and app.tracking_authorized(env)):
+            # One app binds one namespace, calendar and bearer token. Do not normalize
+            # the raw query: repeated parameters or differing order must not alias.
+            key = (app, path, env["QUERY_STRING"])
+            broadcast = self.server.tracking
+            response = BytesIO()
+            role = broadcast.begin(key,self.connection)
+            if role=="busy":
+                self.server.send_busy(self.connection)
+            elif role=="owner":
+                try:
+                    self.run_application(app,env,response)
+                finally:
+                    broadcast.finish(key,self.connection,memoryview(response.getvalue()),
+                                     self.server.close_tracking_peer)
+            return
         slots = None
         if self.command == "GET" and path.startswith("/api/"):
             slots = self.server.snapshot_slots if path == SNAPSHOT else self.server.read_slots
@@ -392,14 +422,15 @@ class WorkspaceHandler(QuietHandler):
             self.server.send_busy(self.connection)
             return
         try:
-            env = self.get_environ()
-            env["stock.screen_reader"] = self.server.screen_reader
-            handler = ServerHandler(self.rfile, self.wfile, self.get_stderr(), env, multithread=True)
-            handler.request_handler = self
-            handler.run(self.server.get_app())
+            self.run_application(app,env,self.wfile)
         finally:
             if slots is not None:
                 slots.release()
+
+    def run_application(self, app, env, output):
+        handler = ServerHandler(self.rfile, output, self.get_stderr(), env, multithread=True)
+        handler.request_handler = self
+        handler.run(app)
 
     def upgrade(self):
         if self.path != WS or self.command != "GET" or self.request_version != "HTTP/1.1":

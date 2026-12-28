@@ -58,3 +58,8 @@ python3 deploy/monthly_review_service.py start
 ## 双账户月度核对
 
 当所选区间存在双户日记录时，[monthly_book.stock_dual_sheets](../tools/monthly_book.py) 增加“个股双账户净值”和“个股双账户流水”。按实验、账户、北京时间、决策帧和订单号核对。日结包含累计费用和净值，流水的实际费用与已实现盈亏按成交事件计，报单预占与撤余释放分别记录。跨月卖出通过入场订单号关联。两页均不进入 ETF 汇总。[规则说明](stock-dual-paper.md)。
+
+
+## 复盘规则工作表（调测）
+
+新增规则贡献与规则主项两个工作表。规则主项最后三列为待评估代码、待评估原因和总账主项。跨月复核按事件键校对规则内元和总账元，ETF 的区间前影子占用继续参与容量判断。tools.monthly_book.policy_sheets 复用两类 API 的聚合器，在月报只读 PostgreSQL 连接上执行。月报容器需要同时包含同一版本的 modules 和 tools，须分别验证月报脚本挂载与后端镜像版本。详见[策略与口径](strategy-policy.md)。

@@ -84,3 +84,11 @@ cd /opt/workspace/ci-rig && ./t.sh -m unittest tests.test_live_follow -q    # �
 ## 个股双账户发布
 
 使用与应用相同版本的 Compose 和 release.sh，先按本手册执行迁移并确认 0033，再按 [自动化配置](AUTOMATION.md) 同步后端与 worker。双账户默认关闭。observe 阶段核对真实报告首见时效、在途复用与请求回执，paper 阶段检查两户资金和订单。回退前先在同一实验下使用 drain 确认无在途与持仓，再关闭开关并按版本流程回退。保留新增表和回执。
+
+## 策略中心与规则追踪（调测）
+
+迁移 0034 增加 strategy_policies、strategy_shadows、strategy_journal 与 strategy_simulations。先备份并按现行模式迁移，再一起更新 API、worker、Web，月报脚本与后端模块须配套。迁移本身不预约政策。验收需核对后端 smoke --offline、nginx -t、资源 MIME、未知路径、08:55 截点、工作进程取消与租约恢复。调测时对两类规则页分别发起四路同条件冷查询，核验四份响应内容一致、一次读库计算及控制接口可用。保留原有线程数和 Nginx 限制。容量边界见[策略中心](../docs/strategy-policy.md)。上线前另评估决策日志增长、历史留存与高峰数据库开销。
+
+生产环境的 API 与 worker 共用部署目录 .env。迁移后先以 ENABLE_RULE_DIMENSIONS=true、ENABLE_STRATEGY_POLICY=false、ENABLE_POLICY_SIMULATIONS=false 运行，只开放扩展统计。核对总账和历史档位后按阶段打开策略预约、再打开试算，每次同步更新 API 和 worker 并检查生效值。试算停用前先收尾或取消排队及运行中的任务。关闭预约开关不会自动撤销已有预约或回滚生效政策。关闭扩展统计会同时停用相应的月表明细。
+
+尚无生效政策时，可在撤销预约、停止任务、确认无在途后按发布流程回退镜像，保留新表。已有生效政策时须先核对订单、持仓版本及事件水位，使用兼容版本完成收尾或在隔离库演练一致快照恢复。旧程序不会执行新版政策，禁止带着未核对的有效政策直接换回旧 worker。执行机和 QMT 均不随调测分支自动更新。

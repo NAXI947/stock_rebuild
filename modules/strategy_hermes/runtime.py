@@ -355,11 +355,16 @@ def _worker(ledger, cache):
         periodic("stock-penetration", stk_pen_work, interval=1, drain_seconds=90)
         if stk_pen_consumer is not None else nullcontext(lambda: {"enabled": False})
     )
+    from .policy_simulations import supervise
+    from .strategy_policy import enabled as policy_enabled
+    simulations = (periodic("policy-simulations",
+        lambda stop: {} if paused() else supervise(ledger,stop),interval=2,drain_seconds=30)
+        if isinstance(ledger, PostgresLedger) and policy_enabled("POLICY_SIMULATIONS") else nullcontext())
     # Keep signal handling installed until every background executor has joined.
     # serve() temporarily replaces these handlers and restores them on return.
     with (_shutdown_event() as stop, _worker_heartbeat(ledger) as heartbeat,
           RedisExecutor(ledger, pause_file=_file("APP_PAUSE_FILE")) as delivery, backfill, services as auxiliary,
-          breadth_service as breadth_status, stk_pen_service as stk_pen_status):
+          breadth_service as breadth_status, stk_pen_service as stk_pen_status, simulations):
         status_due = 0
 
         def pulse():

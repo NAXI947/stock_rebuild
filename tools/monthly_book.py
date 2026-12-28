@@ -1550,6 +1550,57 @@ def stock_exit_sheet(pg, ns, first, stop):
             "成本","往返费率(bp)","触发原因","状态","退出价格","净收益","参数摘要","可用时间"],stock_rows,{12})
 
 
+def policy_sheets(pg, namespace, first, stop, now=None):
+    """Reuse the exact API projection on the monthly service's read-only connection."""
+    from contextlib import nullcontext
+    from modules.strategy_hermes import restriction_impacts
+    from modules.stock_penetration import rule_tracking
+
+    class MonthlyLedger:
+        ns = namespace
+
+        def _connect(self):
+            return nullcontext(self)
+
+        def transaction(self):
+            return pg.transaction()
+
+        def execute(self,*args):
+            # Match PostgresLedger without changing the caller's JSON adapters.
+            from psycopg.types.json import set_json_loads
+            cur = pg.cursor()
+            set_json_loads(lambda raw:raw.decode("utf-8"),context=cur)
+            return cur.execute(*args)
+
+    ledger = MonthlyLedger()
+    now = now or datetime.now(CHINA)
+    cal = obj(pg.execute("SELECT config FROM v22_accounts WHERE ns=%s",(namespace,)).fetchone()[0]).get("calendar",[])
+    query = f"start={first}&end={stop-timedelta(days=1)}"
+    rows,events = [],[]
+    for label,fn in [("ETF",restriction_impacts.read),("个股",rule_tracking.read_rule_tracking)]:
+        result = fn(ledger,cal,query,now=now)
+        data = result.get("impacts",result)
+        if not data.get("algorithm"):
+            continue
+        for dimension,items in [("大盘",data["by_regime"]),*data["by_period"].items(),
+                                ("纪元",data["by_lifecycle"]),("规则内子原因",data["sub_breakdowns"])]:
+            for r in items:
+                key = r.get("id") or r.get("epoch") or r.get("regime") or "/".join(
+                    r[k] for k in ("rule_id","board_group","market_regime_at_decision","sub_reason"))
+                rows.append([label,dimension,key,r["triggers"],r["unique_triggers"],r["decided"],
+                             r["pending"],r["positive_rate"],D(r["net_impact_cny"]),data["algorithm"],now.isoformat()])
+        for r in data["events"]:
+            amount = D(r["rule_impact_cny"]) if r["rule_impact_cny"] is not None else None
+            events.append([label,r["event_key"],r["at"],r.get("symbol") or r["etf"],r["rule_id"],
+                           r["sub_reason"],r["board_group"],r["market_regime_at_decision"],r["execution_regime"],
+                           r["entry_regime"],r["epoch"],r["evidence_quality"],r["lifecycle_state"],
+                           amount if r["dedup_primary"] else None,amount if r["global_primary"] else None,
+                           r.get("pending_reason"),r.get("pending_note"),"是" if r["global_primary"] else "否"])
+    return [("规则贡献",["资产","口径","分组","触发","主项","判定","待评估","正向率","净影响元","算法","截止时间"],rows,set()),
+            ("规则主项",["资产","事件键","触发时刻","标的","规则","子原因","板块","大盘","执行档","入场档","纪元",
+                        "证据","生命周期","规则内元","总账元","待评估代码","待评估原因","总账主项"],events,set())]
+
+
 def export_month(pg, db, ns, month, output, *, start_day=None):
     """Replace the generated draft atomically. Store manually signed copies separately."""
     first=date.fromisoformat(month+"-01")
@@ -1630,6 +1681,8 @@ def export_month(pg, db, ns, month, output, *, start_day=None):
     if stock_sheet:
         sheets.append(stock_sheet)
     sheets.extend(stock_dual_sheets(pg, ns, first, stop))
+    if hasattr(pg,"pgconn") and first<stop:
+        sheets.extend(policy_sheets(pg,ns,first,stop))
     write_xlsx(output,sheets)
     return dict(month=month,cycles=len(cycles),fills=len(fills),eligible_exits=len(exits),guard_rows=len(guards),
                 sector_rows=len(main),

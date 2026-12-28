@@ -1,10 +1,11 @@
 """Exercise the shared stream through the same HTTP and WebSocket listener."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
 import json
 import os
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep
 import unittest
 from unittest.mock import Mock, patch
@@ -90,6 +91,65 @@ class MarketStreamTest(unittest.TestCase):
         _, queued, _ = publish_snapshot(self.ledger, snapshot, key=key)
         if queued:
             self.assertEqual(market_snapshots.dispatch_market(self.ledger, self.cache), "SENT")
+
+    def test_tracking_broadcast_releases_slots_and_rechecks_every_caller(self):
+        path = "/api/v2/workspace/restriction-impacts"
+        tracking = self.server.tracking
+        original_finish = tracking.finish
+        for failure in (False, True):
+            release, drained, other_drained = Event(), Event(), Event()
+
+            def finish(key, *args):
+                original_finish(key, *args)
+                (drained if key[-1] == "q=same" else other_drained).set()
+
+            def read(ledger, calendar, qs):
+                if qs != "q=same":
+                    return {"query": qs}
+                if not release.wait(4):
+                    raise AssertionError("test blocked")
+                if failure:
+                    raise ValueError()
+                return {"same": True}
+            with patch("modules.strategy_hermes.restriction_impacts.read", side_effect=read) as fn, \
+                    patch.object(tracking, "finish", side_effect=finish), ThreadPoolExecutor(max_workers=4) as pool:
+                try:
+                    group = [pool.submit(self.request,path+"?q=same") for _ in range(4)]
+                    deadline = monotonic()+3
+                    while monotonic()<deadline:
+                        with tracking.lock:
+                            if tracking.followers==3 and not tracking.detached:
+                                break
+                        sleep(.005)
+                    else:
+                        self.fail("followers retained request threads")
+                    self.assertEqual(self.request(path+"?q=same",auth=False)[0],401)
+                    self.assertEqual(self.request(path+"?q=same")[0],503)
+                    self.assertEqual(self.request(path+"?q=different"),(200,{"query":"q=different"}))
+                    self.assertTrue(other_drained.wait(2))
+                    self.assertEqual(self.request("/health")[0],200)
+                    self.assertEqual(fn.call_count,2)
+                    available = []
+                    try:
+                        for _ in range(3):
+                            self.assertTrue(self.server.read_slots.acquire(False))
+                            available.append(1)
+                    finally:
+                        for _ in available:
+                            self.server.read_slots.release()
+                finally:
+                    release.set()
+                results = [f.result(timeout=5) for f in group]
+                # A client can consume Content-Length before the server's finally
+                # block closes the detached sockets and returns the read slot.
+                self.assertTrue(drained.wait(2), "broadcast did not finish cleanup")
+                self.assertEqual(results,[results[0]]*4)
+                self.assertEqual(results[0][0],400 if failure else 200)
+                self.assertEqual(fn.call_count,2)
+            self.assertFalse(tracking.groups)
+            self.assertEqual(tracking.followers,0)
+        with patch("modules.strategy_hermes.restriction_impacts.read",return_value={"next":1}):
+            self.assertEqual(self.request(path+"?q=same"),(200,{"next":1}))
 
     def test_auth_origin_ticket_reuse_and_snapshot_contract(self):
         self.publish("original")

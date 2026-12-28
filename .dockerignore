@@ -14,6 +14,7 @@
 !web/nginx.conf
 !web/index.html
 !web/app.js
+!web/strategy-policy.js
 !web/style.css
 !web/data-updates.js
 !web/data-updates.css

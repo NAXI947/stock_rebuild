@@ -123,6 +123,27 @@ class SafetyTests(Base):
         self.now += timedelta(seconds=11)
         return pid
 
+    def test_dry_run_blocks_new_policy_buy_but_reconciles_existing_receipt(self):
+        # Inherited in-flight order in a temporary protocol directory. No broker or relay.
+        pid = self.start()
+        self.cfg["trigger_boundary"] = "dry_run"
+        self.f = LiveFollower(self.cfg, self.store, self.ledger, now_fn=lambda: self.now)
+        target = sim("512880.SH", at(9, 41), 1000, 1000)
+        target.update(policy_version=1, policy_history=[{"version": 1}])
+        self.positions.append(target)
+        self.heartbeat()
+        self.snap()
+        self.assertEqual(len(self.pending()), 1)
+        self.receipt(pid, "PARTIAL_CANCELLED", 100, rev=2)
+        for _ in range(2):
+            result = self.go()
+            self.assertEqual(result["emitted"], [])
+            self.assertIn("TRIGGER_BOUNDARY:dry_run", result["blocked"])
+            self.assertEqual(self.pending(), [])  # Final receipts retire the original instruction.
+        row = self.ledger.db.execute("SELECT filled,last_rev,is_final FROM parent WHERE id=?", (pid,)).fetchone()
+        self.assertEqual(tuple(row), (100, 2, 1))
+        self.assertEqual(self.ledger.db.execute("SELECT sum(owned) FROM live_cycle").fetchone()[0], 100)
+
     def test_cancel_outbox_recovers_identical_bytes(self):
         from unittest.mock import patch
         pid = self.start()

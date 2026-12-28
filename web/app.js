@@ -305,6 +305,10 @@ async function api(path, method="GET", body) {
       FILL_NOT_FOUND:"未找到对应的成交记录",
       SCREEN_BUSY:"形态筛选正在计算中，请稍候片刻再试",
       SCREEN_UNAVAILABLE:"形态筛选服务暂时繁忙，请稍候重试",
+      POLICY_READ_ONLY:"新预约已关闭，已生效策略继续执行",SIMULATIONS_DISABLED:"组合试算尚未开放",
+      INVALID_STRATEGY_POLICY:"请检查仓位、席位、偏离倍数和涨幅范围",
+      POLICY_CUTOFF:"当日预约已过 08:55 截点，请等待盘前应用",PREVIEW_EXPIRED:"版本或生效日已变化，请重新预览",
+      SIMULATION_QUEUE_FULL:"已有三项试算，请稍后重试",STALE_POLICY_VERSION:"预约版本已变化，请刷新",
       HTTP_BUSY:"服务请求繁忙，请稍候重试",
       TEMP_STORAGE_LIMIT:"临时空间已达上限，请稍后下载"};
     throw new Error(errors[data.error] || data.error || "服务请求失败");
@@ -3482,6 +3486,11 @@ async function renderValidation() {
   // 区块顺序：结论 2 指标 → 收益曲线 → 队列表 → 新闻表 →（折叠）限制规则影响。
   $("screen").replaceChildren(head,validationMetrics(data),ruleFold,validationChart(data),engineTable(data),newsCompareTable(news),
     restrictionImpactsCard(impacts));
+  if (window.StrategyPolicy) {
+    $("screen").append(window.StrategyPolicy.dimensions(impacts,(from,to)=>{
+      validationUI.start=from;validationUI.end=to;validationUI.eventPage=1;return renderValidation();
+    }),window.StrategyPolicy.center(api,apiRoot+"/strategy-policy",data.range,impacts));
+  }
 }
 
 // News plan P2: news window operations, shown on the runtime status page.

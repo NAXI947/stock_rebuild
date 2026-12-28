@@ -7,14 +7,13 @@ Strictly read-only with zero external provider HTTP/SDK calls. Mirrors
 - ETF comparisons use the simulated ETF account. Stock returns come from entry-linked
   minute exits with a stock version, independent of ETF threshold revisions.
 """
-from collections import Counter, OrderedDict, defaultdict
-from concurrent.futures import Future
+from collections import Counter, defaultdict
+from modules.strategy_hermes import rule_dimensions as dims
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from hashlib import sha256
 import json
-from threading import Lock
 from urllib.parse import parse_qs
 
 from modules.strategy_hermes import ratchet_v22 as exits
@@ -593,47 +592,7 @@ def _summarize_track(items):
     )
 
 
-class _TrackingCache:
-    """Bounded process-local results. Never hold the lock during a simulation."""
-
-    def __init__(self):
-        self._lock = Lock()
-        self._ready = OrderedDict()
-        self._pending = {}
-
-    def get(self, key, compute):
-        with self._lock:
-            body = self._ready.get(key)
-            if body is not None:
-                self._ready.move_to_end(key)
-            else:
-                pending = self._pending.get(key)
-                owner = pending is None
-                if owner:
-                    pending = self._pending[key] = Future()
-        if body is not None:
-            return json.loads(body)
-        if not owner:
-            return json.loads(pending.result())
-        try:
-            result = compute()
-            # Page and export remove different fields. Never share mutable rows.
-            body = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()
-            with self._lock:
-                if len(body) <= 4 * 1024 * 1024:
-                    self._ready[key] = body
-                    if len(self._ready) > 8:
-                        self._ready.popitem(last=False)
-            pending.set_result(body)
-            return result
-        except BaseException as exc:
-            pending.set_exception(exc)
-            raise
-        finally:
-            with self._lock:
-                del self._pending[key]
-
-
+_TrackingCache = dims.SnapshotCache
 _results = _TrackingCache()
 
 
@@ -673,6 +632,8 @@ def _compute(ledger, calendar, query_string="", *, now=None):
                 "SELECT DISTINCT cal_date FROM supplier_trade_calendar WHERE exchange='SSE' AND is_open"
             ).fetchall()}
         days = sorted(days)
+        first = conn.execute("SELECT min(trade_date)::text FROM stk_pen_runs WHERE ns=%s",(ledger.ns,)).fetchone()[0]
+        markets, market_runs = dims.market_days(conn, days, start, end, now, ledger.ns)
         series = market_regime.stored_series(conn, at=now) if _has(conn, "supplier_market_batches") else {}
 
         param_sets = []
@@ -826,23 +787,26 @@ def _compute(ledger, calendar, query_string="", *, now=None):
     # Fingerprint the actual inputs rather than just the latest run: backfills,
     # revised exits and corrected bars can all change a previously read date.
     inputs = dict(
-        state=state, param_sets=param_sets, days=days, series=series, runs=runs,
+        markets=markets, market_runs=market_runs, state=state, param_sets=param_sets, days=days, series=series, runs=runs,
         cands_by_run=cands_by_run, picks_by_run=picks_by_run, entries_by_run=entries_by_run,
         gates_by_run=gates_by_run, fallbacks_by_run=fallbacks_by_run, exits_by_run=exits_by_run,
         stock_bars=stock_bars, etf_bars=etf_bars, session_windows=session_windows, sched_horizon=sched_horizon,
     )
     digest = sha256(json.dumps(inputs, sort_keys=True, default=str, ensure_ascii=False,
                                separators=(",", ":")).encode()).digest()
-    key = (ledger.ns, start, end, mode, strategy_version, digest)
+    key = (ledger.ns, start, end, mode, strategy_version, EVAL_VERSION, dims.enabled("RULE_DIMENSIONS"), now.date(), digest)
     data = _results.get(key, lambda: _evaluate(**inputs))
     # Current parameters can take effect between requests without a DB write.
     data["thresholds"] = _threshold_snapshot(state, param_sets, data.pop("versions_used"), now)
+    data["impacts"].update(available_days=[d for d in days if d<=now.date().isoformat()][-401:],
+                           earliest=max(first or start,(now.date()-timedelta(days=400)).isoformat()))
     data.update(observed_at=now.isoformat(), range=dict(start=start, end=end), mode=mode)
     return data
 
 
 def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_run, entries_by_run,
-              gates_by_run, fallbacks_by_run, exits_by_run, stock_bars, etf_bars, session_windows, sched_horizon):
+              gates_by_run, fallbacks_by_run, exits_by_run, stock_bars, etf_bars, session_windows, sched_horizon,
+              markets=None, market_runs=None):
     capital = decimal(state["capital"]) if state.get("capital") else STANDARD_CAPITAL
     etf_exec = execution_rules(state) if state else ExecutionRules("etf_default")
     # Helpers for causal market regime & threshold schedules.
@@ -1107,6 +1071,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             rule_id=rule_id, category=rule["category"], mechanism=rule["mechanism"],
             trade_date=day_s, at=at_dt.isoformat(), slot=r["slot"], run_id=r["id"],
             etf=r["etf"], symbol=symbol, asset_type=asset_type, board_type=board_type,
+            research_version=r.get("strategy_version"), research_mode=r.get("mode"),
             regime=regime, stage=stage, reason=reason, detail=detail,
             ref_price=_text(use_ref), compare_price=_text(_dec(compare_price)),
             t1_return=_text(t1_val, Decimal("0.000001")),
@@ -1411,6 +1376,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
         total_net_impact_cny=str(entry_net + r2_net + dyn_exit_net + hold_net),
     )
 
+    dimensions = dims.enrich(events, state, RULES, markets or {}, market_runs or {}, stock=True)
     for ev in events:
         for k in ("_impact", "_t1", "_eval", "_entry_primary"):
             ev.pop(k, None)
@@ -1426,6 +1392,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
         tracks=tracks_out,
         by_bucket=by_bucket_out,
         impacts=dict(
+            **dimensions,exit_samples=sum(len(x) for x in exits_by_run.values()),
             categories=categories_out,
             mechanisms=mechanisms_out,
             totals=totals,

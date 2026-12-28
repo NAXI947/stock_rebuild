@@ -18,7 +18,7 @@ def _day_high(row, quote, cutoff):
         return None
 
 
-def published_event(report, context, regime, atr_by_code, *, strategy_revision=None, daily_by_code=None):
+def published_event(report, context, regime, atr_by_code, *, strategy_revision=None, daily_by_code=None, policy_contract=False):
     """``strategy_revision`` is the account's effective revision; ``daily_by_code`` maps an ETF to
     its stored 20-session closes ``{"closes": [...] or None, "as_of", "coverage", "basis", "reason"}``
     (see ``daily_trend.stored_closes``)."""
@@ -73,19 +73,26 @@ def published_event(report, context, regime, atr_by_code, *, strategy_revision=N
                     turnover=observed.get("mean_amount_cny") if observed.get("sessions", 0) >= 3 else None,
                 )
             )
-            if exits.is_v221(strategy_revision):
+            if policy_contract or exits.is_v221(strategy_revision):
                 daily = (daily_by_code or {}).get(code) or {}
                 choices[-1]["daily_trend"] = dict(
                     daily_trend(daily.get("closes"), choices[-1]["reference_price"], as_of=daily.get("as_of")),
                     coverage=daily.get("coverage", 0), c20_basis=daily.get("basis"),
                     unknown_reason=daily.get("reason"))
-            if exits.is_v223(strategy_revision):
+            if policy_contract or exits.is_v223(strategy_revision):
                 # Previous close of the same frozen quote: the no-chase guard measures the day gain from it.
                 choices[-1]["prev_close"] = options[code]["quote"].get("prev_close")
-            if exits.is_v224(strategy_revision):
+            if policy_contract or exits.is_v224(strategy_revision):
                 # Day high of the same frozen quote; ``market_quotes`` is the round's frozen market snapshot.
                 choices[-1]["day_high"] = _day_high((context.get("market_quotes") or {}).get(code),
                                                     options[code]["quote"], cutoff)
+            if policy_contract:
+                c = choices[-1]
+                c["fact_quality"] = dict(
+                    daily_trend="READY" if c["daily_trend"].get("status")=="READY" else
+                        c["daily_trend"].get("unknown_reason") or "MISSING_DAILY",
+                    prev_close="READY" if c["prev_close"] else "MISSING_PREVIOUS",
+                    day_high="READY" if c["day_high"] else "MISSING_OR_LATE_HIGH")
             if strategy_revision:
                 choices[-1]["explicit_selection"] = True
                 choices[-1]["atr_facts"] = (facts if isinstance(facts, dict) else
@@ -100,4 +107,5 @@ def published_event(report, context, regime, atr_by_code, *, strategy_revision=N
         regime=regime,
         sectors=signals,
         choices=choices,
+        **(dict(projection_version=1,market_snapshot_id=request["market_snapshot_id"]) if policy_contract else {}),
     )

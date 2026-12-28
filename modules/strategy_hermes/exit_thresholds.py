@@ -178,6 +178,7 @@ def schedule(ledger, raw, reason, now=None, operator="workspace"):
     if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 200:
         raise ThresholdError("REASON_REQUIRED")
     with ledger._connect() as conn, conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (ledger.ns,))
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (ledger.ns + ":exit-parameters",))
         state, calendar = _account(conn, ledger.ns)
         if state is None:
@@ -203,6 +204,7 @@ def cancel(ledger, version, now=None):
     if type(version) is not int:
         raise ThresholdError("INVALID_VERSION")
     with ledger._connect() as conn, conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (ledger.ns,))
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (ledger.ns + ":exit-parameters",))
         row = conn.execute(
             f"""UPDATE exit_parameter_sets SET status='CANCELLED', cancelled_at=%s

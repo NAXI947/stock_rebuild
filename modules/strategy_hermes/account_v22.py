@@ -7,6 +7,7 @@ from decimal import Decimal as D
 
 from . import ratchet_v22 as exits
 from .ledger import fingerprint
+from . import policy_events as shadow
 from .simulator import (
     ExecutionRules,
     affordable,
@@ -89,6 +90,8 @@ def account(capital, parameters=None, costs=None, *, strategy_revision=None):
 
 
 def record(state, event, reason, code=None, **details):
+    if state.get("policy_version"):
+        details["policy_version"] = state["policy_version"]
     state["audit"].append(
         dict(event=event["id"], data_at=event["data_at"], published_at=event["at"], reason=reason, etf=code, **details)
     )
@@ -105,6 +108,8 @@ def order(state, event, code, action, reason, **facts):
         data_at=event["data_at"],
         **facts,
     )
+    if state.get("policy_version"):
+        item.update(policy_version=state["policy_version"], strategy_policy=deepcopy(state["strategy_policy"]))
     owner = state["positions"].get(code) if action != "BUY" else None
     if state.get("execution_rules") or state.get("strategy_revision") or (owner or {}).get("fee_version"):
         unit = owner.get("fee_unit", "FILL") if owner else ("ORDER" if state.get("strategy_revision") else "FILL")
@@ -182,6 +187,10 @@ def allocate(state, event):
         return
     cap = decimal(state["capital"])
     limit, ratio = CAPS[state["regime"]]
+    single = D(".25")
+    if "strategy_policy" in state:
+        cap_rule = state["strategy_policy"]["caps"][state["regime"]]
+        limit,ratio,single = cap_rule["slots"], D(cap_rule["total"]), D(cap_rule["single"])
     pending = [o for o in state["orders"] if o["action"] == "BUY" and o["state"] == "PENDING"]
     # v225: cycles opened under the red light before the switch are never followed live, so they hold no live slot.
     exclude_red = exits.is_v225(state.get("strategy_revision"))
@@ -205,7 +214,18 @@ def allocate(state, event):
             record(state, event, "SECTOR_OCCUPIED", code)
             continue
         room = cap * ratio - used - reserved
-        budget = min(cap * ratio / limit, cap * D(".25"), room, decimal(state["cash"]) - reserved)
+        budget = min(cap * ratio / limit, cap * single, room, decimal(state["cash"]) - reserved)
+        if "_comparisons" in event:
+            def allocation(table):
+                c = table[state["regime"]]
+                available = cap*D(c["total"])-used-reserved
+                amount = min(cap*D(c["total"])/c["slots"],cap*D(c["single"]),available,
+                             decimal(state["cash"])-reserved)
+                if count>=c["slots"] or available<cap*D(".10") or amount<=0:
+                    return "WAIT" if pending else "BLOCK"
+                return str(amount.quantize(D(".01"),rounding="ROUND_DOWN"))
+            shadow.observe(state,event,code,"LIMIT_"+state["regime"],"caps",
+                           dict(used=str(used),reserved=str(reserved),occupied=count),allocation)
         if count >= limit or room < cap * D(".10") or budget <= 0:
             # Only a pending reservation can release quota to the next rank of this round.
             if pending:
@@ -288,6 +308,14 @@ def record_admitted_sale(state, event, code, reason, price, *, overlay=None):
 
 
 def allows_reentry(state, event, row, signal, calendar):
+    mode = state.get("strategy_policy",{}).get("cooldown")
+    if mode == "STRICT_SAME_DAY":
+        return False
+    if mode == "DISABLED":
+        return True
+    if mode == "EXEMPT_NEW_STRENGTHEN":
+        return (signal.get("phase") in ("NEW","STRENGTHEN") and row.get("explicit_selection") is True
+                and not signal.get("duplicate_evidence") and bool(signal.get("evidence_key")))
     settlement = state.get("stop_settlements", {}).get(row["etf"])
     if not state.get("strategy_revision") or not settlement or calendar is None:
         return False
@@ -323,7 +351,17 @@ def weak_v221(state, event, code, pos, day):
     if sale_locked_today(pos["book"], moment(event["at"]).date()):
         record(state, event, "SKIP_WEAK_T0_LOCKED", code)
         return
-    if event["slot"] == "09:35":
+    weak = state.get("strategy_policy",{}).get("weak",{})
+    if "_comparisons" in event:
+        def confirmation(w):
+            if event["slot"]=="09:35" and w["skip_morning"]:
+                return "SKIP_WEAK_MORNING_SLOT"
+            return exits.weak_confirmation(state["quotes"].get(code),_report_quote_clock(state,event["at"]),
+                    polled_at=pos.get("quote_polled_at"),paused=bool(state["paused"]),
+                    check_price=w["check_price"]) or "CONFIRMED"
+        shadow.observe(state,event,code,"WEAK_CONFIRMATION_HOLD","weak",dict(quote=state["quotes"].get(code),
+                       slot=event["slot"]),confirmation,lambda x:x["check_price"] or x["skip_morning"])
+    if event["slot"] == "09:35" and weak.get("skip_morning",True):
         record(state, event, "SKIP_WEAK_MORNING_SLOT", code)
         return
     new_day = day not in pos["weak_days"]
@@ -338,7 +376,8 @@ def weak_v221(state, event, code, pos, day):
     diagnostics = {}
     blocked = exits.weak_confirmation(q, _report_quote_clock(state, event["at"]),
                                       polled_at=pos.get("quote_polled_at"),
-                                      paused=bool(state["paused"]), diagnostics=diagnostics)
+                                      paused=bool(state["paused"]), diagnostics=diagnostics,
+                                      check_price=weak.get("check_price",True))
     if blocked:
         record(state, event, blocked, code, **diagnostics)
         return
@@ -388,7 +427,19 @@ def report(state, event, calendar=None):
             if direction == "UP" and event["slot"] == "09:35":
                 direction = "HOLD"  # the 09:35 five-minute pulse neither counts nor clears weak days
             if direction == "HOLD" and v222_position(pos):
-                policy = pos["strategy_revision"]["weak_policy"]
+                policy = state.get("strategy_policy",{}).get("weak",pos["strategy_revision"]["weak_policy"])
+                if pos["weak_days"] and not signal.get("duplicate_evidence") and "_comparisons" in event:
+                    def repair(w):
+                        if event["slot"] not in w["late_repair_slots"]:
+                            return "KEEP"
+                        ok = exits.late_repair_confirmed(state["quotes"].get(code),
+                            _report_quote_clock(state,event["at"]),polled_at=pos.get("quote_polled_at"),
+                            paused=bool(state["paused"]),
+                            require_vwap_and_prev_close=w["repair_requires_vwap_and_prev_close"])
+                        return "CLEAR" if ok else "KEEP"
+                    shadow.observe(state,event,code,"WEAK_CONFIRMATION_HOLD","weak",
+                        dict(quote=state["quotes"].get(code),slot=event["slot"]),repair,
+                        lambda w:bool(w["late_repair_slots"]))
                 if (pos["weak_days"] and not signal.get("duplicate_evidence")
                         and event["slot"] in policy["late_repair_slots"]
                         and exits.late_repair_confirmed(
@@ -439,11 +490,23 @@ def report(state, event, calendar=None):
             continue
         reason = None
         signal = signals.get(row["sector"], {})
-        limit, gain = exits.chase_gain(state.get("strategy_revision"), state["regime"],
+        policy = state.get("strategy_policy",{})
+        revision = state.get("strategy_revision")
+        if policy:
+            revision = dict(revision,chase_guard=policy["chase_guard"])
+        limit, gain = exits.chase_gain(revision, state["regime"],
                                        row.get("reference_price"), row.get("prev_close"))
         high_limit, high_gain, day_high = exits.chase_high(
-            state.get("strategy_revision"), state["regime"], row.get("reference_price"), row.get("day_high"),
+            revision, state["regime"], row.get("reference_price"), row.get("day_high"),
             row.get("prev_close"))
+        shadow.entry(state,event,code,row.get("reference_price"),row.get("prev_close"),
+                     row.get("day_high"),row.get("daily_trend") or {})
+        if state["stopped"].get(code)==day and "_comparisons" in event:
+            def cooldown(mode):
+                alt = dict(state,strategy_policy=dict(policy,cooldown=mode))
+                return "PASS" if allows_reentry(alt,event,row,signal,calendar) else "BLOCK"
+            shadow.observe(state,event,code,"STOP_COOLDOWN_TODAY","cooldown",dict(signal=signal),cooldown,
+                           lambda x:x!="DISABLED")
         if signal.get("state") != "UP":
             reason = "SKIP_DIRECTION"
         elif row["verified"] is not True or not row.get("limit_ratio") or decimal(row["limit_ratio"]) <= 0:
@@ -457,7 +520,7 @@ def report(state, event, calendar=None):
             or decimal(row.get("reference_price") or "0") <= 0
         ):
             reason = "SKIP_ENTRY_FACTS"
-        elif (v221_account(state) and state["regime"] == "RANGE_ROTATION"
+        elif (v221_account(state) and policy.get("range_ma20",True) and state["regime"] == "RANGE_ROTATION"
               and (row.get("daily_trend") or {}).get("status") == "READY"
               and not (row["daily_trend"]["above"] is True and row["daily_trend"]["slope_nonnegative"] is True)):
             reason = "SKIP_NON_BULLISH_DAILY_IN_RANGE"
@@ -488,7 +551,7 @@ def report(state, event, calendar=None):
             record(state, event, "CHASE_HIGH_UNKNOWN", code)
         late = False
         if v221_account(state):
-            if (state["regime"] == "RANGE_ROTATION"
+            if (policy.get("range_ma20",True) and state["regime"] == "RANGE_ROTATION"
                     and (row.get("daily_trend") or {}).get("status") != "READY"):
                 record(state, event, "DAILY_TREND_UNKNOWN", code)
             if red(state, event["at"]):
@@ -508,7 +571,8 @@ def report(state, event, calendar=None):
         if state.get("strategy_revision"):
             candidate["entry_evidence_key"] = signal.get("evidence_key")
             if state["stopped"].get(code) == day:
-                state["stop_settlements"][code]["evidence_keys"].append(signal["evidence_key"])
+                if code in state.get("stop_settlements",{}) and signal.get("evidence_key"):
+                    state["stop_settlements"][code]["evidence_keys"].append(signal["evidence_key"])
                 record(state, event, "STOP_COOLDOWN_EXEMPT", code)
         state["queue"].append(candidate)
     allocate(state, event)
@@ -563,8 +627,22 @@ def buy_quote(state, event, o, q, calendar, dispatch=None):
         basis = exits.effective_atr(state["regime"], c.get("atr"), c["limit_ratio"], revision)
         o.update(effective_atr=str(basis), atr_source="MEASURED" if c.get("atr") is not None else "REGIME_DEFAULT")
     ref = decimal(c["reference_price"])
-    low, high = ref * (1 - D(".25") * basis), ref * (1 + D(".35") * basis)
-    if not low <= price <= high:
+    policy = o.get("strategy_policy",{})
+    band = policy.get("band",{})
+    low = ref * (1 - D(band.get("lower",".25")) * basis)
+    high = ref * (1 + D(band.get("upper",".35")) * basis)
+    if policy:
+        revision = dict(revision,chase_guard=policy["chase_guard"])
+    if "_comparisons" in event:
+        shadow.entry(state,event,code,q["price_cny"],q.get("prev_close"),q.get("high_cny"))
+        def inside(b):
+            return "PASS" if not b["enabled"] or (ref*(1-D(b["lower"])*basis) <= price
+                    <= ref*(1+D(b["upper"])*basis)) else "BLOCK"
+        shadow.observe(state,event,code,"PRICE_DEVIATION_CANCEL","band",
+                       dict(price=str(price),ref=str(ref),basis=str(basis)),inside,lambda x:x["enabled"])
+    if band.get("enabled",True) and not low <= price <= high:
+        if policy:
+            o["band"] = dict(low=str(low),high=str(high),last_price=str(price),ref=str(ref),basis=str(basis))
         cancel(state, event, o, "SKIP_PRICE_DEVIATION", last_price=str(price), low=str(low), high=str(high))
         return
     # v223: the price may have run on since the report; the guard is checked again on the fill quote.
@@ -638,6 +716,8 @@ def book_buy_fill(state, event, o, q, quantity, ask, day, next_day, *, actual=No
     result = buy(book, rules, quantity, ask, day, next_day, actual=actual)
     state["cash"] = book.pop("cash")
     p.update(book=book, sector=c["sector"])
+    if o.get("policy_version"):
+        p.update(policy_version=o["policy_version"],strategy_policy=deepcopy(o["strategy_policy"]))
     if v221_account(state):
         flagged = c.get("fast_exit") is True or red(state, event["at"])
         p.update(fast_exit=flagged, sys_risk_at_open=flagged)
@@ -872,6 +952,9 @@ def quote(state, event, calendar, dispatch=None):
         lines = exits.overlay_lines(pos, state["parameters"])
         reason = exits.overlay_reason(pos, q, lines)
         if reason:
+            shadow.observe(state,event,code,"RED_OVERLAY_SELL","red_overlay",
+                           dict(price=q["price_cny"],lines=lines),lambda x:reason if x else "HOLD")
+        if reason and state.get("strategy_policy",{}).get("red_overlay",True):
             request_sale(state, event, code, reason, q["price_cny"], overlay=lines)
     o = active(state, code)
     if o:

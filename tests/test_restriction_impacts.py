@@ -98,6 +98,13 @@ class RestrictionImpactsIntegration(unittest.TestCase):
         self.ledger = PostgresLedger(replace(settings, namespace=self.ns), "FROZEN")
         self.ledger.migrate()
         self.bars = ProductBars(self.ledger, self.ns)
+        # The test cutoff is fixed. Make fixture availability independent of the CI wall clock.
+        from unittest.mock import patch
+        fixture_clock = patch("daily_bar_fixtures.datetime")
+        clock = fixture_clock.start()
+        self.addCleanup(fixture_clock.stop)
+        from datetime import timedelta
+        clock.now.side_effect = [datetime(2026,12,22,19,tzinfo=CHINA)+timedelta(seconds=i) for i in range(100)]
         self.token = "tok-" + uuid4().hex
         self.batch_id = "ri-obs-" + uuid4().hex
         self.addCleanup(self.clean)
@@ -277,6 +284,10 @@ class RestrictionImpactsIntegration(unittest.TestCase):
                   ('tickflow','159992.SZ','2026-12-17T09:37:00+08:00',1.020,%s),
                   ('tickflow','159980.SZ','2026-12-16T10:37:00+08:00',0.990,%s)
                 ON CONFLICT DO NOTHING""", (self.batch_id, self.batch_id, self.batch_id))
+            conn.execute("""CREATE TABLE IF NOT EXISTS v22_quotes (
+                ns text NOT NULL REFERENCES v22_accounts ON DELETE CASCADE, etf text NOT NULL,
+                event_id text NOT NULL, observed_at timestamptz NOT NULL, quote jsonb NOT NULL,
+                PRIMARY KEY(ns,event_id,etf))""")
             # The account's own quote at 10:49:55 is fresher than the 10:37 TickFlow observation and carries the book.
             conn.execute("""INSERT INTO v22_quotes(ns,etf,event_id,observed_at,quote)
                 VALUES (%s,'159980.SZ','quotes:2026-12-16T10:49:55+08:00:159980.SZ','2026-12-16T10:49:55+08:00',%s)""",
@@ -469,6 +480,17 @@ class RestrictionImpactsIntegration(unittest.TestCase):
         rule = next(r for r in res["rules"] if r["rule_id"] == "LIMIT_RANGE_ROTATION")
         self.assertEqual((rule["triggers"], rule["unique_targets"], rule["net_impact_cny"]), (2, 1, "225.00"))
         self.assertEqual(res["totals"]["entry_net_impact_cny"], "225.00")
+        # The first candidate occupies the earlier day's slot until the 15:00 close.
+        state["audit"].append(dict(event="octop-cap2",etf="510030.SH",reason="SKIP_ACCOUNT_LIMIT",
+                                   regime="RANGE_ROTATION",last_price="1.000",
+                                   published_at="2026-12-16T10:00:00+08:00"))
+        with self.ledger._connect() as conn:
+            conn.execute("UPDATE v22_accounts SET body=%s WHERE ns=%s",(json.dumps(state),self.ns))
+        full = ri.read(self.ledger,DAYS,"start=2026-12-15&end=2026-12-16",now=now)
+        part = ri.read(self.ledger,DAYS,"start=2026-12-16&end=2026-12-16",now=now)
+        self.assertEqual(part["events"],[r for r in full["events"] if r["trade_date"]=="2026-12-16"])
+        self.assertEqual(len(part["events"]),1)
+        self.assertFalse(part["events"][0]["global_primary"])
 
     def test_causal_thresholds_and_live_connected_badges(self):
         from copy import deepcopy

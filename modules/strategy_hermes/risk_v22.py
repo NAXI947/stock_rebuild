@@ -82,6 +82,9 @@ def premarket(state, event):
         raise ValueError("premarket input arrived after open")
     state["regime"] = event["regime"]
     day = at.date().isoformat()
+    if event.get("strategy_policy"):
+        from .strategy_policy import apply_policy
+        apply_policy(state, event["strategy_policy"], event["at"])
     change = event.get("exit_parameters")
     if change:
         # A workbench threshold set takes effect here, before the open, and resets every position
@@ -97,9 +100,9 @@ def premarket(state, event):
         )
         for pos in state["positions"].values():
             exits.apply_parameters(pos, day, _regime_for(pos, state["regime"]), parameters, version)
-        return
-    for pos in state["positions"].values():
-        exits.reprice(pos, day, _regime_for(pos, state["regime"]), state["parameters"])
+    else:
+        for pos in state["positions"].values():
+            exits.reprice(pos, day, _regime_for(pos, state["regime"]), state["parameters"])
 
 
 def _regime_for(pos, regime):

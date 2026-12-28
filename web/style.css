@@ -1289,3 +1289,16 @@ body.page-login #login-form:has(button[type="submit"]:disabled) #login-status:no
   body.page-login .login-panel { padding: 22px 18px 20px; margin-top: min(8vh, 64px); }
   body.page-login .login-panel h1 { font-size: 23px; margin-bottom: 18px; }
 }
+
+.policy-view { min-width:0; margin-block:16px; }
+.policy-view summary { cursor:pointer; font-weight:650; color:var(--brand); }
+.policy-view .actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:12px 0; }
+.policy-view select { max-width:min(100%,19rem); }
+.policy-table { overflow-x:auto; margin:10px 0; }
+.policy-table table { width:100%; font-variant-numeric:tabular-nums; }
+.policy-table td { white-space:normal; overflow-wrap:anywhere; }
+.policy-table input[type=number] { max-width:6rem; }
+.policy-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:12px; }
+.policy-fields label { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.policy-fields input[type=number] { width:6rem; }
+.policy-view input[type=checkbox] { width:18px; height:18px; accent-color:var(--brand); }

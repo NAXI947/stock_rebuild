@@ -298,6 +298,10 @@ class LiveAccount(_BaseAccount):
         # Match PostgresLedger.publish lock order (namespace lock before account row) to prevent deadlocks.
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (self.ledger.ns,))
 
+    def _apply_event(self, conn, state, event, calendar):
+        from .. import policy_events
+        policy_events.process(conn,self.ledger.ns,state,event,calendar,apply)
+
     def _refresh_views(self, conn, state, event):
         # The account row lock orders even same-clock and late receipts.
         state["view_revision"] = state.get("view_revision", 0) + 1

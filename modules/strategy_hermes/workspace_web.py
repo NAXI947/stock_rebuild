@@ -9,6 +9,7 @@ import sys
 from urllib.parse import parse_qs
 
 import psycopg
+from . import rule_dimensions
 from shared_kernel.diagnostics import record as record_error
 
 from . import actual_trades, qmt_position_sync
@@ -34,6 +35,7 @@ from .stage2.worker import SLOTS
 
 API = "/api/v2/workspace"
 ASSETS = {"":("index.html","text/html"), "/":("index.html","text/html"),
+          "/strategy-policy.js":("strategy-policy.js","text/javascript"),
           "/app.js":("app.js","text/javascript"), "/style.css":("style.css","text/css"),
           "/data-updates.js":("data-updates.js","text/javascript"),
           "/data-updates.css":("data-updates.css","text/css"),
@@ -345,6 +347,32 @@ def _backfill_route(env, ledger, calendar):
 def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused, maintenance, macro_file, mapping_file=None,
            lr_history_file=None, hot_history_file=None):
     method,path=env["REQUEST_METHOD"],env["PATH_INFO"]
+    base = API+"/strategy-policy"
+    if path==base or path.startswith(base+"/"):
+        from . import strategy_policy as policies, policy_simulations as jobs
+        from hashlib import sha256
+        owner = sha256(env["HTTP_AUTHORIZATION"].encode()).hexdigest()
+        routes = {("GET",base):("read",set()),("POST",base+"/preview"):("preview",{"policy"}),
+                  ("POST",base):("schedule",{"policy","reason","preview_id"}),
+                  ("POST",base+"/cancel"):("cancel",{"version"})}
+        try:
+            if (method,path) in routes:
+                action,fields=routes[method,path]
+                body=_body(env,allowed=fields) if fields else {}
+                return (201 if action=="schedule" else 200),policies.handle(ledger,action,body)
+            if method=="POST" and path==base+"/simulate":
+                body=_body(env,allowed={"start","end","policy","mode"})
+                return 202,jobs.submit(ledger,owner,body)
+            if path.startswith(base+"/simulations/"):
+                tail=path[len(base+"/simulations/"):].split("/")
+                if len(tail)==1 and method=="GET":
+                    page=int(parse_qs(env.get("QUERY_STRING","")).get("page",["1"])[0])
+                    return 200,jobs.status(ledger,owner,tail[0],page=page)
+                if tail[1:]==["cancel"] and method=="POST":
+                    return 202,jobs.status(ledger,owner,tail[0],cancel=True)
+            raise APIError(405,"METHOD_NOT_ALLOWED")
+        except policies.Error as exc:
+            raise APIError(exc.status,exc.code) from None
     if path == API+"/candidate-validation/export":
         if method != "GET":
             raise APIError(404, "NOT_FOUND")
@@ -662,6 +690,8 @@ def application(ledger,token,*,calendar=(),fallback=None,touch_file=None,eod_fil
                 status,data=_route(env,ledger,queue,calendar,fallback,touch_file,eod_file,paused,maintenance,macro_file,mapping_file,
                                    lr_history_file,hot_history_file)
                 raw=encode(data).encode()
+        except rule_dimensions.Busy:
+            status,raw=503,encode(dict(error="HTTP_BUSY", retry_after=3)).encode()
         except APIError as exc:
             status,raw=exc.status,encode({"error":exc.code}).encode()
         except actual_trades.FillNotFound:
@@ -679,7 +709,9 @@ def application(ledger,token,*,calendar=(),fallback=None,touch_file=None,eod_fil
             headers=headers+[("Retry-After","2")]
         start_response(f"{status} {HTTPStatus(status).phrase}",headers)
         return [raw]
-    return market_application(handle,ledger,fallback,expected)
+    app = market_application(handle,ledger,fallback,expected)
+    app.tracking_authorized = lambda env: authorized(env,expected)
+    return app
 
 
 def main(argv=None):

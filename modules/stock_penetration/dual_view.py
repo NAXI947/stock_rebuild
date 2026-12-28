@@ -101,6 +101,9 @@ def read(ledger, query="", *, tracking=False):
             result["ranks"] = _json(conn.execute("""SELECT ranks FROM stk_dual_frames
                 WHERE ns=%s AND experiment=%s AND frame_key=%s""",(ns,exp,chosen)).fetchone()[0])
         if tracking:
+            result["frame_count"] = conn.execute("""SELECT count(DISTINCT report_fk) FROM stk_dual_frames
+                WHERE ns=%s AND experiment=%s AND day BETWEEN %s AND %s
+                  AND summary->'reference' ?& ARRAY['PURE','FUSED']""",args).fetchone()[0]
             result["replay"] = paired_replay(conn,args)
             daily = defaultdict(dict)
             for t,d,body in conn.execute("""SELECT track,day,body FROM stk_dual_daily

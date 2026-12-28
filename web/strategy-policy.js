@@ -61,6 +61,7 @@
     }
     draw();return wrap;
   }
+  const percent = ratio => Number((Number(ratio)*100).toFixed(4))+"%";
   const cents = v => Math.round(Number(v || 0)*100);
   function sum(rows,perRule=false) {
     const primary=rows.filter(r=>perRule?r.dedup_primary:r.global_primary);
@@ -382,10 +383,10 @@
           group("两批建仓 · 关闭时按整笔预算建仓");
           editor.append(check("启用分批",s,"enabled"));
           toggles(s,"regimes",markets);
-          const first=number(s.tranche_ratios,0,30,70),second=el("output",Number(s.tranche_ratios[1])*100+"%");
+          const first=number(s.tranche_ratios,0,30,70),second=el("output",percent(s.tranche_ratios[1]));
           first.addEventListener("input",()=>{
             const v=100-Number(first.value);
-            s.tranche_ratios[1]=String(Number((v/100).toFixed(6)));second.textContent=String(Number(v.toFixed(4)))+"%";
+            s.tranche_ratios[1]=String(Number((v/100).toFixed(6)));second.textContent=percent(s.tranche_ratios[1]);
           });
           editor.append(field("首批 %",first),field("第二批",second),
             field("间隔交易秒数",number(s,"min_trading_seconds",1,100000,1)),
@@ -551,7 +552,7 @@
         const inputs=el("div",null,"policy-fields"),out=el("div"),note=el("p",null,"muted");
         section.append(el("h2",names[key]),el("p","v"+mod.version+" · "+desc(mod.current)+" · "+
           (lanes[mod.lane_state]||mod.lane_state)+(mod.pending?" · v"+mod.pending.version+" 等待回执":"")+
-          (mod.receipt?" · 最近回执 "+mod.receipt.outcome+" "+mod.receipt.acked_at.slice(0,19).replace("T"," "):"")));
+          (mod.receipt?" · 最近回执 "+mod.receipt.outcome+" "+new Date(mod.receipt.acked_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}):"")));
         if(!mod.ready)section.append(el("p","基础设施未就绪，开启操作已锁定。","policy-warning"));
         if(mod.receipt?.detail?.error)section.append(el("p",mod.receipt.detail.error,"policy-warning"));
         let serial=0;
@@ -629,9 +630,13 @@
       if(area==="stock"&&data.research){
         const r=data.research;
         const info=el("section",null,"card policy-view");
-        info.append(el("h2","冻结研究参数 · "+r.strategy_version),table(["成分股","ADV5 下限","主板追高线","创业板追高线","往返成本"],
-          [["Top "+r.top_n,Number(r.adv5_min_cny)/1e8+" 亿元",Number(r.mainboard_chase_gain)*100+"%",Number(r.growth_chase_gain)*100+"%",
-            "个股 "+r.roundtrip_bps.STOCK+" / ETF "+r.roundtrip_bps.ETF+" bps"]]));
+        const params=el("dl",null,"policy-research");
+        for(const [label,value] of [["成分股","Top "+r.top_n],["ADV5 下限",Number(r.adv5_min_cny)/1e8+" 亿元"],
+          ["主板追高线",percent(r.mainboard_chase_gain)],["创业板追高线",percent(r.growth_chase_gain)],
+          ["个股往返成本",r.roundtrip_bps.STOCK+" bps"],["ETF 往返成本",r.roundtrip_bps.ETF+" bps"]]){
+          const entry=el("div");entry.append(el("dt",label,"muted"),el("dd",value));params.append(entry);
+        }
+        info.append(el("h2","冻结研究参数 · "+r.strategy_version),params);
         nodes.push(info);
       }
       host.replaceChildren(...nodes);

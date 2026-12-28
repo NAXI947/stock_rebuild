@@ -1324,3 +1324,5 @@ body.page-login #login-form:has(button[type="submit"]:disabled) #login-status:no
 .policy-limit input[type=checkbox]{flex:0 0 18px;}
 .policy-limit input:disabled {opacity:.6;}
 .policy-table:has(.policy-limit) table {min-width:675px;}
+.policy-research {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr)); gap:14px; margin:16px 0 4px;}
+.policy-research dd {margin:5px 0 0; font-weight:650; font-variant-numeric:tabular-nums;}

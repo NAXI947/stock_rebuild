@@ -109,3 +109,18 @@ test("exposure freezes experiment and P1/P2, drain acknowledgement distinguishes
   assert.ok(view.all().some(n=>n.value==="baseline"&&n.disabled));
   assert.ok(view.all().some(n=>n.textContent?.includes("已停新买，正在清退")));
 });
+
+test("research ratios render without floating point tails and receipts use Shanghai time",async()=>{
+  const lane=current=>({version:1,ready:true,lane_state:"ACTIVE",current,history:[]});
+  const modules={stock_penetration:lane({enabled:true,sampling:true,fixed:true,exit_replay:true}),
+    stock_dual:lane({mode:"observe",experiment:"baseline"})};
+  modules.stock_dual.receipt={outcome:"APPLIED",acked_at:"2026-12-29T01:03:04+00:00"};
+  const research={strategy_version:"v1.4",top_n:15,adv5_min_cny:"200000000",mainboard_chase_gain:"0.07",
+    growth_chase_gain:"0.13",roundtrip_bps:{STOCK:"15",ETF:"4"}};
+  const view=window.StrategyPolicy.modules(async()=>({modules,research,threshold_version:0,
+    book:{positions:0,orders:0,tracks:{}}}),"/api","stock",()=>{});
+  await new Promise(resolve=>setImmediate(resolve));
+  const values=view.all().filter(n=>n.tag==="dd").map(n=>n.textContent);
+  assert.deepEqual(values,["Top 15","2 亿元","7%","13%","15 bps","4 bps"]);
+  assert.ok(view.all().some(n=>n.textContent?.includes("09:03:04")));
+});

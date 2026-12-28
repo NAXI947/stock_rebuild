@@ -303,7 +303,9 @@ class LiveV22Worker:
         self.capital = capital or os.environ.get("AUTO_CYCLE_REFERENCE_CAPITAL") or "50000.00"
         self.costs = costs if costs is not None else parse_costs_config(os.environ.get("MODEL_COSTS_CONFIG"))
         self.strategy_revision = strategy_revision
-        if strategy_revision is None and os.environ.get("MODEL_STRATEGY_REVISION_CONFIG"):
+        if getattr(ledger,"module_managed",False) is True and getattr(ledger,"modules",None):
+            self.strategy_revision=ledger.modules.revision
+        elif strategy_revision is None and os.environ.get("MODEL_STRATEGY_REVISION_CONFIG"):
             self.strategy_revision = json.loads(os.environ["MODEL_STRATEGY_REVISION_CONFIG"])
         raw_threshold = failure_threshold or int(os.environ.get("HERMES_V22_FAILURE_THRESHOLD") or "6")
         if not 1 <= raw_threshold <= 100:
@@ -325,13 +327,19 @@ class LiveV22Worker:
         return regime, data_at
 
     def _enqueue_alerts(self, state):
-        if not self.qq_enabled or not state:
+        from ..module_policies import qq_on
+        if not state or not qq_on(self.source,self.qq_enabled):
             return
         alerts = state.get("alerts") or []
         if not alerts:
             return
         with self.source._connect() as conn, conn.transaction():
+            since=None
+            if getattr(self.source,"modules",None):
+                since=conn.execute("SELECT qq_changed FROM module_bootstrap WHERE ns=%s",(self.source.ns,)).fetchone()[0]
             for item in alerts:
+                if since and moment(item["at"])<since:
+                    continue
                 day, reason, code = item["key"]
                 event_key = f"v22-alert:{day}:{reason}:{code or 'ACCOUNT'}"
                 title = ALERT_TITLES.get(reason, f"⚠️ v2.2 风控提醒：{reason}")
@@ -383,6 +391,10 @@ class LiveV22Worker:
         state = None
         for event in sorted(due, key=lambda e: moment(e["at"])):
             if event["kind"] == "premarket":
+                if getattr(self.source,"modules",None):
+                    self.source.modules.applier.ensure(now)
+                    if self.source.modules.applier.day!=day:
+                        return
                 self._switch_revision(day)
             state = self._premarket(event) if event["kind"] == "premarket" else self.store.process(event)
             self._done.add(event["id"])
@@ -416,8 +428,8 @@ class LiveV22Worker:
         if current.get("strategy_revision") == target:
             self.store.pending_revision = None
             return
-        if current.get("queue") or any(o["action"] in ("BUY", "ADD") and o["state"] == "PENDING"
-                                       for o in current.get("orders", [])):
+        from ..strategy_policy import pending_buy
+        if pending_buy(current):
             LOG.warning("strategy revision %s waits: pending buys remain", target["id"])
             return
         stamp = day + "T09:00:00+08:00"
@@ -454,7 +466,8 @@ class LiveV22Worker:
             return state
 
     def deliver_alerts(self):
-        if self.qq_enabled:
+        from ..module_policies import qq_on
+        if qq_on(self.source,self.qq_enabled):
             self._enqueue_alerts(self.store.read())
 
     def published(self, conn, report, context, *, deferred_notices=None):
@@ -577,7 +590,7 @@ def monitor_worker(ledger, cache, args, paused):
                 maintenance=worker.maintenance,
                 paused=paused,
                 fetch_enabled=provider_enabled,
-                alerts=worker.deliver_alerts if worker.qq_enabled else None,
+                alerts=worker.deliver_alerts if worker.qq_enabled or getattr(ledger,"modules",None) else None,
                 independent_feed=True,
             )
             worker.quote_monitor = monitor

@@ -66,3 +66,46 @@ test("local decision pricing excludes overlaps, unknowns, and equality at the ca
   assert.equal(run().unknown.CHASE_DAY_GAIN,1);
   assert.equal(run().releases.CHASE_DAY_GAIN,1);
 });
+
+test("policy config moved to management, static assessment is lazy, gain gates are explicit",async()=>{
+  const app=readFileSync("web/app.js","utf8");
+  assert.ok(!app.includes('center(api,apiRoot+"/strategy-policy",data.range'));
+  const html=readFileSync("web/index.html","utf8");
+  for(const page of ["stock-policy","strategy-policy"])assert.ok(html.split('id="admin-navigation"')[1].includes('data-page="'+page+'"'));
+  const p={caps:{RANGE_ROTATION:{slots:3,single:"0.25",total:"0.7"}},band:{enabled:true,lower:"0.25",upper:"0.35"},
+    chase_guard:{max_day_gain:{RANGE_ROTATION:null},max_day_high_gain:{RANGE_ROTATION:"0.02"}},
+    weak:{late_repair_slots:[]},range_ma20:true,red_overlay:true};
+  const calls=[];
+  let draft;
+  const api=async (path,method,data)=>{
+    calls.push(path);
+    if(path.includes("restriction-impacts"))return {events:[]};
+    if(path.endsWith("preview")){draft=data.policy;return {changed:[],existing_positions:[]};}
+    return {current:p,defaults:p,editable:true,history:[],version:0};
+  };
+  const form=center(api,"/strategy-policy",{});
+  form.open=true;form.listeners.toggle();await new Promise(resolve=>setImmediate(resolve));
+  const find=text=>form.all().find(n=>n.textContent===text);
+  assert.deepEqual(calls,["/strategy-policy"]);
+  const gate=form.all().find(n=>n.className==="policy-limit");
+  assert.equal(gate.children[1].disabled,true);
+  gate.children[0].checked=true;gate.children[0].listeners.change();
+  assert.equal(gate.children[1].disabled,false);
+  await find("预览变更").click();
+  assert.equal(draft.chase_guard.max_day_gain.RANGE_ROTATION,"0.02");
+  await find("局部评估").click();
+  assert.deepEqual(calls,["/strategy-policy","/strategy-policy/preview","/restriction-impacts"]);
+});
+
+test("exposure freezes experiment and P1/P2, drain acknowledgement distinguishes holdings",async()=>{
+  const lane=current=>({version:1,ready:true,lane_state:"ACTIVE",current,history:[]});
+  const modules={stock_penetration:lane({enabled:true,sampling:true,fixed:true,exit_replay:true}),
+    stock_dual:lane({mode:"drain",experiment:"baseline"})};
+  const view=window.StrategyPolicy.modules(async()=>({modules,threshold_version:4,
+    book:{positions:1,orders:0,frozen_version:3,tracks:{}}}),"/api","stock",()=>{});
+  await new Promise(resolve=>setImmediate(resolve));
+  const boxes=view.all().filter(n=>n.type==="checkbox");
+  assert.ok(boxes[0].disabled&&boxes[1].disabled);
+  assert.ok(view.all().some(n=>n.value==="baseline"&&n.disabled));
+  assert.ok(view.all().some(n=>n.textContent?.includes("已停新买，正在清退")));
+});

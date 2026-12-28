@@ -409,7 +409,8 @@ class IntradayBreadth:
             return None
         LOG.warning("intraday breadth data stale for %ss: %s", int(result["stale_seconds"]),
                     ",".join(result["stale_reasons"]))
-        if not self.qq_enabled:
+        from ..module_policies import qq_on
+        if not qq_on(self.ledger,self.qq_enabled):
             return "LOGGED"
         day = result["trade_date"]
         key = f"v22-alert:{day}:INTRADAY_DATA_STALE:ACCOUNT"

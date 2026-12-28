@@ -99,7 +99,7 @@ def checkpoint(conn, ns, frame, accounts, versions, rows, events, summary):
     return True
 
 
-def tick(ledger, collector, days, ids, paused, *, clock=None, settings=None):
+def tick(ledger, collector, days, ids, paused, *, clock=None, settings=None, modules=None):
     """Return True while this lane owns legacy acquisition for the current slot."""
     mode, exp = settings or config()
     if mode=="off" or paused():
@@ -193,6 +193,13 @@ def tick(ledger, collector, days, ids, paused, *, clock=None, settings=None):
     if paused():
         return True
     with ledger._connect() as conn, conn.transaction():
+        if modules:
+            from modules.strategy_hermes.module_policies import frame_mode
+            mode=frame_mode(conn,ns,modules)
+            if mode is None:
+                batch.receipts(conn)
+                batch.finish(conn)
+                return True
         now = clock()
         risk = read_snapshot(conn,ns,"intraday-risk")
         if active:
@@ -215,7 +222,8 @@ def tick(ledger, collector, days, ids, paused, *, clock=None, settings=None):
                 if src:
                     r.setdefault("evidence",{})[name] = {k:v for k,v in src.items() if k!="payload"}
         batch.receipts(conn)
-        summary = dict(mode=mode,regime=regime,fallback=fallback,report=report,risk=frame["risk"],
+        summary = dict(mode=mode,config_versions={k:m["version"] for k,m in (modules or {}).items()},
+                       regime=regime,fallback=fallback,report=report,risk=frame["risk"],
                        risk_state=(risk or {}).get("state"),version=frame["version"],
                        count=len(rows),valid=sum("E" in r for r in rows.values()),depth=queue,
                        volume_samples=sum(bool(r.get("volume_known")) for r in rows.values()),

@@ -156,7 +156,7 @@ def mark(state,gaps):
 def replay(opening,events,spec):
     from .stage2.v22_replay import apply
     from .stage2.v22_monitor import scope
-    from .ratchet_v22 import is_v225
+    from .ratchet_v22 import is_v225, is_v226
     cal = Calendar(opening["calendar"])
     ref = deepcopy(opening["body"])
     alt = deepcopy(ref)
@@ -194,7 +194,13 @@ def replay(opening,events,spec):
                         events=index+1,failed_event=e["id"],changes=[],changed=0)
         candidate=deepcopy(e)
         candidate.pop("strategy_policy",None)
-        alt.update(strategy_policy=spec["policy"],policy_version=ref.get("policy_version",0)+1)
+        # The active revision advances in apply(strategy_revision). Never give a pre-v226
+        # account v226 capabilities just because a simulation crosses that boundary.
+        policy = spec["policy"]
+        if "stop_recovery" in policy and not is_v226(alt.get("strategy_revision")):
+            gaps.add("REQUIRES_V226")
+            policy = {k:v for k,v in policy.items() if k not in ("priority_guard","staged_entry","stop_recovery")}
+        alt.update(strategy_policy=policy,policy_version=ref.get("policy_version",0)+1)
         if kind=="snapshot" and any(o["state"]=="PENDING" and o["etf"] not in e.get("books",{})
                                     for o in alt["orders"]):
             gaps.add("BOOK_COVERAGE")

@@ -42,9 +42,9 @@ class Engine(TestCase):
     def test_feature_rollout(self):
         with patch.dict(os.environ,{"APP_ENV":"production"},clear=True):
             self.assertTrue(sp.enabled("RULE_DIMENSIONS"))
-            self.assertFalse(sp.enabled("STRATEGY_POLICY"))
-            self.assertFalse(sp.enabled("POLICY_SIMULATIONS"))
-            os.environ.update(ENABLE_STRATEGY_POLICY="true",ENABLE_RULE_DIMENSIONS="false")
+            self.assertTrue(sp.enabled("STRATEGY_POLICY"))
+            self.assertTrue(sp.enabled("POLICY_SIMULATIONS"))
+            os.environ.update(ENABLE_STRATEGY_POLICY="true",ENABLE_POLICY_SIMULATIONS="false",ENABLE_RULE_DIMENSIONS="false")
             self.assertTrue(sp.enabled("STRATEGY_POLICY"))
             self.assertFalse(sp.enabled("RULE_DIMENSIONS"))
             self.assertFalse(sp.enabled("POLICY_SIMULATIONS"))

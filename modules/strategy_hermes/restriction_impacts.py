@@ -467,6 +467,17 @@ def _rule_live_status(rule_id, revision, policy=None):
         enabled = {"RED_OVERLAY_SELL":policy["red_overlay"],"RANGE_NON_BULLISH_DAILY":policy["range_ma20"],
                    "PRICE_DEVIATION_CANCEL":policy["band"]["enabled"],
                    "STOP_COOLDOWN_TODAY":policy["cooldown"]!="DISABLED"}
+        if "stop_recovery" in policy:
+            staged = policy["staged_entry"]
+            priority = policy["priority_guard"]
+            weak = policy["weak"]
+            enabled.update(PRIORITY_DEMOTION_BLOCK=priority["enabled"] and bool(
+                priority["strict_block_slots"] or priority["strict_block_regimes"] or priority["hard_block_reasons"]),
+                SKIP_ADD_EXTREME_PANIC=staged["enabled"] and bool(staged["regimes"]),
+                SUPERSEDED_BY_STAGED_ADD=staged["enabled"] and bool(staged["regimes"]),
+                T0_CLOSE_RECOVERED_CANCELLED=policy["stop_recovery"]["t0_close_unlock"],
+                WEAK_CONFIRMATION_HOLD=bool(weak["skip_morning"] or weak["check_price"] or
+                    weak["late_repair_slots"] or policy["stop_recovery"]["overnight_review_mode"]!="DISABLED"))
         if not enabled.get(rule_id,True):
             return out(False,"政策已关闭，后续对照独立列示")
     known = isinstance(revision, dict)

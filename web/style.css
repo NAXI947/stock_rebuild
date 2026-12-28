@@ -1302,3 +1302,25 @@ body.page-login #login-form:has(button[type="submit"]:disabled) #login-status:no
 .policy-fields label { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .policy-fields input[type=number] { width:6rem; }
 .policy-view input[type=checkbox] { width:18px; height:18px; accent-color:var(--brand); }
+
+.switch-kpis { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0; }
+.switch-kpis > div { padding:14px;border:1px solid var(--line,#dfe5ed);border-radius:10px;min-width:0; }
+.switch-kpis strong { display:block;margin-top:8px;font-size:1.14rem;overflow-wrap:anywhere; }
+.policy-view .policy-group { grid-column:1/-1;margin:14px 0 0;padding-top:16px;border-top:1px solid var(--line,#ddd); }
+.policy-view .is-changed { outline:2px solid #d79726;outline-offset:2px; }
+.policy-view .policy-warning { color:#9d5012;background:#fff4dc;border-radius:8px;padding:12px; }
+.policy-view input:not([type=checkbox]),.policy-view select { min-width:0;max-width:100%; }
+.policy-view .policy-fields { margin:16px 0;grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr)); }
+.policy-view .policy-fields input:not([type=checkbox]),.policy-view .policy-fields select {max-width:55%;}
+.policy-view .policy-fields label {min-width:0;}
+.policy-link {display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:flex-end;margin-bottom:10px;}
+@media(max-width:780px){.switch-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.switch-kpis > div{padding:10px}}
+
+.policy-table:has(input[type=number]) table {min-width:620px;}
+.policy-table:has(input[type=number]) td:first-child {min-width:80px;white-space:nowrap;}
+.policy-table input[type=number] {width:5.2rem;min-width:4.25rem!important;}
+.policy-view .actions label {display:flex;gap:6px;align-items:center;flex-wrap:wrap;}
+.policy-limit {display:flex;align-items:center;gap:6px;}
+.policy-limit input[type=checkbox]{flex:0 0 18px;}
+.policy-limit input:disabled {opacity:.6;}
+.policy-table:has(.policy-limit) table {min-width:675px;}

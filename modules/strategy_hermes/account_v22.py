@@ -142,6 +142,11 @@ def is_v226_account(state):
     return exits.is_v226(state.get("strategy_revision"))
 
 
+def _rule(state, key):
+    """Version two overrides only managed fields; v1 reads the active revision after every switch."""
+    return state.get("strategy_policy", {}).get(key) or state["strategy_revision"][key]
+
+
 def is_extreme_panic(state, at):
     """True when same-day sys_risk metrics cross the v226 extreme-panic gate."""
     rev = state.get("strategy_revision")
@@ -151,7 +156,7 @@ def is_extreme_panic(state, at):
     if risk.get("trade_date") != moment(at).date().isoformat():
         return False
     metrics = risk.get("metrics") or {}
-    cfg = rev["staged_entry"]
+    cfg = _rule(state, "staged_entry")
     up = metrics.get("up_ratio")
     ld = metrics.get("limit_down_count")
     try:
@@ -296,8 +301,8 @@ def allocate(state, event):
         booked = budget.quantize(D(".01"), rounding="ROUND_DOWN")
         extra_order = {}
         if is_v226_account(state):
-            staged_cfg = state["strategy_revision"]["staged_entry"]
-            if state["regime"] in staged_cfg["regimes"]:
+            staged_cfg = _rule(state, "staged_entry")
+            if staged_cfg.get("enabled", True) and state["regime"] in staged_cfg["regimes"]:
                 first_ratio = decimal(staged_cfg["tranche_ratios"][0])
                 first_budget = (booked * first_ratio).quantize(D(".01"), rounding="ROUND_DOWN")
                 add_budget = (booked - first_budget).quantize(D(".01"), rounding="ROUND_DOWN")
@@ -711,8 +716,9 @@ def buy_quote(state, event, o, q, calendar, dispatch=None):
         if c.get("slot") not in late:
             cancel(state, event, o, "SKIP_INTRADAY_SYS_RISK")
             return
-    if is_v226_account(state) and c.get("slot") == "09:35":
-        after = time.fromisoformat(state["strategy_revision"]["priority_guard"]["morning_fill_after"])
+    if (is_v226_account(state) and c.get("slot") == "09:35"
+            and _rule(state,"priority_guard").get("morning_enabled",True)):
+        after = time.fromisoformat(_rule(state,"priority_guard")["morning_fill_after"])
         if clock.time() < after or moment(event["at"]).time() < after:
             o["last_block"] = "WAIT_MORNING_GATE"
             return
@@ -846,7 +852,9 @@ def book_buy_fill(state, event, o, q, quantity, ask, day, next_day, *, actual=No
 
 def _v226_priority_block(state, event, row, fallback_flag):
     """Hard-block unreliable priority assignments in v226 (strict in BEAR_DEFENSE and 09:35)."""
-    cfg = state["strategy_revision"]["priority_guard"]
+    cfg = _rule(state,"priority_guard")
+    if not cfg.get("enabled",True):
+        return None
     hard = set(cfg["hard_block_reasons"])
     demotion = row.get("demotion") or ""
     prefix = demotion.split(":", 1)[0] if demotion else ""
@@ -865,7 +873,7 @@ def _v226_priority_block(state, event, row, fallback_flag):
 def _maybe_confirm_add(state, event, code, pos, direction):
     """Path ② confirmation add on later rounds when market is NORMAL and trend holds."""
     rev = state["strategy_revision"]
-    staged_cfg = rev["staged_entry"]
+    staged_cfg = _rule(state, "staged_entry")
     if state["regime"] not in staged_cfg["regimes"]:
         return
     if direction not in ("UP", "HOLD"):
@@ -908,7 +916,7 @@ def _maybe_confirm_add(state, event, code, pos, direction):
 def _maybe_dip_add(state, event, code, pos, q, clock):
     """Path ① dip-stabilization add (exempt from normal RED, blocked by extreme panic)."""
     rev = state["strategy_revision"]
-    staged_cfg = rev["staged_entry"]
+    staged_cfg = _rule(state, "staged_entry")
     if pos["regime"] not in staged_cfg["regimes"] and state["regime"] not in staged_cfg["regimes"]:
         return
     if clock.time() >= time(14, 55) or state["paused"]:
@@ -976,7 +984,7 @@ def add_quote(state, event, o, q, calendar, dispatch=None):
     if red(state, event["at"]):
         rev = o.get("strategy_revision") or state.get("strategy_revision") or {}
         exempt = (o["reason"] == "STAGED_DIP_ADD"
-                  and (rev.get("staged_entry") or {}).get("dip_exempt_normal_red", False))
+                  and (o.get("strategy_policy",{}).get("staged_entry") or rev.get("staged_entry") or {}).get("dip_exempt_normal_red", False))
         if not exempt:
             cancel(state, event, o, "SKIP_INTRADAY_SYS_RISK")
             pos["add_budget"] = "0.00"
@@ -1118,6 +1126,10 @@ def sell_quote(state, event, o, q, dispatch=None):
     review_from = o.get("bridge_review_from") or moment(o["at"]).date().isoformat()
     if review_from < day.isoformat() and o.get("reviewed_day") != day.isoformat():
         morning = state["morning"].get(code)
+        revision = state.get("strategy_revision")
+        stop = state.get("strategy_policy",{}).get("stop_recovery")
+        if stop and exits.is_v226(revision):
+            revision = dict(revision,stop_recovery=stop)
         decision = exits.overnight(
             o,
             pos,
@@ -1127,7 +1139,7 @@ def sell_quote(state, event, o, q, dispatch=None):
             and (not pos.get("strategy_revision") or moment(morning[2]) <= moment(event["at"]))
             else None,
             received_at=event["at"],
-            account_revision=state.get("strategy_revision"),
+            account_revision=revision,
         )
         if decision == "WAIT":
             return
@@ -1135,7 +1147,7 @@ def sell_quote(state, event, o, q, dispatch=None):
             cancel(state, event, o, "OVERNIGHT_REVIEW_CANCELLED")
             if o["reason"] == "STOP_LOSS_HIT":
                 new_floor = exits.locked_overnight_stop(
-                    pos, state.get("strategy_revision"), cancel_price=q["price_cny"]
+                    pos, revision, cancel_price=q["price_cny"]
                 )
                 pos.update(
                     cancelled_stop=True,
@@ -1363,7 +1375,7 @@ def sys_risk(state, event):
         if item["action"] == "ADD":
             rev = item.get("strategy_revision") or state.get("strategy_revision") or {}
             exempt = (item["reason"] == "STAGED_DIP_ADD"
-                      and (rev.get("staged_entry") or {}).get("dip_exempt_normal_red", False)
+                      and (item.get("strategy_policy",{}).get("staged_entry") or rev.get("staged_entry") or {}).get("dip_exempt_normal_red", False)
                       and not is_extreme_panic(state, event["at"]))
             if not exempt:
                 reason = "SKIP_ADD_EXTREME_PANIC" if is_extreme_panic(state, event["at"]) else "SKIP_INTRADAY_SYS_RISK"
@@ -1406,7 +1418,9 @@ def cutoff(state, event):
         q = state["quotes"].get(code)
         if not q or q.get("tradeable") is not True:
             continue
-        cfg = state["strategy_revision"]["stop_recovery"]
+        cfg = _rule(state,"stop_recovery")
+        if not cfg.get("t0_close_unlock",True):
+            continue
         buf = decimal(cfg["close_unlock_buffer"])
         avg = exits.vwap(q)
         price = decimal(q["price_cny"])

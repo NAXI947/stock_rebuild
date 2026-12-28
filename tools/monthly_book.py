@@ -1579,7 +1579,15 @@ def policy_sheets(pg, namespace, first, stop, now=None):
 
     ledger = MonthlyLedger()
     now = now or datetime.now(CHINA)
-    cal = obj(pg.execute("SELECT config FROM v22_accounts WHERE ns=%s",(namespace,)).fetchone()[0]).get("calendar",[])
+    config,body = pg.execute("SELECT config,body FROM v22_accounts WHERE ns=%s",(namespace,)).fetchone()
+    cal = obj(config).get("calendar",[])
+    history = obj(body).get("policy_history",[])
+    def policy_at(at):
+        active = next((h for h in reversed(history) if h["effective_at"] <= at),None)
+        if not active:
+            return [0,"P0"]
+        from modules.strategy_hermes.strategy_policy import validator
+        return [active["version"],validator(active["policy"])]
     query = f"start={first}&end={stop-timedelta(days=1)}"
     rows,events = [],[]
     for label,fn in [("ETF",restriction_impacts.read),("个股",rule_tracking.read_rule_tracking)]:
@@ -1600,10 +1608,11 @@ def policy_sheets(pg, namespace, first, stop, now=None):
                            r["sub_reason"],r["board_group"],r["market_regime_at_decision"],r["execution_regime"],
                            r["entry_regime"],r["epoch"],r["evidence_quality"],r["lifecycle_state"],
                            amount if r["dedup_primary"] else None,amount if r["global_primary"] else None,
-                           r.get("pending_reason"),r.get("pending_note"),"是" if r["global_primary"] else "否"])
+                           r.get("pending_reason"),r.get("pending_note"),"是" if r["global_primary"] else "否",
+                           *(policy_at(r["at"]) if label=="ETF" else [None,None])])
     return [("规则贡献",["资产","口径","分组","触发","主项","判定","待评估","正向率","净影响元","算法","截止时间"],rows,set()),
             ("规则主项",["资产","事件键","触发时刻","标的","规则","子原因","板块","大盘","执行档","入场档","纪元",
-                        "证据","生命周期","规则内元","总账元","待评估代码","待评估原因","总账主项"],events,set())]
+                        "证据","生命周期","规则内元","总账元","待评估代码","待评估原因","总账主项","事件时策略版本","校验器"],events,set())]
 
 
 def export_month(pg, db, ns, month, output, *, start_day=None):

@@ -3,6 +3,7 @@
 The ETF monitor never waits for a research request. Retain only the latest batch
 per feed, with the original receive time; subscriptions do not create threads.
 """
+from contextlib import contextmanager
 from datetime import datetime
 import os
 from threading import Condition
@@ -12,10 +13,28 @@ from ..simulator import CHINA
 _guard = Condition()
 _active = {}
 _latest = {}
+_control = None
+
+
+@contextmanager
+def bind(control):
+    global _control
+    previous, _control = _control, control
+    try:
+        yield
+    finally:
+        _control = previous
+
+
+def enabled():
+    control = _control
+    if control is not None:
+        return control.last_known_applied["stock_dual"]["lane_state"] == "ACTIVE"
+    return os.environ.get("STK_DUAL_MODE","off").strip().lower() in ("observe","paper","drain")
 
 
 def observe(config, name, fetch):
-    if os.environ.get("STK_DUAL_MODE","off").strip().lower() not in ("observe","paper","drain"):
+    if not enabled():
         return fetch()
     key = (str(config), name)
     with _guard:

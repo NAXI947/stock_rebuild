@@ -860,7 +860,7 @@ def locked_overnight_stop(pos, revision=None, *, cancel_price=None):
     """Locked stop floor after an overnight STOP_LOSS_HIT review cancels the exit."""
     cost = decimal(pos["cost"])
     old_stop = decimal(pos["stop_loss_price"])
-    if not is_v226(revision):
+    if not is_v226(revision) or revision["stop_recovery"].get("overnight_review_mode") == "LEGACY":
         return max(old_stop, cost * D(".995"))
     cfg = revision["stop_recovery"]
     stop_floor = old_stop * (1 + decimal(cfg["overnight_floor_stop_buffer"]))
@@ -895,7 +895,10 @@ def overnight(order, pos, quote, morning_state, *, received_at=None, account_rev
     ):
         return "FILL"
     effective_rev = account_revision if is_v226(account_revision) else pos.get("strategy_revision")
-    if is_v226(effective_rev) and reason == "STOP_LOSS_HIT":
+    mode = (effective_rev or {}).get("stop_recovery",{}).get("overnight_review_mode","V226")
+    if mode == "DISABLED" and reason == "STOP_LOSS_HIT":
+        return "FILL"
+    if mode == "V226" and is_v226(effective_rev) and reason == "STOP_LOSS_HIT":
         received_clock = moment(received_at or quote["observed_at"]).time()
         cfg = effective_rev["stop_recovery"]
         deadline = time.fromisoformat(cfg["overnight_review_deadline"])

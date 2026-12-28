@@ -231,7 +231,8 @@ class _BaseAccount:
         before = state["quotes"].copy()
         effective = self._annotate_admission(conn, state, event)
         changes = []
-        if self.qq_enabled:
+        from ..module_policies import qq_on
+        if qq_on(self.ledger,self.qq_enabled,conn):
             effective = dict(effective, _execution_changes=changes)
         self._apply_event(conn, state, effective, Calendar(json.loads(config)["calendar"]))
         for code, row in state["quotes"].items():

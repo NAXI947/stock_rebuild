@@ -1,9 +1,9 @@
 "use strict";
 (() => {
   const regimes = {BEAR_DEFENSE:"熊市防守", RANGE_ROTATION:"震荡轮动", BULL_OFFENSE:"牛市进攻", UNKNOWN:"未知"};
-  const title = {caps:"仓位",band:"偏离带",cooldown:"止损冷却",range_ma20:"震荡 MA20",
+  const title = {priority_guard:"顺位与早盘门控",staged_entry:"分批建仓",stop_recovery:"止损恢复",caps:"仓位",band:"偏离带",cooldown:"止损冷却",range_ma20:"震荡 MA20",
     red_overlay:"红灯叠加卖出",weak:"转弱与修复",chase_guard:"禁追高"};
-  const labels = {QUEUED:"排队中",RUNNING:"计算中",CANCEL_REQUESTED:"取消中",CANCELLED:"已取消",
+  const labels = {PENDING_ACK:"等待回执",ACK_FAILED:"应用失败",QUEUED:"排队中",RUNNING:"计算中",CANCEL_REQUESTED:"取消中",CANCELLED:"已取消",
     FAILED:"失败",SUCCEEDED:"已完成",APPLIED:"已应用",SUPERSEDED:"已替换",SCHEDULED:"待生效"};
   function el(tag, text, cls) {
     const n = document.createElement(tag);
@@ -277,32 +277,59 @@
       const info=await api(base);
       loaded=true;
       function render(source){
-        const draft=JSON.parse(JSON.stringify(source));
+        const draft=JSON.parse(JSON.stringify({...info.defaults,...source}));
         const preview=el("div"),editor=el("div",null,"policy-fields");
         const reason=el("input");
         reason.placeholder="填写调整原因";reason.maxLength=200;
         let serial=0;
         const local=el("div");
-        function update(){serial++; preview.replaceChildren();local.replaceChildren();}
-        function number(obj,k,min,max,scale=100,nullable=false){
+        function update(){serial++; preview.replaceChildren();local.replaceChildren();showBudget();}
+        function number(obj,k,min,max,scale=100){
           const x=el("input");x.type="number"; const integer=scale===1; if(scale==="atr")scale=1; x.min=min;x.max=max;
           x.value=obj[k]==null?"":String(Number((Number(obj[k])*scale).toFixed(6)));
-          x.step=integer?"1":"0.0001"; x.placeholder=nullable?"关闭":"必填";
+          x.step=integer?"1":"0.0001"; x.placeholder="必填";
           x.setAttribute("aria-label",k);
           x.addEventListener("input",()=>{
-            obj[k]=x.value===""?(nullable?null:""):integer?Number(x.value):String(Number((Number(x.value)/scale).toFixed(6)));
-            update();
-          });return x;
+            obj[k]=x.value===""?"":integer?Number(x.value):String(Number((Number(x.value)/scale).toFixed(6)));
+            x.classList?.toggle("is-changed",x.value!==x.defaultValue);update();
+          });x.defaultValue=x.value;return x;
         }
         function check(label,obj,k){
-          const x=el("input"); x.type="checkbox";x.checked=obj[k];
-          x.addEventListener("change",()=>{obj[k]=x.checked;update();});
+          const x=el("input"); x.type="checkbox";x.checked=obj[k];x.defaultChecked=x.checked;
+          x.addEventListener("change",()=>{obj[k]=x.checked;x.classList?.toggle("is-changed",x.checked!==x.defaultChecked);update();});
           return field(label,x);
         }
+        function guard(group,reg) {
+          const obj=draft.chase_guard[group], toggle=el("input"),wrap=el("div",null,"policy-limit");
+          toggle.type="checkbox";toggle.checked=obj[reg]!=null;
+          const input=number(obj,reg,0.5,10);
+          input.disabled=!toggle.checked;input.placeholder="关闭";
+          const label=regimes[reg]+(group==="max_day_gain"?"现价":"日高")+"涨幅";
+          toggle.setAttribute("aria-label",label+"启用");input.setAttribute("aria-label",label+"百分比");
+          toggle.addEventListener("change",()=>{
+            input.disabled=!toggle.checked;
+            if(toggle.checked&&!input.value)input.value="2";
+            obj[reg]=toggle.checked?String(Number((Number(input.value)/100).toFixed(6))):null;
+            update();
+          });
+          wrap.append(toggle,input);return wrap;
+        }
+        const budgets=el("div");
+        function showBudget(){
+          const a=info.allocation;
+          if(!a)return;
+          const C=Number(info.capital),free=Number(info.cash)-Number(a.pending);
+          budgets.replaceChildren(el("p","已占用 "+a.used+" 元 · 预占 "+a.pending+" 元 · 按当前余额估算下一笔预算","muted"),
+            table(["档位","剩余席位","可用额度","下一笔预算（元）"],Object.entries(draft.caps).map(([reg,c])=>{
+              const room=C*Number(c.total)-Number(a.used)-Number(a.pending);
+              const amount=c.slots>a.count&&room>=C*.1?Math.max(0,Math.min(C*c.total/c.slots,C*c.single,room,free)):0;
+              return [regimes[reg],Math.max(0,c.slots-a.count),room.toFixed(2),(Math.floor(amount*100+1e-7)/100).toFixed(2)];
+            })));
+        }
+        showBudget();
         const caps=Object.entries(draft.caps).map(([reg,c])=>[regimes[reg],
           number(c,"slots",1,8,1),number(c,"total",10,95),number(c,"single",10,50),
-          number(draft.chase_guard.max_day_gain,reg,0.5,10,100,true),
-          number(draft.chase_guard.max_day_high_gain,reg,0.5,10,100,true)]);
+          guard("max_day_gain",reg),guard("max_day_high_gain",reg)]);
         const cooldown=menu([["LEGACY_CONDITIONAL_EXEMPT","保留原有条件豁免"],["STRICT_SAME_DAY","当日一律冷却"],
           ["EXEMPT_NEW_STRENGTHEN","新起或加强豁免"],["DISABLED","关闭冷却"]],"止损冷却");
         cooldown.value=draft.cooldown;
@@ -321,23 +348,101 @@
           });
           editor.append(field(slot+" 修复",x));
         }
+        if(draft.priority_guard) {
+          const p=draft.priority_guard,s=draft.staged_entry,t=draft.stop_recovery;
+          function group(text) {editor.append(el("h3",text,"policy-group"));}
+          function select(label,obj,key,options){
+            const node=menu(options,label);node.value=obj[key];
+            node.addEventListener("change",()=>{obj[key]=node.value;update();});
+            editor.append(field(label,node));
+          }
+          function toggles(obj,key,options){
+            for(const [id,label] of options){
+              const x=el("input");x.type="checkbox";x.checked=obj[key].includes(id);
+              x.addEventListener("change",()=>{
+                obj[key]=obj[key].filter(v=>v!==id);if(x.checked)obj[key].push(id);update();
+              });
+              editor.append(field(label,x));
+            }
+          }
+          function clock(label,obj,key){
+            const x=el("input");x.type="time";x.step=1;x.min="09:30:00";x.max="09:59:59";x.value=obj[key];
+            x.addEventListener("input",()=>{obj[key]=x.value.length===5?x.value+":00":x.value;update();});
+            editor.append(field(label,x));
+          }
+          const markets=Object.entries(regimes).slice(0,3);
+          group("顺位拦截 · 全部档位与轮次");
+          editor.append(check("顺位保护",p,"enabled"));
+          toggles(p,"hard_block_reasons",[["PRIORITY_NOT_GIVEN","未给顺位"],["RATIONALE_CONTRADICTION","理由矛盾"],["CARRIER_DIVERGENT","载体偏离"]]);
+          group("严格降级检查 · 档位或轮次命中即触发");
+          toggles(p,"strict_block_regimes",markets);
+          toggles(p,"strict_block_slots",["09:35","10:35","13:05","14:05","14:30"].map(v=>[v,v]));
+          editor.append(check("早盘成交门控",p,"morning_enabled"));
+          clock("最早成交时间",p,"morning_fill_after");
+          group("两批建仓 · 关闭时按整笔预算建仓");
+          editor.append(check("启用分批",s,"enabled"));
+          toggles(s,"regimes",markets);
+          const first=number(s.tranche_ratios,0,30,70),second=el("output",Number(s.tranche_ratios[1])*100+"%");
+          first.addEventListener("input",()=>{
+            const v=100-Number(first.value);
+            s.tranche_ratios[1]=String(Number((v/100).toFixed(6)));second.textContent=String(Number(v.toFixed(4)))+"%";
+          });
+          editor.append(field("首批 %",first),field("第二批",second),
+            field("间隔交易秒数",number(s,"min_trading_seconds",1,100000,1)),
+            field("回踩 ATR 倍数",number(s,"dip_atr_multiple",0,2,"atr")),
+            field("回踩下限 %",number(s,"dip_floor",0,100)),field("回踩上限 %",number(s,"dip_cap",0,100)),
+            field("反弹幅度 %",number(s,"rebound_ratio",0,100)),
+            field("企稳秒数",number(s,"stabilize_seconds",1,100000,1)),
+            field("确认涨幅上限 ATR",number(s,"confirm_max_gain_atr_multiple",0,2,"atr")),
+            check("低位补仓豁免普通红灯",s,"dip_exempt_normal_red"),
+            field("恐慌上涨家数占比 %",number(s,"extreme_panic_up_ratio",0,100)),
+            field("恐慌跌停家数",number(s,"extreme_panic_limit_down",1,100000,1)));
+          group("止损恢复 · 持仓及隔夜退出");
+          editor.append(check("T+0 收盘解锁",t,"t0_close_unlock"),check("要求站上均价",t,"close_unlock_require_vwap"),
+            field("解锁缓冲 %",number(t,"close_unlock_buffer",0,9.9999)));
+          select("隔夜复核",t,"overnight_review_mode",[["V226","新版 · 默认截止 09:45"],["LEGACY","旧版 · 截止 09:40"],["DISABLED","关闭 · 开盘直接撮合"]]);
+          clock("新版复核截止",t,"overnight_review_deadline");
+          editor.append(field("撤单缓冲 %",number(t,"overnight_cancel_buffer",0,9.9999)),
+            field("保护线占成本 %",number(t,"overnight_floor_cost_ratio",90,105)),
+            field("保护线上移缓冲 %",number(t,"overnight_floor_stop_buffer",0,9.9999)));
+        }
+        const dates=info.available_journal_range;
+        const period=el("div",null,"actions");
+        if(dates){
+          const [earliest,end,opening]=dates;
+          period.append(el("strong","试算区间"));
+          range={start:opening||earliest,end};
+          for(const key of ["start","end"]){
+            const x=el("input");x.type="date";x.min=earliest||"";x.max=end||"";x.value=range[key]||"";
+            x.addEventListener("change",()=>{range[key]=x.value;update();});
+            period.append(field(key==="start"?"起始日":"截止日",x));
+          }
+          period.append(el("span",opening?"可重放 "+opening+" 至 "+end:"尚无盘前日志 · 等待首个完整交易日","muted"));
+        }
         const bar=el("div",null,"actions");
         async function simulate(mode){
+          if(mode==="PORTFOLIO"&&(!range?.start||!range.end||range.start>range.end))throw Error("请先选择可用的日志日期");
+          if(mode==="LOCAL"&&["priority_guard","staged_entry","stop_recovery"].some(k=>JSON.stringify(draft[k])!==JSON.stringify(info.current[k])))throw Error("顺位、早盘、分批或止损恢复变更请使用组合重放");
           update();
-          if (mode==="LOCAL" && impacts?.events) {
-            const m=localImpact(impacts.events,draft);
+          if (mode==="LOCAL") {
+            const stamp=serial;
+            const query=range.start&&range.end?"?start="+range.start+"&end="+range.end:"";
+            const evidence=impacts||await api(base.replace(/strategy-policy$/,"restriction-impacts")+query);
+            if(stamp!==serial)return;
+            const m=localImpact(evidence.events||[],draft);
             const count=obj=>Object.values(obj).reduce((a,b)=>a+b,0);
             local.append(el("p","已知入场主项 · 可评估 "+m.covered+" 条 · 证据不足或不适用 "+count(m.unknown)+
               " 条 · 单规则放行 "+count(m.releases)+" 条 · 已定价 "+m.priced+" 条"),
               el("p","规则净贡献变化 "+(m.delta==null?"待评估":m.delta+" 元")+"。仅扣除已放行的历史主项，其他门禁、实际成交和收紧后的新增拦截由事件回放检查。","muted"));
             if(count(m.releases))local.append(pageTable(["规则","单规则放行数"],Object.entries(m.releases)));
+            return;
           }
           const res=await api(base+"/simulate","POST",{mode,policy:draft,start:range.start,end:range.end});
           runId=res.simulation_id; await poll();
         }
         bar.append(action("还原当前",()=>render(info.current)),action("载入默认值",()=>render(info.defaults)));
-        if(info.simulations!==false) bar.append(action("局部评估",()=>simulate("LOCAL")),
-          action("组合重放",()=>simulate("PORTFOLIO")));
+        bar.append(action("局部评估",()=>simulate("LOCAL")));
+        if(info.simulations!==false) bar.append(action("组合重放",()=>simulate("PORTFOLIO")));
         if(info.editable) bar.append(action("预览变更",async()=>{
             const rev=serial;
             const p=await api(base+"/preview","POST",{policy:draft});
@@ -348,13 +453,22 @@
             if(p.allocation) preview.append(el("p","已占用 "+p.allocation.used+" 元 · 预占 "+p.allocation.pending+" 元"),
               table(["档位","剩余席位","剩余额度","下一笔预算"], Object.entries(p.allocation.regimes)
                 .map(([r,v])=>[regimes[r],v.slots_remaining,v.room,v.next_budget])));
+            const high=Object.entries(draft.caps).filter(([,c])=>Math.min(Number(c.single),Number(c.total)/c.slots)>.25);
+            if(high.length)preview.append(el("p",high.map(([k,c])=>{
+              const budget=Math.min(Number(c.single),Number(c.total)/c.slots);
+              const ratios=draft.staged_entry?.enabled&&draft.staged_entry.regimes.includes(k)?draft.staged_entry.tranche_ratios:[1];
+              return regimes[k]+" "+ratios.map(r=>(budget*Number(r)*100).toFixed(2)+"%").join(" + ");
+            }).join("、")+"。按满额估算，单笔及补仓还受本机保护限制，可能整笔跳过。","policy-warning"));
             if(!p.changed.length)return;
+            const agree=el("input");agree.type="checkbox";
+            preview.append(field("已核对持仓及预约影响",agree));
             preview.append(reason,action("确认预约",async()=>{
+              if(!agree.checked||!reason.value.trim())throw Error("请填写原因并确认影响");
               await api(base,"POST",{policy:draft,preview_id:p.preview_id,reason:reason.value});
               await refresh();
             },"primary"));
           },"primary"));
-        form.replaceChildren();
+        form.replaceChildren(metrics([["策略修订",info.revision],["生效策略","P"+info.version],["待生效",info.scheduled?"P"+info.scheduled.version:"无"],["预约截止","08:55"]]));
         if(info.scheduled){
           const p=info.scheduled;
           form.append(el("p","预约 P"+p.version+" · "+p.effective_date+" · "+p.reason+" "+(p.deferred||"")),
@@ -362,9 +476,12 @@
               await api(base+"/cancel","POST",{version:p.version});await refresh();
             }));
         }
-        if(info.editable || (info.compatible && info.simulations))form.append(table(["档位","席位","总仓 %","单只 %","现价涨幅 %","日高涨幅 %"],caps),
-          el("p","追高阈值留空即关闭。单笔预算取均分额度、单只上限、可用现金和剩余仓位的最小值，剩余仓位须达本金 10%。","muted"),editor,bar,local,preview);
-        else form.append(el("p",info.compatible?"当前仅开放只读追踪。":"当前账户版本仅供查看，需 v225 修订。"));
+        form.append(table(["档位","席位","总仓 %","单只 %","现价涨幅 %","日高涨幅 %"],caps),
+          el("p","勾选后启用对应涨幅限制。单笔预算取均分额度、单只上限、可用现金和剩余仓位的最小值，剩余仓位须达本金 10%。","muted"),budgets,editor,period,el("p","局部评估仅检查静态入场拦截。顺位、早盘成交、分批和止损恢复请使用组合重放。","muted"),bar,local,preview);
+        if(!info.editable&&!info.simulations){
+          form.querySelectorAll("input,select").forEach(n=>n.disabled=true);
+          form.append(el("p","当前为紧急只读状态，预约和试算操作已关闭。"));
+        }
         if(info.fixed?.risk) {
           const fixed=el("details");
           fixed.append(el("summary","共享红灯阈值 · ETF、双账户和跟随器只读"),
@@ -374,12 +491,153 @@
         if(info.history.length)form.append(pageTable(["版本","状态","计划日","实际提交","原因","操作"],
           info.history.map(h=>["P"+h.version,labels[h.status],h.effective_date,h.applied_at,h.reason,
             action("载入",()=>render(h.policy))])));
-        note.textContent=info.revision+" · 生效 P"+info.version+(info.editable?"":" · 预约已关闭")+" · 08:55 截止。红灯五轮禁买、共享风险阈值、15% 暴露、500 万元成交额及个股双账户只读。";
+        note.textContent=info.revision+" · 生效 P"+info.version+(info.editable?"":info.compatible?" · 预约已由服务器关闭":" · 账户修订不支持预约")+(info.simulations===false?" · 试算已由服务器关闭":"")+" · 08:55 截止，交易日 09:00 生效。";
       }
       render(info.current);
     }
     wrap.addEventListener("toggle",()=>{if(wrap.open&&!loaded)refresh().catch(e=>{note.textContent=e.message;});});
     return wrap;
   }
-  window.StrategyPolicy={center,dimensions,sum,csv,localImpact};
+  const names={stock_penetration:"个股穿透流水线",stock_dual:"双账户实验",news_discovery:"新闻驱动方向发现",qq_push:"QQ 推送"};
+  const lanes={ACTIVE:"运行中",STOPPED:"已停止",INFRA_UNAVAILABLE:"基础设施未就绪",DRAINING:"收尾中",DRAINING_STUCK:"收尾超时",CONFIG_SYNC_DEGRADED:"配置同步异常",STARTING:"启动中"};
+  const modes={off:"关闭",observe:"观察",paper:"模拟交易",drain:"清退",shadow:"影子记录",on:"纳入方向池"};
+  const penNames={enabled:"P1 候选门禁",sampling:"P2 盘口采样",fixed:"P3 固定评估",exit_replay:"P3 退出回放"};
+  function desc(c){
+    if(c.mode) return (modes[c.mode]||c.mode)+(c.experiment?" · "+c.experiment:"");
+    if(!c.enabled)return "关闭";
+    return Object.entries(penNames).filter(([k])=>c[k]).map(([,v])=>v).join("、").replace("P1 候选门禁","开启");
+  }
+  function metrics(rows){
+    const box=el("div",null,"switch-kpis");
+    for(const [label,value] of rows){
+      const a=el("div");a.append(el("span",label,"muted"),el("strong",value));box.append(a);
+    }
+    return box;
+  }
+  function modules(api,root,area,navigate){
+    const host=el("div",null,"module-policies");
+    const base=root+"/module-policies";
+    const keys={stock:["stock_penetration","stock_dual"],etf:["news_discovery"],status:["qq_push"]}[area];
+    let ticket=0;
+    async function load(){
+      const id=++ticket;
+      let data;
+      try{data=await api(base);}catch(e){host.replaceChildren(el("p",e.message),btn("重试",load));return;}
+      if(ticket!==id)return;
+      const m=data.modules,b=data.book,dual=m.stock_dual,pen=m.stock_penetration;
+      const exposed=b.positions+b.orders>0;
+      const nodes=[];
+      if(area==="status"){
+        const [p,x,q]=await Promise.all(["strategy-policy","exit-thresholds","qmt-sync"].map(k=>api(root+"/"+k).catch(()=>null)));
+        if(ticket!==id)return;
+        const section=el("section",null,"card policy-view");
+        section.append(el("h2","策略与链路接入总览"),table(["项目","版本或状态","配置入口"],[
+          ["ETF 交易规则与风控",p?"P"+p.version+" · "+p.revision:"待核验",btn("查看策略",()=>navigate("strategy-policy"))],
+          ["ETF 止盈止损门限",x?"v"+x.active.version:"待核验",btn("查看门限",()=>navigate("exit-thresholds"))],
+          ...Object.entries(m).map(([key,v])=>[names[key],desc(v.current)+" · "+(lanes[v.lane_state]||v.lane_state),
+            key==="qq_push"?"本页管理":btn("查看配置",()=>navigate(key==="news_discovery"?"strategy-policy":"stock-policy"))]),
+          ["个股止盈止损门限",data.threshold_version,btn("查看门限",()=>navigate("stock-exit-thresholds"))],
+          ["QMT 实盘跟单链路",({LIVE_ONLINE:"持仓同步在线",LIVE_STALE:"持仓同步延时",MARKET_CLOSED:"休市"})[q?.sync_state]||"未同步",
+           "只读 · 交易模式由本机控制台管理"]
+        ]));nodes.push(section);
+      }
+      if(area==="stock"){
+        nodes.push(metrics([["个股门限",data.threshold_version],["实验冻结门限",b.frozen_version||"未建账"],
+          ["两轨持仓",b.positions+" 笔"],["未结委托",b.orders+" 笔"]]));
+      }
+      for(const key of keys){
+        const mod=m[key],cfg={...mod.current};
+        const section=el("section",null,"card policy-view"),actions=el("div",null,"actions");
+        const inputs=el("div",null,"policy-fields"),out=el("div"),note=el("p",null,"muted");
+        section.append(el("h2",names[key]),el("p","v"+mod.version+" · "+desc(mod.current)+" · "+
+          (lanes[mod.lane_state]||mod.lane_state)+(mod.pending?" · v"+mod.pending.version+" 等待回执":"")+
+          (mod.receipt?" · 最近回执 "+mod.receipt.outcome+" "+mod.receipt.acked_at.slice(0,19).replace("T"," "):"")));
+        if(!mod.ready)section.append(el("p","基础设施未就绪，开启操作已锁定。","policy-warning"));
+        if(mod.receipt?.detail?.error)section.append(el("p",mod.receipt.detail.error,"policy-warning"));
+        let serial=0;
+        const change=(k,v,x)=>{cfg[k]=v;serial++;out.replaceChildren();note.textContent="";
+          x.classList?.toggle("is-changed",v!==mod.current[k]);};
+        const controls={};
+        if(key==="stock_penetration"||key==="qq_push"){
+          for(const [k,label] of Object.entries(key==="qq_push"?{enabled:"推送任务与告警"}:penNames)){
+            const x=el("input");x.type="checkbox";x.checked=cfg[k];controls[k]=x;
+            x.disabled=(!mod.ready&&!cfg[k])||(key!=="qq_push"&&["enabled","sampling"].includes(k)&&
+              (exposed||dual.current.mode!=="off"||!!dual.pending||!!dual.scheduled))||(k!=="enabled"&&!cfg.enabled);
+            x.addEventListener("change",()=>{
+              change(k,x.checked,x);
+              if(k==="enabled")for(const [other,node] of Object.entries(controls)){
+                if(other===k)continue;
+                node.disabled=!x.checked;
+                if(!x.checked){node.checked=false;change(other,false,node);}
+              }
+            });inputs.append(field(label,x));
+          }
+          section.append(el("p",key==="qq_push"?"停推后，当前发送完成，未发送的旧通知跳过。重新开启只发送新通知。":
+            "双账户退出并清空后，方可关闭 P1、P2。","muted"));
+        }else{
+          const stock=key==="stock_dual";
+          const select=menu((stock?["off","observe","paper","drain"]:["off","shadow","on"]).map(k=>[k,modes[k]]),"运行模式");
+          select.value=cfg.mode;
+          for(const opt of Array.from(select.options||[])){
+            if(opt.value!==cfg.mode)opt.disabled=(!mod.ready&&opt.value!=="off")||
+              (stock&&((exposed&&["off","observe"].includes(opt.value))||
+               (opt.value!=="off"&&(!pen.current.enabled||!pen.current.sampling))));
+          }
+          select.addEventListener("change",()=>change("mode",select.value,select));
+          inputs.append(field("模式",select));
+          if(stock){
+            const exp=el("input");exp.value=cfg.experiment;exp.maxLength=40;exp.disabled=exposed||!!mod.busy_since;
+            exp.addEventListener("input",()=>change("experiment",exp.value,exp));inputs.append(field("实验批次",exp));
+            section.append(el("p",(cfg.mode==="drain"?(exposed?"已停新买，正在清退":"清退完成"):"两轨账本")+
+              " · "+(mod.busy_since?"有采集任务在途":"无在途采集")+" · 进入模拟或切换批次在交易日 09:00 生效。"),
+              table(["账户","持仓","未结委托"],["PURE","FUSED"].map(t=>[t,b.tracks[t]?.positions??0,b.tracks[t]?.orders??0])));
+          }else section.append(el("p","08:55 截止，09:00 生效。首轮已经启动时，变更顺延至下一交易日。","muted"));
+        }
+        function action(label,run){
+          const x=btn(label,async()=>{
+            x.disabled=true;
+            try{await run();}catch(e){note.textContent=e.message;}finally{x.disabled=false;}
+          });return x;
+        }
+        const preview=action("预览变更",async()=>{
+          const rev=serial,request={module_key:key,config:{...cfg}};
+          const r=await api(base+"/preview","POST",request);
+          if(serial!==rev)return;
+          const reason=el("input"),agree=el("input");agree.type="checkbox";reason.maxLength=200;
+          reason.placeholder="填写调整原因";
+          const save=action("确认提交",async()=>{
+            if(!agree.checked||!reason.value.trim())throw Error("请填写原因并确认影响");
+            await api(base,"POST",{...request,reason:reason.value.trim(),preview_id:r.preview_id});
+            await load();
+          });
+          out.replaceChildren(el("p",desc(mod.current)+" → "+desc(cfg)+" · "+
+            (r.effective_date?r.effective_date+" 09:00":"下一安全点生效，等待 Worker 回执")+
+            (r.replacing?" · 将替换 v"+r.replacing:"")),reason,field("已核对变更影响",agree),save);
+        });
+        preview.disabled=!!mod.pending||(mod.lane_state==="DRAINING_STUCK"&&!!mod.busy_since);
+        actions.append(preview,btn("刷新状态",load));
+        if(mod.scheduled){
+          const r=mod.scheduled;
+          section.append(el("p","预约 v"+r.version+" · "+desc(r.config)+" · "+r.effective_date+" "+(r.deferred||"")));
+          actions.append(action("撤销预约",async()=>{await api(base+"/cancel","POST",{module_key:key,version:r.version});await load();}));
+        }
+        const history=el("details");
+        history.append(el("summary","配置历史与回执"),pageTable(["版本","配置","状态","操作原因","时间"],
+          mod.history.map(r=>[r.version,desc(r.config),labels[r.status]||r.status,r.reason,r.applied_at||r.submitted_at])));
+        section.append(inputs,actions,note,out,history);nodes.push(section);
+      }
+      if(area==="stock"&&data.research){
+        const r=data.research;
+        const info=el("section",null,"card policy-view");
+        info.append(el("h2","冻结研究参数 · "+r.strategy_version),table(["成分股","ADV5 下限","主板追高线","创业板追高线","往返成本"],
+          [["Top "+r.top_n,Number(r.adv5_min_cny)/1e8+" 亿元",Number(r.mainboard_chase_gain)*100+"%",Number(r.growth_chase_gain)*100+"%",
+            "个股 "+r.roundtrip_bps.STOCK+" / ETF "+r.roundtrip_bps.ETF+" bps"]]));
+        nodes.push(info);
+      }
+      host.replaceChildren(...nodes);
+      if(keys.some(k=>m[k].pending))setTimeout(()=>{if(host.isConnected&&id===ticket)load();},3000);
+    }
+    load();return host;
+  }
+  window.StrategyPolicy={center,dimensions,sum,csv,localImpact,modules};
 })();

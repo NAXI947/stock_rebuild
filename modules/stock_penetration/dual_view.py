@@ -62,7 +62,8 @@ def compare(daily, disagreements):
 
 def read(ledger, query="", *, tracking=False):
     q = parse_qs(query, max_num_fields=16)
-    mode, exp = config()
+    from modules.strategy_hermes import module_policies as mp
+    mode, exp = mp.dual_settings(mp.read_config(ledger,mp.DUAL)) if mp.managed(ledger) else config()
     result = dict(mode=mode, experiment=exp, policy=POLICY, frames=[], accounts={}, events=[])
     if q.get("mode")==["REPLAY"]:
         return dict(result, mode="replay")

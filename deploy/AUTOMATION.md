@@ -71,3 +71,9 @@ docker exec -i stock-v4-worker python -B - < tools/production_live_audit.py
 ```
 
 在 `rounds` 核对计划时间、观测时间、实际发布时间、请求次数和通知回执。`day_totals.actual_trades` 统计人工记账，两个 `simulation_*` 计数取自旧模拟订单和成交表。核对 v2.2 交易时，打开工作台 → 回测工作台 → 自动周期，查看对应订单、成交与等待原因。该视图直接读取当前运行空间的 `v22_accounts`。[工作台账本读取](../modules/strategy_hermes/workspace_archive.py)
+
+## 0035 后的配置来源
+
+首次启动采用本次发布的 Worker 配置初始化 stock_penetration、stock_dual、news_discovery、qq_push。已有账户优先加载持久化修订，新账户从部署配置引导。API 不写 v0，数据库故障时保持上次状态并停止领取受控任务。完成初始化后以上业务开关通过系统管理变更，保留部署设置供旧版本回退核对。基础设施凭据与本机控制台权限保持原范围。
+
+每次发布核对四条 APPLIED 记录、module_lane_state 心跳、QQ 通知目标、双账户实验和盘口复用。关闭后的任务须等待最新回执。盘前成功后检查 round_news_policy 与当日报告的新闻版本一致。

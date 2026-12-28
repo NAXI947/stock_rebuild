@@ -244,8 +244,16 @@ def _components(policy):
     yield "PRICE_DEVIATION_CANCEL",None,policy["band"],policy["band"]["enabled"]
     yield "STOP_COOLDOWN_TODAY",None,policy["cooldown"],policy["cooldown"]!="DISABLED"
     weak = policy["weak"]
-    yield "WEAK_CONFIRMATION_HOLD",None,weak,bool(weak["skip_morning"] or weak["check_price"]
-                                                or weak["late_repair_slots"])
+    recovery = policy.get("stop_recovery")
+    if recovery:
+        priority, staged = policy["priority_guard"],policy["staged_entry"]
+        yield "PRIORITY_DEMOTION_BLOCK",None,priority,priority["enabled"] and any(
+            priority[k] for k in ("hard_block_reasons","strict_block_slots","strict_block_regimes"))
+        for rule in ("SKIP_ADD_EXTREME_PANIC","SUPERSEDED_BY_STAGED_ADD"):
+            yield rule,None,staged,staged["enabled"] and bool(staged["regimes"])
+        yield "T0_CLOSE_RECOVERED_CANCELLED",None,recovery,recovery["t0_close_unlock"]
+    yield "WEAK_CONFIRMATION_HOLD",None,(weak,recovery),bool(weak["skip_morning"] or weak["check_price"]
+            or weak["late_repair_slots"] or recovery and recovery["overnight_review_mode"]!="DISABLED")
 
 
 def rule_intervals(state,rows,markets):
@@ -256,7 +264,11 @@ def rule_intervals(state,rows,markets):
     history = [dict(version=0,policy=origin,effective_at=None),*state["policy_history"]]
     series = defaultdict(list)
     for row in history:
-        for rule,regime,value,on in _components(row["policy"]):
+        from .strategy_policy import normalize_policy,validator
+        policy=row["policy"]
+        if any("stop_recovery" in h["policy"] for h in history):
+            policy=normalize_policy(policy,validator(policy),state.get("strategy_revision"))
+        for rule,regime,value,on in _components(policy):
             bucket=series[rule,regime]
             if bucket and bucket[-1]["definition"]==value:
                 continue

@@ -347,6 +347,21 @@ def _backfill_route(env, ledger, calendar):
 def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused, maintenance, macro_file, mapping_file=None,
            lr_history_file=None, hot_history_file=None):
     method,path=env["REQUEST_METHOD"],env["PATH_INFO"]
+    base = API+"/module-policies"
+    if path==base or path.startswith(base+"/"):
+        from . import module_policies as mp
+        routes = {("GET",base):("read",set()),("POST",base+"/preview"):("preview",{"module_key","config"}),
+                  ("POST",base):("schedule",{"module_key","config","reason","preview_id"}),
+                  ("POST",base+"/cancel"):("cancel",{"module_key","version"})}
+        if (method,path) not in routes:
+            raise APIError(405,"METHOD_NOT_ALLOWED")
+        action,fields=routes[method,path]
+        body=_body(env,allowed=fields) if fields else {}
+        try:
+            days=calendar
+            return (201 if action=="schedule" else 200),mp.handle(ledger,days,action,body)
+        except mp.Error as exc:
+            raise APIError(exc.status,exc.code) from None
     base = API+"/strategy-policy"
     if path==base or path.startswith(base+"/"):
         from . import strategy_policy as policies, policy_simulations as jobs

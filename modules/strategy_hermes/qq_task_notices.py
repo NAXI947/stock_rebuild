@@ -19,7 +19,8 @@ STATES={'FAILED','SKIPPED','PAUSED','CANCELLED'}
 
 
 def enabled(ledger):
-    return ledger.origin=='LIVE' and os.environ.get('ENABLE_QQ_TASK_NOTICES','false').lower()=='true'
+    from .module_policies import qq_on
+    return ledger.origin=='LIVE' and qq_on(ledger,os.environ.get('ENABLE_QQ_TASK_NOTICES','false').lower()=='true')
 
 
 def enqueue_status(ledger,result,kind,slot,*,at=None,identity=None):

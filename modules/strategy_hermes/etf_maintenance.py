@@ -485,8 +485,9 @@ def execute_job(executor,claim):
         # The daily history-only run only notifies when it did not fully succeed; an operator run is
         # read on the collection page that queued it.
         notify=not operator and (not history_only or saved and saved[0]!='SUCCEEDED')
+        from .module_policies import qq_on
         if (saved and notify and saved[0] not in ('CANCELLED','QUEUED')
-                and os.environ.get('ENABLE_QQ_PUSH','false').lower()=='true'):
+                and qq_on(queue.ledger, os.environ.get('ENABLE_QQ_PUSH','false').lower()=='true',conn)):
             conn.execute("INSERT INTO outbox(ns,report_id,event_key,target,payload) VALUES(%s,%s,%s,'octop',%s) ON CONFLICT DO NOTHING",
                          (queue.ns,claim.job_id,_notification_key(claim.job_id,result),
                           encode(dict(format=MESSAGE_FORMAT,template_kind='maintenance',

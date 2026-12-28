@@ -212,7 +212,7 @@ def runtime_status(ledger, paused, calendar=(), *, now=None, maintenance=None):
                ORDER BY trade_date DESC,slot DESC LIMIT 5""", (ledger.ns,),
         ).fetchall()
         notifications = conn.execute(
-            """SELECT target,state,count(*) FROM outbox WHERE ns=%s AND state IN ('PENDING','FAILED')
+            """SELECT target,state,count(*) FROM outbox WHERE ns=%s AND state IN ('PENDING','FAILED') AND error_code IS DISTINCT FROM 'SKIPPED_BY_POLICY'
                GROUP BY target,state ORDER BY target,state""", (ledger.ns,),
         ).fetchall()
         report = conn.execute(

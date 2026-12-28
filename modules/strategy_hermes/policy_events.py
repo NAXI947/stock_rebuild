@@ -1,6 +1,6 @@
 """Passive rule comparisons and bounded account-event projection, owned by LiveAccount."""
 from .ledger import encode,fingerprint
-from .strategy_policy import defaults, enabled
+from .strategy_policy import defaults, enabled, normalize_policy, validator
 from . import ratchet_v22 as exits
 
 
@@ -8,10 +8,14 @@ def baseline(state, field, pick=lambda x:x):
     history = state.get("policy_history",())
     if not history:
         return None
-    previous, version = (state.get("policy_origin") or defaults(state.get("strategy_revision")))[field],0
+    def value_of(policy):
+        if field in policy:
+            return policy[field]
+        return normalize_policy(policy,validator(policy),state.get("strategy_revision"))[field]
+    previous, version = value_of(state.get("policy_origin") or defaults(state.get("strategy_revision"))),0
     result = None
     for row in history:
-        value = row["policy"][field]
+        value = value_of(row["policy"])
         if pick(previous)!=pick(value):
             result = (version,row,previous,value)
         previous,version = value,row["version"]

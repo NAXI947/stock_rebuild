@@ -497,7 +497,10 @@ class NativeRounds:
                         AND state='RUNNING' AND lease_token=%s''',(self.ledger.ns,day,slot,token))
 
     def _start(self, run_id):
+        from ..module_policies import managed,lock,freeze_news
         with self.ledger._connect() as conn, conn.transaction():
+            if managed(self.ledger):
+                lock(conn,self.ledger.ns)
             table = _job_table(conn,self.ledger.ns,run_id)
             parent = 'retry_of' if table == 'native_round_recovery_jobs' else 'NULL::uuid'
             row = conn.execute(f'''SELECT trade_date,slot,state,lease_token,expires_at,context,decisions,{parent}
@@ -508,6 +511,7 @@ class NativeRounds:
             day,slot,state,token,expires,context,decisions,retry_of = row
             if state not in ('QUEUED','PREPARING','SUBMITTED','PUBLISHING'):
                 return None
+            news = freeze_news(conn,self.ledger.ns,day) if managed(self.ledger) else None
             task = conn.execute('SELECT state,lease_token FROM round_tasks WHERE ns=%s AND trade_date=%s AND slot=%s',
                                 (self.ledger.ns,day,slot)).fetchone()
             if state == 'QUEUED' and task is None:
@@ -525,7 +529,7 @@ class NativeRounds:
             conn.execute(f'''UPDATE {table} SET state=%s,lease_token=%s,updated_at=clock_timestamp()
                 WHERE ns=%s AND run_id=%s''',(next_state,token,self.ledger.ns,run_id))
             return dict(run_id=run_id,state=next_state,claim=RoundClaim(day.isoformat(),slot,str(token)),
-                        context=_decode(context),decisions=_decode(decisions),table=table,
+                        context=_decode(context),decisions=_decode(decisions),table=table,news_policy=news,
                         retry_of=str(retry_of) if retry_of else None)
 
 
@@ -648,6 +652,7 @@ def _prepare_context(queue, cache, args, client, job, now):
     laps.mark('overlay_mapping')
     analyst = OctopAnalyst(ledger,mapping,market,client,cutoff)
     analyst.laps = laps
+    analyst.news_policy = job.get("news_policy")
     request = analyst.prepare(request,RequestBudget(ledger,claim,seconds=25),
                               require_candidate_pool=True,retain=direction_retention_enabled())
     freeze_compact_request(ledger, request, mapping, market.body if market else None, cutoff)
@@ -683,6 +688,7 @@ def native_tick(queue, cache, args, client, now=None):
         if row is None:
             return dict(state='IDLE')
         run_id = str(row[0])
+        from ..module_policies import qq_on
         job = queue._start(run_id)
         if job is None:
             return queue.status(run_id)
@@ -698,7 +704,7 @@ def native_tick(queue, cache, args, client, now=None):
                         (encode(context),ledger.ns,run_id)).rowcount
                 laps.mark('save')
                 # The limit only applies where _prepare_context bounds the input.
-                if ready and args.qq:
+                if ready and qq_on(ledger,args.qq):
                     try:
                         _alert_analysis_size(ledger,job,context['analysis'],queue.clock(now))
                     except (OSError,ValueError,psycopg.Error) as exc:
@@ -716,7 +722,7 @@ def native_tick(queue, cache, args, client, now=None):
                 if recovery:
                     report['manual_recovery'] = recovery
                 saved = publish_round(ledger,job['claim'],report,context['calendar'],context['mapping'],market,
-                                      targets=('redis','octop') if args.qq else ('redis',),
+                                      targets=('redis','octop') if qq_on(ledger,args.qq) else ('redis',),
                                       prepared=context['request'])
                 with ledger._connect() as conn:
                     conn.execute(f'''UPDATE {job['table']} SET state='PUBLISHED',report_id=%s,

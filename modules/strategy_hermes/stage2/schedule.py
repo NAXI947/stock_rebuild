@@ -33,7 +33,9 @@ def dispatch_qq(ledger, deliver):
 
 @contextmanager
 def qq_lane(ledger, args, main_client, paused):
-    if not args.qq:
+    from ..module_policies import managed
+    control=getattr(ledger,"modules",None) if managed(ledger) else None
+    if not args.qq and not (control and control.ready["qq_push"]):
         yield lambda: {}
         return
     if args.once or args.octop_stdio:
@@ -44,6 +46,11 @@ def qq_lane(ledger, args, main_client, paused):
         def send(stop):
             if stop.is_set() or paused():
                 return {}
+            if control:
+                with control.work("qq_push") as claim:
+                    if not claim:
+                        return {}
+                    return dispatch_qq(ledger, lambda event: deliver_qq(ledger, notice_client, event))
             return dispatch_qq(ledger, lambda event: deliver_qq(ledger, notice_client, event))
 
         with periodic("qq-outbox", send, interval=2, drain_seconds=90) as status:
@@ -249,7 +256,7 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
                                             if key in update}
                 except (psycopg.Error, RedisError, OSError, ValueError, KeyError, TypeError) as exc:
                     result = {"round": "WORKER_ERROR", "error_type": type(exc).__name__}
-                if args.qq and not paused() and not stop.is_set():
+                if (args.qq or getattr(ledger,"modules",None)) and not paused() and not stop.is_set():
                     result.update(qq_status())
                 news = news_status().get("news_window")
                 if news and news.get("state") not in ("IDLE", "BUSY", "PAUSED"):

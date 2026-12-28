@@ -610,6 +610,9 @@ python -B -m modules.strategy_hermes.stage2.v22_replay --env-file "$PRIVATE_TEST
 [完整方案和运行口径](stock-dual-paper.md)。原 v1.4 锁榜后合并成分，按主权重、相对强度和量价计算 PURE。牛、震荡、熊分别取 25/45/30、35/35/30、45/20/35。FUSED 取 70% PURE 单帧分和 30% 固定 RIGHT。首见起最多 30 秒，五秒重排、连续两帧确认。每户五万元独立占款、成交和退出。同一 worker 处理，迁移 0033 新增独立账本、帧、事件与日结，沿用数据库 Outbox 和 Redis 广播。原四轨和 QMT 交易通道保持隔离。
 
 
-## ETF 策略配置与交易规则追踪（调测）
+## 策略与模块开关（迁移 0035）
 
-工作台的 ETF 规则页接入版本预览、预约、撤销和试算。ETF 与个股以独立总账复用规则明细、覆盖和分段汇总。market_stream.WorkspaceHandler 经独立鉴权后，使用 tracking_broadcast.TrackingBroadcast 合并相同路径和查询串的并发追踪读取，单次查询的响应只发给该组连接。既有 Redis Outbox 与共享 WebSocket 继续分发数据变更通知。账户事务持久化政策、影子和决策日志。后台 worker 监督独立重放进程，HTTP 服务仅受理及读取任务。详见[策略与口径](strategy-policy.md)。
+系统管理分设 ETF 交易规则与风控、个股策略与模块开关，两侧各有独立止盈止损门限页。研究页面只读。Web 通过 workspace_web 调用 strategy_policy 和 module_policies。Worker 的 module_supervisor 负责独立盘前调度、就绪检查及回执，单进程复用已有 stock-penetration 和 qq-outbox 周期线程，关闭态停止业务领取。双账户在采集后、撮合前复核模式和版本。新闻按命名空间与交易日冻结。应用端同步状态与 QMT 实盘闸门分别维护。
+
+
+系统管理的 ETF 交易规则与风控页接入版本预览、预约、撤销和试算。ETF 与个股以独立总账复用规则明细、覆盖和分段汇总。market_stream.WorkspaceHandler 经独立鉴权后，使用 tracking_broadcast.TrackingBroadcast 合并相同路径和查询串的并发追踪读取，单次查询的响应只发给该组连接。既有 Redis Outbox 与共享 WebSocket 继续分发数据变更通知。账户事务持久化政策、影子和决策日志。后台 worker 监督独立重放进程，HTTP 服务仅受理及读取任务。详见[策略与口径](strategy-policy.md)。

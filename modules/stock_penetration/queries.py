@@ -373,7 +373,8 @@ def read_run_detail(ledger, run_id, query_string=""):
 
 def read_coverage(ledger, query_string=""):
     params = _parse_params(query_string, {"trade_date", "start", "end", "mode", "strategy_version", "as_of"})
-    switches = PenetrationSwitches.from_env()
+    from modules.strategy_hermes import module_policies as mp
+    switches = PenetrationSwitches(**mp.read_config(ledger,mp.PEN)) if mp.managed(ledger) else PenetrationSwitches.from_env()
     where_r = ["ns = %s"]
     args = [ledger.ns]
     if "trade_date" in params:
@@ -498,7 +499,8 @@ def read_metrics(ledger, query_string=""):
         query_string,
         {"trade_date", "start", "end", "mode", "strategy_version", "account_revision", "as_of"},
     )
-    switches = PenetrationSwitches.from_env()
+    from modules.strategy_hermes import module_policies as mp
+    switches = PenetrationSwitches(**mp.read_config(ledger,mp.PEN)) if mp.managed(ledger) else PenetrationSwitches.from_env()
     cutoff = moment(params["as_of"]) if "as_of" in params else datetime.now(CHINA)
     where = ["r.ns = %s", "r.is_primary = true", """EXISTS (SELECT 1 FROM stk_pen_reports rep
         WHERE rep.ns=r.ns AND rep.id=r.report_fk AND COALESCE(rep.ranked_at,rep.first_seen_at)<=%s)"""]

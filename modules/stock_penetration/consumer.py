@@ -57,9 +57,6 @@ class StockPenetrationConsumer:
             return self.last_status
 
         now_dt = (now or datetime.now(CHINA)).astimezone(CHINA)
-        from .exit_thresholds import apply_due
-        if mode == "FORWARD" and not self.paused():
-            apply_due(self.ledger, self.calendar_days, now_dt, live_clock=now is None)
         today_str = now_dt.date().isoformat()
         forward = mode == "FORWARD"
         reports_locked = 0
@@ -98,9 +95,13 @@ class StockPenetrationConsumer:
             open_ids = [key for key, _, state, end in due_demands if state=="PENDING" and end>now_dt]
             if self.collector is not None and not self.paused():
                 from .dual_service import config, tick
-                if config()[0] != "off":
+                from modules.strategy_hermes import module_policies as mp
+                modules=getattr(self,"module_frame",None)
+                settings=mp.dual_settings(modules[mp.DUAL]["current"]) if modules else config()
+                if settings[0] != "off" and (not modules or modules[mp.DUAL]["lane_state"]=="ACTIVE"):
                     try:
-                        frame_owned = tick(self.ledger, self.collector, self.calendar_days, open_ids, self.paused)
+                        frame_owned = tick(self.ledger, self.collector, self.calendar_days, open_ids, self.paused,
+                                           settings=settings,modules=modules)
                     except Exception as exc:
                         # Do not replay HTTP after a partially submitted shared batch.
                         frame_owned, frame_error = True, type(exc).__name__

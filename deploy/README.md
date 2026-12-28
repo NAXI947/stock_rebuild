@@ -89,6 +89,10 @@ cd /opt/workspace/ci-rig && ./t.sh -m unittest tests.test_live_follow -q    # �
 
 迁移 0034 增加 strategy_policies、strategy_shadows、strategy_journal 与 strategy_simulations。先备份并按现行模式迁移，再一起更新 API、worker、Web，月报脚本与后端模块须配套。迁移本身不预约政策。验收需核对后端 smoke --offline、nginx -t、资源 MIME、未知路径、08:55 截点、工作进程取消与租约恢复。调测时对两类规则页分别发起四路同条件冷查询，核验四份响应内容一致、一次读库计算及控制接口可用。保留原有线程数和 Nginx 限制。容量边界见[策略中心](../docs/strategy-policy.md)。上线前另评估决策日志增长、历史留存与高峰数据库开销。
 
-生产环境的 API 与 worker 共用部署目录 .env。迁移后先以 ENABLE_RULE_DIMENSIONS=true、ENABLE_STRATEGY_POLICY=false、ENABLE_POLICY_SIMULATIONS=false 运行，只开放扩展统计。核对总账和历史档位后按阶段打开策略预约、再打开试算，每次同步更新 API 和 worker 并检查生效值。试算停用前先收尾或取消排队及运行中的任务。关闭预约开关不会自动撤销已有预约或回滚生效政策。关闭扩展统计会同时停用相应的月表明细。
+## 策略与模块配置 0035
 
-尚无生效政策时，可在撤销预约、停止任务、确认无在途后按发布流程回退镜像，保留新表。已有生效政策时须先核对订单、持仓版本及事件水位，使用兼容版本完成收尾或在隔离库演练一致快照恢复。旧程序不会执行新版政策，禁止带着未核对的有效政策直接换回旧 worker。执行机和 QMT 均不随调测分支自动更新。
+生产 API 和 Worker 使用相同命名空间。ENABLE_RULE_DIMENSIONS、ENABLE_STRATEGY_POLICY、ENABLE_POLICY_SIMULATIONS 默认开启，保留显式 false 作为应急限制。停用试算前先取消或等候现有任务终结。详见[策略中心](../docs/strategy-policy.md)。
+
+1. 发布前确认无在途实盘父单和正在运行的写任务，备份业务库、活动版本、部署配置与 SQLite 在线备份。用 pg_restore 检查清单，用 integrity_check 核验 SQLite。
+2. 使用本次构建的 deploy 目录、已审批摘要和活动 automation.env 依次运行 check 和 apply。核对 0035、四个模块的初值、账户版本、现金、在途、QQ 和 Redis 通道、工作台 API 及服务健康。同步月报任务所用的 tools/monthly_book.py 和后端模块。
+3. 回退前核对在途任务、有效和预约策略、模拟任务、订单与持仓的校验器。旧镜像依赖环境变量，须逐项比对模块设置，禁止用旧 paper 覆盖 drain。旧版无法处理的状态先由兼容版本收尾。关闭 QQ 后回退还需核对 module_bootstrap.qq_enabled 与旧配置一致。保留数据库、回执与历史，按固定摘要回退。

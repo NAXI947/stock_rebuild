@@ -13,11 +13,12 @@ from .simulator import CHINA
 MODES = ("LEGACY_CONDITIONAL_EXEMPT", "STRICT_SAME_DAY", "EXEMPT_NEW_STRENGTHEN", "DISABLED")
 LIMITS = {"BEAR_DEFENSE": (2, "0.40"), "RANGE_ROTATION": (3, "0.70"), "BULL_OFFENSE": (5, "0.90")}
 VALIDATOR = "etf-policy-1"
+V2 = "etf-policy-2"
 
 
 def enabled(feature):
     """Roll out read views, new reservations and simulations independently."""
-    default = "true" if feature=="RULE_DIMENSIONS" or os.getenv("APP_ENV") in ("development","test") else "false"
+    default = "true"
     return os.getenv("ENABLE_"+feature,default).lower()=="true"
 
 
@@ -32,7 +33,27 @@ def defaults(revision=None):
                           skip_morning=True, check_price=True))
 
 
-def validate(raw):
+def validator(raw):
+    return V2 if isinstance(raw,dict) and "stop_recovery" in raw else VALIDATOR
+
+
+def normalize_policy(raw_policy, validator, frozen_revision):
+    """Resolve revision defaults on a copy. Never expand persisted P0 / v1 events."""
+    raw = deepcopy(raw_policy or defaults(frozen_revision))
+    if validator == V2:
+        return validate(raw, V2)
+    revision = frozen_revision or {}
+    modern = exits.is_v226(revision)
+    raw.update(
+        priority_guard=dict(deepcopy(revision.get("priority_guard",exits.PRIORITY_GUARD_V226_DEFAULTS)),
+                            enabled=modern,morning_enabled=modern),
+        staged_entry=dict(deepcopy(revision.get("staged_entry",exits.STAGED_ENTRY_V226_DEFAULTS)),enabled=modern),
+        stop_recovery=dict(deepcopy(revision.get("stop_recovery",exits.STOP_RECOVERY_V226_DEFAULTS)),
+                           t0_close_unlock=modern,overnight_review_mode="V226" if modern else "LEGACY"))
+    return raw
+
+
+def validate(raw, schema=None):
     def require(ok):
         if not ok:
             raise Error("INVALID_STRATEGY_POLICY")
@@ -50,7 +71,28 @@ def validate(raw):
         require(Decimal(low) <= Decimal(x) <= Decimal(high))
         return Decimal(x)
 
-    check(raw,defaults())
+    schema = schema or validator(raw)
+    require(schema in (VALIDATOR,V2) and schema == validator(raw))
+    if schema == V2:
+        check(raw,normalize_policy(None,VALIDATOR,None))
+        priority,staged,stop = (raw[k].copy() for k in ("priority_guard","staged_entry","stop_recovery"))
+        priority.pop("enabled")
+        priority.pop("morning_enabled")
+        staged.pop("enabled")
+        stop.pop("t0_close_unlock")
+        require(stop.pop("overnight_review_mode") in ("LEGACY","V226","DISABLED"))
+        try:
+            exits._validate_priority_guard(priority)
+            exits._validate_staged_entry(staged)
+            exits._validate_stop_recovery(stop)
+            require(set(priority["hard_block_reasons"]) <= set(exits.PRIORITY_GUARD_V226_DEFAULTS["hard_block_reasons"]))
+            require(Decimal(".30") <= Decimal(staged["tranche_ratios"][0]) <= Decimal(".70"))
+            require(Decimal(staged["extreme_panic_up_ratio"]) <= 1)
+            require(stop["overnight_review_deadline"] >= "09:35:00")
+        except (ValueError,TypeError,ArithmeticError):
+            raise Error("INVALID_STRATEGY_POLICY") from None
+    else:
+        check(raw,defaults())
     for cap in raw["caps"].values():
         require(type(cap["slots"]) is int and 1 <= cap["slots"] <= 8)
         require(fraction(cap["single"],".1",".5") <= fraction(cap["total"],".1",".95"))
@@ -69,7 +111,9 @@ def validate(raw):
 
 def apply_policy(state, change, at):
     v = change["version"]
-    policy = validate(change["policy"])
+    policy = validate(change["policy"],change.get("validator"))
+    if validator(policy)==V2 and not exits.is_v226(state.get("strategy_revision")):
+        raise ValueError("v2 requires v226")
     if (type(v) is not int or v <= state.get("policy_version",0) or
             fingerprint(policy) != change["sha256"] or not exits.is_v225(state.get("strategy_revision"))):
         raise ValueError("incompatible strategy policy")
@@ -86,7 +130,7 @@ def lock(conn, ns):
 
 
 def pending_buy(state):
-    return bool(state.get("queue") or any(o["state"]=="PENDING" and o["action"] in ("BUY","ADD")
+    return bool(state.get("queue") or any(Decimal(p.get("add_budget") or "0")>0 for p in state.get("positions",{}).values()) or any(o["state"]=="PENDING" and o["action"] in ("BUY","ADD")
                                           for o in state.get("orders",[])))
 
 
@@ -149,7 +193,17 @@ def handle(ledger, action, body, now=None):
                 fixed.update(priority_guard=revision.get("priority_guard"),
                              staged_entry=revision.get("staged_entry"),
                              stop_recovery=revision.get("stop_recovery"))
-            return dict(version=version,revision=revision.get("id"),current=active,defaults=defaults(revision),
+            modern = exits.is_v226(revision)
+            journal = conn.execute("""SELECT
+                (SELECT at FROM strategy_journal WHERE ns=%s ORDER BY at LIMIT 1),
+                (SELECT at FROM strategy_journal WHERE ns=%s ORDER BY at DESC LIMIT 1),
+                (SELECT at FROM strategy_journal WHERE ns=%s AND opening IS NOT NULL ORDER BY at LIMIT 1)""",
+                (ns,ns,ns)).fetchone()
+            return dict(version=version,revision=revision.get("id"),allocation=allocation(state,active),
+                        capital=state["capital"],cash=state["cash"],validator=validator(active),sys_risk=revision.get("sys_risk"),
+                        available_journal_range=[t.astimezone(CHINA).date().isoformat() if t else None for t in journal],
+                        current=normalize_policy(active,validator(active),revision) if modern else active,
+                        defaults=normalize_policy(None,VALIDATOR,revision) if modern else defaults(revision),
                         editable=exits.is_v225(revision) and enabled("STRATEGY_POLICY"),
                         compatible=exits.is_v225(revision),simulations=enabled("POLICY_SIMULATIONS"),
                         scheduled=pending,history=history,fixed=fixed)
@@ -163,6 +217,9 @@ def handle(ledger, action, body, now=None):
                 raise Error("STALE_POLICY_VERSION",409)
         else:
             policy = validate(body["policy"])
+            schema = validator(policy)
+            if schema==V2 and not exits.is_v226(revision):
+                raise Error("REQUIRES_V226",409)
             digest = fingerprint(policy)
             if action=="schedule":
                 old = conn.execute("""SELECT version,digest,reason,status FROM strategy_policies
@@ -184,10 +241,10 @@ def handle(ledger, action, body, now=None):
             raise Error("REQUIRES_V225",409)
         day = effective_date(calendar,now)
         top = history[0]["version"] if history else 0
-        token = fingerprint([ns,VALIDATOR,revision,digest,version,top,(pending or {}).get("version"),day])
+        token = fingerprint([ns,schema,revision,digest,version,top,(pending or {}).get("version"),day])
         if action=="preview":
             return dict(preview_id=token,allocation=allocation(state,policy),effective_date=day,replacing=(pending or {}).get("version"),
-                        changed=[k for k in active if active[k]!=policy[k]],current_version=version,
+                        changed=[k for k in policy if (normalize_policy(active,validator(active),revision) if schema==V2 else active).get(k)!=policy[k]],current_version=version,
                         deferred="PENDING_BUY" if pending_buy(state) else None,
                         existing_positions=sorted(state.get("positions",{})),policy=policy)
         if action!="schedule" or body["preview_id"]!=token:
@@ -195,30 +252,30 @@ def handle(ledger, action, body, now=None):
         reason = body["reason"]
         if not isinstance(reason,str) or not reason.strip() or len(reason)>200:
             raise Error("INVALID_REASON")
-        conn.execute("""UPDATE strategy_policies SET status='CANCELLED',cancelled_at=%s
+        conn.execute("""UPDATE strategy_policies SET status='SUPERSEDED',cancelled_at=%s
             WHERE ns=%s AND status='SCHEDULED'""",(now,ns))
         conn.execute("""INSERT INTO strategy_policies
-            (ns,version,status,policy,digest,preview_id,revision,reason,operator,submitted_at,effective_date)
-            VALUES(%s,%s,'SCHEDULED',%s,%s,%s,%s,%s,'workspace',%s,%s)""",
-            (ns,top+1,encode(policy),digest,token,revision["id"],reason,now,day))
+            (ns,version,status,policy,digest,preview_id,revision,reason,operator,submitted_at,effective_date,validator)
+            VALUES(%s,%s,'SCHEDULED',%s,%s,%s,%s,%s,'workspace',%s,%s,%s)""",
+            (ns,top+1,encode(policy),digest,token,revision["id"],reason,now,day,schema))
         return dict(version=top+1,status="SCHEDULED")
 
 
 def due(conn, ns, day, state):
-    row = conn.execute("""SELECT version,policy,digest,revision FROM strategy_policies
+    row = conn.execute("""SELECT version,policy,digest,revision,validator FROM strategy_policies
         WHERE ns=%s AND status='SCHEDULED' AND effective_date<=%s FOR UPDATE""",(ns,day)).fetchone()
     if not row:
         return None
-    version,raw,digest,revision = row
+    version,raw,digest,revision,schema = row
     current = state.get("strategy_revision") or {}
     # A later v225 may switch just before this premarket. Its fixed risk/fallback settings
     # stay authoritative, while the pending complete policy owns its editable fields.
-    compatible = exits.is_v225(current) and current["id"]>=revision
+    compatible = exits.is_v225(current) and current["id"]>=revision and (schema!=V2 or exits.is_v226(current))
     issue = "PENDING_BUY" if pending_buy(state) else None if compatible else "REVISION_REQUIRED"
     if issue:
         conn.execute("UPDATE strategy_policies SET deferred=%s WHERE ns=%s AND version=%s",(issue,ns,version))
         return None
-    return dict(version=version,policy=validate(_json(raw)),sha256=digest)
+    return dict(version=version,policy=validate(_json(raw),schema),sha256=digest,validator=schema)
 
 
 def mark_applied(conn, ns, version, at):

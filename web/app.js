@@ -305,6 +305,10 @@ async function api(path, method="GET", body) {
       FILL_NOT_FOUND:"未找到对应的成交记录",
       SCREEN_BUSY:"形态筛选正在计算中，请稍候片刻再试",
       SCREEN_UNAVAILABLE:"形态筛选服务暂时繁忙，请稍候重试",
+      DUAL_DRAIN_REQUIRED:"请先清退持仓与委托",DUAL_REQUIRES_P1_P2:"双账户需要同时开启 P1 和 P2",
+      MODULE_SWITCH_IN_PROGRESS:"正在切换，请等待回执",DUAL_FRAME_IN_FLIGHT:"当前有在途采集，请稍后重试",
+      CANCEL_SCHEDULE_FIRST:"请先撤销冲突预约",INVALID_EXPERIMENT:"批次名称限 1 至 40 位字母、数字、点、横线或下划线",
+      MODULE_NOT_INITIALIZED:"等待 Worker 初始化配置",NO_CHANGE:"配置与当前一致",INFRA_UNAVAILABLE:"运行依赖未就绪",
       POLICY_READ_ONLY:"新预约已关闭，已生效策略继续执行",SIMULATIONS_DISABLED:"组合试算尚未开放",
       INVALID_STRATEGY_POLICY:"请检查仓位、席位、偏离倍数和涨幅范围",
       POLICY_CUTOFF:"当日预约已过 08:55 截点，请等待盘前应用",PREVIEW_EXPIRED:"版本或生效日已变化，请重新预览",
@@ -343,6 +347,16 @@ async function refresh() {
   $("freshness").textContent=view.market?.observed_at ? "行情观测 "+time(view.market.observed_at) : "行情待更新";
   return true;
 }
+function policyLink(stock){
+  if(!window.StrategyPolicy?.modules)return;
+  const row=elt("div",undefined,"actions policy-link"),text=elt("span","生效配置","muted");
+  row.append(text,button("前往策略配置 →",()=>navigate(stock?"stock-policy":"strategy-policy")));
+  $("screen").prepend(row);
+  api(apiRoot+(stock?"/module-policies":"/strategy-policy")).then(r=>{
+    text.textContent=stock?"穿透 v"+r.modules.stock_penetration.version+" · 双账户 "+r.modules.stock_dual.current.mode:
+      r.revision+" · 策略 P"+r.version+(r.scheduled?" · 已预约 P"+r.scheduled.version:"");
+  }).catch(()=>{text.textContent="策略状态待核验";});
+}
 async function navigate(page, {reuseView = false} = {}) {
   if (!state.token) return;
   stopPoll(); note(); resetRequests();
@@ -374,19 +388,34 @@ async function navigate(page, {reuseView = false} = {}) {
   }
   if (page==="trades") await renderTrades();
   else if (page==="status") await renderRuntimeStatus();
+  else if (page==="strategy-policy" || page==="stock-policy"){
+    const stock=page==="stock-policy",head=elt("div",undefined,"head"),copy=elt("div");
+    copy.append(elt("p","系统管理 · "+(stock?"个股":"ETF")+"策略管理","eyebrow"),
+      elt("h1",stock?"个股策略与模块开关":"ETF 交易规则与风控"));
+    head.append(copy,button("查看止盈止损门限",()=>navigate(stock?"stock-exit-thresholds":"exit-thresholds")));
+    $("screen").append(head);
+    if(!stock){
+      const form=window.StrategyPolicy.center(api,apiRoot+"/strategy-policy",{});
+      $("screen").append(form);form.open=true;
+    }
+    $("screen").append(window.StrategyPolicy.modules(api,apiRoot,stock?"stock":"etf",navigate));
+  }
   else if (page==="exit-thresholds" || page==="stock-exit-thresholds") {
     const token=state.token;
     const renderThresholds=page==="stock-exit-thresholds"?window.renderStockExitThresholds:window.renderExitThresholds;
     await renderThresholds({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page===page});
+    if(state.page===page&&state.token===token)policyLink(page==="stock-exit-thresholds");
   }
   else if (page==="validation") await renderValidation();
   else if (page==="stock-penetration") {
     const token=state.token;
     await window.renderStockPenetration({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page==="stock-penetration"});
+    if(state.page===page&&state.token===token)policyLink(true);
   }
   else if (page==="stock-rule-tracking") {
     const token=state.token;
     await window.renderStockRuleTracking({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page==="stock-rule-tracking"});
+    if(state.page===page&&state.token===token)policyLink(true);
   }
   else if (page==="data-updates" || page==="collections") {
     const token=state.token;
@@ -2891,6 +2920,7 @@ async function renderRuntimeStatus() {
   const kpiGrid = elt("div",undefined,"kpi-grid"); kpiGrid.dataset.testid="status-kpis";
   kpiGrid.append(maintenanceCard,hermesCard,collectionCard,diskCard);
   const blocks = [head,kpiGrid];
+  if(window.StrategyPolicy?.modules)blocks.push(window.StrategyPolicy.modules(api,apiRoot,"status",navigate));
 
   // 异常/风控横幅独立成色（梅紫），不与灰字口径混排。
   const alerts = [];
@@ -3489,7 +3519,8 @@ async function renderValidation() {
   if (window.StrategyPolicy) {
     $("screen").append(window.StrategyPolicy.dimensions(impacts,(from,to)=>{
       validationUI.start=from;validationUI.end=to;validationUI.eventPage=1;return renderValidation();
-    }),window.StrategyPolicy.center(api,apiRoot+"/strategy-policy",data.range,impacts));
+    }));
+    policyLink(false);
   }
 }
 

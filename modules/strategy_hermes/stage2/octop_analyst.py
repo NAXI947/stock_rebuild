@@ -228,7 +228,18 @@ class OctopAnalyst:
     def _news(self):
         """Latest published news-heat snapshot of the day before the cutoff; None when news is off or absent."""
         from .discovery import news_discovery_mode
-        mode = news_discovery_mode()
+        policy=getattr(self,"news_policy",None)
+        if not policy:
+            from .. import module_policies as mp
+            if mp.managed(self.ledger):
+                with self.ledger._connect() as c:
+                    row=c.execute("SELECT version,mode FROM round_news_policy WHERE ns=%s AND trade_date=%s",
+                                  (self.ledger.ns,self.cutoff.date())).fetchone()
+                    if not row:
+                        version,cfg=mp.current(c,self.ledger.ns,mp.NEWS)
+                        row=(version,cfg["mode"])
+                    self.news_policy=policy=dict(news_policy_version=row[0],news_mode=row[1])
+        mode = policy["news_mode"] if policy else news_discovery_mode()
         if mode == "off" or not hasattr(self.ledger, "_connect"):
             return None
         try:
@@ -265,6 +276,7 @@ class OctopAnalyst:
             etf_mapped = etf_mapped_sectors(self.mapping)
         ids, discovery = select_directions(boards, active, tracked, self.cutoff, news=self._news(),
                                            etf_mapped=etf_mapped)
+        discovery.update(getattr(self,"news_policy",None) or {})
         lap("directions")
         current_by_sector = {sid: board_observation(boards.get(sid, {}), self.cutoff) for sid in ids}
         prior = self._prior(current_by_sector)

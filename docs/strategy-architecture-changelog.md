@@ -1,5 +1,12 @@
 # 策略与架构变更记录
 
+## 2026-12-29 · 评审原稿归档
+
+提交 `3a4a4a0` 保留了两份评审原稿。以下链接固定到该提交，便于按原行号复核。
+
+- [ETF 穿透个股与 T+1 选股验证](https://github.com/NAXI947/stock_rebuild/blob/3a4a4a0058fc9c3811dbcbb5e4a3306e0f8ffbbf/docs/plans/stock-penetration-v1.md)（2026-12-22，文件名为 `stock-penetration-v1.md`，正文标注评审稿 v1.2）
+- [策略与模块开关整合方案 v1.1](https://github.com/NAXI947/stock_rebuild/blob/3a4a4a0058fc9c3811dbcbb5e4a3306e0f8ffbbf/docs/plans/strategy-switch-consolidation-v1.1.md)（2026-12-28，后续修订见 [v1.2](plans/strategy-switch-consolidation-v1.2.md)）
+
 ## 2026-12-28 · 策略与模块开关整合 v1.2
 
 迁移 `0035` 新增模块配置、执行回执与新闻轮次快照。Worker 通过 `ManagedLaneSupervisor` 管理即时切换与排空，盘前按个股门限、穿透、双账户、新闻、ETF 的顺序处理。ETF 的 `etf-policy-2` 支持 v226 分批、顺位和隔夜复核参数，保留历史校验与回放。月报按事件时刻匹配策略版本。两类编辑页集中在管理区，运行总览展示实际状态，实盘控制仍由原控制台负责。参见[策略配置](strategy-policy.md)、[架构](strategy-and-architecture.md)、[月报](monthly-review.md)和[部署](../deploy/README.md)。

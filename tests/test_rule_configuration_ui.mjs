@@ -13,6 +13,7 @@ class Node {
 }
 function harness(){
   const window={},history={replaceState(){}};
+  vm.runInNewContext(readFileSync("web/strategy-policy.js","utf8"),{window});
   vm.runInNewContext(readFileSync("web/rule-configuration.js","utf8"),{window,history,document:{createElement:t=>new Node(t)}});
   return window;
 }

@@ -1299,9 +1299,41 @@ body.page-login #login-form:has(button[type="submit"]:disabled) #login-status:no
 .policy-table td { white-space:normal; overflow-wrap:anywhere; }
 .policy-table input[type=number] { max-width:6rem; }
 .policy-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:12px; }
-.policy-fields label { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-.policy-fields input[type=number] { width:6rem; }
-.policy-view input[type=checkbox] { width:18px; height:18px; accent-color:var(--brand); }
+.policy-view input[type=checkbox] { flex:none; width:18px; height:18px; min-height:18px; margin:0; accent-color:var(--accent,var(--brand)); }
+.policy-view .policy-choice,.policy-view .actions .policy-choice {
+  display:flex; align-items:center; justify-content:flex-start; flex-wrap:nowrap; gap:8px;
+  min-height:40px; margin:0; cursor:pointer; color:var(--ink); line-height:1.5;
+}
+.policy-fields .policy-choice {
+  border:1px solid var(--line); border-radius:3px; padding:8px 12px;
+  font-variant-numeric:tabular-nums; background:var(--paper);
+}
+.policy-fields .policy-choice:has(:checked) { border-color:var(--accent-line); background:var(--accent-soft); }
+.policy-fields .policy-choice:focus-within { outline:2px solid var(--accent); outline-offset:2px; }
+.policy-fields .policy-choice:has(:disabled) { color:var(--muted); background:var(--paper-deep); border-color:var(--line); cursor:not-allowed; }
+.policy-fields .policy-choice:has(:disabled) input { opacity:.75; }
+.policy-fields .policy-choices,.policy-fields .policy-hint,.policy-fields .policy-scope {
+  grid-column:1/-1; min-width:0; margin:0; padding:0; border:0;
+}
+.policy-fields .policy-choices legend { padding:0; margin-bottom:6px; font-size:13px; font-weight:600; color:var(--muted); }
+.policy-options { display:flex; gap:8px; flex-wrap:wrap; }
+.policy-options .policy-choice { flex:1 0 auto; max-width:100%; }
+.policy-fields .policy-hint { font-size:13px; color:var(--muted); line-height:1.65; }
+.policy-fields .policy-scope {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr)); gap:8px 14px;
+  background:var(--paper-deep); padding:12px 14px; font-size:13px; font-variant-numeric:tabular-nums;
+}
+.policy-scope strong,.policy-scope p { grid-column:1/-1; margin:0; }
+.policy-scope span { display:block; color:var(--muted); margin-bottom:3px; }
+.policy-view .policy-fields .policy-field,.policy-view .policy-period .policy-field {
+  display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:6px; margin:0; min-width:0;
+}
+.policy-view .policy-period:not(:empty) {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));
+  border-top:1px solid var(--line); padding-top:14px; margin:16px 0;
+}
+.policy-period > strong,.policy-period > span { grid-column:1/-1; }
+.policy-view .policy-field :is(input,select) { width:100%; }
 
 .switch-kpis { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0; }
 .switch-kpis > div { padding:14px;border:1px solid var(--line,#dfe5ed);border-radius:10px;min-width:0; }
@@ -1311,7 +1343,6 @@ body.page-login #login-form:has(button[type="submit"]:disabled) #login-status:no
 .policy-view .policy-warning { color:#9d5012;background:#fff4dc;border-radius:8px;padding:12px; }
 .policy-view input:not([type=checkbox]),.policy-view select { min-width:0;max-width:100%; }
 .policy-view .policy-fields { margin:16px 0;grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr)); }
-.policy-view .policy-fields input:not([type=checkbox]),.policy-view .policy-fields select {max-width:55%;}
 .policy-view .policy-fields label {min-width:0;}
 .policy-link {display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:flex-end;margin-bottom:10px;}
 @media(max-width:780px){.switch-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.switch-kpis > div{padding:10px}}
@@ -1348,6 +1379,9 @@ body.page-login #login-form:has(button[type="submit"]:disabled) #login-status:no
 .rule-config-detail {min-width:0;background:var(--rule-paper);border:1px solid var(--rule-line);border-radius:14px;padding:clamp(16px,2vw,28px);scroll-margin-top:80px;}
 .shell-main .rule-config-editor h1 {font-size:18px;line-height:1.5;}
 .shell-main .rule-config-editor h3 {margin:18px 0 12px;}
+.shell-main .policy-fields h3.policy-group { margin:4px 0 0; padding-top:12px; }
+.rule-config-page,.rule-config-directory,.rule-config-editor,.exit-thresholds-page {min-width:0;grid-template-columns:minmax(0,1fr);}
+.rule-config-editor :is(.policy-view,.policy-table,.admin-table-wrap,.admin-section) {min-width:0;max-width:100%;}
 .shell-main .rule-config-detail>h2 {font-size:clamp(20px,2vw,26px);line-height:1.5;margin:12px 0;}
 .rule-config-detail .eyebrow {overflow-wrap:anywhere;}
 .rule-config-kind {display:inline-block;border-radius:5px;padding:4px 9px;background:#e8eee4;color:#3a5c42;font-size:12px;}
@@ -1360,7 +1394,7 @@ body.page-login #login-form:has(button[type="submit"]:disabled) #login-status:no
 .rule-config-editor .policy-view .policy-fields {grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));}
 .rule-config-editor .switch-kpis {grid-template-columns:repeat(2,minmax(0,1fr));}
 .rule-config-fixed {padding:14px 16px;background:#f0eee4;border-left:3px solid #a99a71;line-height:1.8;}
-.rule-config-values {display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));}
+.rule-config-values {display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));}
 .rule-config-values dt {font-size:13px;color:#636b64;}
 .rule-config-values dd {margin:8px 0;font-weight:600;overflow-wrap:anywhere;line-height:1.7;}
 .rule-config-feedback {background:#e8eee4;color:#31553d;line-height:1.8;padding:12px 16px;border-radius:8px;font-variant-numeric:tabular-nums;}
@@ -1374,7 +1408,7 @@ body.page-login #login-form:has(button[type="submit"]:disabled) #login-status:no
 :is(body.page-strategy-policy, body.page-stock-policy) .rule-config-list h3 { font-family: var(--display); color: var(--slate); letter-spacing: .06em; margin: 18px 6px 8px }
 :is(body.page-strategy-policy, body.page-stock-policy) .rule-config-item { border: 1px solid transparent; border-radius: 2px; padding: 10px 12px; margin: 4px 0 }
 :is(body.page-strategy-policy, body.page-stock-policy) .rule-config-item strong { font-size: 13.5px }
-:is(body.page-strategy-policy, body.page-stock-policy) .rule-config-item span { font-family: var(--mono); font-size: 10.5px; color: var(--quiet) }
+:is(body.page-strategy-policy, body.page-stock-policy) .rule-config-item span { font-family: var(--mono); font-size: 11px; color: var(--muted) }
 :is(body.page-strategy-policy, body.page-stock-policy) .rule-config-item:hover { background: var(--paper-deep) }
 :is(body.page-strategy-policy, body.page-stock-policy) .rule-config-item[aria-current] { background: var(--accent-soft); border-color: var(--accent-line); box-shadow: inset 3px 0 0 var(--accent); color: var(--ink) }
 :is(body.page-strategy-policy, body.page-stock-policy) .rule-config-detail { background: var(--paper); border: 1px solid var(--line); border-radius: 2px }
@@ -1396,14 +1430,15 @@ body.page-login #login-form:has(button[type="submit"]:disabled) #login-status:no
 :is(body.page-strategy-policy, body.page-stock-policy) .policy-table td:last-child { white-space: nowrap; min-width: 96px }
 :is(body.page-strategy-policy, body.page-stock-policy) .policy-table tbody tr:hover { background: var(--paper-deep) }
 /* 编辑器内 KPI 细线分栏、衬线数字。 */
-:is(body.page-strategy-policy, body.page-stock-policy) .switch-kpis { border: 1px solid var(--line); border-radius: 2px; background: var(--paper); overflow: hidden }
-:is(body.page-strategy-policy, body.page-stock-policy) .switch-kpis > div { border-left: 1px solid var(--line-soft); padding: 10px 14px }
+:is(body.page-strategy-policy, body.page-stock-policy) .switch-kpis { gap:1px; border: 1px solid var(--line); border-radius: 2px; background: var(--line-soft); overflow: hidden }
+:is(body.page-strategy-policy, body.page-stock-policy) .switch-kpis > div { background:var(--paper); border:0; border-radius:0; padding: 10px 14px }
 :is(body.page-strategy-policy, body.page-stock-policy) .switch-kpis > div:first-child { border-left: 0; background: linear-gradient(180deg, var(--accent-soft), var(--paper)) }
 :is(body.page-strategy-policy, body.page-stock-policy) .switch-kpis strong { font-family: var(--display); font-size: 20px }
 /* 页头 KPI 长标识（如模板门限版本）换行兜底，避免溢出压到相邻格。 */
-:is(body.page-strategy-policy, body.page-stock-policy) .du-kpis .admin-metric__value { white-space: normal; overflow-wrap: anywhere; font-size: 22px; line-height: 1.3 }
+:is(body.page-strategy-policy, body.page-stock-policy) .du-kpis .admin-metric__value { white-space: normal; overflow-wrap: anywhere; line-height: 1.3 }
 /* 口径与技术字段折叠内键值表。 */
 :is(body.page-strategy-policy, body.page-stock-policy) .tech-fold table { max-width: 620px }
+:is(body.page-strategy-policy, body.page-stock-policy) .tech-fold td:last-child { white-space:normal; overflow-wrap:anywhere }
 :is(body.page-strategy-policy, body.page-stock-policy) .tech-fold td:first-child { color: var(--muted); white-space: nowrap; width: 132px }
 :is(body.page-strategy-policy, body.page-stock-policy) .tech-fold .fold-body > p { margin-bottom: 10px; line-height: 1.7 }
 /* ≤1280：目录纵排，保证主表宽度；侧栏默认收起由 template-layout 全局处理。 */

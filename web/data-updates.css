@@ -576,15 +576,53 @@
 :is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-strategy-policy, body.page-stock-policy) .data-updates-page .tech-fold td:first-child { color:var(--muted);white-space:nowrap;width:132px; }
 :is(body.page-data-updates, body.page-etf-collection, body.page-exit-thresholds, body.page-etf-mapping, body.page-strategy-policy, body.page-stock-policy) .data-updates-page .tech-fold .fold-body > p { margin-bottom:10px;line-height:1.7; }
 
-/* ---- 止盈止损门限专属（仅 body.page-exit-thresholds） ---- */
-body.page-exit-thresholds .exit-thresholds-page .exit-status-row { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px; }
-body.page-exit-thresholds .exit-thresholds-page .exit-thresholds-lower { display:grid;gap:16px; }
-body.page-exit-thresholds .exit-thresholds-page .exit-threshold-input { border-color:var(--line);border-radius:2px;background:var(--paper); }
-body.page-exit-thresholds .exit-thresholds-page .exit-threshold-input.is-changed { border-color:var(--accent);background:var(--accent-soft); }
-body.page-exit-thresholds .exit-thresholds-page .exit-threshold-reason { border-color:var(--line);border-radius:2px;background:var(--paper); }
-body.page-exit-thresholds .exit-thresholds-page .exit-threshold-confirm { display:flex;align-items:center;gap:6px; }
-body.page-exit-thresholds .exit-thresholds-page .exit-threshold-confirm input[type=checkbox] { width:18px;min-height:20px;flex:0 0 18px; }
-body.page-exit-thresholds .exit-thresholds-page .exit-submit-hint { color:var(--quiet);font-size:12px;margin:2px 0 6px; }
-body.page-exit-thresholds .exit-thresholds-page .admin-empty { color:var(--muted);font-size:13px;padding:8px 0; }
-body.page-exit-thresholds .exit-thresholds-page .up { color:var(--up); }
-body.page-exit-thresholds .exit-thresholds-page .down { color:var(--down); }
+/* ---- 止盈止损门限专属（独立页与交易规则内嵌编辑器） ---- */
+.rule-config-editor .exit-thresholds-page .admin-page__header { flex-direction:column;align-items:stretch;gap:12px; }
+.rule-config-editor .exit-thresholds-page .admin-page__header h1 { font-size:19px;line-height:1.45; }
+.rule-config-page .admin-page__actions,.exit-thresholds-page .admin-page__actions { flex-wrap:wrap;max-width:100%; }
+.rule-config-page .admin-page__actions .admin-button,.exit-thresholds-page .admin-page__actions .admin-button { flex:1 0 auto;max-width:100%;padding:8px 12px; }
+:is(body.page-strategy-policy, body.page-stock-policy) .rule-config-page .du-kpis .admin-metric__value { font-size:clamp(18px,1.5vw,22px); }
+.exit-thresholds-page { container:thresholds / inline-size; }
+/* 编辑区较窄时，同一行的指标名称和输入框一起换行，保留原表单与焦点顺序。 */
+@container thresholds (max-width: 960px) {
+  .exit-thresholds-page .admin-table:has(td[data-field]) { display:block;min-width:0; }
+  .exit-thresholds-page .admin-table:has(td[data-field]) :is(thead,tr:has(th)) { display:none; }
+  .exit-thresholds-page .admin-table:has(td[data-field]) tbody { display:block; }
+  .exit-thresholds-page .admin-table tr:has(td[data-field]) {
+    display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px 10px;
+    padding:12px 0;border-top:1px solid var(--line);
+  }
+  .exit-thresholds-page .admin-table tr:has(td[data-field]) td { border:0;padding:0;grid-column:span 2;min-width:0; }
+  .exit-thresholds-page .admin-table tr:has(td[data-field]) td:not([data-field]) {
+    grid-column:span 3;font-size:14px;font-weight:600;color:var(--ink);
+  }
+  .exit-thresholds-page .admin-table tr:has(td[data-field]) td:first-child:nth-last-child(4) { grid-column:1/-1; }
+  .exit-thresholds-page .admin-table td[data-field]::before { display:block;content:attr(data-field);color:var(--muted);margin-bottom:4px; }
+  .exit-thresholds-page .admin-table td[data-field] .exit-threshold-input { width:100%;min-width:0; }
+}
+@container thresholds (max-width: 360px) {
+  .exit-thresholds-page .admin-table tr:has(td[data-field]) td[data-field] { grid-column:span 3; }
+  .exit-thresholds-page .admin-table tr:has(td[data-field]):has(td:nth-last-child(4):first-child) td[data-field] {
+    grid-column:1/-1;display:grid;grid-template-columns:1fr minmax(0,1fr);align-items:center;
+  }
+}
+@container (max-width: 560px) {
+  .rule-config-editor .exit-thresholds-page .admin-metrics.du-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .rule-config-editor .exit-thresholds-page .du-kpis .admin-metric:nth-child(n+3) { border-top:1px solid var(--line-soft); }
+}
+@container (max-width: 350px) {
+  .rule-config-editor .exit-thresholds-page .admin-page__actions .admin-button { flex-basis:100%; }
+  .rule-config-editor .exit-thresholds-page .du-kpis .admin-metric { padding:10px; }
+  .rule-config-editor .exit-thresholds-page .du-kpis .admin-metric__value { font-size:17px; }
+}
+:is(body.page-exit-thresholds, body.page-strategy-policy, body.page-stock-policy) .exit-thresholds-page .exit-status-row { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px; }
+:is(body.page-exit-thresholds, body.page-strategy-policy, body.page-stock-policy) .exit-thresholds-page .exit-thresholds-lower { display:grid;gap:16px; }
+:is(body.page-exit-thresholds, body.page-strategy-policy, body.page-stock-policy) .exit-thresholds-page .exit-threshold-input { border-color:var(--line);border-radius:2px;background:var(--paper); }
+:is(body.page-exit-thresholds, body.page-strategy-policy, body.page-stock-policy) .exit-thresholds-page .exit-threshold-input.is-changed { border-color:var(--accent);background:var(--accent-soft); }
+:is(body.page-exit-thresholds, body.page-strategy-policy, body.page-stock-policy) .exit-thresholds-page .exit-threshold-reason { border-color:var(--line);border-radius:2px;background:var(--paper); }
+:is(body.page-exit-thresholds, body.page-strategy-policy, body.page-stock-policy) .exit-thresholds-page .exit-threshold-confirm { display:flex;min-height:40px;cursor:pointer;align-items:center;gap:6px; }
+:is(body.page-exit-thresholds, body.page-strategy-policy, body.page-stock-policy) .exit-thresholds-page .exit-threshold-confirm input[type=checkbox] { width:18px;min-height:20px;flex:0 0 18px; }
+:is(body.page-exit-thresholds, body.page-strategy-policy, body.page-stock-policy) .exit-thresholds-page .exit-submit-hint { color:var(--quiet);font-size:12px;margin:2px 0 6px; }
+:is(body.page-exit-thresholds, body.page-strategy-policy, body.page-stock-policy) .exit-thresholds-page .admin-empty { color:var(--muted);font-size:13px;padding:8px 0; }
+:is(body.page-exit-thresholds, body.page-strategy-policy, body.page-stock-policy) .exit-thresholds-page .up { color:var(--up); }
+:is(body.page-exit-thresholds, body.page-strategy-policy, body.page-stock-policy) .exit-thresholds-page .down { color:var(--down); }

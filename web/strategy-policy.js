@@ -27,8 +27,25 @@
   }
   function field(label,node) {
     const l = el("label",label);
-    l.append(node);
+    if(node.type==="checkbox"){
+      l.className="policy-choice";
+      l.prepend(node);
+    }else{
+      l.className="policy-field";
+      node.setAttribute("aria-label",label);
+      l.append(node);
+    }
     return l;
+  }
+  function choiceGroup(title,choices){
+    const box=el("fieldset",null,"policy-choices"),grid=el("div",null,"policy-options");
+    grid.append(...choices);
+    box.append(el("legend",title),grid);
+    return box;
+  }
+  function thresholdLabel(version){
+    if(version==="SIM_TEMPLATE_V1")return "模拟模板 V1";
+    return version==null?"未配置":"v"+version;
   }
   // 长标识截断 + 复制（复制不可用时就地展开）；状态颜色 + 短词；折叠口径与技术字段。
   function idChip(value){const s=String(value??"");if(!s)return el("span","—","muted");
@@ -334,7 +351,8 @@
         reason.placeholder="填写调整原因";reason.maxLength=200;
         let serial=0;
         const local=el("div");
-        function update(){serial++; preview.replaceChildren();local.replaceChildren();showBudget();}
+        let refreshScope=()=>{};
+        function update(){serial++; preview.replaceChildren();local.replaceChildren();showBudget();refreshScope();}
         function number(obj,k,min,max,scale=100){
           const x=el("input");x.type="number"; const integer=scale===1; if(scale==="atr")scale=1; x.min=min;x.max=max;
           x.value=obj[k]==null?"":String(Number((Number(obj[k])*scale).toFixed(6)));
@@ -366,21 +384,27 @@
           wrap.append(toggle,input);return wrap;
         }
         const budgets=el("div");
+        // 接口可能按英文键排序，各表统一按行情档位显示，并用同一个键取得输入框和生效值。
+        const capKeys=Object.keys(regimes).filter(key=>Object.hasOwn(draft.caps,key));
         function showBudget(){
           const a=info.allocation;
           if(!a)return;
           const C=Number(info.capital),free=Number(info.cash)-Number(a.pending);
           budgets.replaceChildren(el("p","已占用 "+a.used+" 元 · 预占 "+a.pending+" 元 · 按当前余额估算下一笔预算","muted"),
-            table(["档位","剩余席位","可用额度","下一笔预算（元）"],Object.entries(draft.caps).map(([reg,c])=>{
+            table(["档位","剩余席位","可用额度","下一笔预算（元）"],capKeys.map(reg=>{
+              const c=draft.caps[reg];
               const room=C*Number(c.total)-Number(a.used)-Number(a.pending);
               const amount=c.slots>a.count&&room>=C*.1?Math.max(0,Math.min(C*c.total/c.slots,C*c.single,room,free)):0;
               return [regimes[reg],Math.max(0,c.slots-a.count),room.toFixed(2),(Math.floor(amount*100+1e-7)/100).toFixed(2)];
             })));
         }
         showBudget();
-        const caps=Object.entries(draft.caps).map(([reg,c])=>[regimes[reg],
-          number(c,"slots",1,8,1),number(c,"total",10,95),number(c,"single",10,50),
-          guard("max_day_gain",reg),guard("max_day_high_gain",reg)]);
+        const caps=capKeys.map(reg=>{
+          const c=draft.caps[reg];
+          const inputs=[number(c,"slots",1,8,1),number(c,"total",10,95),number(c,"single",10,50)];
+          inputs.forEach((x,i)=>x.setAttribute("aria-label",regimes[reg]+["席位","总仓百分比","单只百分比"][i]));
+          return [regimes[reg],...inputs,guard("max_day_gain",reg),guard("max_day_high_gain",reg)];
+        });
         const cooldown=menu([["LEGACY_CONDITIONAL_EXEMPT","保留原有条件豁免"],["STRICT_SAME_DAY","当日一律冷却"],
           ["EXEMPT_NEW_STRENGTHEN","新起或加强豁免"],["DISABLED","关闭冷却"]],"止损冷却");
         cooldown.value=draft.cooldown;
@@ -390,8 +414,9 @@
         editor.append(check("红灯叠加卖出",draft,"red_overlay"));mark("red_overlay");
         editor.append(check("价格偏离带",draft.band,"enabled"),field("下界（倍 ATR）",number(draft.band,"lower",0,1,"atr")),
           field("上界（倍 ATR）",number(draft.band,"upper",0,1,"atr")));mark("band");
-        editor.append(check("跳过早盘转弱",draft.weak,"skip_morning"),check("转弱低于均价，缺均价用昨收",draft.weak,"check_price"),
-          check("修复同时满足均价和昨收",draft.weak,"repair_requires_vwap_and_prev_close"));
+        editor.append(choiceGroup("转弱与修复条件",[check("跳过早盘转弱",draft.weak,"skip_morning"),check("转弱低于均价，缺均价用昨收",draft.weak,"check_price"),
+          check("修复同时满足均价和昨收",draft.weak,"repair_requires_vwap_and_prev_close")]));
+        const repairs=[];
         for(const slot of ["14:05","14:30"]){
           const x=el("input");x.type="checkbox";x.checked=draft.weak.late_repair_slots.includes(slot);
           x.addEventListener("change",()=>{
@@ -399,8 +424,9 @@
             if(x.checked)draft.weak.late_repair_slots.push(slot);
             draft.weak.late_repair_slots.sort();update();
           });
-          editor.append(field(slot+" 修复",x));
+          repairs.push(field(slot,x));
         }
+        editor.append(choiceGroup("尾盘修复轮次",repairs));
         mark("weak");
         if(draft.priority_guard) {
           const p=draft.priority_guard,s=draft.staged_entry,t=draft.stop_recovery;
@@ -410,14 +436,18 @@
             node.addEventListener("change",()=>{obj[key]=node.value;update();});
             editor.append(field(label,node));
           }
-          function toggles(obj,key,options){
+          function toggles(title,obj,key,options){
+            const choices=[];
             for(const [id,label] of options){
               const x=el("input");x.type="checkbox";x.checked=obj[key].includes(id);
               x.addEventListener("change",()=>{
                 obj[key]=obj[key].filter(v=>v!==id);if(x.checked)obj[key].push(id);update();
               });
-              editor.append(field(label,x));
+              choices.push(field(label,x));
             }
+            const box=choiceGroup(title,choices);
+            editor.append(box);
+            return box;
           }
           function clock(label,obj,key){
             const x=el("input");x.type="time";x.step=1;x.min="09:30:00";x.max="09:59:59";x.value=obj[key];
@@ -425,19 +455,41 @@
             editor.append(field(label,x));
           }
           const markets=Object.entries(regimes).slice(0,3);
-          group("顺位拦截 · 全部档位与轮次");
+          const slots=["09:35","10:35","13:05","14:05","14:30"];
+          group("顺位拦截");
           editor.append(check("顺位保护",p,"enabled"));
-          toggles(p,"hard_block_reasons",[["PRIORITY_NOT_GIVEN","未给顺位"],["RATIONALE_CONTRADICTION","理由矛盾"],["CARRIER_DIVERGENT","载体偏离"]]);
-          group("严格降级检查 · 档位或轮次命中即触发");
-          toggles(p,"strict_block_regimes",markets);
-          toggles(p,"strict_block_slots",["09:35","10:35","13:05","14:05","14:30"].map(v=>[v,v]));
+          const reasons=toggles("全局拦截原因 · 所有档位和轮次",p,"hard_block_reasons",[["PRIORITY_NOT_GIVEN","未给顺位"],["RATIONALE_CONTRADICTION","理由矛盾"],["CARRIER_DIVERGENT","载体偏离"]]);
+          group("严格降级检查");
+          editor.append(el("p","行情档位或交易轮次满足任一项，就会拦截顺位降级和回退候选。","policy-hint"));
+          const marketBox=toggles("适用行情档位",p,"strict_block_regimes",markets);
+          const slotBox=toggles("适用交易轮次",p,"strict_block_slots",slots.map(v=>[v,v]));
+          const scope=el("div",null,"policy-scope");
+          scope.setAttribute("aria-live","polite");
+          refreshScope=()=>{
+            for(const box of [reasons,marketBox,slotBox])box.disabled=!p.enabled;
+            scope.replaceChildren(el("strong","草稿范围 · 严格降级检查"));
+            if(!p.enabled){
+              scope.append(el("p","顺位保护已关闭，全局拦截和严格降级检查均不启用。"));
+              return;
+            }
+            const picked=slots.filter(slot=>p.strict_block_slots.includes(slot));
+            for(const [key,label] of markets){
+              const all=p.strict_block_regimes.includes(key)||picked.length===slots.length;
+              const row=el("div");
+              row.append(el("span",label),el("b",all?"全天五轮":picked.join("、")||"不启用"));
+              scope.append(row);
+            }
+          };
+          refreshScope();
+          editor.append(scope);
           mark("priority_guard","hard_block_reasons");
+          if(!options.group)group("早盘成交");
           editor.append(check("早盘成交门控",p,"morning_enabled"));
           clock("最早成交时间",p,"morning_fill_after");
           mark("priority_guard","morning_enabled");
           group("两批建仓 · 关闭时按整笔预算建仓");
           editor.append(check("启用分批",s,"enabled"));
-          toggles(s,"regimes",markets);
+          toggles("分批建仓适用档位",s,"regimes",markets);
           const first=number(s.tranche_ratios,0,30,70),second=el("output",percent(s.tranche_ratios[1]));
           first.addEventListener("input",()=>{
             const v=100-Number(first.value);
@@ -451,6 +503,7 @@
             field("企稳秒数",number(s,"stabilize_seconds",1,100000,1)),
             field("确认涨幅上限 ATR",number(s,"confirm_max_gain_atr_multiple",0,2,"atr")));
           mark("staged_entry","enabled");
+          if(!options.group)group("低位补仓与极端恐慌");
           editor.append(check("低位补仓豁免普通红灯",s,"dip_exempt_normal_red"),
             field("恐慌上涨家数占比 %",number(s,"extreme_panic_up_ratio",0,100)),
             field("恐慌跌停家数",number(s,"extreme_panic_limit_down",1,100000,1)));
@@ -468,7 +521,7 @@
           mark("stop_recovery","overnight_review_mode");
         }
         const dates=info.available_journal_range;
-        const period=el("div",null,"actions");
+        const period=el("div",null,"actions policy-period");
         if(dates){
           const [earliest,end,opening]=dates;
           period.append(el("strong","试算区间"));
@@ -550,11 +603,11 @@
         const focus=options.group||"";
         if(!focus)form.append(table(["档位","席位","总仓 %","单只 %","现价涨幅 %","日高涨幅 %"],caps));
         else if(focus.startsWith("caps."))form.append(table(["档位","席位","总仓 %","单只 %"],
-          caps.filter((_,i)=>Object.keys(draft.caps)[i]===focus.split(".")[1]).map(r=>r.slice(0,4))));
+          caps.filter((_,i)=>capKeys[i]===focus.split(".")[1]).map(r=>r.slice(0,4))));
         else if(focus.startsWith("chase_guard.")){
           const key=focus.split(".")[1],live=info.current.chase_guard[key],day=key==="max_day_gain";
           form.append(table(["档位","当前生效",day?"现价涨幅上限 %":"日高涨幅上限 %"],
-            Object.keys(draft.caps).map((reg,i)=>[regimes[reg],live[reg]==null?"关闭":percent(live[reg]),caps[i][day?4:5]])));
+            capKeys.map((reg,i)=>[regimes[reg],live[reg]==null?"关闭":percent(live[reg]),caps[i][day?4:5]])));
         }
         const calNotes=[];
         if(!focus||focus.startsWith("chase_guard."))calNotes.push("勾选后启用，可填 0.5% 至 10%。涨幅达到上限即拦截。");
@@ -639,13 +692,13 @@
           ["ETF 止盈止损门限",x?"v"+x.active.version:"待核验",btn("查看门限",()=>navigate("exit-thresholds"))],
           ...Object.entries(m).map(([key,v])=>[names[key],desc(v.current)+" · "+(lanes[v.lane_state]||v.lane_state),
             moduleLink(key)]),
-          ["个股止盈止损门限",data.threshold_version,btn("查看门限",()=>navigate("stock-exit-thresholds"))],
+          ["个股止盈止损门限",thresholdLabel(data.threshold_version),btn("查看门限",()=>navigate("stock-exit-thresholds"))],
           ["QMT 实盘跟单链路",({LIVE_ONLINE:"持仓同步在线",LIVE_STALE:"持仓同步延时",MARKET_CLOSED:"休市"})[q?.sync_state]||"未同步",
            "只读 · 交易模式由本机控制台管理"]
         ]));nodes.push(section);
       }
       if(area==="stock"){
-        nodes.push(metrics([["个股门限",data.threshold_version],["实验冻结门限",b.frozen_version||"未建账"],
+        nodes.push(metrics([["个股门限",thresholdLabel(data.threshold_version)],["实验冻结门限",b.frozen_version==null?"未建账":thresholdLabel(b.frozen_version)],
           ["两轨持仓",b.positions+" 笔"],["未结委托",b.orders+" 笔"]]));
       }
       for(const key of keys){
@@ -747,5 +800,5 @@
     }
     load();return host;
   }
-  window.StrategyPolicy={center,dimensions,sum,csv,localImpact,modules,policyDraft};
+  window.StrategyPolicy={center,dimensions,sum,csv,localImpact,modules,policyDraft,thresholdLabel};
 })();

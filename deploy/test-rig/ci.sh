@@ -26,4 +26,4 @@ echo "== acceptance"
 echo "== web"
 docker run --rm -v "$SRC":/src:ro -w /src node:22-alpine sh -ec "
   for f in web/app.js web/strategy-policy.js web/rule-configuration.js web/data-updates.js web/etf-mapping.js web/etf-collection.js web/exit-thresholds.js web/stock-exit-thresholds.js web/stock-penetration.js web/template-layout.js; do node --check \$f || exit 1; done
-  node --test tests/test_data_coverage_ui.mjs tests/test_etf_mapping_ui.mjs tests/test_etf_collection_ui.mjs tests/test_left_right_ui.mjs tests/test_exit_thresholds_ui.mjs tests/test_backtest_trades_ui.mjs tests/test_stock_penetration_ui.mjs tests/test_validation_ui.mjs tests/test_strategy_policy_ui.mjs tests/test_rule_configuration_ui.mjs"
+  node --test tests/test_data_coverage_ui.mjs tests/test_etf_mapping_ui.mjs tests/test_etf_collection_ui.mjs tests/test_left_right_ui.mjs tests/test_exit_thresholds_ui.mjs tests/test_backtest_trades_ui.mjs tests/test_stock_penetration_ui.mjs tests/test_validation_ui.mjs tests/test_strategy_policy_ui.mjs tests/test_rule_configuration_ui.mjs tests/test_policy_pages_ui.mjs"

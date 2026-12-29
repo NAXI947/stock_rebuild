@@ -39,8 +39,9 @@ window.renderStockExitThresholds = async function({screen, api, apiRoot, isCurre
     const wrap=el("div","","admin-table-wrap"), t=el("table","","admin-table");
     for (const [i,row] of [labels,...rows].entries()) {
       const tr=el("tr");
-      for (const v of row) {
+      for (const [index,v] of row.entries()) {
         const td=el(i?"td":"th");
+        if(v?.className==="exit-threshold-input")td.dataset.field=labels[index];
         if (v && typeof v==="object") td.append(v);
         else td.textContent=v??"—";
         tr.append(td);
@@ -60,7 +61,7 @@ window.renderStockExitThresholds = async function({screen, api, apiRoot, isCurre
     const preview=el("div");
     const active=data.current?.parameters || data.template;
     root.replaceChildren(el("h1","个股止盈止损门限"),
-      el("p","研究验证 · 未接入实盘　当前 "+version(data.current)+"　待生效 "+version(data.pending)+" "+(data.pending?.effective_date||"")),
+      el("p","研究验证 · 未接入实盘　当前 "+(data.current?version(data.current):"模拟模板 V1")+"　待生效 "+(data.pending?version(data.pending):"无")+" "+(data.pending?.effective_date||"")),
       el("p","交易日 08:55 前预约当日生效，09:00 起由个股任务应用。已入场样本沿用原版本。保本增幅 0.3%，T+1 14:50 时间退出，受阻追踪至 T+3。","muted"));
     const editor=card("按板别与档位设置百分比（%）");
     const rows=[];

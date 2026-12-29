@@ -79,7 +79,18 @@
       copy.append(el("h2",title));if(note)copy.append(el("p",note));head.append(copy);section.append(head);const body=el("div",undefined,"admin-card__body");section.append(body);return {section,head,body};};
     const table=(columns,rows)=>{const wrap=el("div",undefined,"admin-table-wrap"),t=el("table",undefined,"admin-table"),h=el("thead"),hr=el("tr"),b=el("tbody");
       for(const c of columns)hr.append(el("th",c));h.append(hr);
-      for(const cells of rows){const r=el("tr");for(const item of cells){const td=el("td");if(item!==null&&typeof item==="object")td.append(item);else td.textContent=item??"—";r.append(td);}b.append(r);}
+      for(const cells of rows){
+        const r=el("tr");
+        for(const [index,item] of cells.entries()){
+          const td=el("td");
+          if(item!==null&&typeof item==="object"){
+            if(item.className==="exit-threshold-input")td.dataset.field=columns[index];
+            td.append(item);
+          }else td.textContent=item??"—";
+          r.append(td);
+        }
+        b.append(r);
+      }
       t.append(h,b);wrap.append(t);return wrap;};
     const button=(label,click,cls="ui-button admin-button")=>{const node=el("button",label,cls);node.type="button";
       node.addEventListener("click",async()=>{if(busy)return;busy=true;try{await click();}catch(error){say(explain(error.message),true);}finally{busy=false;}});return node;};
@@ -98,9 +109,10 @@
       const rows=FIELDS.map(field=>{
         const name=el("div");name.append(el("span",field[0],"admin-table__primary"));
         if (field[5]) name.append(el("span",field[5],"admin-table__secondary"));
-        return [name,...REGIMES.map(([regime])=>{
+        return [name,...REGIMES.map(([regime,regimeName])=>{
           const input=el("input",undefined,"exit-threshold-input");
           input.type="text";input.inputMode="decimal";input.name=regime+"."+field[4];
+          input.setAttribute("aria-label",regimeName+" "+field[0]);
           input.value=display(cell(draft,regime,field),field[3]);
           const mark=()=>input.classList.toggle("is-changed",!same(cell(draft,regime,field),cell(data.active.parameters,regime,field)));
           input.addEventListener("input",()=>{

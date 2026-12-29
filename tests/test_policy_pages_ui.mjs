@@ -40,6 +40,54 @@ const stockSummary={threshold_version:4,research:{strategy_version:"v1.4",adv5_m
     stock_dual:{version:1,ready:true,lane_state:"ACTIVE",current:{mode:"observe",experiment:"baseline"},history:[]}}};
 stockSummary.research={...stockSummary.research,top_n:15,mainboard_chase_gain:"0.07",growth_chase_gain:"0.13",roundtrip_bps:{STOCK:"15",ETF:"4"}};
 
+test("priority protection groups choices and explains the draft union without editing the active policy",async()=>{
+  const w=harness(),current={caps:{},band:{},weak:{late_repair_slots:[]},
+    priority_guard:{enabled:true,hard_block_reasons:["PRIORITY_NOT_GIVEN"],strict_block_regimes:["BEAR_DEFENSE"],strict_block_slots:["09:35"]},
+    staged_entry:{regimes:[],tranche_ratios:["0.5","0.5"]},stop_recovery:{}};
+  const form=w.StrategyPolicy.center(async()=>({...etfSummary,current,defaults:current}),"/policy",{},null,
+    {group:"priority_guard",fields:Object.keys(current.priority_guard)});
+  form.open=true;
+  form.listeners.toggle();
+  await new Promise(r=>setImmediate(r));
+  const fields=form.all().find(n=>n.className==="policy-fields").children.filter(n=>!n.hidden);
+  const groups=fields.filter(n=>n.tag==="fieldset");
+  assert.deepEqual(groups.map(g=>g.children[0].textContent),["全局拦截原因 · 所有档位和轮次","适用行情档位","适用交易轮次"]);
+  const scope=fields.find(n=>n.className==="policy-scope");
+  const range=()=>scope.all().filter(n=>n.tag==="b").map(n=>n.textContent);
+  const change=(name,checked)=>{
+    const box=fields.flatMap(n=>n.all()).find(n=>n.tag==="label"&&n.textContent===name).children[0];
+    assert.equal(box.type,"checkbox");
+    box.checked=checked;
+    box.listeners.change();
+  };
+  assert.deepEqual(range(),["全天五轮","09:35","09:35"]);
+  change("震荡轮动",true);
+  change("14:30",true);
+  assert.deepEqual(range(),["全天五轮","全天五轮","09:35、14:30"]);
+  change("顺位保护",false);
+  assert.ok(groups.every(g=>g.disabled));
+  assert.match(scope.children[1].textContent,/已关闭/);
+  change("顺位保护",true);
+  assert.ok(groups.every(g=>!g.disabled));
+  assert.deepEqual(range(),["全天五轮","全天五轮","09:35、14:30"]);
+  change("09:35",false);
+  change("14:30",false);
+  assert.deepEqual(range(),["全天五轮","全天五轮","不启用"]);
+  assert.deepEqual(current.priority_guard.strict_block_slots,["09:35"]);
+  assert.deepEqual(current.priority_guard.strict_block_regimes,["BEAR_DEFENSE"]);
+});
+
+test("stock policy distinguishes the simulation template and disabled modules",async()=>{
+  const w=harness(),screen=new Node("main"),h=head(true),summary=structuredClone(stockSummary);
+  summary.threshold_version="SIM_TEMPLATE_V1";
+  summary.modules.stock_penetration.current.enabled=false;
+  summary.modules.stock_dual.current.mode="off";
+  await w.RuleConfiguration.directory({screen,scope:"stock",ruleId:"STK_ADV5_LIQUIDITY",apiRoot:"/api",head:h,isCurrent:()=>true,navigate(){},
+    api:async p=>p.includes("rule-configuration")?{rules:stockRules}:summary});
+  assert.equal(byId(h.kpis,"stock-policy-kpi-threshold").children[1].textContent,"模拟模板 V1");
+  assert.equal(h.badge.textContent,"已关闭");
+});
+
 test("ETF page head carries conclusion, badge and four KPI anchored by testid",async()=>{
   const w=harness(),screen=new Node("main"),h=head(false);
   await w.RuleConfiguration.directory({screen,scope:"etf",apiRoot:"/api",head:h,isCurrent:()=>true,navigate(){},

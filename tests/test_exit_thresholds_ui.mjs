@@ -46,6 +46,7 @@ test("percent fields convert exactly and edits are marked against the active tab
   const inputs=walk(screen,n=>n.tagName==="input"&&n.className.includes("exit-threshold-input"));
   assert.equal(inputs.length,48);
   const floor=byName(screen,"BEAR_DEFENSE.stop.floor");
+  assert.equal(floor.parent.dataset.field,"弱势防御");
   assert.equal(floor.value,"2");
   assert.equal(byText(screen,"提交新门限").disabled,true);
   floor.value="1";await floor.fire("input");
@@ -103,6 +104,11 @@ test("server field errors are explained in Chinese",async()=>{
 });
 
 const byTestId=(root,id)=>walk(root,n=>n.dataset&&n.dataset.testid===id)[0];
+test("ETF 持仓为零时保留数字与单位",async()=>{
+  const {screen,done}=open(()=>view({positions:0}));
+  await done;
+  assert.equal(byTestId(screen,"exit-kpi-positions").children[1].textContent,"0 只");
+});
 const headColumns=(root,testid)=>{const wrap=byTestId(root,testid);return wrap.children[0].children[0].children[0].children.length;};
 const previewRespond=(path,method,body)=>{
   if (path.endsWith("/preview")) return {changed:true,regime:"RANGE_ROTATION",parameters:body.parameters,positions:[
@@ -170,10 +176,12 @@ test("个股门限常驻提交区、预览失效、确认保存与回读", async
     return method?{changes:[],preview_id:"p",effective_date:"2026-12-28"}:{template,history:[],pending};
   };
   await window.renderStockExitThresholds({screen,api,apiRoot:"/api",isCurrent:()=>true});
+  assert.match(screen.textContent,/当前 模拟模板 V1\s+待生效 无/);
   assert.equal(walk(screen,n=>n.className.includes("exit-threshold-input")).length,54);
   const submit=byText(screen,"提交新门限"), check=byName(screen,"confirm");
   assert.ok(submit.disabled && check.disabled);
   const field=byName(screen,"MAINBOARD.BULL_OFFENSE.sl");
+  assert.equal(field.parent.dataset.field,"硬止损");
   field.value="4.25";
   await field.fire("input");
   await byText(screen,"预览影响").fire("click");

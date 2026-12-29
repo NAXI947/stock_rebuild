@@ -116,13 +116,13 @@
         const abnormal=[dual,pen].some(m=>m&&(["DRAINING_STUCK","CONFIG_SYNC_DEGRADED","INFRA_UNAVAILABLE"].includes(m.lane_state)||m.receipt?.detail?.error));
         const pending=[dual,pen].some(m=>m?.pending);
         const pos=b?.positions??0;
-        metric("个股门限","stock-policy-kpi-threshold","v"+summary.threshold_version);
+        metric("个股门限","stock-policy-kpi-threshold",window.StrategyPolicy.thresholdLabel(summary.threshold_version));
         metric("两轨持仓","stock-policy-kpi-positions",pos+" 笔");
         metric("未结委托","stock-policy-kpi-orders",(b?.orders??0)+" 笔");
         metric("双账户","stock-policy-kpi-dual",modeNames[dual?.current?.mode]||"关闭",abnormal?"abnormal":pending?"pending":"");
         if(abnormal){conclText.textContent="模块异常 · 持仓 "+pos+" 笔";setBadge("异常","abnormal");}
         else if(pending){conclText.textContent="变更待回执 · 持仓 "+pos+" 笔";setBadge("待回执","pending");}
-        else{conclText.textContent="穿透"+(pen?.current?.enabled?"开启":"关闭")+" · 双账户"+(modeNames[dual?.current?.mode]||"关闭")+" · 持仓 "+pos+" 笔";setBadge("运行中","");}
+        else{conclText.textContent="穿透"+(pen?.current?.enabled?"开启":"关闭")+" · 双账户"+(modeNames[dual?.current?.mode]||"关闭")+" · 持仓 "+pos+" 笔";setBadge(!pen?.current?.enabled&&dual?.current?.mode==="off"?"已关闭":"运行中","");}
       }else{
         if(!summary){conclText.textContent="策略状态待核验";setBadge("待核验","pending");
           metric("生效策略","policy-kpi-version");metric("待生效","policy-kpi-scheduled");
@@ -159,7 +159,12 @@
       row("配置类型",r?(kinds[r.config.editor]+" · "+r.config.editor):"—");
       row("原始字段",r?((r.config.fields||[]).join("、")||"无"):"—");
       if(!stock&&summary){row("策略修订",idChip(summary.revision));row("生效策略","P"+summary.version);row("待生效",summary.scheduled?"P"+summary.scheduled.version:"无");row("预约截止","08:55");}
-      if(stock&&summary){row("研究版本",summary.research?.strategy_version||"未提供");row("个股门限","v"+summary.threshold_version);row("实验冻结门限",summary.book?.frozen_version||"未建账");}
+      if(stock&&summary){
+        row("研究版本",summary.research?.strategy_version||"未提供");
+        row("个股门限",window.StrategyPolicy.thresholdLabel(summary.threshold_version));
+        const frozen=summary.book?.frozen_version;
+        row("实验冻结门限",frozen==null?"未建账":window.StrategyPolicy.thresholdLabel(frozen));
+      }
       t.append(b);const wrap=el("div",null,"admin-table-wrap");wrap.append(t);body.append(wrap);
     }
     host.replaceChildren(bar,layout,cal.fold);
@@ -212,7 +217,17 @@
       }
       const cfg=r.config;
       // Scope every asynchronous read and edit to this selection and login session.
-      const scopedApi=async(...args)=>{if(!current())throw Error("页面已切换，请重新打开规则");const value=await api(...args);if(!current())throw Error("页面已切换，请重新打开规则");return value;};
+      const scopedApi=async(...args)=>{
+        if(!current())throw Error("页面已切换，请重新打开规则");
+        const value=await api(...args);
+        if(!current())throw Error("页面已切换，请重新打开规则");
+        if(value&&args[0]===apiRoot+(stock?"/module-policies":"/strategy-policy")&&(args[1]||"GET")==="GET"){
+          summary=value;
+          paintHead();
+          paintCaliber(r);
+        }
+        return value;
+      };
       try{
         if(cfg.editor==="policy"){
           if(cfg.note)editor.append(el("p",cfg.note,"muted"));
@@ -253,7 +268,7 @@
       }catch(e){if(current())editor.append(el("p","读取失败："+e.message,"message"),button("重试",()=>select(id)));}
     }
     search.addEventListener("input",draw);filter.addEventListener("change",draw);
-    await select(selection||(scope==="etf"?"CHASE_DAY_GAIN":"STK_EXIT_STOP_AND_TRAIL"),!!ruleId&&window.matchMedia?.("(max-width:960px)").matches);
+    await select(selection||(scope==="etf"?"CHASE_DAY_GAIN":"STK_EXIT_STOP_AND_TRAIL"),!!ruleId&&window.matchMedia?.("(max-width:1280px)").matches);
   }
   function route(hash){const m=/^#rules\/(etf|stock)\/([A-Z0-9_]+)$/.exec(hash||"");return m?{scope:m[1],ruleId:m[2]}:null;}
   window.RuleConfiguration={directory,link,strategies,route,reset,restore};

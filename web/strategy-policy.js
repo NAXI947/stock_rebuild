@@ -97,7 +97,10 @@
   function sum(rows,perRule=false) {
     const primary=rows.filter(r=>perRule?r.dedup_primary:r.global_primary);
     const decided=primary.filter(r=>["AVOIDED_RISK","MISSED_PROFIT","NEUTRAL"].includes(r.verdict));
-    return {n:primary.length,net:(primary.reduce((v,r)=>v+cents(r.rule_impact_cny),0)/100).toFixed(2),
+    return {n:primary.length,
+      avoided:(primary.reduce((v,r)=>v+Math.max(0,cents(r.rule_impact_cny)),0)/100).toFixed(2),
+      missed:(primary.reduce((v,r)=>v+Math.min(0,cents(r.rule_impact_cny)),0)/100).toFixed(2),
+      net:(primary.reduce((v,r)=>v+cents(r.rule_impact_cny),0)/100).toFixed(2),
       positive:decided.length?(100*decided.filter(r=>r.verdict==="AVOIDED_RISK").length/decided.length).toFixed(1)+"%":"—"};
   }
   function csv(rows) {
@@ -210,17 +213,17 @@
         const g=groups.get(p.id)||[],v=sum(g,rule);
         const b=btn(p.start===p.end?p.start:p.start+" 至 "+p.end,()=>drill(g));
         if(p.full_start)b.title="完整波段 "+p.full_start+" 至 "+p.full_end;
-        return [b,regimes[p.regime]||"跨日",p.sessions,g.length,v.n,v.positive,v.net];
+        return [b,regimes[p.regime]||"跨日",p.sessions,v.n,v.avoided,v.missed,v.net];
       });
       const matrix=Object.entries(regimes).map(([key,label])=>{
         const g=rows.filter(r=>r.market_regime_at_decision===key),v=sum(g,rule);
-        return [btn(label,()=>drill(g)),g.length,v.n,v.positive,v.net];
+        return [btn(label,()=>drill(g)),g.length,v.n,v.avoided,v.missed,v.positive,v.net];
       });
-      out.replaceChildren(el("p","跨规则总账 "+total.net+" 元 · "+total.n+" 个主项"+
-        (rule?"　规则内 "+local.net+" 元":"")+"　证据未知 "+rows.filter(r=>r.evidence_quality==="UNKNOWN").length+" 条"),
-        coverage,table(["决策日大盘","触发","主项","正向率","贡献（元）"],matrix),
+      out.replaceChildren(el("p","跨规则总账 "+total.net+" 元（规避 +"+total.avoided+" / 丢失 "+total.missed+"） · "+total.n+" 个主项"+
+        (rule?"　规则内 "+local.net+" 元（规避 +"+local.avoided+" / 丢失 "+local.missed+"）":"")+"　证据未知 "+rows.filter(r=>r.evidence_quality==="UNKNOWN").length+" 条"),
+        coverage,table(["决策日大盘","触发","主项","规避（元）","丢失（元）","正向率","净贡献（元）"],matrix),
         el("p",(rule?"以下采用规则内去重":"以下采用跨规则去重")+"，点击日期查看原始触发。贡献归属触发日。","muted"),
-        pageTable(["区间","档位","交易日","触发","主项","正向率","贡献（元）"],list.reverse()));
+        pageTable(["区间","档位","交易日","主项","规避（元）","丢失（元）","净贡献（元）"],list.reverse()));
       details.replaceChildren();
     }
     draw();return wrap;

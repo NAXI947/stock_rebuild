@@ -153,7 +153,137 @@ def mark(state,gaps):
                 fees=str(sum((D(f.get("fee") or "0") for f in fills),D(0))))
 
 
-def replay(opening,events,spec):
+def _requires_divergent_book(alt, ref, e):
+    """True only when a candidate order needs a book that baseline did not already wait on."""
+    from . import account_v22
+    ref_pending_ids = {o["id"] for o in ref["orders"] if o["state"] == "PENDING"}
+    books = e.get("books") or {}
+    ev_at = moment(e["at"])
+    ev_day = ev_at.date()
+    ev_time = ev_at.time()
+    morning_cfg = (alt.get("strategy_policy") or {}).get("priority_guard") or {}
+    morning_on = morning_cfg.get("morning_enabled", True)
+    morning_after = time.fromisoformat(morning_cfg.get("morning_fill_after", "09:41:15")) if morning_on else None
+    for o in alt["orders"]:
+        if o["state"] != "PENDING":
+            continue
+        if o["id"] in ref_pending_ids:
+            continue
+        if o["action"] not in ("BUY", "ADD"):
+            pos = alt.get("positions", {}).get(o["etf"])
+            if pos is not None and account_v22.sale_locked_today(pos["book"], ev_day):
+                continue
+        else:
+            if ev_at < moment(o["at"]):
+                continue
+            cand = o.get("candidate") or {}
+            if (account_v22.is_v226_account(alt) and cand.get("slot") == "09:35"
+                    and morning_after is not None and ev_time < morning_after):
+                continue
+        if o["etf"] not in books:
+            return True
+    return False
+
+
+def _backfill_candidate_quotes(conn, ns, events, start, end_dt):
+    """Read-only backfill of quotes/books for candidate ETFs absent from legacy journal snapshots."""
+    cand_codes = set()
+    prev_close = {}
+    for e, _ in events:
+        if e.get("kind") == "report":
+            day = str(e.get("at") or "")[:10]
+            for ch in e.get("choices") or ():
+                code = ch.get("etf")
+                if code:
+                    cand_codes.add(code)
+                    if ch.get("prev_close") is not None:
+                        prev_close[(day, code)] = ch["prev_close"]
+    if not cand_codes:
+        return {}
+    codes = sorted(cand_codes)
+    obs = {code: [] for code in codes}
+    if conn.execute("SELECT to_regclass('v22_quotes')").fetchone()[0] is not None:
+        rows = conn.execute(
+            """SELECT etf, observed_at, quote FROM v22_quotes
+               WHERE ns=%s AND etf=ANY(%s) AND observed_at>=%s AND observed_at<=%s
+               ORDER BY etf, observed_at ASC""",
+            (ns, codes, start, end_dt),
+        ).fetchall()
+        for etf, seen, raw in rows:
+            q = _json(raw) or {}
+            if q.get("price_cny") is None:
+                continue
+            q.setdefault("observed_at", seen.astimezone(CHINA).isoformat())
+            obs[etf].append((seen.astimezone(CHINA), q, True))
+    if conn.execute("SELECT to_regclass('supplier_etf_quote_observations')").fetchone()[0] is not None:
+        rows = conn.execute(
+            """SELECT code, observed_at, price_cny::text FROM supplier_etf_quote_observations
+               WHERE provider='tickflow' AND code=ANY(%s) AND observed_at>=%s AND observed_at<=%s
+                 AND price_cny IS NOT NULL AND price_cny>0
+               ORDER BY code, observed_at ASC""",
+            (codes, start, end_dt),
+        ).fetchall()
+        for code, seen, px in rows:
+            seen_cn = seen.astimezone(CHINA)
+            obs[code].append((seen_cn, dict(price_cny=px, observed_at=seen_cn.isoformat(), tradeable=True), False))
+    for code in obs:
+        obs[code].sort(key=lambda item: (item[0], 0 if item[2] else 1))
+    return dict(obs=obs, prev_close=prev_close)
+
+
+def _augment_snapshot(e, backfill, alt_codes):
+    """Build a candidate-only snapshot copy with backfilled quotes/books; baseline event stays untouched."""
+    if not backfill or not alt_codes:
+        return e
+    ev_at = moment(e["at"])
+    ev_day = ev_at.date().isoformat()
+    missing = [code for code in alt_codes if code not in (e.get("quotes") or {})]
+    if not missing:
+        return e
+    obs_map = backfill.get("obs") or {}
+    pc_map = backfill.get("prev_close") or {}
+    added_q, added_b = {}, {}
+    for code in missing:
+        series = obs_map.get(code)
+        if not series:
+            continue
+        best = None
+        for seen, q, has_full in series:
+            if seen.date() != ev_at.date() or seen > ev_at:
+                if seen > ev_at:
+                    break
+                continue
+            if (ev_at - seen).total_seconds() <= 120:
+                if best is None or seen > best[0] or (seen == best[0] and has_full and not best[2]):
+                    best = (seen, q, has_full)
+        if best is None:
+            continue
+        _, q, has_full = best
+        q_copy = dict(q)
+        if q_copy.get("prev_close") is None and q_copy.get("pre_close_cny") is None and (ev_day, code) in pc_map:
+            q_copy["prev_close"] = pc_map[(ev_day, code)]
+        q_copy.setdefault("tradeable", True)
+        added_q[code] = q_copy
+        if has_full and q_copy.get("ask1_cny") is not None and q_copy.get("bid1_cny") is not None:
+            added_b[code] = dict(
+                book_observed_at=q_copy.get("book_observed_at") or q_copy["observed_at"],
+                ask1_cny=q_copy.get("ask1_cny"),
+                bid1_cny=q_copy.get("bid1_cny"),
+                ask1_depth_cny=q_copy.get("ask1_depth_cny"),
+                bid1_depth_cny=q_copy.get("bid1_depth_cny"),
+            )
+    if not added_q:
+        return e
+    cand = deepcopy(e)
+    cand["quotes"] = dict(cand.get("quotes") or {}, **added_q)
+    if added_b:
+        cand["books"] = dict(cand.get("books") or {}, **added_b)
+    if "account_scope" in cand:
+        cand["account_scope"] = sorted(set(cand["account_scope"]) | set(added_q))
+    return cand
+
+
+def replay(opening,events,spec,*,backfill=None):
     from .stage2.v22_replay import apply
     from .stage2.v22_monitor import scope
     from .ratchet_v22 import is_v225, is_v226
@@ -179,13 +309,6 @@ def replay(opening,events,spec):
                 q = quotes.get(order["etf"])
                 if q and q.get("price_cny") is not None:
                     unseen.pop(key)
-        if kind=="snapshot" and scope(alt)-set(e.get("account_scope",e["quotes"])):
-            gaps.add("MISSING_CANDIDATE_QUOTES")
-        if kind=="report" and any(any(r.get(key) is None for key in ("daily_trend","prev_close","day_high"))
-                                  or (e.get("regime")=="RANGE_ROTATION" and
-                                      (r.get("daily_trend") or {}).get("status")!="READY")
-                                  for r in e["choices"]):
-            gaps.add("MISSING_FACTS")
         a,b=len(ref["audit"]),len(alt["audit"])
         oi,oj=len(ref["orders"]),len(alt["orders"])
         apply(ref,deepcopy(e),cal)
@@ -194,6 +317,11 @@ def replay(opening,events,spec):
                         events=index+1,failed_event=e["id"],changes=[],changed=0)
         candidate=deepcopy(e)
         candidate.pop("strategy_policy",None)
+        if kind=="snapshot" and backfill:
+            divergent = scope(alt) - scope(ref)
+            candidate = _augment_snapshot(candidate, backfill, divergent)
+        if kind=="snapshot" and (scope(alt)-scope(ref))-set(candidate.get("account_scope",candidate["quotes"])):
+            gaps.add("MISSING_CANDIDATE_QUOTES")
         # The active revision advances in apply(strategy_revision). Never give a pre-v226
         # account v226 capabilities just because a simulation crosses that boundary.
         policy = spec["policy"]
@@ -201,8 +329,7 @@ def replay(opening,events,spec):
             gaps.add("REQUIRES_V226")
             policy = {k:v for k,v in policy.items() if k not in ("priority_guard","staged_entry","stop_recovery")}
         alt.update(strategy_policy=policy,policy_version=ref.get("policy_version",0)+1)
-        if kind=="snapshot" and any(o["state"]=="PENDING" and o["etf"] not in e.get("books",{})
-                                    for o in alt["orders"]):
+        if kind=="snapshot" and _requires_divergent_book(alt, ref, candidate):
             gaps.add("BOOK_COVERAGE")
         apply(alt,candidate,cal)
         if portfolio:
@@ -214,6 +341,11 @@ def replay(opening,events,spec):
                 for order in state["orders"][offset:]:
                     if order["state"]=="PENDING":
                         unseen[side,order["id"]]=order
+        if kind=="report" and any(any(r.get(key) is None for key in ("daily_trend","prev_close","day_high"))
+                                  or (e.get("regime")=="RANGE_ROTATION" and
+                                      (r.get("daily_trend") or {}).get("status")!="READY")
+                                  for r in e["choices"]):
+            gaps.add("MISSING_FACTS")
         if kind=="sys_risk" and not e.get("metrics"):
             gaps.add("NO_RISK_OBSERVATIONS")
         def decisions(state,start,index):
@@ -274,10 +406,11 @@ def compute(ledger,spec):
         if total>80000 or size>48*1024*1024:
             raise Error("REDUCE_SIMULATION_WINDOW")
         rows=c.execute("SELECT event,state_digest"+base+" AND seq>=%s ORDER BY seq",(*params,first[0])).fetchall()
+        events=[(_json(row),expected) for row,expected in rows]
+        backfill = _backfill_candidate_quotes(c, ns, events, start, min(end, cutoff))
     # No open transaction or account lock across the computational phase.
     opening = _json(first[1])
-    events=[(_json(row),expected) for row,expected in rows]
-    result = replay(opening,events,spec)
+    result = replay(opening,events,spec,backfill=backfill)
     result.update(snapshot=fingerprint([ns,first[0],spec["watermark"],opening]),
                   algorithm=spec["algorithm"],as_of=spec["as_of"])
     return result

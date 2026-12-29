@@ -91,6 +91,7 @@ class RuleTrackingPureTest(unittest.TestCase):
                 imported.add(node.module)
         self.assertFalse(imported & FORBIDDEN_IMPORTS, f"forbidden imports: {imported & FORBIDDEN_IMPORTS}")
         self.assertEqual(len(rt.CATALOG), 18)
+        self.assertTrue(rt.RULES["STK_SIGNAL_PHASE_OR_REUSE"]["diagnostic"])
 
     def test_parse_query_supports_start_end_mode(self):
         start, end, mode, sv = rt._parse_query("start=2026-12-01&end=2026-12-25&mode=REPLAY", date(2026, 12, 25))

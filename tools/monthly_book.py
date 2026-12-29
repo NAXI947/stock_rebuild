@@ -1276,15 +1276,47 @@ def guard_review(pg, db, ns, state, first, stop, *, breadth_cache=None, eod_cach
                 sim_ret = buy_px / est - 1 if est > 0 else None
                 touch = "SAME_DAY_BOUGHT"
             elif ref_price and ref_price > 0 and all_cal:
-                future = [d for d in all_cal if d > ts.date()][:int(lines["max_days"])]
-                bars = _load_local_ohlc(pg, db, etf, future, cache=ohlc_cache, now=now)
+                from modules.strategy_hermes import restriction_impacts as _ri
+                cal_iso = [d.isoformat() for d in all_cal]
+                max_h = int(lines["max_days"]) + _ri.ATR_EXEMPT_DAYS
+                for _ps in param_sets or ():
+                    _raw_p = _ps.get("parameters")
+                    if isinstance(_raw_p, dict) and set(_raw_p) == set(exits.PARAMETERS):
+                        max_h = max(max_h, max(int(_raw_p[r][7]) for r in exits.PARAMETERS) + _ri.ATR_EXEMPT_DAYS)
+                future = [d for d in all_cal if d > ts.date()][:max_h]
+                raw_bars = _load_local_ohlc(pg, db, etf, future, cache=ohlc_cache, now=now)
+                bars_iso = {
+                    d.isoformat(): {
+                        etf: dict(open=str(b["open"]), high=str(b["high"]), low=str(b["low"]), close=str(b["close"]))
+                    }
+                    for d, b in raw_bars.items()
+                }
                 budget = account_v22.CAPS.get(eff_regime, account_v22.CAPS["RANGE_ROTATION"])
                 cap = num(state.get("capital")) or D("50000.00")
                 unit = money(min(cap * budget[1] / budget[0], cap * D("0.25")))
-                sim_ret, touch = _simulate_threshold_exit(ref_price, ts.date(), future, bars, lines, exec_rules,
-                                                          limit_ratio=limit, budget=unit)
+                day_iso = ts.date().isoformat()
+                sched = _ri._holding_day_schedule(
+                    day_iso, eff_regime, atr_val, limit, p_ver, params, revision, state, param_sets,
+                    cal_iso, lambda d_s: regime_on(date.fromisoformat(d_s)), max_h,
+                )
+                res_out = _ri._entry_outcome(
+                    ref_price, day_iso, etf, cal_iso, bars_iso,
+                    budget=unit, exec_rules=exec_rules, lines=lines, limit_ratio=limit,
+                    day_schedule=sched, measured_atr=atr_val,
+                )
+                sim_ret = res_out.get("eval_return")
+                touch = res_out.get("touch_first") or (res_out.get("status") if res_out.get("status") in ("PARTIAL", "NO_BAR") else None)
         return [f"v{p_ver}", atr_src, eff_atr, num(lines["stop"]), num(lines["arm"]),
                 num(lines["target"]), int(lines["max_days"]), sim_ret, touch]
+
+    # Match restriction_impacts: account_v22.cancel() writes both a CANCELLED order and an audit row.
+    cancel_counts = defaultdict(int)
+    for o in state.get("orders") or ():
+        if o.get("action") in ("BUY", "ADD") and o.get("state") == "CANCELLED":
+            c_ts = stamp(o.get("closed_at") or o.get("at"))
+            c_reason = o.get("close_reason")
+            if c_ts and c_reason:
+                cancel_counts[(c_ts, o.get("etf"), c_reason)] += 1
 
     for a in state.get("audit") or ():
         reason = a.get("reason")
@@ -1294,6 +1326,10 @@ def guard_review(pg, db, ns, state, first, stop, *, breadth_cache=None, eod_cach
         if not ts or not (first <= ts.date() < stop):
             continue
         etf = a.get("etf")
+        ckey = (ts, etf, reason)
+        if cancel_counts.get(ckey):
+            cancel_counts[ckey] -= 1
+            continue
         event = a.get("event") or ""
         stage = "成交前跳过" if reason == "SKIP_THIN_BOOK" and event.startswith("quotes:") else "报告期跳过"
         rid = event if event.startswith("octop-") else None
@@ -1324,7 +1360,7 @@ def guard_review(pg, db, ns, state, first, stop, *, breadth_cache=None, eod_cach
         ])
 
     for o in state.get("orders") or ():
-        if o.get("action") != "BUY" or o.get("state") != "CANCELLED":
+        if o.get("action") not in ("BUY", "ADD") or o.get("state") != "CANCELLED":
             continue
         ts = stamp(o.get("closed_at") or o.get("at"))
         if not ts or not (first <= ts.date() < stop):
@@ -1601,7 +1637,8 @@ def policy_sheets(pg, namespace, first, stop, now=None):
                 key = r.get("id") or r.get("epoch") or r.get("regime") or "/".join(
                     r[k] for k in ("rule_id","board_group","market_regime_at_decision","sub_reason"))
                 rows.append([label,dimension,key,r["triggers"],r["unique_triggers"],r["decided"],
-                             r["pending"],r["positive_rate"],D(r["net_impact_cny"]),data["algorithm"],now.isoformat()])
+                             r["pending"],r["positive_rate"],D(r["avoided"]),D(r["missed"]),
+                             D(r["net_impact_cny"]),data["algorithm"],now.isoformat()])
         for r in data["events"]:
             amount = D(r["rule_impact_cny"]) if r["rule_impact_cny"] is not None else None
             events.append([label,r["event_key"],r["at"],r.get("symbol") or r["etf"],r["rule_id"],
@@ -1611,7 +1648,7 @@ def policy_sheets(pg, namespace, first, stop, now=None):
                            r.get("pending_reason"),r.get("pending_note"),"是" if r["global_primary"] else "否",
                            *(policy_at(r["at"]) if label=="ETF" else [None,None])])
     from modules.strategy_hermes.rule_configuration import workbook_rows
-    return [("规则贡献",["资产","口径","分组","触发","主项","判定","待评估","正向率","净影响元","算法","截止时间"],rows,set()),
+    return [("规则贡献",["资产","口径","分组","触发","主项","判定","待评估","正向率","规避风险元","丢失利润元","净影响元","算法","截止时间"],rows,set()),
             ("规则主项",["资产","事件键","触发时刻","标的","规则","子原因","板块","大盘","执行档","入场档","纪元",
                         "证据","生命周期","规则内元","总账元","待评估代码","待评估原因","总账主项","事件时策略版本","校验器"],events,set()),
             ("规则配置索引",["资产","规则编号","规则名称","分类","编辑入口","参数组","规则说明","页面定位"],workbook_rows(),set())]

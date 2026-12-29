@@ -973,9 +973,9 @@
     const posRate = t.decided ? fmtPct(t.positive_count / t.decided) : "—";
     for (const [label, value, sub, cls] of [
       ["启用限制规则", `${t.active_rules ?? 0} / ${t.catalog_rules ?? 18} 项触发`, `共触发 ${t.triggers ?? 0} 次 · 去重 ${t.unique_triggers ?? 0} 次（已判定 ${t.decided ?? 0} 次）`, ""],
-      ["正向生效（避险/保利）", `${t.positive_count ?? 0} 次`, `占已判定 ${posRate}`, ""],
-      ["负向代价（少赚/回撤）", `${t.negative_count ?? 0} 次`, `中性/不可成交 ${t.neutral_count ?? 0} · 待行情 ${t.pending_count ?? 0}`, (t.negative_count ?? 0) > 0 ? "abnormal" : ""],
-      ["去重估算净贡献（元）", srtSignedCny(t.total_net_impact_cny), `入场 ${srtSignedCny(t.entry_net_impact_cny)} · R2 ${srtSignedCny(t.r2_net_impact_cny)} · 动态退出 ${srtSignedCny(t.dynamic_exit_net_impact_cny)} · 跌停受阻 ${srtSignedCny(t.exit_hold_net_impact_cny)}`, srtTone(t.total_net_impact_cny)],
+      ["正向生效（避险/保利）", t.avoided_risk_cny != null ? `${t.positive_count ?? 0} 次 · ${srtSignedCny(t.avoided_risk_cny)} 元` : `${t.positive_count ?? 0} 次`, `占已判定 ${posRate}`, t.avoided_risk_cny != null ? srtTone(t.avoided_risk_cny) : ""],
+      ["负向代价（少赚/回撤）", t.missed_profit_cny != null ? `${t.negative_count ?? 0} 次 · ${srtSignedCny(t.missed_profit_cny)} 元` : `${t.negative_count ?? 0} 次`, `中性/不可成交 ${t.neutral_count ?? 0} · 待行情 ${t.pending_count ?? 0}`, (t.negative_count ?? 0) > 0 ? "abnormal" : ""],
+      ["去重估算净贡献（元）", srtSignedCny(t.total_net_impact_cny), `${t.avoided_risk_cny != null ? `规避 ${srtSignedCny(t.avoided_risk_cny)} / 丢失 ${srtSignedCny(t.missed_profit_cny)} · ` : ""}入场 ${srtSignedCny(t.entry_net_impact_cny)} · R2 ${srtSignedCny(t.r2_net_impact_cny)} · 动态退出 ${srtSignedCny(t.dynamic_exit_net_impact_cny)} · 跌停受阻 ${srtSignedCny(t.exit_hold_net_impact_cny)}`, srtTone(t.total_net_impact_cny)],
     ]) {
       const c = el("section", undefined, "card");
       c.append(el("span", label, "muted"), el("strong", value, "metric" + (cls ? " " + cls : "")), el("small", sub, "muted"));
@@ -1006,7 +1006,7 @@
         cardEl.append(
           head,
           el("strong", `${srtSignedCny(cat.net_impact_cny)} 元`, "sp-cat-val " + srtTone(cat.net_impact_cny)),
-          el("small", `${cat.active_rules}/${cat.catalog_rules} 项触发 · 正 ${cat.positive_count} / 负 ${cat.negative_count}`, "muted"),
+          el("small", `${cat.active_rules}/${cat.catalog_rules} 项触发 · 正 ${cat.positive_count} / 负 ${cat.negative_count}` + (cat.avoided_risk_cny != null ? ` · 规避 ${srtSignedCny(cat.avoided_risk_cny)} / 丢失 ${srtSignedCny(cat.missed_profit_cny)}` : ""), "muted"),
           el("small", "研究模式（尚未接入实盘发单）", "muted")
         );
         catGrid.append(cardEl);
@@ -1060,12 +1060,20 @@
           });
           return b;
         })() : "—";
-        const netNode = el("span", srtSignedCny(r.net_impact_cny) + (r.diagnostic ? "（诊断）" : ""), srtTone(r.net_impact_cny));
+        const splitSub = r.avoided_risk_cny != null && r.missed_profit_cny != null
+          ? `避险 ${srtSignedCny(r.avoided_risk_cny)} / 少赚 ${srtSignedCny(r.missed_profit_cny)}${r.diagnostic ? " · 诊断" : ""}`
+          : (r.diagnostic ? "诊断·不入合计" : "");
+        const netNode = splitSub
+          ? srtStack(srtSignedCny(r.net_impact_cny), splitSub, srtTone(r.net_impact_cny))
+          : el("span", srtSignedCny(r.net_impact_cny) + (r.diagnostic ? "（诊断）" : ""), srtTone(r.net_impact_cny));
+        const posNegSub = r.decided === 0 && ((r.t1_avoided_count || 0) + (r.t1_missed_count || 0) > 0)
+          ? `待门限结算 · T+1 避跌 ${r.t1_avoided_count} / 踏空 ${r.t1_missed_count}`
+          : `已判定 ${r.decided}`;
         // 7 列：分类并入规则名格，T+1 与评估期均值同格，正负与已判定同格。
         return [
           nameBox,
           r.triggers ? `${r.triggers} 次（${r.unique_targets}）` : "0 次",
-          srtStack(`正 ${r.positive_count} / 负 ${r.negative_count}`, `已判定 ${r.decided}`),
+          srtStack(`正 ${r.positive_count} / 负 ${r.negative_count}`, posNegSub),
           srtStack(srtSignedPct(r.mean_t1_return), `评估 ${srtSignedPct(r.mean_eval_return)}`, srtTone(r.mean_t1_return), srtTone(r.mean_eval_return)),
           netNode,
           srtVerdictPill(r, r.triggers, r.decided, r.verdict),

@@ -1,5 +1,18 @@
 # 策略与架构变更记录
 
+## 2026-12-29 · 交易规则追踪与策略回测防失真修复（双侧展示规避风险与丢失利润）
+
+完成本地修复，待发布。针对全系统核查发现的回测失真与净额掩盖踏空问题，同步升级评估口径并严守 `account_v22.py` 判定顺序与状态摘要不变：
+
+1. **ETF 规则追踪（`restriction-impact-v7`）**：`PRIORITY_DEMOTION_UNFILLED` 剔除同板块次选与在持/板块占用并按当档席位上限封顶；在途 `ADD` 单纳入资金预占；`EXIT_HOLD` 按 `(cycle_id, hold_batch)` 跨日去重并对未平仓部分减仓按最新采样价加权；跨规则 `global_primary` 同日同 ETF 优先保留已定价实质风控（避免 `0 元` 或结构去重遮蔽 `STOP_COOLDOWN_TODAY`、`PRICE_DEVIATION_CANCEL`），并按 5 席位封顶单日新增虚拟仓位；全部规则/分类/机制/总账新增 `avoided_risk_cny` 与 `missed_profit_cny`。
+2. **ETF 新旧规则对照（`candidate_outcomes.py`）**：新增 `leader_queued` 与 `daily[*].leader_mean`（每板块 1 只代表 ETF），前端曲线支持切换「每板块首选」。
+3. **ETF 策略重放（`policy_events.py`、`policy_simulations.py`）**：`snapshot` 扩展保留当日报告候选 ETF 行情（不影响 `state_digest`）；`BOOK_COVERAGE` 仅对候选相对基线分叉新增且应成交的委托告警；对旧日志缺失的候选行情只读回填 `v22_quotes` / `supplier_etf_quote_observations`。
+4. **离线月报（`tools/monthly_book.py`）**：`guard_review()` 增加撤单与 `audit` 去重并兼容 `ADD` 撤单；`threshold_sim()` 统一复用 `restriction_impacts._holding_day_schedule` 与 `_entry_outcome`；「规则贡献」表新增「规避风险元」「丢失利润元」两列。
+5. **个股规则追踪（`stk-pen-rule-tracking-v3`）**：`STK_SIGNAL_PHASE_OR_REUSE` 转为诊断单列，母基规则按当档席位封顶；修复 3 处 `if ver:` 假值判断及 `REPLAY` 母 ETF 轨被清空的问题；支持在有已应用个股门限版本且分钟线/涨跌停齐全时对被拦截个股做只读因果测算（严禁使用 ETF 门限）；全面输出双侧金额与 `t1_avoided_count` / `t1_missed_count`。
+6. **工作台展示（`web/app.js`、`web/stock-penetration.js`、`web/strategy-policy.js`）**：同步展示规避风险（`+元`）、丢失利润（`-元`）与净贡献，核心表格保持 `≤ 7` 列。
+
+入口文档：[ETF 交易规则追踪](candidate-validation.md)、[策略配置与追踪](strategy-policy.md)、[个股门限与追踪](stock-exit-thresholds.md)。
+
 ## 2026-12-29 · 交易规则配置的选项分组与草稿范围
 
 本地完成，待发布。[策略编辑器](../web/strategy-policy.js) 将行情档位和交易轮次分组，按档位展示严格降级检查的草稿范围。尾盘修复、两批建仓、模块开关与确认框使用左侧勾选。追高和仓位表按熊市、震荡、牛市排列。[规则详情](../web/rule-configuration.js) 刷新页头状态，统一模拟模板版本格式。嵌入式门限表单的标题、操作和状态按可用宽度换行。沿用现有 API、交易逻辑、参数及生效流程。

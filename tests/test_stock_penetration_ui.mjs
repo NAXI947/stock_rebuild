@@ -235,6 +235,36 @@ test("renderStockRuleTracking renders 4-track table, causal thresholds, 18-rule 
   assert.ok(screen.textContent.includes("600036.SH"));
 });
 
+test("srt dual-sided avoided risk, missed profit, and T+1 pending counts render within 7 columns", async () => {
+  const {screen, context} = loadPage();
+  await context.window.renderStockRuleTracking({
+    screen,
+    apiRoot: "/api/v2/workspace",
+    isCurrent: () => true,
+    api: async () => ({
+      status: "OK",
+      range: {start: "2026-12-01", end: "2026-12-29"},
+      mode: "ALL",
+      agreement: {},
+      tracks: {},
+      by_bucket: {},
+      impacts: {
+        categories: [{id: "CHASE_QUOTE_SCORING", label: "盘中禁追高与报价时效", catalog_rules: 4, active_rules: 1, triggers: 2, decided: 2, positive_count: 1, negative_count: 1, avoided_risk_cny: "300.00", missed_profit_cny: "-120.00", net_impact_cny: "180.00", verdict: "AVOIDED_RISK"}],
+        totals: {catalog_rules: 18, active_rules: 2, triggers: 3, unique_triggers: 3, decided: 2, positive_count: 1, negative_count: 1, neutral_count: 0, pending_count: 1, avoided_risk_cny: "300.00", missed_profit_cny: "-120.00", entry_net_impact_cny: "180.00", r2_net_impact_cny: "0.00", dynamic_exit_net_impact_cny: "0.00", exit_hold_net_impact_cny: "0.00", total_net_impact_cny: "180.00"},
+        rules: [
+          {rule_id: "STK_CHASE_GAIN_HARD", category: "CHASE_QUOTE_SCORING", category_label: "盘中禁追高与报价时效", name: "锁榜前盘中涨幅超限硬剔除", condition: ">7%", mechanism: "ENTRY_BLOCK", diagnostic: false, triggers: 2, unique_targets: 2, decided: 0, positive_count: 0, negative_count: 0, t1_avoided_count: 1, t1_missed_count: 1, avoided_risk_cny: "0.00", missed_profit_cny: "0.00", net_impact_cny: "0.00", verdict: null},
+        ],
+        events: [],
+      },
+    }),
+  });
+  const text = screen.textContent;
+  assert.ok(text.includes("+300.00") && text.includes("-120.00"));
+  assert.ok(text.includes("T+1 避跌 1 / 踏空 1"));
+  const ruleTable = byTestId(screen, "srt-rule-table");
+  assert.equal(ruleTable.children[0].children[0].children[0].children.length, 7);
+});
+
 const byTestId = (root, id) => findAll(root, (n) => n.dataset && n.dataset.testid === id)[0];
 
 const penRuns = {status: "OK", items: [{id: 1, trade_date: "2026-12-25", slot: "10:35", etf: "512800.SH", mode: "FORWARD", account_revision: "v225-20261225", status: "RANKED", eligible_count: 15, expected_count: 15, picks: {TOP_WEIGHT: {symbol: "600036.SH"}, PURE: {symbol: "300750.SZ"}, FUSED: {symbol: "600036.SH"}}}]};
@@ -421,6 +451,27 @@ test("srt colors: risk verdict independent plum, numbers red-up/green-down, dedu
   assert.ok(kpiMetric.className.includes("sp-up"), "置顶净贡献用涨跌色");
   assert.ok(screen.textContent.includes("同日重复·未累加"));
   assert.ok(screen.textContent.includes("600036.SH"));
+});
+
+test("srt impacts show dual-sided avoided risk, missed profit, and pending T+1 counts within 7 columns", async () => {
+  const {screen, context} = loadPage();
+  const data = srtFixture();
+  data.impacts.totals.avoided_risk_cny = "300.00";
+  data.impacts.totals.missed_profit_cny = "-120.00";
+  data.impacts.totals.total_net_impact_cny = "180.00";
+  data.impacts.categories[0].avoided_risk_cny = "300.00";
+  data.impacts.categories[0].missed_profit_cny = "-120.00";
+  data.impacts.rules[0].decided = 0;
+  data.impacts.rules[0].avoided_risk_cny = "0.00";
+  data.impacts.rules[0].missed_profit_cny = "0.00";
+  data.impacts.rules[0].t1_avoided_count = 1;
+  data.impacts.rules[0].t1_missed_count = 1;
+  await context.window.renderStockRuleTracking({screen, apiRoot: "/api/v2/workspace", isCurrent: () => true, api: async () => data});
+  const text = screen.textContent;
+  assert.ok(text.includes("+300.00") && text.includes("-120.00"));
+  assert.ok(text.includes("T+1 避跌 1 / 踏空 1"));
+  const ruleTable = byTestId(screen, "srt-rule-table");
+  assert.equal(ruleTable.children[0].children[0].children[0].children.length, 7);
 });
 
 test("srt and login share the paper research tokens scoped by body class", () => {

@@ -4,7 +4,7 @@
 
 ## 个股交易规则追踪的刷新方式
 
-`stk-pen-rule-tracking-v2` 将三日先达 +2.2% / −2.0% 与动态退出分列。两榜同股率只在纯榜和融合榜都有首选标的的样本中，统计两榜首选相同的比例。个股门限收益只取有个股版本且已退出的可买记录。未成交的拦截事件保留触发原因，缺入场价不以收盘价补算。母 ETF 参数仅用于 ETF 对照。图表累加每日均值，缺值断线。研究页按共享连接的 `datasets/stock-penetration` 更新刷新。详见[门限与对账](stock-exit-thresholds.md)。
+`stk-pen-rule-tracking-v3` 将三日先达 +2.2% / −2.0% 与动态退出分列，将非入场母基阶段（`STK_SIGNAL_PHASE_OR_REUSE`）单列为诊断，并对母基轨道保留 `REPLAY` 因果模拟净收益。两榜同股率只在纯榜和融合榜都有首选标的的样本中，统计两榜首选相同的比例。个股门限收益只取有个股版本且已退出的样本（严禁使用 ETF 门限）。未成交的拦截事件保留触发原因，缺入场价不以收盘价补算。母 ETF 参数仅用于 ETF 对照。图表累加每日均值，缺值断线。研究页按共享连接的 `datasets/stock-penetration` 更新刷新。详见[门限与对账](stock-exit-thresholds.md)。
 
 页面和 CSV 导出按请求读取已保存的研究记录，不触发行情采集。新轮次入库、历史回放补齐、成交或退出记录修订、日线补采、交易日历与策略参数变化，都可能影响相同日期范围的结果。系统核对实际计算输入，内容一致时复用四轨模拟和规则归因。账户最新市值单独变化时无需重算。每次响应仍按读取时刻显示当前生效的门限，历史事件继续按各自的决策时点取值。
 
@@ -111,7 +111,10 @@ worker 的维护线程每 5 分钟检查一次，交易日只在 09:00 前和 15
 
 所有机制统一使用 `rule_impact_cny > 0` 表示规则带来正向贡献（少亏或保住利润），`< 0` 表示负向代价（少赚或扩大回撤）：
 
-- **`ENTRY_BLOCK`**（评估版本 `restriction-impact-v6`）：
+- **`ENTRY_BLOCK`**（评估版本 `restriction-impact-v7`）：
+  - **双侧透明**：所有规则、分类、机制及顶部汇总同时输出 `avoided_risk_cny`（规避风险，正向之和 `≥0`）、`missed_profit_cny`（丢失利润，负向之和 `≤0`）及 `net_impact_cny`（净贡献）；页面在保持 7 列以内的前提下同步显示双侧金额。
+  - **顺位降级诊断（`PRIORITY_DEMOTION_UNFILLED`）**：仅作全天五轮排尾诊断，已剔除同板块次选（`SECTOR_LOWER_RANK`）及在持/板块占用（`SKIP_ACTIVE` / `SECTOR_OCCUPIED`）样本，并按当日档位席位上限封顶，明细标注当轮实因，不计入顶部合计。
+  - **跨规则全局总账（`global_primary`）**：同日同 ETF 优先保留已定价的实质交易风控（避免早盘 `0 元` 或 `SKIP_ACTIVE` / `SECTOR_LOWER_RANK` 遮蔽后续 `STOP_COOLDOWN_TODAY`、`PRICE_DEVIATION_CANCEL`），并按账户 5 席位物理上限封顶单日新增虚拟仓位（`SAME_DAY_BOUGHT` / `UNFILLABLE` 不占新席位）；在途 `ADD` 单计入资金预占。
   - **买入价**：取决策时刻（拦截、撤单或报告发布的那一刻）之前最新的保存报价，用卖一价，没有卖一时用最新价。来源是 TickFlow 全池观测和账户自己的秒级报价（`v22_quotes`），两者同时命中时取观测时间更近的一条。报告期跳过的记录，查到的报价不早于候选冻结报价时才采用，否则沿用候选的冻结参考价。成交前撤单若订单已留存撤单时的价格（追高校验的 `last_price`）则直接使用。
   - **因果持仓推演（零未来函数）**：`restriction_impacts` 通过 `_parameters_at`、`revision_history`（`_revision_at`）及 `_holding_day_schedule` 严格按事件发生时刻及后续各持仓日 09:00 盘前**已生效**的三档门限版本（`exit_parameter_sets` / `parameter_history`）、入场前已收盘 20 日 ATR 与前收盘大盘档位逐日调用 `ratchet_v22.reprice` / `apply_parameters`，绝不把后续门限修改回溯到更早事件。同时同步硬止损、保本止盈、目标减半、移动止盈、滞涨退出、持有上限（含实测 ATR 强势豁免延展最多 2 日）及账户佣金滑点。容量计算先重建查询开始前的历史影子占用，再输出区间内的触发。容量影子槽位池排除 `sys_risk_at_open=true` 的历史未跟仓位。每条规则及五大机制卡片按当前策略修订动态标注 `live_connected`（`实盘已接入` / `尚未接入`）。
   - **不可成交**：涨停无卖盘（`SKIP_LIMIT_UP`）以及停牌、缺盘口、交叉盘、陈旧盘口（`SKIP_THIN_BOOK` 的 `HALTED`、`MISSING_BOOK`、`CROSSED_BOOK`、`STALE_BOOK`）没有可买的份额，记 `UNFILLABLE`，影响记 0 元。
@@ -119,7 +122,8 @@ worker 的维护线程每 5 分钟检查一次，交易日只在 09:00 前和 15
   - **档位容量上限（受限影子槽位池 + 满额换仓对照）**：对 `LIMIT_BEAR_DEFENSE`、`LIMIT_RANGE_ROTATION`、`LIMIT_BULL_OFFENSE` 按 5 只 / 90% 本金封顶（单只上限 `min(90%×本金/5, 25%×本金)`、剩余空间 ≥10% 本金）维护只读影子槽位池。每次触发先释放已到期或已被真实账户接管的影子槽位，再按原始顺位检查剩余槽位、空间、标的和板块占用：只有真正塞得进封顶容量的候选才按实际可用额度分配影子预算并计入 `LIMIT_BEAR_DEFENSE` / `LIMIT_RANGE_ROTATION` 的 `dedup_primary` 净贡献（同日稍后真实补买时按买价差结算并释放槽位）。超出封顶容量或槽位已满的后续候选（含 `LIMIT_BULL_OFFENSE` 满仓）标 `CAPACITY_FULL`，评估收益率改为 `候选 3 日净收益率 − 同期真实在持组合资金加权净收益率`，`LIMIT_BEAR_DEFENSE` / `LIMIT_RANGE_ROTATION` 的满额换仓对照置 `dedup_primary=false`，不重复累加本金；`LIMIT_BULL_OFFENSE` 每日最多计入 5 只封顶换仓对照。
 - **`LIVE_SKIP`**：复用模拟周期结果与当日实盘本金折算盈亏（`red_light_skips` 口径），有实盘折算盈亏时取实盘值，否则取模拟值；`rule_impact_cny = −盈亏`。
 - **`EARLY_EXIT`**：卖出均价对比同一周期随后按基础线（`trigger_lines=BASE`）卖出剩余份额的成交均价，没有后续基础线成交时对比卖出日下一交易日收盘价；`rule_impact_cny = (卖出均价 − 对比价) × 卖出份额`。同一周期的两笔红灯卖出各自对应自己卖出的那一半份额。
-- **`EXIT_HOLD`**：以拦截时刻报价对比该周期此后实际卖出均价（未平仓则取账户最新采样价），按受影响份额折算；`rule_impact_cny = (后续价 − 拦截价) × 受影响份额`。正向在前端标为「净保住利润」，负向标为「净扩大回撤」。
+- **`EXIT_HOLD`**：以拦截时刻报价对比该周期此后实际卖出均价（未平仓部分按账户最新采样价加权折算），按受影响份额折算；`rule_impact_cny = (后续价 − 拦截价) × 受影响份额`。同一周期同一批次（`cycle_id`, `hold_batch`）跨交易日只计一次 `dedup_primary` 与 `global_primary`，避免同一份额被多日重复累加。正向在前端标为「净保住利润」，负向标为「净扩大回撤」。
+- **新旧规则对照公平性**：`candidate_outcomes` 额外输出 `leader_queued` 与 `daily[*].leader_mean`（每板块仅取 1 只代表 ETF），收益对比图提供「每板块首选」视图切换，避免新规则单板块多 ETF 权重放大。
 - **去重**：同一规则内同日同标的（或同周期）只以首次触发标记 `dedup_primary=true`。每条规则的触发次数列显示总次数与去重决策数；正向、负向、持平、待行情的次数，T+1 均值、评估期均值，规则净贡献与结论全部基于同一批去重决策。顶部合计的判定次数同样取去重决策，入场净贡献按 `(交易日, ETF)` 首次去重求和。买单撤单与 `audit` 同时间戳同原因行自动去重，同一份报告经多个板块重复写入的审计行只算一次。
 - **接口**：`GET /api/v2/workspace/restriction-impacts?start=YYYY-MM-DD&end=YYYY-MM-DD`（默认近 30 天，最长 400 天）。顶层 `categories` 返回五大风控机制各自的去重净收益、正负次数、正向率与跨类归因总账贡献；`mechanisms` 返回四大作用环节（入场拦截、红灯早卖、转弱缓卖、实盘未跟）的独立净贡献；`totals` 保留 `exit_net_impact_cny` 并拆出 `early_exit_net_impact_cny` 与 `exit_hold_net_impact_cny`。工作台卡片同步展示 5 张可点击筛选的风控机制收益卡片。实现见 [restriction_impacts.py](../modules/strategy_hermes/restriction_impacts.py)。
 

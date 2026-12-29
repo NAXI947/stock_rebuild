@@ -29,7 +29,7 @@ from . import red_light_skips
 LIVE_START = "2026-12-07"
 STANDARD_CAPITAL = Decimal("50000.00")
 LOT = 100
-EVAL_VERSION = "restriction-impact-v6"
+EVAL_VERSION = "restriction-impact-v7"
 ATR_LAG_DAYS = 2
 # Sessions after max_days that the strong-trend exemption of the time exit can extend a holding by.
 ATR_EXEMPT_DAYS = 2
@@ -81,7 +81,7 @@ CATALOG = (
     _rule("PRE_ADMISSION_UNREADY", "SELECTION_ADMISSION", "AI 明选但配对或准入未就绪",
           "AI 明选 ETF 因已知暴露 <15%、近 5 日均额 <500 万元或产品准入未就绪而未入队列", "ENTRY_BLOCK"),
     _rule("PRIORITY_DEMOTION_UNFILLED", "SELECTION_ADMISSION", "顺位一致性降级致未成交（诊断）",
-          "priority-demotion-v1 将未给顺位、缺理由、理由矛盾或载体偏弱的板块降到队尾，且该轮最终未成交；与其他规则样本重叠，单列诊断",
+          "priority-demotion-v1 将未给顺位、缺理由、理由矛盾或载体偏弱的板块降到队尾，且该轮最终未成交（全天五轮诊断，已剔除同板块次选与在持重复并按当档席位上限封顶）；与其他规则样本重叠，单列诊断",
           "ENTRY_BLOCK", True),
     _rule("PRIORITY_DEMOTION_BLOCK", "SELECTION_ADMISSION", "顺位一致性硬拦截（v226）",
           "按勾选原因拦截，命中严格检查的档位或轮次时拦截所有顺位降级与回退候选",
@@ -634,6 +634,7 @@ def _collect(data, start, end, days, regimes_of):
             buy_cancels.append(order)
 
     seen_event = set()
+    report_reasons = defaultdict(list)
 
     # Buy orders cancelled before filling carry their own budget and quote evidence.
     for order in buy_cancels:
@@ -649,6 +650,8 @@ def _collect(data, start, end, days, regimes_of):
             continue
         seen_event.add(key)
         candidate = order.get("candidate") or {}
+        if candidate.get("report_id"):
+            report_reasons[(candidate["report_id"], order["etf"])].append(reason)
         guard = order.get("chase_guard") or {}
         block = order.get("last_block")
         detail = REASON_TEXT.get(reason, reason) + (f"（{block}）" if block else "")
@@ -686,6 +689,8 @@ def _collect(data, start, end, days, regimes_of):
             continue
         seen_event.add(dedup)
         report = row.get("event") if str(row.get("event") or "").startswith("octop-") else None
+        if report:
+            report_reasons[(report, etf)].append(reason)
         info = cand.get((report, etf)) or {}
         day = at.date().isoformat()
         regime = row.get("regime") or regimes_of(day)
@@ -754,8 +759,13 @@ def _collect(data, start, end, days, regimes_of):
                                  ref=None, fallback=info["ref"], limit_ratio=f.get("price_limit_ratio"),
                                  quote_at=quote_at, need="ask", mechanism="ENTRY_BLOCK"))
         if info["queued"] and info["demotion"] and (report, etf) not in filled:
+            other_rsns = report_reasons.get((report, etf), ())
+            # 次选 ETF 实盘永远不买，已持仓/板块占用属于持仓去重，不计入顺位降级致未成交
+            if any(r in ("SECTOR_LOWER_RANK", "SKIP_ACTIVE", "SECTOR_OCCUPIED") for r in other_rsns):
+                continue
+            extra_note = f"（当轮实因：{REASON_TEXT.get(other_rsns[0], other_rsns[0])}）" if other_rsns else ""
             events.append(_event("PRIORITY_DEMOTION_UNFILLED", at, etf, stage="顺位降级", reason="PRIORITY_DEMOTION",
-                                 detail=f"{REASON_TEXT['PRIORITY_DEMOTION']}：{str(info['demotion']).split(':')[0]}",
+                                 detail=f"{REASON_TEXT['PRIORITY_DEMOTION']}：{str(info['demotion']).split(':')[0]}{extra_note}",
                                  regime=regimes_of(day), slot=info["slot"], sector=info["sector"], ref=None,
                                  fallback=info["ref"], limit_ratio=(info["features"] or {}).get("price_limit_ratio"),
                                  quote_at=quote_at, need="ask", mechanism="ENTRY_BLOCK"))
@@ -836,10 +846,20 @@ def _collect(data, start, end, days, regimes_of):
             qty = remaining // 2 // LOT * LOT
         after = None
         if sells_after:
-            after = sum(decimal(f["amount"]) for f in sells_after) / sum(int(f["quantity"]) for f in sells_after)
+            sold_after_qty = sum(int(f["quantity"]) for f in sells_after)
+            sold_after_amt = sum(decimal(f["amount"]) for f in sells_after)
+            if not cyc.get("closed_at") and 0 < sold_after_qty < qty:
+                mark_px = _dec(((state.get("quotes") or {}).get(etf) or {}).get("price_cny"))
+                if mark_px is not None:
+                    after = (sold_after_amt + mark_px * (qty - sold_after_qty)) / qty
+                else:
+                    after = sold_after_amt / sold_after_qty
+            else:
+                after = sold_after_amt / sold_after_qty
         elif not cyc.get("closed_at"):
             after = _dec(((state.get("quotes") or {}).get(etf) or {}).get("price_cny"))
         event.update(context=_position_context(cyc,at),qty=max(qty, 0), compare=after, cycle=f"v22:{etf}:{cyc['day']}",
+                     hold_batch=len(sells_before),
                      frozen_lines=cyc.get("lines"), frozen_version=cyc.get("parameters_version"),
                      frozen_atr=cyc.get("atr"), limit_ratio=cyc.get("limit_ratio"))
 
@@ -922,12 +942,12 @@ def _collect(data, start, end, days, regimes_of):
             sells=[f for f in fills if f.get("action") != "BUY"]))
     buy_orders = []
     for o in state.get("orders", ()):
-        if o.get("action") != "BUY":
+        if o.get("action") not in ("BUY", "ADD"):
             continue
         opened = moment(o["at"])
         closed = moment(o["closed_at"]) if o.get("closed_at") else (None if o.get("state") == "PENDING" else opened)
         buy_orders.append(dict(
-            etf=o["etf"], sector=(o.get("candidate") or {}).get("sector"),
+            action=o.get("action"), etf=o["etf"], sector=(o.get("candidate") or {}).get("sector"),
             budget=_dec(o.get("budget")) or Decimal(0), open_at=opened, close_at=closed))
     return events, capital, real_cycles, buy_orders
 
@@ -1212,7 +1232,14 @@ def _active_real(real_cycles, at):
 
 def _active_pending_buys(buy_orders, at, held_etfs):
     return [o for o in buy_orders
-            if o["open_at"] <= at and (o["close_at"] is None or at < o["close_at"]) and o["etf"] not in held_etfs]
+            if o["open_at"] <= at and (o["close_at"] is None or at < o["close_at"])
+            and o.get("action", "BUY") == "BUY" and o["etf"] not in held_etfs]
+
+
+def _active_pending_funds(buy_orders, at, held_etfs):
+    return [o for o in buy_orders
+            if o["open_at"] <= at and (o["close_at"] is None or at < o["close_at"])
+            and (o.get("action", "BUY") == "ADD" or o["etf"] not in held_etfs)]
 
 
 def _held_portfolio_return(active_real, at, end_day, held_quotes, bars):
@@ -1366,9 +1393,10 @@ def _calculate(data, days, markets, runs, events, capital, real_cycles, buy_orde
                                  day_schedule=sched, measured_atr=atr_raw)
             else:
                 pending = _active_pending_buys(buy_orders, at, real_etfs)
+                pending_funds = _active_pending_funds(buy_orders, at, real_etfs)
                 used_slots = len(active_real) + len(pending) + len(shadow_slots)
                 used_cap = (sum((p["basis_rem"] for p in active_real), Decimal(0))
-                            + sum((o["budget"] for o in pending), Decimal(0))
+                            + sum((o["budget"] for o in pending_funds), Decimal(0))
                             + sum((slot["budget"] for slot in shadow_slots), Decimal(0)))
                 room = capital * max_ratio - used_cap
                 cash_left = capital - used_cap
@@ -1429,18 +1457,24 @@ def _calculate(data, days, markets, runs, events, capital, real_cycles, buy_orde
             threshold_lines=_compact_lines(lines) if lines else None,
             day_gain=event.get("day_gain"),day_high_gain=event.get("day_high_gain"),
             band=event.get("band"), book_block=event.get("book_block"), **event.get("context",{}),
-            _impact=res["impact"], _t1=res["t1"], _eval=res["eval_return"], _capacity_full=capacity_full))
-    # One count per target per day: a rule that fires on the same ETF every round is one decision.
+            _impact=res["impact"], _t1=res["t1"], _eval=res["eval_return"], _capacity_full=capacity_full,
+            _hold_batch=event.get("hold_batch", 0)))
+    # One count per target per day for entries; EXIT_HOLD deduplicates across days by (cycle_id, hold_batch)
+    # so the same withheld lot is never counted three times.
     # Candidates blocked past the 5-slot / 90% ceiling are swap comparisons against actual holdings and never
     # add to the regime-limit net impact.
-    seen_rule, seen_entry, bull_daily = set(), set(), Counter()
+    seen_rule, bull_daily, pdu_daily = set(), Counter(), Counter()
     for row in rows:
         target = row["cycle_id"] or row["etf"]
-        key = (row["rule_id"], row["trade_date"], target)
+        if row["mechanism"] == "EXIT_HOLD" and row["cycle_id"]:
+            key = (row["rule_id"], row["cycle_id"], row["_hold_batch"])
+        else:
+            key = (row["rule_id"], row["trade_date"], target)
+        row["_entry_primary"] = False
+        row["_global_primary"] = False
         overflow = row["rule_id"] in ("LIMIT_BEAR_DEFENSE", "LIMIT_RANGE_ROTATION") and row["_capacity_full"]
         if overflow:
             row["dedup_primary"] = False
-            row["_entry_primary"] = False
             continue
         is_primary = key not in seen_rule
         seen_rule.add(key)
@@ -1449,12 +1483,68 @@ def _calculate(data, days, markets, runs, events, capital, real_cycles, buy_orde
                 is_primary = False
             else:
                 bull_daily[row["trade_date"]] += 1
+        elif row["rule_id"] == "PRIORITY_DEMOTION_UNFILLED" and is_primary:
+            day_cap = (CAPS.get(row["regime"]) or CAPS["RANGE_ROTATION"])[0]
+            if pdu_daily[row["trade_date"]] >= day_cap:
+                is_primary = False
+                row["detail"] += "；超出当档席位上限·未累加"
+            else:
+                pdu_daily[row["trade_date"]] += 1
         row["dedup_primary"] = is_primary
-        entry_key = (row["trade_date"], row["etf"])
-        row["_entry_primary"] = (row["mechanism"] == "ENTRY_BLOCK" and not RULES[row["rule_id"]]["diagnostic"]
-                                 and entry_key not in seen_entry)
-        if row["mechanism"] == "ENTRY_BLOCK" and not RULES[row["rule_id"]]["diagnostic"]:
-            seen_entry.add(entry_key)
+
+    # Cross-rule global primary selection:
+    # 1) ENTRY_BLOCK: pick the best representative per (trade_date, etf) so early 0-CNY/structural skips
+    #    never mask later substantive rules (e.g. STOP_COOLDOWN_TODAY / PRICE_DEVIATION_CANCEL); then cap
+    #    new virtual slots per day at max_slots (SAME_DAY_BOUGHT / UNFILLABLE take zero new slots).
+    structural_rules = frozenset({"SECTOR_LOWER_RANK", "SKIP_ACTIVE_OR_SECTOR"})
+    by_day_etf = defaultdict(list)
+    for row in rows:
+        if row["mechanism"] == "ENTRY_BLOCK" and not RULES[row["rule_id"]]["diagnostic"] and row["dedup_primary"]:
+            by_day_etf[(row["trade_date"], row["etf"])].append(row)
+    reps_by_day = defaultdict(list)
+    for (day, _etf), group_rows in by_day_etf.items():
+        winner = min(
+            group_rows,
+            key=lambda r: (
+                r["touch_first"] in ("UNFILLABLE", "BOTH"),
+                r["rule_id"] in structural_rules,
+                r["_impact"] is None,
+                r["at"],
+            ),
+        )
+        reps_by_day[day].append(winner)
+    for day, reps in reps_by_day.items():
+        slot_used = 0
+        ordered = sorted(reps, key=lambda r: (r["rule_id"] in structural_rules, r["at"]))
+        for r in ordered:
+            if r["touch_first"] in ("SAME_DAY_BOUGHT", "UNFILLABLE"):
+                r["_entry_primary"] = True
+                r["_global_primary"] = True
+            elif slot_used < max_slots:
+                r["_entry_primary"] = True
+                r["_global_primary"] = True
+                slot_used += 1
+
+    # 2) EXIT_HOLD: deduplicate across rules by (cycle_id, hold_batch); EARLY_EXIT / LIVE_SKIP follow dedup_primary.
+    seen_hold = set()
+    for row in rows:
+        if RULES[row["rule_id"]]["diagnostic"] or row["mechanism"] == "ENTRY_BLOCK":
+            continue
+        if not row["dedup_primary"]:
+            continue
+        if row["mechanism"] == "EXIT_HOLD":
+            hkey = (row["cycle_id"] or row["etf"], row["_hold_batch"])
+            if hkey not in seen_hold:
+                seen_hold.add(hkey)
+                row["_global_primary"] = True
+        else:
+            row["_global_primary"] = True
+
+    def _gross_split(selected):
+        avoided = money(sum((r["_impact"] for r in selected if r["_impact"] is not None and r["_impact"] > 0), Decimal(0)))
+        missed = money(sum((r["_impact"] for r in selected if r["_impact"] is not None and r["_impact"] < 0), Decimal(0)))
+        return avoided, missed, avoided + missed
+
     summary = []
     live_revision = data["state"].get("strategy_revision") if isinstance(data["state"].get("strategy_revision"), dict) else None
     for rule in CATALOG:
@@ -1463,34 +1553,33 @@ def _calculate(data, days, markets, runs, events, capital, real_cycles, buy_orde
         count = Counter(r["verdict"] for r in primary)
         decided = count["AVOIDED_RISK"] + count["MISSED_PROFIT"] + count["NEUTRAL"]
         priced = [r for r in primary if r["_impact"] is not None]
-        impact = sum((r["_impact"] for r in priced), Decimal(0))
-        verdict = None if not priced else _signed_verdict(money(impact))
+        avoided, missed, impact = _gross_split(priced)
+        verdict = None if not priced else _signed_verdict(impact)
         summary.append(dict(
             rule, triggers=len(mine), unique_targets=len(primary), decided=decided,
             positive_count=count["AVOIDED_RISK"], negative_count=count["MISSED_PROFIT"], neutral_count=count["NEUTRAL"],
             pending_count=count["PENDING"],
             positive_rate=_text(Decimal(count["AVOIDED_RISK"]) / decided, Decimal("0.0001")) if decided else None,
             mean_t1_return=_mean([r["_t1"] for r in primary]), mean_eval_return=_mean([r["_eval"] for r in primary]),
-            net_impact_cny=_text(money(impact)), verdict=verdict, **_rule_live_status(rule["rule_id"], live_revision, data["state"].get("strategy_policy"))))
+            avoided_risk_cny=str(avoided), missed_profit_cny=str(missed),
+            net_impact_cny=str(impact), verdict=verdict, **_rule_live_status(rule["rule_id"], live_revision, data["state"].get("strategy_policy"))))
 
     counted = [r for r in rows if not RULES[r["rule_id"]]["diagnostic"]]
-    primary_counted = [r for r in counted if (r["_entry_primary"] if r["mechanism"] == "ENTRY_BLOCK" else r["dedup_primary"])]
+    primary_counted = [r for r in counted if r["_global_primary"]]
     count = Counter(r["verdict"] for r in primary_counted)
 
-    def net(selected):
-        return money(sum((r["_impact"] for r in selected if r["_impact"] is not None), Decimal(0)))
-
-    entry = net([r for r in counted if r["_entry_primary"]])
-    early_exit = net([r for r in counted if r["dedup_primary"] and r["mechanism"] == "EARLY_EXIT"])
-    exit_hold = net([r for r in counted if r["dedup_primary"] and r["mechanism"] == "EXIT_HOLD"])
+    entry_av, entry_ms, entry = _gross_split([r for r in counted if r["_entry_primary"]])
+    early_av, early_ms, early_exit = _gross_split([r for r in counted if r["_global_primary"] and r["mechanism"] == "EARLY_EXIT"])
+    hold_av, hold_ms, exit_hold = _gross_split([r for r in counted if r["_global_primary"] and r["mechanism"] == "EXIT_HOLD"])
     exit_ = early_exit + exit_hold
-    live = net([r for r in counted if r["dedup_primary"] and r["mechanism"] == "LIVE_SKIP"])
+    live_av, live_ms, live = _gross_split([r for r in counted if r["_global_primary"] and r["mechanism"] == "LIVE_SKIP"])
+    total_av, total_ms, total_net = _gross_split(primary_counted)
 
     def _bucket(bucket_id, label, bucket_rules, triggers_count, primary_rows, *, global_rows=None):
         bc = Counter(r["verdict"] for r in primary_rows)
         b_decided = bc["AVOIDED_RISK"] + bc["MISSED_PROFIT"] + bc["NEUTRAL"]
         b_priced = [r for r in primary_rows if r["_impact"] is not None]
-        b_net = net(b_priced)
+        b_av, b_ms, b_net = _gross_split(b_priced)
         out = dict(
             id=bucket_id, label=label,
             catalog_rules=len(bucket_rules),
@@ -1501,11 +1590,15 @@ def _calculate(data, days, markets, runs, events, capital, real_cycles, buy_orde
             positive_count=bc["AVOIDED_RISK"], negative_count=bc["MISSED_PROFIT"],
             neutral_count=bc["NEUTRAL"], pending_count=bc["PENDING"],
             positive_rate=_text(Decimal(bc["AVOIDED_RISK"]) / b_decided, Decimal("0.0001")) if b_decided else None,
+            avoided_risk_cny=str(b_av), missed_profit_cny=str(b_ms),
             net_impact_cny=str(b_net),
             verdict=None if not b_priced else _signed_verdict(b_net),
         )
         if global_rows is not None:
-            out["attributed_net_impact_cny"] = str(net(global_rows))
+            g_av, g_ms, g_net = _gross_split(global_rows)
+            out["attributed_avoided_risk_cny"] = str(g_av)
+            out["attributed_missed_profit_cny"] = str(g_ms)
+            out["attributed_net_impact_cny"] = str(g_net)
         return out
 
     categories_out = []
@@ -1513,19 +1606,26 @@ def _calculate(data, days, markets, runs, events, capital, real_cycles, buy_orde
         cat_rules = [s for s in summary if s["category"] == cat_id]
         cat_counted = [r for r in counted if r["category"] == cat_id]
         seen_cat_entry = set()
+        seen_cat_hold = set()
         cat_primary = []
         for r in cat_counted:
+            if not r["dedup_primary"]:
+                continue
             if r["mechanism"] == "ENTRY_BLOCK":
-                if not r["dedup_primary"]:
-                    continue
                 ek = (r["trade_date"], r["etf"])
                 if ek in seen_cat_entry:
                     continue
                 seen_cat_entry.add(ek)
                 cat_primary.append(r)
-            elif r["dedup_primary"]:
+            elif r["mechanism"] == "EXIT_HOLD":
+                hk = (r["cycle_id"] or r["etf"], r["_hold_batch"])
+                if hk in seen_cat_hold:
+                    continue
+                seen_cat_hold.add(hk)
                 cat_primary.append(r)
-        cat_global = [r for r in cat_counted if (r["_entry_primary"] if r["mechanism"] == "ENTRY_BLOCK" else r["dedup_primary"])]
+            else:
+                cat_primary.append(r)
+        cat_global = [r for r in cat_counted if r["_global_primary"]]
         categories_out.append(_bucket(cat_id, cat_label, cat_rules, len(cat_counted), cat_primary, global_rows=cat_global))
 
     mechanisms_out = []
@@ -1542,14 +1642,22 @@ def _calculate(data, days, markets, runs, events, capital, real_cycles, buy_orde
         unique_triggers=len(primary_counted),
         decided=count["AVOIDED_RISK"] + count["MISSED_PROFIT"] + count["NEUTRAL"],
         positive_count=count["AVOIDED_RISK"], negative_count=count["MISSED_PROFIT"], neutral_count=count["NEUTRAL"],
-        pending_count=count["PENDING"], entry_net_impact_cny=str(entry),
-        early_exit_net_impact_cny=str(early_exit), exit_hold_net_impact_cny=str(exit_hold),
-        exit_net_impact_cny=str(exit_), live_net_impact_cny=str(live),
-        total_net_impact_cny=str(entry + exit_ + live))
+        pending_count=count["PENDING"],
+        avoided_risk_cny=str(total_av), missed_profit_cny=str(total_ms),
+        entry_avoided_risk_cny=str(entry_av), entry_missed_profit_cny=str(entry_ms),
+        entry_net_impact_cny=str(entry),
+        early_exit_avoided_risk_cny=str(early_av), early_exit_missed_profit_cny=str(early_ms),
+        early_exit_net_impact_cny=str(early_exit),
+        exit_hold_avoided_risk_cny=str(hold_av), exit_hold_missed_profit_cny=str(hold_ms),
+        exit_hold_net_impact_cny=str(exit_hold),
+        exit_net_impact_cny=str(exit_),
+        live_avoided_risk_cny=str(live_av), live_missed_profit_cny=str(live_ms),
+        live_net_impact_cny=str(live),
+        total_net_impact_cny=str(total_net))
     dimensions = dims.enrich(rows, data["state"], RULES, markets, runs)
     for row in rows:
-        for key in ("_impact", "_t1", "_eval", "_entry_primary", "_capacity_full"):
-            row.pop(key)
+        for key in ("_impact", "_t1", "_eval", "_entry_primary", "_global_primary", "_capacity_full", "_hold_batch"):
+            row.pop(key, None)
     rows.sort(key=lambda r: r["at"], reverse=True)
     return dict(versions_used=sorted(versions_used), label_version=EVAL_VERSION,
                 sim_capital=str(capital), **dimensions,

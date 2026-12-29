@@ -378,8 +378,18 @@ class RestrictionImpactsIntegration(unittest.TestCase):
         )
 
         # Weak hold & T+1 lock: block prices 1.000 / 1.020 vs current 1.050 -> kept profit on 2000 shares.
+        # Per-rule values stay 100.00 and 60.00, while global exit_hold deduplicates the same (cycle_id, hold_batch).
         self.assertEqual(by_id["T0_LOCK_WEAK_HOLD"]["net_impact_cny"], "100.00")
         self.assertEqual(by_id["WEAK_CONFIRMATION_HOLD"]["net_impact_cny"], "60.00")
+        self.assertEqual(res["totals"]["exit_hold_net_impact_cny"], "100.00")
+        # Dual-sided gross sums: avoided >= 0, missed <= 0, avoided + missed == net.
+        for rule in res["rules"]:
+            self.assertEqual(Decimal(rule["avoided_risk_cny"]) + Decimal(rule["missed_profit_cny"]),
+                             Decimal(rule["net_impact_cny"]))
+            self.assertGreaterEqual(Decimal(rule["avoided_risk_cny"]), Decimal(0))
+            self.assertLessEqual(Decimal(rule["missed_profit_cny"]), Decimal(0))
+        self.assertEqual(Decimal(res["totals"]["avoided_risk_cny"]) + Decimal(res["totals"]["missed_profit_cny"]),
+                         Decimal(res["totals"]["total_net_impact_cny"]))
 
         # Live skips: red-light scaled 75000/50000 -> profit 300.00 -> missed -300.00;
         # non-red unfollowed includes closed 515220.SH (-150 -> +150) and open 159992.SZ (+195 -> -195).
@@ -541,3 +551,60 @@ class RestrictionImpactsIntegration(unittest.TestCase):
         self.assertEqual(ri._parameters_at(dict(parameters=v2, parameters_version=2,
                                                 parameter_history=[dict(version=2, applied_at="2026-12-18T09:00:00+08:00")]),
                                            [], datetime(2026, 12, 16, 10, 0, tzinfo=CHINA))[0], 0)
+
+    def test_v7_pdu_filters_secondary_and_caps_global_entry_and_masks_no_cooldown(self):
+        # Verify: (1) SECTOR_LOWER_RANK excludes candidate from PRIORITY_DEMOTION_UNFILLED;
+        # (2) PRIORITY_DEMOTION_UNFILLED respects regime slot cap per day;
+        # (3) STOP_COOLDOWN_TODAY is NOT masked by an earlier SKIP_ACTIVE on the same day.
+        state = dict(
+            version="hermes_signal_cycle_v2_2", capital="50000.00", cash="50000.00",
+            regime="BEAR_DEFENSE", parameters={}, last_event_at="2026-12-22T15:00:00+08:00",
+            quotes={}, orders=[], fills=[], positions={}, closed_cycles=[],
+            audit=[
+                dict(event="octop-d1", etf="510100.SH", reason="SECTOR_LOWER_RANK",
+                     published_at="2026-12-16T09:38:00+08:00", last_price="1.000"),
+                dict(event="octop-d1", etf="510200.SH", reason="SKIP_ACTIVE",
+                     published_at="2026-12-16T09:38:00+08:00", last_price="1.000"),
+                dict(event="octop-d2", etf="510200.SH", reason="SKIP_STOPPED_TODAY",
+                     published_at="2026-12-16T10:38:00+08:00", last_price="1.000"),
+            ],
+        )
+        with self.ledger._connect() as conn, conn.transaction():
+            conn.execute("""CREATE TABLE IF NOT EXISTS v22_accounts
+                (ns text PRIMARY KEY, config jsonb NOT NULL, body jsonb NOT NULL)""")
+            conn.execute("INSERT INTO v22_accounts(ns,config,body) VALUES(%s,'{}',%s)",
+                         (self.ns, json.dumps(state)))
+            conn.execute("INSERT INTO runs VALUES (%s,'{}',NULL,'FROZEN') ON CONFLICT DO NOTHING", (self.ns,))
+            conn.execute("""INSERT INTO candidate_rounds(ns,report_id,engine,trade_date,slot,published_at,version,candidates)
+                VALUES(%s,'octop-d1','AI','2026-12-16','09:35','2026-12-16T09:38:00+08:00','v1',4)""", (self.ns,))
+            conn.execute("""INSERT INTO candidate_scores(ns,report_id,engine,sector_id,etf,trade_date,slot,
+                    published_at,phase,selected,queued,demotion,reference_price,features)
+                VALUES
+                  (%s,'octop-d1','AI','kaipanla:801001','510100.SH','2026-12-16','09:35',
+                   '2026-12-16T09:38:00+08:00','NEW',true,true,'PRIORITY_NOT_GIVEN',1.000,'{}'),
+                  (%s,'octop-d1','AI','kaipanla:801002','510300.SH','2026-12-16','09:35',
+                   '2026-12-16T09:38:00+08:00','NEW',true,true,'PRIORITY_NOT_GIVEN',1.000,'{}'),
+                  (%s,'octop-d1','AI','kaipanla:801003','510400.SH','2026-12-16','09:35',
+                   '2026-12-16T09:38:00+08:00','NEW',true,true,'PRIORITY_NOT_GIVEN',1.000,'{}'),
+                  (%s,'octop-d1','AI','kaipanla:801004','510500.SH','2026-12-16','09:35',
+                   '2026-12-16T09:38:00+08:00','NEW',true,true,'PRIORITY_NOT_GIVEN',1.000,'{}'),
+                  (%s,'octop-d1','AI','kaipanla:801005','510600.SH','2026-12-16','09:35',
+                   '2026-12-16T09:38:00+08:00','NEW',true,true,'PRIORITY_NOT_GIVEN',1.000,'{}')""",
+                         (self.ns, self.ns, self.ns, self.ns, self.ns))
+        # All ETFs rally +3% -> STOP_COOLDOWN_TODAY misses profit and MUST be global_primary.
+        self.bars.add("2026-12-17", [
+            dict(ts_code=c, open=1.03, high=1.04, low=1.02, close=1.035)
+            for c in ("510100.SH", "510200.SH", "510300.SH", "510400.SH", "510500.SH", "510600.SH")
+        ])
+        now = datetime(2026, 12, 23, 15, 30, tzinfo=CHINA)
+        res = ri.read(self.ledger, DAYS, "start=2026-12-16&end=2026-12-16", now=now)
+        self.assertEqual(res["label_version"], "restriction-impact-v7")
+        pdu = [e for e in res["events"] if e["rule_id"] == "PRIORITY_DEMOTION_UNFILLED"]
+        self.assertNotIn("510100.SH", {e["etf"] for e in pdu})
+        # RANGE_ROTATION default slot cap is 3 (when no market series is seeded).
+        self.assertEqual(sum(1 for e in pdu if e["dedup_primary"]), 3)
+        cd = next(e for e in res["events"] if e["rule_id"] == "STOP_COOLDOWN_TODAY")
+        sa = next(e for e in res["events"] if e["rule_id"] == "SKIP_ACTIVE_OR_SECTOR")
+        self.assertTrue(cd["global_primary"])
+        self.assertFalse(sa["global_primary"])
+        self.assertLess(Decimal(res["totals"]["missed_profit_cny"]), Decimal(0))

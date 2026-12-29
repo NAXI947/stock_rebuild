@@ -316,7 +316,7 @@ def enrich(rows, state, rules, markets, runs, stock=False):
             threshold = version_at(state.get("parameter_history",[]), at).get("version",0)
             epoch = f"{rev or UNKNOWN}/P{version}/门限{threshold}"
         d = date.fromisoformat(day)
-        primary = r["_entry_primary"] if r["mechanism"]=="ENTRY_BLOCK" else r["dedup_primary"]
+        primary = r.get("_global_primary", r["_entry_primary"] if r["mechanism"]=="ENTRY_BLOCK" else r["dedup_primary"])
         sub,quality = detail(r)
         missing = pending_reason(r)
         r.update(pending_reason=missing, pending_note=PENDING_LABELS.get(missing))

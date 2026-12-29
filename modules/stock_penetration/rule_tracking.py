@@ -17,7 +17,7 @@ import json
 from urllib.parse import parse_qs
 
 from modules.strategy_hermes import ratchet_v22 as exits
-from modules.strategy_hermes.account_v22 import execution_rules
+from modules.strategy_hermes.account_v22 import CAPS, execution_rules
 from modules.strategy_hermes.restriction_impacts import (
     ATR_EXEMPT_DAYS,
     ATR_LAG_DAYS,
@@ -48,7 +48,7 @@ from modules.strategy_hermes.v22_views import read_live_account
 
 from . import TRACKS
 
-EVAL_VERSION = "stk-pen-rule-tracking-v2"
+EVAL_VERSION = "stk-pen-rule-tracking-v3"
 STANDARD_CAPITAL = Decimal("50000.00")
 # 30 bps round-trip cost for A-share stocks (7.5 bps fee + 7.5 bps slippage per side).
 STOCK_RULES = ExecutionRules(
@@ -96,8 +96,8 @@ def _rule(rule_id, category, name, condition, mechanism, diagnostic=False):
 
 CATALOG = (
     _rule("STK_SIGNAL_PHASE_OR_REUSE", "SIGNAL_UPSTREAM", "非入场阶段或重复证据跳过",
-          "母 ETF 信号处于非入场阶段（PHASE_MAINTAIN / PHASE_WEAKEN / PHASE_UNKNOWN）或重复证据（REUSED）未进入主榜",
-          "ENTRY_BLOCK"),
+          "母 ETF 信号处于非入场阶段（PHASE_MAINTAIN / PHASE_WEAKEN / PHASE_UNKNOWN）或重复证据（REUSED）未进入主榜（上游阶段诊断，按当档席位上限封顶，不计入个股风控总账）",
+          "ENTRY_BLOCK", True),
     _rule("STK_PARENT_ETF_UNREADY", "SIGNAL_UPSTREAM", "母 ETF 准入、配对或权重未就绪",
           "MAPPING_GAP、ETF_QUOTE_*、PRODUCT_*、PAIR_NOT_ALLOWED 或 ELIGIBILITY_* 导致母 ETF 未进入锁榜",
           "ENTRY_BLOCK"),
@@ -754,6 +754,46 @@ def _compute(ledger, calendar, query_string="", *, now=None):
                     time_exit_control=_json(row[11]) or {}, last_mark_ret_net=_dec(row[12]), stock_version=row[13], stock_regime=row[14],
                 ))
 
+        stock_param_sets = []
+        if _has(conn, "stk_pen_exit_parameter_sets"):
+            for sv, sp_raw, s_eff, s_app in conn.execute(
+                """SELECT version, parameters, effective_date::text, applied_at
+                   FROM stk_pen_exit_parameter_sets
+                   WHERE ns=%s AND status IN ('APPLIED', 'SUPERSEDED') AND applied_at IS NOT NULL
+                   ORDER BY applied_at ASC, version ASC""",
+                (ledger.ns,),
+            ).fetchall():
+                stock_param_sets.append(dict(version=int(sv), parameters=_json(sp_raw),
+                                             effective_date=s_eff,
+                                             applied_at=s_app.astimezone(CHINA)))
+
+        stock_obs_bars = defaultdict(dict)
+        stock_obs_limits = defaultdict(dict)
+        if stock_param_sets and run_ids and _has(conn, "stk_pen_observations"):
+            obs_days = sorted({d for ds in {r["trade_date"] for r in runs} for d in co.sessions_after(days, ds, 3)})
+            if obs_days:
+                for sym, d_val, raw in conn.execute(
+                    """SELECT DISTINCT ON (symbol, trade_date) symbol, trade_date, payload
+                       FROM stk_pen_observations
+                       WHERE ns=%s AND dataset='KLINE_1M' AND trade_date=ANY(%s::date[])
+                         AND available_at<=%s AND source_at<=received_at AND received_at<=available_at
+                         AND quality='VALID'
+                       ORDER BY symbol, trade_date, available_at DESC, batch_id DESC""",
+                    (ledger.ns, obs_days, now),
+                ).fetchall():
+                    stock_obs_bars[sym][d_val.isoformat()] = (_json(raw) or {}).get("bars") or []
+                for sym, d_val, raw in conn.execute(
+                    """SELECT DISTINCT ON (symbol, trade_date) symbol, trade_date, payload
+                       FROM stk_pen_observations
+                       WHERE ns=%s AND dataset='INSTRUMENT' AND trade_date=ANY(%s::date[])
+                         AND available_at<=%s AND source_at<=received_at AND received_at<=available_at
+                         AND quality='VALID'
+                       ORDER BY symbol, trade_date, available_at DESC, batch_id DESC""",
+                    (ledger.ns, obs_days, now),
+                ).fetchall():
+                    pl = _json(raw) or {}
+                    stock_obs_limits[sym][d_val.isoformat()] = {"limit_up": pl.get("limit_up"), "limit_down": pl.get("limit_down")}
+
         # Load daily bars for all referenced stocks & parent ETFs.
         closed = set(co.closed_days(days, now))
         param_tables = [exits.PARAMETERS]
@@ -787,7 +827,9 @@ def _compute(ledger, calendar, query_string="", *, now=None):
     # Fingerprint the actual inputs rather than just the latest run: backfills,
     # revised exits and corrected bars can all change a previously read date.
     inputs = dict(
-        markets=markets, market_runs=market_runs, state=state, param_sets=param_sets, days=days, series=series, runs=runs,
+        markets=markets, market_runs=market_runs, state=state, param_sets=param_sets,
+        stock_param_sets=stock_param_sets, stock_obs_bars=dict(stock_obs_bars), stock_obs_limits=dict(stock_obs_limits),
+        days=days, series=series, runs=runs,
         cands_by_run=cands_by_run, picks_by_run=picks_by_run, entries_by_run=entries_by_run,
         gates_by_run=gates_by_run, fallbacks_by_run=fallbacks_by_run, exits_by_run=exits_by_run,
         stock_bars=stock_bars, etf_bars=etf_bars, session_windows=session_windows, sched_horizon=sched_horizon,
@@ -806,7 +848,7 @@ def _compute(ledger, calendar, query_string="", *, now=None):
 
 def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_run, entries_by_run,
               gates_by_run, fallbacks_by_run, exits_by_run, stock_bars, etf_bars, session_windows, sched_horizon,
-              markets=None, market_runs=None):
+              markets=None, market_runs=None, stock_param_sets=(), stock_obs_bars=None, stock_obs_limits=None):
     capital = decimal(state["capital"]) if state.get("capital") else STANDARD_CAPITAL
     etf_exec = execution_rules(state) if state else ExecutionRules("etf_default")
     # Helpers for causal market regime & threshold schedules.
@@ -867,11 +909,64 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
         lines, schedule = sched_cache[sk]
         return ver, regime, atr_raw, lines, lim, schedule, bars
 
+    def stock_params_at(at_dt):
+        chosen = None
+        for row in stock_param_sets or ():
+            if row["applied_at"] <= at_dt:
+                chosen = row
+        return chosen
+
+    def eval_blocked_stock_with_version(symbol, ref, day_s, at_dt, board_type, budget):
+        """Causal minute-bar exit using ONLY an active stock threshold version; never uses ETF parameters."""
+        chosen = stock_params_at(at_dt)
+        if chosen is None or ref is None or ref <= 0 or board_type not in ("MAINBOARD", "CHINEXT", "STAR"):
+            return None
+        later_days = co.sessions_after(days, day_s, 3)
+        if not later_days:
+            return None
+        sym_bars = (stock_obs_bars or {}).get(symbol) or {}
+        sym_lims = (stock_obs_limits or {}).get(symbol) or {}
+        if not sym_bars.get(later_days[0]) or not sym_lims.get(later_days[0]):
+            return None
+        regime = regimes_of(day_s)
+        if regime not in exits.PARAMETERS:
+            return None
+        from .exit_replay import simulate_exit
+        from .exit_thresholds import params as parse_stock_params
+        from . import STOCK_ROUNDTRIP_BPS
+        cfg = parse_stock_params(chosen["parameters"][board_type][regime])
+        all_bars = [b for ds in later_days for b in sym_bars.get(ds, ())]
+        if not all_bars:
+            return None
+        try:
+            sim = simulate_exit(
+                entry_price=ref, board_type=board_type, trade_date=day_s, params=cfg,
+                window_days=later_days, raw_bars=all_bars,
+                daily_limits={ds: sym_lims[ds] for ds in later_days if ds in sym_lims},
+                roundtrip_bps=STOCK_ROUNDTRIP_BPS,
+            )
+        except (ValueError, KeyError, TypeError, ArithmeticError):
+            return None
+        if sim.get("exit_status") != "EXITED_SIM" or sim.get("exit_ret_net") is None:
+            return None
+        ret = Decimal(str(sim["exit_ret_net"]))
+        impact = -money(budget * ret)
+        return dict(
+            ver=chosen["version"], regime=regime, eval_return=ret, impact=impact,
+            touch_first=sim.get("trigger_reason") or "EXITED_SIM", verdict=_signed_verdict(impact),
+        )
+
     @lru_cache(maxsize=4096)
     def eval_stock_or_etf(symbol, ref, day_s, at_dt, asset_type, board_type, budget):
         ver, regime, atr_raw, lines, lim, sched, bars = resolve_thresholds(symbol, day_s, at_dt, asset_type, board_type)
         if asset_type == "STOCK":
             touch = _touch_outcome(ref, day_s, symbol, session_windows[day_s], bars)
+            blocked = eval_blocked_stock_with_version(symbol, ref, day_s, at_dt, board_type, budget)
+            if blocked is not None:
+                return blocked["ver"], blocked["regime"], None, None, dict(
+                    t1=touch["t1"], eval_return=blocked["eval_return"], impact=blocked["impact"],
+                    touch_first=blocked["touch_first"], verdict=blocked["verdict"], amount=budget,
+                ), touch
             pending = dict(t1=touch["t1"], eval_return=None, impact=None, touch_first=None,
                            verdict="PENDING", amount=budget)
             return ver, regime, atr_raw, lines, pending, touch
@@ -946,9 +1041,9 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
                 result = next((x for x in exits_by_run.get(rid, ()) if ent and x["entry_id"] == ent["id"]), None)
                 ver = result["stock_version"] if result else None
                 regime = result["stock_regime"] if result else None
-                realized = result["exit_ret_net"] if (is_fillable and ver and result["exit_status"] == "EXITED_SIM") else None
+                realized = result["exit_ret_net"] if (is_fillable and ver is not None and result["exit_status"] == "EXITED_SIM") else None
                 sim = dict(sim, eval_return=realized)
-            elif not is_fillable:
+            elif ent is not None and not is_fillable:
                 sim = dict(sim, eval_return=None)
             item = dict(
                 touch=touch["touch"], t1=touch["t1"], eval_return=sim["eval_return"],
@@ -1037,7 +1132,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             if stock_exit is not None:
                 ver, regime = stock_exit["stock_version"], stock_exit["stock_regime"]
                 atr_raw = lines = None
-                impact = fixed_impact if ver else None
+                impact = fixed_impact if ver is not None else None
             t1_val = fixed_t1
             ev_val = fixed_eval
             touch_first = fixed_touch
@@ -1213,7 +1308,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             r2_ref = r2_e["entry_price"] if r2_e["status"] == "FILLABLE" else None
             from .entry import pair_source_skew_ok
             result = next((x for x in exits_by_run.get(rid, ()) if x["entry_id"] == r2_e["id"]), None)
-            r2_return = (result["exit_ret_net"] if result and result["stock_version"]
+            r2_return = (result["exit_ret_net"] if result and result["stock_version"] is not None
                          and result["exit_status"] == "EXITED_SIM" and r2_ref and pair_source_skew_ok(r2_e, etf_e)
                          else None)
             etf_ref_px = (etf_e["entry_price"] if etf_e and etf_e["status"] == "FILLABLE" else None)
@@ -1258,20 +1353,33 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
                           budget_override=budget)
 
     # Deduplicate per (rule_id, trade_date, symbol) and cross-rule ENTRY_BLOCK (trade_date, symbol).
+    # Parent-ETF upstream rules are capped at the regime's daily slot limit to prevent multi-slot inflation.
     seen_rule = set()
     seen_entry = set()
+    parent_daily = Counter()
     for ev in events:
         key = (ev["rule_id"], ev["trade_date"], ev["symbol"])
         is_primary = key not in seen_rule
         seen_rule.add(key)
+        if ev["rule_id"] in ("STK_SIGNAL_PHASE_OR_REUSE", "STK_PARENT_ETF_UNREADY") and is_primary:
+            day_cap = (CAPS.get(ev["regime"]) or CAPS["RANGE_ROTATION"])[0]
+            if parent_daily[(ev["rule_id"], ev["trade_date"])] >= day_cap:
+                is_primary = False
+            else:
+                parent_daily[(ev["rule_id"], ev["trade_date"])] += 1
         ev["dedup_primary"] = is_primary
         is_diag = RULES[ev["rule_id"]]["diagnostic"]
-        if ev["mechanism"] == "ENTRY_BLOCK" and not is_diag:
+        if ev["mechanism"] == "ENTRY_BLOCK" and not is_diag and is_primary:
             ek = (ev["trade_date"], ev["symbol"])
             ev["_entry_primary"] = ek not in seen_entry
             seen_entry.add(ek)
         else:
             ev["_entry_primary"] = False
+
+    def _gross_split(rows):
+        avoided = money(sum((e["_impact"] for e in rows if e["_impact"] is not None and e["_impact"] > 0), Decimal(0)))
+        missed = money(sum((e["_impact"] for e in rows if e["_impact"] is not None and e["_impact"] < 0), Decimal(0)))
+        return avoided, missed, avoided + missed
 
     summary = []
     for rule in CATALOG:
@@ -1280,7 +1388,9 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
         cnt = Counter(e["verdict"] for e in primary)
         decided = cnt["AVOIDED_RISK"] + cnt["MISSED_PROFIT"] + cnt["NEUTRAL"]
         priced = [e for e in primary if e["_impact"] is not None]
-        imp = sum((e["_impact"] for e in priced), Decimal(0))
+        avoided, missed, imp = _gross_split(priced)
+        t1_avoided = sum(1 for e in primary if e["_t1"] is not None and e["_t1"] < 0)
+        t1_missed = sum(1 for e in primary if e["_t1"] is not None and e["_t1"] > 0)
         summary.append(dict(
             rule,
             triggers=len(mine),
@@ -1292,10 +1402,14 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             pending_count=cnt["PENDING"],
             positive_rate=_text(Decimal(cnt["AVOIDED_RISK"]) / decided, Decimal("0.0001")) if decided else None,
             mean_t1_return=_mean([e["_t1"] for e in primary]),
+            t1_avoided_count=t1_avoided,
+            t1_missed_count=t1_missed,
             eval_count=sum(e["_eval"] is not None for e in primary),
             mean_eval_return=_mean([e["_eval"] for e in primary]),
-            net_impact_cny=_text(money(imp)),
-            verdict=None if not priced else _signed_verdict(money(imp)),
+            avoided_risk_cny=str(avoided),
+            missed_profit_cny=str(missed),
+            net_impact_cny=str(imp),
+            verdict=None if not priced else _signed_verdict(imp),
         ))
 
     counted = [e for e in events if not RULES[e["rule_id"]]["diagnostic"]]
@@ -1304,14 +1418,11 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
         if (e["_entry_primary"] if e["mechanism"] == "ENTRY_BLOCK" else e["dedup_primary"])
     ]
 
-    def net(rows):
-        return money(sum((e["_impact"] for e in rows if e["_impact"] is not None), Decimal(0)))
-
     def _bucket(bucket_id, label, bucket_rules, triggers_count, primary_rows):
         bc = Counter(e["verdict"] for e in primary_rows)
         b_decided = bc["AVOIDED_RISK"] + bc["MISSED_PROFIT"] + bc["NEUTRAL"]
         b_priced = [e for e in primary_rows if e["_impact"] is not None]
-        b_net = net(b_priced)
+        b_av, b_ms, b_net = _gross_split(b_priced)
         return dict(
             id=bucket_id, label=label,
             catalog_rules=len(bucket_rules),
@@ -1322,6 +1433,8 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             positive_count=bc["AVOIDED_RISK"], negative_count=bc["MISSED_PROFIT"],
             neutral_count=bc["NEUTRAL"], pending_count=bc["PENDING"],
             positive_rate=_text(Decimal(bc["AVOIDED_RISK"]) / b_decided, Decimal("0.0001")) if b_decided else None,
+            avoided_risk_cny=str(b_av),
+            missed_profit_cny=str(b_ms),
             net_impact_cny=str(b_net),
             verdict=None if not b_priced else _signed_verdict(b_net),
         )
@@ -1353,10 +1466,11 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
         mechanisms_out.append(_bucket(mech_id, mech_label, m_rules, len(m_counted), m_primary))
 
     t_cnt = Counter(e["verdict"] for e in primary_counted)
-    entry_net = net([e for e in counted if e["_entry_primary"]])
-    r2_net = net([e for e in counted if e["dedup_primary"] and e["mechanism"] == "FALLBACK_SWITCH"])
-    dyn_exit_net = net([e for e in counted if e["dedup_primary"] and e["mechanism"] == "DYNAMIC_EXIT"])
-    hold_net = net([e for e in counted if e["dedup_primary"] and e["mechanism"] == "EXIT_HOLD"])
+    entry_av, entry_ms, entry_net = _gross_split([e for e in counted if e["_entry_primary"]])
+    r2_av, r2_ms, r2_net = _gross_split([e for e in counted if e["dedup_primary"] and e["mechanism"] == "FALLBACK_SWITCH"])
+    dyn_av, dyn_ms, dyn_exit_net = _gross_split([e for e in counted if e["dedup_primary"] and e["mechanism"] == "DYNAMIC_EXIT"])
+    hold_av, hold_ms, hold_net = _gross_split([e for e in counted if e["dedup_primary"] and e["mechanism"] == "EXIT_HOLD"])
+    total_av, total_ms, total_net = _gross_split(primary_counted)
     totals = dict(
         catalog_rules=len(CATALOG),
         active_rules=sum(1 for s in summary if s["triggers"]),
@@ -1369,11 +1483,21 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
         negative_count=t_cnt["MISSED_PROFIT"],
         neutral_count=t_cnt["NEUTRAL"],
         pending_count=t_cnt["PENDING"],
+        avoided_risk_cny=str(total_av),
+        missed_profit_cny=str(total_ms),
+        entry_avoided_risk_cny=str(entry_av),
+        entry_missed_profit_cny=str(entry_ms),
         entry_net_impact_cny=str(entry_net),
+        r2_avoided_risk_cny=str(r2_av),
+        r2_missed_profit_cny=str(r2_ms),
         r2_net_impact_cny=str(r2_net),
+        dynamic_exit_avoided_risk_cny=str(dyn_av),
+        dynamic_exit_missed_profit_cny=str(dyn_ms),
         dynamic_exit_net_impact_cny=str(dyn_exit_net),
+        exit_hold_avoided_risk_cny=str(hold_av),
+        exit_hold_missed_profit_cny=str(hold_ms),
         exit_hold_net_impact_cny=str(hold_net),
-        total_net_impact_cny=str(entry_net + r2_net + dyn_exit_net + hold_net),
+        total_net_impact_cny=str(total_net),
     )
 
     dimensions = dims.enrich(events, state, RULES, markets or {}, market_runs or {}, stock=True)

@@ -50,6 +50,8 @@ const events=[{trade_date:"2026-12-25",rule_id:"A",etf:"X",global_primary:true,d
 test("rule and global views stay distinct after filtering and CSV export",()=>{
   assert.equal(sum(events).net,"100.12");
   assert.equal(sum(events,true).net,"85.04");
+  assert.equal(sum(events,true).avoided,"100.12");
+  assert.equal(sum(events,true).missed,"-15.08");
   assert.equal(sum(events.slice(1)).net,"0.00");
   assert.ok(csv(events).includes("global_cny"));
   const sample={...events[0],verdict:"PENDING",rule_impact_cny:null,pending_note:"缺少报价",pending_reason:"QUOTE_MISSING"};

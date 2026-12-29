@@ -401,6 +401,27 @@ class MonthlyBookTest(unittest.TestCase):
             report=book.export_month(PG(state),self.db,"ns","2026-12",Path(td)/"test.xlsx")
             self.assertEqual((report["cycles"],report["fills"]),(2,6))
 
+    def test_guard_review_deduplicates_cancelled_order_audit_row(self):
+        state = {
+            "capital": "50000.00", "regime": "RANGE_ROTATION", "closed_cycles": [],
+            "orders": [{
+                "id": "octop-c1:512170.SH:BUY", "etf": "512170.SH", "action": "BUY", "state": "CANCELLED",
+                "at": "2026-12-17T09:38:00+08:00", "closed_at": "2026-12-17T09:39:00+08:00",
+                "close_reason": "SKIP_CHASE_DAY_HIGH",
+                "chase_guard": {"regime": "RANGE_ROTATION", "last_price": "1.02", "prev_close": "1.00",
+                                "day_high_gain": "0.025", "max_day_high_gain": "0.020"},
+            }],
+            "audit": [{
+                "event": "octop-c1:512170.SH:BUY", "etf": "512170.SH", "reason": "SKIP_CHASE_DAY_HIGH",
+                "published_at": "2026-12-17T09:39:00+08:00", "last_price": "1.02",
+            }],
+        }
+        after_close = datetime(2026, 12, 21, 15, 5, tzinfo=book.CHINA)
+        guards = book.guard_review(PG(state), self.db, "ns", state, date(2026, 12, 1), date(2027, 1, 1),
+                                   breadth_cache={}, eod_cache={}, next_day_cache={}, now=after_close)
+        self.assertEqual(len(guards), 1)
+        self.assertEqual(guards[0][5], "成交前撤单")
+
 
 if __name__=="__main__":
     unittest.main()

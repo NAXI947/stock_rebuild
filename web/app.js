@@ -3125,12 +3125,12 @@ function ruleDefinitions() {
 function validationChart(data) {
   const {section,heading} = panoramaSection("收益对比：旧规则 vs 新规则","按交易日累计 T+1 收盘涨跌（每天取当日各轮候选的平均值）");
   const controls = elt("div",undefined,"toolbar panorama-slots"); controls.setAttribute("role","group");
-  for (const [key,label] of [["top","队列第 1"],["queued","全部入队"]]) {
+  for (const [key,label] of [["top","队列第 1"],["leader","每板块首选"],["queued","全部入队"]]) {
     const control = button(label,()=>{ validationUI.series = key; section.replaceWith(validationChart(data)); });
     control.setAttribute("aria-pressed",String(validationUI.series===key)); controls.append(control);
   }
   heading.append(controls);
-  const field = validationUI.series === "top" ? "top_mean" : "queued_mean";
+  const field = validationUI.series === "top" ? "top_mean" : validationUI.series === "leader" ? "leader_mean" : "queued_mean";
   const days = [...new Set(["AI","RULE"].flatMap(e => data.engines[e].daily.map(d=>d.trade_date)))].sort();
   const series = ["AI","RULE"].map(engine => {
     const byDay = Object.fromEntries(data.engines[engine].daily.map(d=>[d.trade_date,d]));
@@ -3296,13 +3296,17 @@ function restrictionImpactsCard(impacts) {
   for (const [label, value, detail, tone] of [
     ["启用限制规则", (t.active_rules ?? 0)+" / "+(t.catalog_rules ?? 0)+" 项触发",
      "区间共触发 "+(t.triggers ?? 0)+" 次 · 去重决策 "+(t.unique_triggers ?? t.triggers ?? 0)+" 次（已判定 "+(t.decided ?? 0)+" 次）", ""],
-    ["正向生效（规避风险 / 保利）", (t.positive_count ?? 0)+" 次", "占已判定 "+posRate, ""],
-    ["负向代价（丢失利润 / 回撤）", (t.negative_count ?? 0)+" 次",
-     "中性/双触 "+(t.neutral_count ?? 0)+" · 待行情 "+(t.pending_count ?? 0), ""],
+    ["正向生效（规避风险 / 保利）",
+     t.avoided_risk_cny != null ? (t.positive_count ?? 0)+" 次 · "+fmtSignedDecimal(t.avoided_risk_cny)+" 元" : (t.positive_count ?? 0)+" 次",
+     "占已判定 "+posRate, t.avoided_risk_cny != null ? toneOf(t.avoided_risk_cny) : ""],
+    ["负向代价（丢失利润 / 回撤）",
+     t.missed_profit_cny != null ? (t.negative_count ?? 0)+" 次 · "+fmtSignedDecimal(t.missed_profit_cny)+" 元" : (t.negative_count ?? 0)+" 次",
+     "中性/双触 "+(t.neutral_count ?? 0)+" · 待行情 "+(t.pending_count ?? 0), t.missed_profit_cny != null ? toneOf(t.missed_profit_cny) : ""],
     ["去重估算净贡献（元）", fmtSignedDecimal(t.total_net_impact_cny),
-     t.early_exit_net_impact_cny != null
+     (t.avoided_risk_cny != null ? "规避 "+fmtSignedDecimal(t.avoided_risk_cny)+" / 丢失 "+fmtSignedDecimal(t.missed_profit_cny)+" · " : "")
+     + (t.early_exit_net_impact_cny != null
        ? "入场 "+fmtSignedDecimal(t.entry_net_impact_cny)+" · 红灯早卖 "+fmtSignedDecimal(t.early_exit_net_impact_cny)+" · 转弱缓卖 "+fmtSignedDecimal(t.exit_hold_net_impact_cny)+" · 实盘未跟 "+fmtSignedDecimal(t.live_net_impact_cny)
-       : "入场 "+fmtSignedDecimal(t.entry_net_impact_cny)+" · 卖出 "+fmtSignedDecimal(t.exit_net_impact_cny)+" · 实盘 "+fmtSignedDecimal(t.live_net_impact_cny),
+       : "入场 "+fmtSignedDecimal(t.entry_net_impact_cny)+" · 卖出 "+fmtSignedDecimal(t.exit_net_impact_cny)+" · 实盘 "+fmtSignedDecimal(t.live_net_impact_cny)),
      toneOf(t.total_net_impact_cny)]]) {
     const item = elt("div",undefined,"turnover-metric");
     item.append(elt("span",label,"muted"),elt("strong",value,"numeric "+tone),elt("small",detail,"muted"));
@@ -3353,7 +3357,8 @@ function restrictionImpactsCard(impacts) {
       head.append(elt("strong", cat.label), verdictNode);
       const val = elt("strong", fmtSignedDecimal(catNet)+" 元", "restriction-cat-value numeric "+toneOf(catNet));
       const meta = elt("small",
-        activeRules+"/"+catalogRules+" 项触发 · 正 "+pos+" / 负 "+neg+(decided ? "（"+pct(pos / decided, 100)+"）" : ""),
+        activeRules+"/"+catalogRules+" 项触发 · 正 "+pos+" / 负 "+neg+(decided ? "（"+pct(pos / decided, 100)+"）" : "")
+        +(cat.avoided_risk_cny != null ? " · 规避 "+fmtSignedDecimal(cat.avoided_risk_cny)+" / 丢失 "+fmtSignedDecimal(cat.missed_profit_cny) : ""),
         "muted");
       const liveRules = catRulesAll.filter(r => r.live_connected !== false);
       const shadowRules = catRulesAll.filter(r => r.live_connected === false);
@@ -3413,8 +3418,14 @@ function restrictionImpactsCard(impacts) {
       const countText = r.mechanism === "EXIT_HOLD"
         ? "保利 "+r.positive_count+" / 回撤 "+r.negative_count
         : "避险 "+r.positive_count+" / 少赚 "+r.negative_count;
-      const netNode = r.diagnostic
-        ? cellStack(fmtSignedDecimal(r.net_impact_cny), "不重复计入合计", {mainTone: toneOf(r.net_impact_cny)})
+      const posLabel = r.mechanism === "EXIT_HOLD" ? "保利 " : "避险 ";
+      const negLabel = r.mechanism === "EXIT_HOLD" ? "回撤 " : "少赚 ";
+      const splitSub = r.avoided_risk_cny != null && r.missed_profit_cny != null
+        ? posLabel+fmtSignedDecimal(r.avoided_risk_cny)+" / "+negLabel+fmtSignedDecimal(r.missed_profit_cny)
+          +(r.diagnostic ? " · 不入合计" : "")
+        : (r.diagnostic ? "不重复计入合计" : null);
+      const netNode = splitSub
+        ? cellStack(fmtSignedDecimal(r.net_impact_cny), splitSub, {mainTone: toneOf(r.net_impact_cny)})
         : signed(r.net_impact_cny, fmtSignedDecimal(r.net_impact_cny));
       const detailCell = r.triggers > 0
         ? button(selected ? "收起" : "查看 ("+r.triggers+")", () => {

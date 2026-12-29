@@ -102,8 +102,17 @@ def process(conn,ns,state,event,calendar,apply):
     if kind=="premarket":
         opening = encode(dict(body=state,calendar=[d.isoformat() for d in calendar.days]))
     if kind=="snapshot":
-        # The monitor ingests the entire ETF market. Persist only the account's executable slice.
+        # Persist the active account scope plus any ETF already surfaced by today's reports so
+        # relaxed candidate replays have quotes/books without leaking into the account state.
         codes = set(scope(state))
+        day_start = event["at"][:10] + "T00:00:00+08:00"
+        rep_rows = conn.execute(
+            """SELECT DISTINCT c->>'etf' FROM strategy_journal j,
+               jsonb_array_elements(coalesce(j.event->'choices', '[]'::jsonb)) c
+               WHERE j.ns=%s AND j.kind='report' AND j.at>=%s::timestamptz AND j.at<=%s::timestamptz""",
+            (ns, day_start, event["at"]),
+        ).fetchall()
+        codes |= {r[0] for r in rep_rows if r[0]}
         for key in ("quotes","books"):
             if key in raw:
                 raw[key] = {k:v for k,v in raw[key].items() if k in codes}

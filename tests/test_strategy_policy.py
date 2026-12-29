@@ -143,6 +143,19 @@ class Engine(TestCase):
             self.assertEqual(result["baseline"]["reserved"],"0")
             self.assertEqual(result["candidate"]["cash"],"50000.00")
 
+    def test_divergent_book_check_ignores_shared_baseline_pending(self):
+        from modules.strategy_hermes.policy_simulations import _requires_divergent_book
+        ref = engine.account("50000", strategy_revision=V225)
+        alt = deepcopy(ref)
+        ref["orders"].append(dict(id="o1", etf="510001.SH", action="BUY", state="PENDING", at=pre()["at"]))
+        alt["orders"].append(dict(id="o1", etf="510001.SH", action="BUY", state="PENDING", at=pre()["at"]))
+        snap = dict(kind="snapshot", at=event("snapshot", 0, "10:40:00")["at"], quotes={}, books={})
+        self.assertFalse(_requires_divergent_book(alt, ref, snap))
+        alt["orders"].append(dict(id="o2", etf="510002.SH", action="BUY", state="PENDING", at=event("report", 0, "10:35:00")["at"]))
+        self.assertTrue(_requires_divergent_book(alt, ref, snap))
+        snap["books"]["510002.SH"] = {"ask1_cny": "1.0"}
+        self.assertFalse(_requires_divergent_book(alt, ref, snap))
+
 
 @skipUnless(os.environ.get("STAGE2_TEST_ENV_FILE"),"requires isolated PostgreSQL")
 class Store(TestCase):

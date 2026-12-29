@@ -505,19 +505,37 @@ def group_stats(rows):
                 mean_3d_min=mean(labelled, "r_3d_min"))
 
 
+def _leader_rows(rows):
+    """Keep at most one representative queued ETF per (report_id, sector_id) for fair AI vs RULE parity."""
+    seen, out = set(), []
+    for row in rows:
+        if not row["queued"]:
+            continue
+        key = (row["report_id"], row["sector_id"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(row)
+    return out
+
+
 def daily_series(rows):
-    """Per trade date: mean T+1 close of queued candidates and of queue position 1."""
+    """Per trade date: mean T+1 close of queued candidates, sector leaders, and queue position 1."""
     days = {}
+    leaders = {(r["report_id"], r["sector_id"], r["etf"]) for r in _leader_rows(rows)}
     for row in rows:
         if not row["queued"] or row["r_t1_close"] is None:
             continue
-        day = days.setdefault(row["trade_date"], dict(queued=[], top=[]))
+        day = days.setdefault(row["trade_date"], dict(queued=[], leader=[], top=[]))
         value = Decimal(str(row["r_t1_close"]))
         day["queued"].append(value)
+        if (row["report_id"], row["sector_id"], row["etf"]) in leaders:
+            day["leader"].append(value)
         if row["queue_position"] == 1:
             day["top"].append(value)
     mean = lambda items: str((sum(items) / len(items)).quantize(Decimal("0.000001"))) if items else None
     return [dict(trade_date=day, queued_mean=mean(values["queued"]), queued_n=len(values["queued"]),
+                 leader_mean=mean(values["leader"]), leader_n=len(values["leader"]),
                  top_mean=mean(values["top"]), top_n=len(values["top"])) for day, values in sorted(days.items())]
 
 
@@ -544,7 +562,8 @@ def summary(ledger, start, end, *, limit=200, engine=ENGINE):
     from . import rule_engine
     return dict(engine=engine, version=VERSION if engine == ENGINE else rule_engine.VERSION, label_version=LABEL_VERSION,
                 label=dict(target=str(TARGET), stop=str(STOP), sessions=SESSIONS),
-                range=dict(start=start, end=end), queued=group_stats(queued), by_queue=by_bucket,
+                range=dict(start=start, end=end), queued=group_stats(queued),
+                leader_queued=group_stats(_leader_rows(rows)), by_queue=by_bucket,
                 by_demotion=by_demotion, by_account=by_account, daily=daily_series(rows),
                 rows=rows[:limit], total_rows=len(rows))
 

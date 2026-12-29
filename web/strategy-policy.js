@@ -30,6 +30,17 @@
     l.append(node);
     return l;
   }
+  // 长标识截断 + 复制（复制不可用时就地展开）；状态颜色 + 短词；折叠口径与技术字段。
+  function idChip(value){const s=String(value??"");if(!s)return el("span","—","muted");
+    const wrap=el("span",null,"id-chip"),label=el("span",s.length<=14?s:s.slice(0,8)+"…"+s.slice(-4),"id-text tabular");label.title=s;wrap.append(label);
+    if(s.length>14){const copy=el("button","复制","id-copy");copy.type="button";copy.title="复制完整标识";
+      copy.addEventListener("click",async()=>{try{if(typeof navigator!=="undefined"&&navigator.clipboard?.writeText)await navigator.clipboard.writeText(s);else label.textContent=s;}catch{label.textContent=s;}});
+      wrap.append(copy);}
+    return wrap;}
+  function techFold(summaryText,testid){const fold=el("details",null,"tech-fold");if(testid)fold.setAttribute("data-testid",testid);
+    const body=el("div",null,"fold-body");fold.append(el("summary",summaryText),body);return {fold,body};}
+  function state(word,tone){const n=el("span",null,"state state-"+(tone||"off"));n.append(el("i"),el("span",word));return n;}
+  function laneTone(s){return ["DRAINING_STUCK","CONFIG_SYNC_DEGRADED","INFRA_UNAVAILABLE"].includes(s)?"abnormal":(s==="ACTIVE"?"ready":(s==="STOPPED"?"off":"pending"));}
   function table(headers,rows) {
     const t=el("table"), wrap=el("div",null,"policy-table");
     const tr = (data,tag) => {
@@ -37,7 +48,10 @@
       for(const v of data) {
         const cell=el(tag);
         if(v && typeof v==="object") cell.append(v);
-        else cell.textContent=String(v ?? "—");
+        else {
+          cell.textContent=String(v ?? "—");
+          if(tag==="td" && /^[-+]?[\d,]+(\.\d+)?(%| 元| 笔| 只)?$/.test(cell.textContent)) cell.className="numeric tabular";
+        }
         row.append(cell);
       }
       return row;
@@ -246,6 +260,7 @@
   }
   function center(api,base,range,impacts,options={}) {
     const wrap=el("details",null,"card policy-view"), form=el("div"), note=el("p",null,"muted"), job=el("div");
+    wrap.setAttribute("data-testid","policy-center");
     wrap.append(el("summary","ETF 策略配置 · 预览与试算"),note,form,job);
     let loaded=false, runId="", timer;
     function action(label,fn,cls) {
@@ -523,7 +538,7 @@
             },"primary"));
           },"primary"));
         form.replaceChildren();
-        if(!options.group)form.append(metrics([["策略修订",info.revision],["生效策略","P"+info.version],["待生效",info.scheduled?"P"+info.scheduled.version:"无"],["预约截止","08:55"]]));
+        if(!options.group)form.append(metrics([["策略修订",idChip(info.revision)],["生效策略","P"+info.version],["待生效",info.scheduled?"P"+info.scheduled.version:"无"],["预约截止","08:55"]]));
         if(info.scheduled){
           const p=info.scheduled;
           form.append(el("p","预约 P"+p.version+" · "+p.effective_date+" · "+p.reason+" "+(p.deferred||"")),
@@ -541,10 +556,12 @@
           form.append(table(["档位","当前生效",day?"现价涨幅上限 %":"日高涨幅上限 %"],
             Object.keys(draft.caps).map((reg,i)=>[regimes[reg],live[reg]==null?"关闭":percent(live[reg]),caps[i][day?4:5]])));
         }
-        if(!focus||focus.startsWith("chase_guard."))form.append(el("p","勾选后启用，可填 0.5% 至 10%。涨幅达到上限即拦截。","muted"));
-        if(!focus||focus.startsWith("caps."))form.append(el("p","单笔预算取均分额度、单只上限、可用现金和剩余仓位的最小值，剩余仓位须达本金 10%。","muted"));
+        const calNotes=[];
+        if(!focus||focus.startsWith("chase_guard."))calNotes.push("勾选后启用，可填 0.5% 至 10%。涨幅达到上限即拦截。");
+        if(!focus||focus.startsWith("caps."))calNotes.push("单笔预算取均分额度、单只上限、可用现金和剩余仓位的最小值，剩余仓位须达本金 10%。");
+        calNotes.push("局部评估仅检查静态入场拦截。顺位、早盘成交、分批和止损恢复请使用组合重放。");
         if(!focus||focus.startsWith("caps."))form.append(budgets);
-        form.append(editor,period,el("p","局部评估仅检查静态入场拦截。顺位、早盘成交、分批和止损恢复请使用组合重放。","muted"),bar,local,preview);
+        form.append(editor,period,bar,local,preview);
         if(!info.editable&&!info.simulations){
           form.querySelectorAll("input,select").forEach(n=>n.disabled=true);
           form.append(el("p","当前为紧急只读状态，预约和试算操作已关闭。"));
@@ -558,6 +575,16 @@
         if(info.history.length)form.append(pageTable(["版本","状态","计划日","实际生效","原因","操作"],
           info.history.map(h=>["P"+h.version,labels[h.status],h.effective_date,h.applied_at,h.reason,
             action("载入",()=>render(h.policy,"历史 P"+h.version))])));
+        // 第四层：方法学长句与版本号、原始聚焦字段统一下沉到折叠。
+        const cal=techFold("口径与技术字段","policy-center-caliber");
+        for(const t of calNotes)cal.body.append(el("p",t));
+        const ct=el("table"),cb=el("tbody");
+        const crow=(k,v)=>{const tr=el("tr"),kd=el("td",k),vd=el("td");if(v&&typeof v==="object")vd.append(v);else vd.textContent=v??"—";tr.append(kd,vd);cb.append(tr);};
+        crow("策略修订",idChip(info.revision));crow("生效策略","P"+info.version);
+        crow("待生效",info.scheduled?"P"+info.scheduled.version:"无");crow("预约截止","08:55");
+        if(options.group)crow("聚焦规则",options.group+(options.fields?.length?" · "+options.fields.join("、"):""));
+        ct.append(cb);const cwrap=el("div",null,"policy-table");cwrap.append(ct);cal.body.append(cwrap);
+        form.append(cal.fold);
         note.textContent=info.revision+" · 生效 P"+info.version+(info.editable?"":info.compatible?" · 预约已由服务器关闭":" · 账户修订不支持预约")+(info.simulations===false?" · 试算已由服务器关闭":"")+" · 08:55 截止，交易日 09:00 生效。";
       }
       render(info.scheduled?.policy||info.current,info.scheduled?"预约 P"+info.scheduled.version:"当前生效值");
@@ -577,12 +604,15 @@
   function metrics(rows){
     const box=el("div",null,"switch-kpis");
     for(const [label,value] of rows){
-      const a=el("div");a.append(el("span",label,"muted"),el("strong",value));box.append(a);
+      const a=el("div"),s=el("strong");
+      if(value&&typeof value==="object")s.append(value);else s.textContent=String(value);
+      a.append(el("span",label,"muted"),s);box.append(a);
     }
     return box;
   }
   function modules(api,root,area,navigate,options={}){
     const host=el("div",null,"module-policies");
+    host.setAttribute("data-testid","module-policies");
     const base=root+"/module-policies";
     const keys={stock:["stock_penetration","stock_dual"],etf:["news_discovery"],status:["qq_push"]}[area].filter(k=>!options.key||options.key===k);
     let ticket=0;
@@ -621,8 +651,9 @@
       for(const key of keys){
         const mod=m[key],cfg={...mod.current};
         const section=el("section",null,"card policy-view"),actions=el("div",null,"actions");
+        section.setAttribute("data-testid","module-"+key);
         const inputs=el("div",null,"policy-fields"),out=el("div"),note=el("p",null,"muted");
-        section.append(el("h2",names[key]),el("p","v"+mod.version+" · "+desc(mod.current)+" · "+
+        section.append(el("h2",names[key]),state(lanes[mod.lane_state]||mod.lane_state,laneTone(mod.lane_state)),el("p","v"+mod.version+" · "+desc(mod.current)+" · "+
           (lanes[mod.lane_state]||mod.lane_state)+(mod.pending?" · v"+mod.pending.version+" 等待回执":"")+
           (mod.receipt?" · 最近回执 "+mod.receipt.outcome+" "+new Date(mod.receipt.acked_at).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}):"")));
         if(!mod.ready)section.append(el("p","基础设施未就绪，开启操作已锁定。","policy-warning"));

@@ -387,6 +387,8 @@ async function navigate(page, {reuseView = false, ruleId = null, fromRule = fals
   document.body?.classList.toggle("page-etf-mapping",page==="etf-mapping");
   document.body?.classList.toggle("page-stock-penetration",page==="stock-penetration");
   document.body?.classList.toggle("page-stock-rule-tracking",page==="stock-rule-tracking");
+  document.body?.classList.toggle("page-strategy-policy",page==="strategy-policy");
+  document.body?.classList.toggle("page-stock-policy",page==="stock-policy");
   document.body?.classList.toggle("page-login",false);
   for (const node of document.querySelectorAll("[data-page]")) {
     if (node.dataset.page===page) node.setAttribute("aria-current","page"); else node.removeAttribute("aria-current");
@@ -394,13 +396,24 @@ async function navigate(page, {reuseView = false, ruleId = null, fromRule = fals
   if (page==="trades") await renderTrades();
   else if (page==="status") await renderRuntimeStatus();
   else if (page==="strategy-policy" || page==="stock-policy"){
-    const stock=page==="stock-policy",head=elt("div",undefined,"head"),copy=elt("div");
-    copy.append(elt("p","系统管理 · "+(stock?"个股":"ETF")+"策略管理","eyebrow"),
-      elt("h1",stock?"个股策略与模块开关":"ETF 交易规则与风控"));
-    head.append(copy,button("返回规则追踪",()=>navigate(stock?"stock-rule-tracking":"validation")),
+    // 纸感研报四层结构：页头一行结论 + 短徽标 + ≤4 KPI → 规则目录主表 → 行内编辑器 → 折叠口径与技术字段。
+    const stock=page==="stock-policy";
+    const root=elt("div",undefined,"admin-page data-updates-page rule-config-page");
+    const head=elt("header",undefined,"admin-page__header"),intro=elt("div"),actions=elt("div",undefined,"admin-page__actions");
+    const concl=elt("p",undefined,"page-conclusion"),conclText=elt("span","正在读取策略状态"),badge=elt("span","待核验","status-badge badge-pending");
+    conclText.dataset.testid=stock?"stock-policy-conclusion":"policy-conclusion";
+    badge.dataset.testid=stock?"stock-policy-badge":"policy-badge";
+    concl.append(conclText,badge);
+    intro.append(elt("p","系统管理 · "+(stock?"个股":"ETF")+"策略管理","admin-page__eyebrow"),
+      elt("h1",stock?"个股策略与模块开关":"ETF 交易规则与风控"),concl);
+    actions.append(button("返回规则追踪",()=>navigate(stock?"stock-rule-tracking":"validation")),
       button("查看止盈止损门限",()=>navigate(stock?"stock-exit-thresholds":"exit-thresholds")));
-    $("screen").append(head);
-    await window.RuleConfiguration.directory({screen:$("screen"),api,apiRoot,scope:stock?"stock":"etf",ruleId,navigate,
+    head.append(intro,actions);
+    const kpis=elt("div",undefined,"admin-metrics du-kpis");kpis.dataset.testid=stock?"stock-policy-kpis":"policy-kpis";
+    root.append(head,kpis);
+    $("screen").append(root);
+    await window.RuleConfiguration.directory({screen:root,api,apiRoot,scope:stock?"stock":"etf",ruleId,navigate,
+      head:{conclText,badge,kpis,stock},
       isCurrent:()=>state.navigationId===navigationId&&state.token===loginToken});
   }
   else if (page==="exit-thresholds" || page==="stock-exit-thresholds") {

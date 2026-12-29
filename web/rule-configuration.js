@@ -40,6 +40,17 @@
     for(const [id,name] of items)row.append(link(scope,id,name));return row;
   }
   const percent=value=>Number((Number(value)*100).toFixed(4))+"%";
+  const modeNames={off:"关闭",observe:"观察",paper:"模拟",drain:"清退",shadow:"影子",on:"开启"};
+  // 长标识截断展示，完整值留在 title，可一键复制；复制不可用时就地展开。
+  function idChip(value){const s=String(value??"");if(!s)return el("span","—","muted");
+    const wrap=el("span",null,"id-chip"),label=el("span",s.length<=14?s:s.slice(0,8)+"…"+s.slice(-4),"id-text tabular");label.title=s;wrap.append(label);
+    if(s.length>14){const copy=el("button","复制","id-copy");copy.type="button";copy.title="复制完整标识";
+      copy.addEventListener("click",async()=>{try{if(typeof navigator!=="undefined"&&navigator.clipboard?.writeText)await navigator.clipboard.writeText(s);else label.textContent=s;}catch{label.textContent=s;}});
+      wrap.append(copy);}
+    return wrap;}
+  // 折叠的「口径与技术字段」：方法学长句、版本号、原始字段统一下沉。
+  function techFold(summaryText,testid){const fold=el("details",null,"tech-fold");if(testid)fold.setAttribute("data-testid",testid);
+    const body=el("div",null,"fold-body");fold.append(el("summary",summaryText),body);return {fold,body};}
   function indicators(rows){
     const values=el("dl",null,"rule-config-values");
     for(const [name,value] of rows){
@@ -76,22 +87,82 @@
     if(Array.isArray(value))return value.map(v=>reasonNames[v]||v).join("、");
     return typeof value==="number"||key.endsWith("_cny")?Number(value).toLocaleString("zh-CN"):String(value);
   }
-  async function directory({screen,api,apiRoot,scope,ruleId,isCurrent,navigate}){
+  async function directory({screen,api,apiRoot,scope,ruleId,isCurrent,navigate,head}){
     const host=el("div",null,"rule-config-directory"),notice=el("p","正在读取规则目录…","muted");
+    host.setAttribute("data-testid","rule-directory");
     screen.append(host);host.append(notice);
     let data;
     try{data=await api(apiRoot+"/rule-configuration?scope="+scope);}
-    catch(e){if(isCurrent())host.replaceChildren(el("p",e.message,"message"),button("重新读取",()=>{host.remove();directory({screen,api,apiRoot,scope,ruleId,isCurrent,navigate});}));return;}
+    catch(e){if(isCurrent()){if(head){head.conclText.textContent="规则目录读取失败";head.badge.textContent="待核验";head.badge.className="status-badge badge-pending";}
+      host.replaceChildren(el("p",e.message,"message"),button("重新读取",()=>{host.remove();directory({screen,api,apiRoot,scope,ruleId,isCurrent,navigate,head});}));}return;}
     if(!isCurrent())return;
+    // 页头 KPI / 结论 / 徽标所需的生效版本与模块状态；读取失败时降级为待核验，不阻塞目录。
+    let summary=null;
+    try{summary=await api(apiRoot+(scope==="etf"?"/strategy-policy":"/module-policies"));}catch(e){summary=null;}
+    if(!isCurrent())return;
+    const stock=scope==="stock";
+    function paintHead(){
+      if(!head)return;
+      const {conclText,badge,kpis}=head;
+      const setBadge=(word,tone)=>{badge.textContent=word;badge.className="status-badge"+(tone?" badge-"+tone:"");};
+      kpis.replaceChildren();
+      const metric=(label,testid,value,tone)=>{const box=el("section",null,"admin-metric");box.setAttribute("data-testid",testid);
+        box.append(el("p",label,"admin-metric__label"),el("strong",value??"—","admin-metric__value tabular"+(tone?" "+tone:"")));kpis.append(box);};
+      if(stock){
+        const b=summary?.book,dual=summary?.modules?.stock_dual,pen=summary?.modules?.stock_penetration;
+        if(!summary){conclText.textContent="策略状态待核验";setBadge("待核验","pending");
+          metric("个股门限","stock-policy-kpi-threshold");metric("两轨持仓","stock-policy-kpi-positions");
+          metric("未结委托","stock-policy-kpi-orders");metric("双账户","stock-policy-kpi-dual");return;}
+        const abnormal=[dual,pen].some(m=>m&&(["DRAINING_STUCK","CONFIG_SYNC_DEGRADED","INFRA_UNAVAILABLE"].includes(m.lane_state)||m.receipt?.detail?.error));
+        const pending=[dual,pen].some(m=>m?.pending);
+        const pos=b?.positions??0;
+        metric("个股门限","stock-policy-kpi-threshold","v"+summary.threshold_version);
+        metric("两轨持仓","stock-policy-kpi-positions",pos+" 笔");
+        metric("未结委托","stock-policy-kpi-orders",(b?.orders??0)+" 笔");
+        metric("双账户","stock-policy-kpi-dual",modeNames[dual?.current?.mode]||"关闭",abnormal?"abnormal":pending?"pending":"");
+        if(abnormal){conclText.textContent="模块异常 · 持仓 "+pos+" 笔";setBadge("异常","abnormal");}
+        else if(pending){conclText.textContent="变更待回执 · 持仓 "+pos+" 笔";setBadge("待回执","pending");}
+        else{conclText.textContent="穿透"+(pen?.current?.enabled?"开启":"关闭")+" · 双账户"+(modeNames[dual?.current?.mode]||"关闭")+" · 持仓 "+pos+" 笔";setBadge("运行中","");}
+      }else{
+        if(!summary){conclText.textContent="策略状态待核验";setBadge("待核验","pending");
+          metric("生效策略","policy-kpi-version");metric("待生效","policy-kpi-scheduled");
+          metric("规则目录","policy-kpi-rules");metric("可调参数","policy-kpi-editable");return;}
+        const editable=data.rules.filter(r=>r.config.editor!=="fixed").length;
+        metric("生效策略","policy-kpi-version","P"+summary.version);
+        metric("待生效","policy-kpi-scheduled",summary.scheduled?"P"+summary.scheduled.version:"无",summary.scheduled?"pending":"");
+        metric("规则目录","policy-kpi-rules",data.rules.length+" 项");
+        metric("可调参数","policy-kpi-editable",editable+" 项");
+        if(summary.scheduled){conclText.textContent="P"+summary.version+" 生效 · P"+summary.scheduled.version+" 待生效";setBadge("待生效","pending");}
+        else if(!summary.editable){conclText.textContent="P"+summary.version+" 生效 · 预约已关闭";setBadge("只读","pending");}
+        else{conclText.textContent="P"+summary.version+" 生效 · "+data.rules.length+" 项规则 · "+editable+" 项可调";setBadge("生效中","");}
+      }
+    }
+    paintHead();
     const search=el("input"),filter=el("select"),bar=el("div",null,"rule-config-toolbar");
-    search.type="search";search.placeholder="搜索规则、指标或编号";search.setAttribute("aria-label","搜索规则");
-    filter.setAttribute("aria-label","规则配置类型");
+    search.type="search";search.placeholder="搜索规则、指标或编号";search.setAttribute("aria-label","搜索规则");search.setAttribute("data-testid","rule-search");
+    filter.setAttribute("aria-label","规则配置类型");filter.setAttribute("data-testid","rule-filter");
     for(const [id,label] of [["","全部规则"],["editable","可调整"],["fixed","固定规则"]]){const opt=el("option",label);opt.value=id;filter.append(opt);}
     const count=el("span",null,"muted"),list=el("nav",null,"rule-config-list"),detail=el("section",null,"rule-config-detail");
+    count.setAttribute("data-testid","rule-count");list.setAttribute("data-testid","rule-list");detail.setAttribute("data-testid","rule-detail");
     list.setAttribute("aria-label","与规则追踪对应的配置目录");detail.setAttribute("aria-label","规则指标与配置");
     const layout=el("div",null,"rule-config-layout");layout.append(list,detail);
     bar.append(search,filter,count);
-    host.replaceChildren(el("p","按规则追踪的名称与编号查找。选择规则即可查看指标、调整参数并核对生效版本。","muted"),bar,layout);
+    const cal=techFold("口径与技术字段",stock?"stock-policy-caliber":"policy-caliber");
+    function paintCaliber(r){
+      const body=cal.body;body.replaceChildren();
+      body.append(el("p","按规则追踪的名称与编号查找。选择规则即可查看指标、调整参数并核对生效版本。固定规则只读；可调参数经预览与确认后于交易日 09:00 盘前生效，08:55 截止。"));
+      const t=el("table"),b=el("tbody");
+      const row=(k,v)=>{const tr=el("tr"),kd=el("td",k),vd=el("td");if(v&&typeof v==="object")vd.append(v);else vd.textContent=v??"—";tr.append(kd,vd);b.append(tr);};
+      row("作用域",scope);
+      row("规则目录",data.rules.length+" 项");
+      row("当前选中",r?idChip(r.rule_id):"未选择");
+      row("配置类型",r?(kinds[r.config.editor]+" · "+r.config.editor):"—");
+      row("原始字段",r?((r.config.fields||[]).join("、")||"无"):"—");
+      if(!stock&&summary){row("策略修订",idChip(summary.revision));row("生效策略","P"+summary.version);row("待生效",summary.scheduled?"P"+summary.scheduled.version:"无");row("预约截止","08:55");}
+      if(stock&&summary){row("研究版本",summary.research?.strategy_version||"未提供");row("个股门限","v"+summary.threshold_version);row("实验冻结门限",summary.book?.frozen_version||"未建账");}
+      t.append(b);const wrap=el("div",null,"admin-table-wrap");wrap.append(t);body.append(wrap);
+    }
+    host.replaceChildren(bar,layout,cal.fold);
     let selection=ruleId||"",serial=0;
     function draw(){
       const q=search.value.trim().toLowerCase();
@@ -117,12 +188,14 @@
     async function select(id,focus=false){
       const token=++serial;selection=id;draw();
       const r=data.rules.find(r=>r.rule_id===id);
+      paintCaliber(r||null);
       if(!r){detail.replaceChildren(el("h2",id?"未找到这条规则":"选择一条规则"),el("p",id?"请从左侧目录选择当前版本的规则。":"左侧名称与股票研究规则追踪一致，固定规则与可调参数分别标注。","muted"));return;}
       const current=()=>isCurrent()&&serial===token;
       const heading=el("h2",r.name);heading.tabIndex=-1;
       const editor=el("div",null,"rule-config-editor");
-      detail.replaceChildren(el("p",r.category_label+" · "+r.rule_id,"eyebrow"),heading,
-        el("span",kinds[r.config.editor],"rule-config-kind"),el("p",r.condition,"rule-config-condition"));
+      const kind=el("span",kinds[r.config.editor],"rule-config-kind kind-"+r.config.editor);kind.setAttribute("data-testid","rule-kind");
+      const condition=el("p",r.condition,"rule-config-condition");condition.setAttribute("data-testid","rule-condition");
+      detail.replaceChildren(el("p",r.category_label+" · "+r.rule_id,"eyebrow"),heading,kind,condition);
       const origin=feedback?.scope===scope&&feedback.id===id?feedback:null;
       if(origin)detail.append(el("p",origin.text,"rule-config-feedback"));
       detail.append(editor);
@@ -153,7 +226,7 @@
         }else{
           editor.append(el("p",cfg.note,"rule-config-fixed"));
           if(scope==="stock"&&cfg.fields.length){
-            const info=await scopedApi(apiRoot+"/module-policies");
+            const info=summary||await scopedApi(apiRoot+"/module-policies");
             editor.append(el("h3","当前研究指标 · "+(info.research?.strategy_version||"未提供")),stockIndicators(r,info.research));
           }
           if(id==="ETF_RULE_RESEARCH"&&r.metrics){
@@ -164,7 +237,7 @@
               ["加强上涨占比",percent(m.strengthen_up_ratio)],["最多 ETF",m.max_etfs]]));
           }
           if(scope==="etf"&&["RED_EARLY_BLOCK","PRE_ADMISSION_UNREADY"].includes(id)){
-            const info=await scopedApi(apiRoot+"/strategy-policy");
+            const info=summary||await scopedApi(apiRoot+"/strategy-policy");
             editor.append(el("p","生效策略 P"+info.version+" · "+info.revision,"muted"));
             if(id==="PRE_ADMISSION_UNREADY")editor.append(el("p","配对暴露下限 "+Number(info.fixed.exposure)*100+"% · 近 5 日均额下限 "+Number(info.fixed.turnover).toLocaleString("zh-CN")+" 元"));
             else editor.append(riskIndicators(info.sys_risk));

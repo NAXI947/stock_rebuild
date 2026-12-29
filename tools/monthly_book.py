@@ -1610,9 +1610,11 @@ def policy_sheets(pg, namespace, first, stop, now=None):
                            amount if r["dedup_primary"] else None,amount if r["global_primary"] else None,
                            r.get("pending_reason"),r.get("pending_note"),"是" if r["global_primary"] else "否",
                            *(policy_at(r["at"]) if label=="ETF" else [None,None])])
+    from modules.strategy_hermes.rule_configuration import workbook_rows
     return [("规则贡献",["资产","口径","分组","触发","主项","判定","待评估","正向率","净影响元","算法","截止时间"],rows,set()),
             ("规则主项",["资产","事件键","触发时刻","标的","规则","子原因","板块","大盘","执行档","入场档","纪元",
-                        "证据","生命周期","规则内元","总账元","待评估代码","待评估原因","总账主项","事件时策略版本","校验器"],events,set())]
+                        "证据","生命周期","规则内元","总账元","待评估代码","待评估原因","总账主项","事件时策略版本","校验器"],events,set()),
+            ("规则配置索引",["资产","规则编号","规则名称","分类","编辑入口","参数组","规则说明","页面定位"],workbook_rows(),set())]
 
 
 def export_month(pg, db, ns, month, output, *, start_day=None):

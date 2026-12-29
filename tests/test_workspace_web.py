@@ -22,6 +22,20 @@ DAYS = ["2026-11-09","2026-11-10","2026-11-11","2026-11-12"]
 
 @unittest.skipUnless(ENV,"set STAGE2_TEST_ENV_FILE to verify the workspace database")
 class WorkspaceWebTest(unittest.TestCase):
+    def test_rule_configuration_matches_tracking_and_serves_editor(self):
+        for scope in ("etf", "stock"):
+            status,raw=self.request("GET",API+"/rule-configuration?scope="+scope)
+            self.assertEqual(status,200,raw)
+            data=json.loads(raw)
+            self.assertEqual(data["scope"],scope)
+            self.assertTrue(all(r["config"]["editor"] for r in data["rules"]))
+        status,_=self.request("GET",API+"/rule-configuration?scope=bad")
+        self.assertEqual(status,400)
+        status,_=self.request("POST",API+"/rule-configuration",{})
+        self.assertEqual(status,405)
+        status,raw=self.request("GET","/rule-configuration.js")
+        self.assertEqual(status,200,raw)
+
     def test_overview_limits_closed_rows_but_keeps_full_profit_statistics(self):
         from dataclasses import asdict
         from modules.strategy_hermes.simulator import Rules

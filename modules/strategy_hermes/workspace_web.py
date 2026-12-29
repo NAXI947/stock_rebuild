@@ -36,6 +36,7 @@ from .stage2.worker import SLOTS
 API = "/api/v2/workspace"
 ASSETS = {"":("index.html","text/html"), "/":("index.html","text/html"),
           "/strategy-policy.js":("strategy-policy.js","text/javascript"),
+          "/rule-configuration.js":("rule-configuration.js","text/javascript"),
           "/app.js":("app.js","text/javascript"), "/style.css":("style.css","text/css"),
           "/data-updates.js":("data-updates.js","text/javascript"),
           "/data-updates.css":("data-updates.css","text/css"),
@@ -347,6 +348,14 @@ def _backfill_route(env, ledger, calendar):
 def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused, maintenance, macro_file, mapping_file=None,
            lr_history_file=None, hot_history_file=None):
     method,path=env["REQUEST_METHOD"],env["PATH_INFO"]
+    if path == API+"/rule-configuration":
+        if method != "GET":
+            raise APIError(405, "METHOD_NOT_ALLOWED")
+        from .rule_configuration import catalog
+        try:
+            return 200, catalog(parse_qs(env.get("QUERY_STRING", "")).get("scope", ["etf"])[0])
+        except ValueError:
+            raise APIError(400, "INVALID_RULE_SCOPE") from None
     base = API+"/module-policies"
     if path==base or path.startswith(base+"/"):
         from . import module_policies as mp

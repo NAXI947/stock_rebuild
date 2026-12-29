@@ -29,3 +29,10 @@
 
 !qmt_bridge/
 !qmt_bridge/*.py
+!web/rule-configuration.js
+!web/stock-penetration.js
+!web/stock-penetration.css
+!web/etf-collection.js
+!web/etf-collection.css
+!web/etf-mapping.js
+!web/etf-mapping.css

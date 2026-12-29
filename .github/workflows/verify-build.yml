@@ -80,6 +80,7 @@ jobs:
         run: |
           node --check web/app.js
           node --check web/strategy-policy.js
+          node --check web/rule-configuration.js
           node --check web/data-updates.js
           node --check web/etf-mapping.js
           node --check web/etf-collection.js
@@ -96,6 +97,7 @@ jobs:
           node --test tests/test_stock_penetration_ui.mjs
           node --test tests/test_validation_ui.mjs
           node --test tests/test_strategy_policy_ui.mjs
+          node --test tests/test_rule_configuration_ui.mjs
       - name: Build and smoke-test both images
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         shell: bash

@@ -16,6 +16,34 @@ class Node {
 }
 vm.runInNewContext(readFileSync("web/strategy-policy.js","utf8"),{window,document:{createElement:t=>new Node(t)},setTimeout,clearTimeout});
 const {sum,csv,dimensions,center}=window.StrategyPolicy;
+
+test("focused history/default loading changes only the selected rule",async()=>{
+  const p={caps:{RANGE_ROTATION:{slots:3,single:"0.25",total:"0.7"}},band:{enabled:true,lower:"0.25",upper:"0.35"},
+    chase_guard:{max_day_gain:{RANGE_ROTATION:null},max_day_high_gain:{RANGE_ROTATION:"0.02"}},
+    weak:{late_repair_slots:[]},range_ma20:true,red_overlay:true,cooldown:"STRICT_SAME_DAY"};
+  const defaults=structuredClone(p);defaults.red_overlay=false;defaults.cooldown="DISABLED";defaults.caps.RANGE_ROTATION.slots=5;
+  let submitted;
+  const api=async(path,method,body)=>{if(path.endsWith("preview")){submitted=body.policy;return {changed:[],existing_positions:[]};}
+    return {current:p,defaults,editable:true,history:[],version:7};};
+  const form=center(api,"/policy",{},null,{group:"red_overlay"});
+  form.open=true;form.listeners.toggle();await new Promise(r=>setImmediate(r));
+  await form.all().find(n=>n.textContent==="载入默认值").click();
+  await form.all().find(n=>n.textContent==="预览变更").click();
+  assert.equal(submitted.red_overlay,false);
+  assert.equal(submitted.cooldown,"STRICT_SAME_DAY");
+  assert.equal(submitted.caps.RANGE_ROTATION.slots,3);
+  const editor=form.all().find(n=>n.className==="policy-fields");
+  assert.deepEqual(editor.children.filter(n=>!n.hidden).map(n=>n.textContent),["红灯叠加卖出"]);
+  const pending=structuredClone(p);
+  pending.chase_guard.max_day_high_gain.RANGE_ROTATION="0.023";
+  const high=center(async()=>({current:p,defaults,editable:true,history:[],version:7,scheduled:{version:8,policy:pending}}),
+    "/policy",{},null,{group:"chase_guard.max_day_high_gain"});
+  high.open=true;high.listeners.toggle();await new Promise(r=>setImmediate(r));
+  assert.ok(high.all().some(n=>n.tag==="td"&&n.textContent==="2%"));
+  const limits=high.all().filter(n=>n.className==="policy-limit");
+  assert.equal(limits.length,1);
+  assert.equal(limits[0].children[1].value,"2.3");
+});
 const events=[{trade_date:"2026-12-25",rule_id:"A",etf:"X",global_primary:true,dedup_primary:true,
   rule_impact_cny:"100.12",verdict:"AVOIDED_RISK"},{rule_id:"B",etf:"=1+2",global_primary:false,dedup_primary:true,
   rule_impact_cny:"-15.08",verdict:"MISSED_PROFIT"}];
@@ -123,4 +151,26 @@ test("research ratios render without floating point tails and receipts use Shang
   const values=view.all().filter(n=>n.tag==="dd").map(n=>n.textContent);
   assert.deepEqual(values,["Top 15","2 亿元","7%","13%","15 bps","4 bps"]);
   assert.ok(view.all().some(n=>n.textContent?.includes("09:03:04")));
+});
+test("focused changes preserve scheduled sibling fields and other rules",()=>{
+  const current={priority_guard:{enabled:true,morning_enabled:true,morning_fill_after:"09:40"},cooldown:"A"};
+  const scheduled={policy:{priority_guard:{...current.priority_guard,enabled:false},cooldown:"B"}};
+  const info={current,scheduled,defaults:current};
+  const draft=window.StrategyPolicy.policyDraft(info,{priority_guard:{...current.priority_guard,morning_fill_after:"09:50"}},
+    {group:"priority_guard",fields:["morning_enabled","morning_fill_after"]});
+  assert.equal(draft.priority_guard.morning_fill_after,"09:50");
+  assert.equal(draft.priority_guard.enabled,false);
+  assert.equal(draft.cooldown,"B");
+  assert.equal(scheduled.policy.priority_guard.morning_fill_after,"09:40");
+  assert.equal(window.StrategyPolicy.policyDraft(info,current,{group:"staged_entry"}),null);
+});
+test("a newly scheduled policy invalidates the focused preview",async()=>{
+  const p={caps:{},band:{},weak:{late_repair_slots:[]},red_overlay:true};
+  const api=async path=>path.endsWith("preview")?{replacing:8,current_version:7,changed:["red_overlay"],existing_positions:[]}:
+    {current:p,defaults:p,editable:true,history:[],version:7};
+  const form=center(api,"/policy",{},null,{group:"red_overlay"});
+  form.open=true;form.listeners.toggle();await new Promise(r=>setImmediate(r));
+  await form.all().find(n=>n.textContent==="预览变更").click();
+  assert.ok(form.all().some(n=>n.textContent==="重新读取策略"));
+  assert.ok(!form.all().some(n=>n.textContent==="确认预约"));
 });

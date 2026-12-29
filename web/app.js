@@ -324,6 +324,7 @@ function stopPoll() {
   state.timer=null;
 }
 function logout() {
+  window.RuleConfiguration?.reset();
   stopMarketStream();
   stopPoll();
   Object.assign(panoramaUI,{reload:null,token:"",data:null,slot:null});
@@ -357,7 +358,7 @@ function policyLink(stock){
       r.revision+" · 策略 P"+r.version+(r.scheduled?" · 已预约 P"+r.scheduled.version:"");
   }).catch(()=>{text.textContent="策略状态待核验";});
 }
-async function navigate(page, {reuseView = false} = {}) {
+async function navigate(page, {reuseView = false, ruleId = null, fromRule = false} = {}) {
   if (!state.token) return;
   stopPoll(); note(); resetRequests();
   window.scrollTo?.(0,0);
@@ -367,6 +368,10 @@ async function navigate(page, {reuseView = false} = {}) {
   clearTimeout(lrUI.timer);clearTimeout(hotUI.timer);lrUI.request++;hotUI.request++;hotUI.reload=null;
   document.querySelector(".lr-dialog[open]")?.close();
   state.page=page;
+  state.navigationId=(state.navigationId||0)+1;
+  const navigationId=state.navigationId,loginToken=state.token;
+  if(!fromRule&&page!=="validation"&&page!=="stock-rule-tracking")window.RuleConfiguration?.reset();
+  if(!fromRule&&window.RuleConfiguration?.route(location.hash))history.replaceState(null,"",location.pathname+location.search);
   // 「轮动与机会」独占纸感研报视觉；离开即恢复其余页面的默认外观。
   document.body?.classList.toggle("page-overview",page==="overview");
   document.body?.classList.toggle("page-trades",page==="trades");
@@ -392,13 +397,11 @@ async function navigate(page, {reuseView = false} = {}) {
     const stock=page==="stock-policy",head=elt("div",undefined,"head"),copy=elt("div");
     copy.append(elt("p","系统管理 · "+(stock?"个股":"ETF")+"策略管理","eyebrow"),
       elt("h1",stock?"个股策略与模块开关":"ETF 交易规则与风控"));
-    head.append(copy,button("查看止盈止损门限",()=>navigate(stock?"stock-exit-thresholds":"exit-thresholds")));
+    head.append(copy,button("返回规则追踪",()=>navigate(stock?"stock-rule-tracking":"validation")),
+      button("查看止盈止损门限",()=>navigate(stock?"stock-exit-thresholds":"exit-thresholds")));
     $("screen").append(head);
-    if(!stock){
-      const form=window.StrategyPolicy.center(api,apiRoot+"/strategy-policy",{});
-      $("screen").append(form);form.open=true;
-    }
-    $("screen").append(window.StrategyPolicy.modules(api,apiRoot,stock?"stock":"etf",navigate));
+    await window.RuleConfiguration.directory({screen:$("screen"),api,apiRoot,scope:stock?"stock":"etf",ruleId,navigate,
+      isCurrent:()=>state.navigationId===navigationId&&state.token===loginToken});
   }
   else if (page==="exit-thresholds" || page==="stock-exit-thresholds") {
     const token=state.token;
@@ -406,16 +409,19 @@ async function navigate(page, {reuseView = false} = {}) {
     await renderThresholds({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page===page});
     if(state.page===page&&state.token===token)policyLink(page==="stock-exit-thresholds");
   }
-  else if (page==="validation") await renderValidation();
+  else if (page==="validation") {
+    await renderValidation();
+    if(state.navigationId===navigationId)window.RuleConfiguration?.restore("etf",$("screen"));
+  }
   else if (page==="stock-penetration") {
     const token=state.token;
     await window.renderStockPenetration({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page==="stock-penetration"});
-    if(state.page===page&&state.token===token)policyLink(true);
+    if(state.page===page&&state.token===token){policyLink(true);if(window.RuleConfiguration)$("screen").prepend(window.RuleConfiguration.strategies("stock"));}
   }
   else if (page==="stock-rule-tracking") {
     const token=state.token;
-    await window.renderStockRuleTracking({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page==="stock-rule-tracking"});
-    if(state.page===page&&state.token===token)policyLink(true);
+    await window.renderStockRuleTracking({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.navigationId===navigationId,onRender:()=>policyLink(true)});
+    if(state.navigationId===navigationId)window.RuleConfiguration?.restore("stock",$("screen"));
   }
   else if (page==="data-updates" || page==="collections") {
     const token=state.token;
@@ -3271,7 +3277,7 @@ function restrictionImpactsCard(impacts) {
   caliberBody.append(elt("p","覆盖盘中红灯、大盘档位容量、趋势与禁追高、选基准入与去重、盘口撤单、卖出确认及实盘跟单五大类限制。入场拦截取决策时刻的最新报价，因果同步「系统管理 → ETF止盈止损门限」（仅取事件当时及各持仓日 09:00 盘前已生效版本、入场前 20 日 ATR 及前收盘大盘档位，杜绝未来函数与过拟合），逐日模拟硬止损、保本止盈、目标减半、移动止盈、滞涨退出、持有上限（含强势豁免）及账户佣金滑点；同日稍后已买入同一标的时只计延迟入场价差；涨停无卖盘、停牌和陈旧盘口记不可成交（0 元），同日双触记持平（0 元）。档位持仓与仓位上限按 5 只 / 90% 本金封顶维护只读影子槽位池（排除 v225 前红灯未跟单旧仓位），仅将受档位压降留空的可用额度计入限仓净贡献，超出封顶容量的候选对比同期在持组合收益。红灯提前卖出优先对比同一周期随后基础线卖出价，无后续成交时对比 T+1 收盘价；转弱延迟卖出对比周期后续实际出场价。次数、均值与净贡献统一按同日同标的首次触发去重统计（正值表示少亏或保利，负值表示少赚或扩大回撤）。","muted"));
   const basisPanel = thresholdBasisPanel(impacts.thresholds);
   if (basisPanel) caliberBody.append(basisPanel);
-  caliberBody.append(elt("p","前置板块保留（strength-retention-v1，每轮最多保留 30 个方向）与深度研判名单（最多 10 个板块）属于板块级研究范围筛选，上表覆盖全部落到具体 ETF 或持仓周期的 21 项交易限制。","muted validation-note"));
+  caliberBody.append(elt("p","前置板块保留（strength-retention-v1，每轮最多保留 30 个方向）与深度研判名单（最多 10 个板块）属于板块级研究范围筛选，上表覆盖全部落到具体 ETF 或持仓周期的 "+(impacts.rules?.length??t.catalog_rules)+" 项交易限制。","muted validation-note"));
   const strip = elt("div",undefined,"turnover-metrics validation-metrics");
   const posRate = t.decided ? pct(t.positive_count / t.decided, 100) : "—";
   for (const [label, value, detail, tone] of [
@@ -3372,7 +3378,7 @@ function restrictionImpactsCard(impacts) {
       tabs.append(btn);
     }
     const right = elt("div",undefined,"filter-controls");
-    right.append(button(validationUI.showZeroRules ? "隐藏未触发规则" : "显示全部 "+(t.catalog_rules ?? 21)+" 项规则", () => {
+    right.append(button(validationUI.showZeroRules ? "隐藏未触发规则" : "显示全部 "+(t.catalog_rules ?? impacts.rules?.length ?? 0)+" 项规则", () => {
       validationUI.showZeroRules = !validationUI.showZeroRules;
       paint();
     }));
@@ -3411,6 +3417,7 @@ function restrictionImpactsCard(impacts) {
       if (r.live_status_note) livePill.title = r.live_status_note;
       titleRow.append(elt("strong", r.name), livePill);
       titleWrap.append(titleRow, elt("small", r.category_label+" · "+r.condition));
+      if(window.RuleConfiguration)titleWrap.append(window.RuleConfiguration.link("etf",r,undefined,impacts.range));
       // 7 列：分类并入规则名格，T+1 与评估期均值同格。
       return [
         titleWrap,
@@ -3521,6 +3528,7 @@ async function renderValidation() {
       validationUI.start=from;validationUI.end=to;validationUI.eventPage=1;return renderValidation();
     }));
     policyLink(false);
+    if(window.RuleConfiguration)$("screen").prepend(window.RuleConfiguration.strategies("etf"));
   }
 }
 
@@ -3648,7 +3656,9 @@ $("login-form").addEventListener("submit",async e=>{
   try {
     if(!await refresh())return;
     form.reset(); $("login").hidden=true; $("workspace").hidden=false; $("logout").hidden=false;
-    await navigate("overview", {reuseView: true});
+    const target=window.RuleConfiguration?.route(location.hash);
+    await navigate(target?(target.scope==="stock"?"stock-policy":"strategy-policy"):"overview",
+      {reuseView:true,ruleId:target?.ruleId,fromRule:!!target});
     connectMarketStream();
   } catch(error) {
     state.token=""; $("login-status").textContent=error.message;
@@ -3656,3 +3666,9 @@ $("login-form").addEventListener("submit",async e=>{
 });
 $("logout").addEventListener("click",logout);
 document.querySelectorAll("[data-page]").forEach(b=>b.addEventListener("click",()=>action(()=>navigate(b.dataset.page))));
+window.addEventListener?.("hashchange",()=>{
+  const target=window.RuleConfiguration?.route(location.hash);
+  if(target&&state.token)action(()=>navigate(target.scope==="stock"?"stock-policy":"strategy-policy",{ruleId:target.ruleId,fromRule:true}));
+  else if(!location.hash&&state.token&&["strategy-policy","stock-policy"].includes(state.page))
+    action(()=>navigate(state.page==="stock-policy"?"stock-rule-tracking":"validation"));
+});

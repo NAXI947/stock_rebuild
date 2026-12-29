@@ -1326,3 +1326,42 @@ body.page-login #login-form:has(button[type="submit"]:disabled) #login-status:no
 .policy-table:has(.policy-limit) table {min-width:675px;}
 .policy-research {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr)); gap:14px; margin:16px 0 4px;}
 .policy-research dd {margin:5px 0 0; font-weight:650; font-variant-numeric:tabular-nums;}
+
+/* Shared research / management rule directory. */
+.rule-config-link {color:#245a50;font-weight:600;text-underline-offset:4px;display:inline-flex;align-items:center;min-height:44px;}
+.rule-config-link:hover {color:#163d35;text-decoration-thickness:2px;}
+.rule-config-link:focus-visible,.rule-config-item:focus-visible {outline:3px solid #438b79;outline-offset:3px;}
+.rule-strategy-links {display:flex;align-items:center;flex-wrap:wrap;gap:8px 22px;margin:12px 0 20px;}
+.rule-config-directory {--rule-line:#deded5;--rule-ink:#243c36;--rule-paper:#fafaf6;color:var(--rule-ink);}
+.rule-config-toolbar {display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:20px 0;}
+.rule-config-toolbar input {flex:1;min-width:210px;max-width:480px;}
+.rule-config-toolbar select {width:auto;min-width:130px;}
+.rule-config-layout {display:grid;grid-template-columns:minmax(245px,30%) minmax(0,1fr);gap:24px;align-items:start;}
+.rule-config-list {display:block;max-height:calc(100vh - 100px);overflow:auto;padding:0 12px 12px 0;position:sticky;top:80px;}
+.rule-config-list h3 {font-size:13px;letter-spacing:.03em;margin:22px 8px 10px;color:#606d66;}
+.rule-config-list h3:first-child {margin-top:0;}
+.rule-config-item {display:block;color:inherit;text-decoration:none;padding:14px 12px;margin:5px 0;border:1px solid transparent;border-radius:10px;transition:background 150ms;}
+.rule-config-item strong {display:block;font-size:14px;line-height:1.65;}
+.rule-config-item span {display:block;font-size:11px;margin-top:6px;overflow-wrap:anywhere;}
+.rule-config-item:hover {background:#f0f2ea;}
+.rule-config-item[aria-current] {color:#203f32;background:#e8eee4;border-color:#a8bca8;box-shadow:inset 3px 0 #456950;}
+.rule-config-detail {min-width:0;background:var(--rule-paper);border:1px solid var(--rule-line);border-radius:14px;padding:clamp(16px,2vw,28px);scroll-margin-top:80px;}
+.shell-main .rule-config-editor h1 {font-size:18px;line-height:1.5;}
+.shell-main .rule-config-editor h3 {margin:18px 0 12px;}
+.shell-main .rule-config-detail>h2 {font-size:clamp(20px,2vw,26px);line-height:1.5;margin:12px 0;}
+.rule-config-detail .eyebrow {overflow-wrap:anywhere;}
+.rule-config-kind {display:inline-block;border-radius:5px;padding:4px 9px;background:#e8eee4;color:#3a5c42;font-size:12px;}
+.shell-main .rule-config-condition {line-height:1.85;padding:10px 0 16px;border-bottom:1px solid var(--rule-line);margin-bottom:16px;}
+.shell-main .rule-config-feedback {margin-bottom:16px;}
+.rule-config-editor .policy-view {box-shadow:none;min-width:0;}
+.rule-config-editor .policy-fields>[hidden] {display:none!important;}
+.rule-config-editor .policy-table table,.rule-config-editor .policy-table:has(input[type=number]) table {min-width:0;}
+.rule-config-editor .policy-table {overflow:auto;}
+.rule-config-editor .policy-view .policy-fields {grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));}
+.rule-config-editor .switch-kpis {grid-template-columns:repeat(2,minmax(0,1fr));}
+.rule-config-fixed {padding:14px 16px;background:#f0eee4;border-left:3px solid #a99a71;line-height:1.8;}
+.rule-config-values {display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));}
+.rule-config-values dt {font-size:13px;color:#636b64;}
+.rule-config-values dd {margin:8px 0;font-weight:600;overflow-wrap:anywhere;line-height:1.7;}
+.rule-config-feedback {background:#e8eee4;color:#31553d;line-height:1.8;padding:12px 16px;border-radius:8px;font-variant-numeric:tabular-nums;}
+@media(max-width:960px){.rule-config-layout{grid-template-columns:minmax(0,1fr)}.rule-config-list{position:static;max-height:320px;border-bottom:1px solid var(--rule-line)}.rule-config-detail{padding:16px;scroll-margin-top:120px}}

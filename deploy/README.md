@@ -4,6 +4,8 @@
 
 推送 `main` 后，GitHub Actions 先运行验收，再构建、冒烟测试并发布 backend 和 Web 镜像。收到执行服务器的发布通知后，在 `main` 手动运行清单审批工作流，选择成功构建的 `build_run_id` 并确认 `approval_confirmed`。下载 `stock-v4-approved-<审批 run ID>-<attempt>` 中的 `release.env`。切换容器须由操作者在约定窗口单独执行。[验收与构建](../.github/workflows/verify-build.yml) · [清单审批](../.github/workflows/deploy.yml)
 
+[规则追踪与配置](../docs/strategy-policy.md) 使用同版本的 API、Web 静态资源和月报脚本。部署后核对 `/rule-configuration.js` 可加载，登录后从 ETF 与个股追踪行分别打开参数并返回。该功能沿用迁移 `0035`，回退时同步还原这三处代码。
+
 ## 准备执行环境
 
 生产根目录为 `/opt/1panel/apps/local/stock-system`。三个应用容器共用现有 `1panel-network`，依赖 1Panel 的 PostgreSQL、Redis。启用原生研判还需 OCTOP。保留运行中的私有配置。[发布脚本](release.sh)、[基础 Compose](docker-compose.prod.yml) 和启用自动化时的 [覆盖文件](docker-compose.automation.yml) 必须取自本次构建提交：可以先安装到部署根目录的 `deploy/`，也可以从导出的 `deploy/` 目录运行脚本并设置 `STOCK_DEPLOY_ROOT=/opt/1panel/apps/local/stock-system`。部署根目录里遗留的旧版脚本可能缺少新设置的校验。

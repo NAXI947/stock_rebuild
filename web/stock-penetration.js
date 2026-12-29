@@ -1049,6 +1049,7 @@
         const top = el("div", undefined, "sp-controls");
         top.append(el("strong", r.name), srtPill(r.live_status_label || "尚未接入", "warn"));
         nameBox.append(top, el("span", `${r.category_label} · ${r.condition}`, "sp-sub"));
+        if(window.RuleConfiguration)nameBox.append(window.RuleConfiguration.link("stock",r,undefined,data.range));
         const btn = r.triggers > 0 ? (() => {
           const b = el("button", sel ? "收起" : `查看 (${r.triggers})`);
           b.type = "button";
@@ -1119,7 +1120,7 @@
     return fold;
   }
 
-  window.renderStockRuleTracking = async function ({screen, api, apiRoot, isCurrent}) {
+  window.renderStockRuleTracking = async function ({screen, api, apiRoot, isCurrent, onRender}) {
     const load = async () => {
       const qs = new URLSearchParams();
       if (srtUI.start) qs.set("start", srtUI.start);
@@ -1294,6 +1295,8 @@
 
       const dual = data.dual && srtUI.mode !== "REPLAY" ? [dualPanel(data.dual,true,api,apiRoot)] : [];
       screen.replaceChildren(head, ...dual, kpiGrid, diffCard, srtChartSection(data, load), trackCard, srtImpactsCard(data), caliber.fold);
+      onRender?.();
+      if(window.RuleConfiguration)screen.prepend(window.RuleConfiguration.strategies("stock"));
       if (window.StrategyPolicy) screen.append(window.StrategyPolicy.dimensions(imp,(from,to)=>{
         srtUI.start=from;srtUI.end=to;srtUI.eventPage=1;return load();
       },data.dual));

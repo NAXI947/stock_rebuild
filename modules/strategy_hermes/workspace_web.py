@@ -405,6 +405,16 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
             return 200, export_validation(ledger, env.get("QUERY_STRING", ""))
         except ValueError:
             raise APIError(400, "INVALID_VALIDATION_QUERY") from None
+    if path in (API+"/stock-penetration/board",API+"/stock-penetration/export"):
+        if method != "GET":
+            raise APIError(405,"METHOD_NOT_ALLOWED")
+        from modules.stock_penetration import board_view
+        try:
+            return 200,board_view.read(ledger,calendar,env.get("QUERY_STRING",""),path.endswith("/export"))
+        except board_view.BoardError as exc:
+            raise APIError(exc.status,exc.code) from None
+        except ValueError:
+            raise APIError(400,"INVALID_STOCK_PEN_QUERY") from None
     if path == API+"/stock-penetration/runs" or path.startswith(API+"/stock-penetration/runs/") or path in (
         API+"/stock-penetration/coverage", API+"/stock-penetration/metrics", API+"/stock-penetration/dual",
         API+"/stock-penetration/rule-tracking", API+"/stock-penetration/rule-tracking/export",
@@ -695,6 +705,7 @@ def application(ledger,token,*,calendar=(),fallback=None,touch_file=None,eod_fil
         path,method=env["PATH_INFO"],env["REQUEST_METHOD"]
         if path.startswith(BASE+"/"):
             return backtests(env,start_response)
+        filename=None
         kind="application/json"
         try:
             if method=="GET" and path in ASSETS:
@@ -713,7 +724,11 @@ def application(ledger,token,*,calendar=(),fallback=None,touch_file=None,eod_fil
                     raise APIError(503,"RELEASE_PAUSED")
                 status,data=_route(env,ledger,queue,calendar,fallback,touch_file,eod_file,paused,maintenance,macro_file,mapping_file,
                                    lr_history_file,hot_history_file)
-                raw=encode(data).encode()
+                from modules.stock_penetration.board_export import Download
+                if isinstance(data,Download):
+                    raw,kind,filename=data.payload,data.mime,data.filename
+                else:
+                    raw=encode(data).encode()
         except rule_dimensions.Busy:
             status,raw=503,encode(dict(error="HTTP_BUSY", retry_after=3)).encode()
         except APIError as exc:
@@ -727,6 +742,8 @@ def application(ledger,token,*,calendar=(),fallback=None,touch_file=None,eod_fil
         except (OSError,psycopg.Error) as exc:
             status,raw=503,encode(record_error("workspace", "WORKSPACE_UNAVAILABLE", exc)).encode()
         headers=SECURITY+[("Content-Type",kind+"; charset=utf-8"),("Content-Length",str(len(raw)))]
+        if filename:
+            headers.append(("Content-Disposition",'attachment; filename="'+filename+'"'))
         if status==401:
             headers=headers+[("WWW-Authenticate","Bearer")]
         elif status==503:

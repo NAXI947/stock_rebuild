@@ -60,7 +60,7 @@ function loadPage() {
 test("renders NOT_ENABLED cleanly without showing zero returns", async () => {
   const {screen, context} = loadPage();
   const calls = [];
-  await context.window.renderStockPenetration({
+  await context.window.renderStockResearch({
     screen,
     apiRoot: "/api/v2/workspace",
     isCurrent: () => true,
@@ -76,7 +76,7 @@ test("renders NOT_ENABLED cleanly without showing zero returns", async () => {
 
 test("renders diagnostic status-source gate banner and four-track table", async () => {
   const {screen, context} = loadPage();
-  await context.window.renderStockPenetration({
+  await context.window.renderStockResearch({
     screen,
     apiRoot: "/api/v2/workspace",
     isCurrent: () => true,
@@ -110,7 +110,7 @@ test("renders diagnostic status-source gate banner and four-track table", async 
 
 test("renders gate passed when daily ST and suspend_d are complete and intraday halt is ignored", async () => {
   const {screen, context} = loadPage();
-  await context.window.renderStockPenetration({
+  await context.window.renderStockResearch({
     screen,
     apiRoot: "/api/v2/workspace",
     isCurrent: () => true,
@@ -300,7 +300,7 @@ async function openPen() {
     if (path.includes("/runs")) return penRuns;
     return penMetrics;
   };
-  await context.window.renderStockPenetration({screen, apiRoot: "/api/v2/workspace", isCurrent: () => true, api});
+  await context.window.renderStockResearch({screen, apiRoot: "/api/v2/workspace", isCurrent: () => true, api});
   return {screen, context};
 }
 
@@ -510,7 +510,7 @@ test("动态榜显示共用补采和单户原因，切榜无额外请求",async(
     if(path.includes("/coverage"))return {status:"OK",dual:dualFixture(),status_source_gate:{},funnel:{},r2:{}};
     return path.includes("/runs")?{items:[]}:penMetrics;
   };
-  await context.window.renderStockPenetration({screen,apiRoot:"",isCurrent:()=>true,api});
+  await context.window.renderStockResearch({screen,apiRoot:"",isCurrent:()=>true,api});
   const panel=byTestId(screen,"dual-ranking");
   assert.match(panel.textContent,/报价 1 次/);
   assert.match(panel.textContent,/报单/);
@@ -530,4 +530,86 @@ test("双户逐笔与原四轨区分显示，单次读库",async()=>{
   assert.match(panel.textContent,/601398.SH/);
   assert.match(panel.textContent,/8.94/);
   assert.equal(count,1);
+});
+
+function boardFixture(account="FUSED", mode="FORWARD", date="2026-12-30"){
+  const timeline=[{day:"2026-12-29",pnl:"0.00",nav:"50000",opening:"50000",cumulative:"0",opportunities:0},
+    {day:"2026-12-30",pnl:null,nav:null,opening:"50000",cumulative:null,opportunities:1}];
+  const a={kpis:{nav:account==="FUSED"?"49997.55":"50200",positions:1,orders:0,today:{},period:{},stale:["S"]},
+    state:"模拟验证",timeline};
+  return {namespace:"ns",today:"2026-12-30",experiments:["x"],versions:[],gaps:[],
+    effective_filters:{mode,experiment:"x",focus_date:date,account_id:account,span:"20",consensus_only:"0"},
+    watermark:{versions:{summary:"vs",ledger:"vl",candidates:"vc"}},daily_timeline:timeline,
+    account_kpis:mode==="FORWARD"?a.kpis:{},accounts:mode==="FORWARD"?{PURE:a,FUSED:a}:{},
+    alerts:mode==="FORWARD"?[{label:"估值待复核",count:1,tab:"positions"}]:[],pending:[],positions:[],
+    trades:{},validation:[],opportunities:{items:[],empty:"数据未齐",count:0,stock_days:1,distinct:1,candidates:0,blocked:0,filled:0}};
+}
+const labeled=(screen,label)=>findAll(screen,n=>n.getAttribute?.("aria-label")===label)[0];
+const clickText=(screen,label)=>findAll(screen,n=>n.tagName==="button"&&n.textContent===label)[0].events.click[0]();
+async function changeBoard(screen,label,value){
+  const sel=labeled(screen,label);
+  sel.value=value;
+  await sel.events.change[0]();
+}
+
+test("board 显示独立账户、告警、零值柱和历史日联动，回放隐藏资金",async()=>{
+  const {screen,context}=loadPage();
+  const api=async path=>{
+    const q=new URLSearchParams(path.split("?")[1]);
+    return boardFixture(q.get("account_id")||"FUSED",q.get("mode")||"FORWARD",q.get("focus_date")||undefined);
+  };
+  await context.window.renderStockPenetration({screen,api,apiRoot:"",isCurrent:()=>true});
+  for(const key of ["sp-conclusion","sp-badge","sp-kpis","sp-alerts","sp-caliber"])assert.ok(byTestId(screen,key));
+  assert.match(screen.textContent,/49997.55/);
+  assert.match(screen.textContent,/数据未齐/);
+  assert.match(screen.textContent,/估值待复核/);
+  assert.equal(findAll(screen,n=>n.tagName==="rect").length,1);
+  await labeled(screen,"2026-12-29 入选 0 只").events.click[0]();
+  assert.match(screen.textContent,/机会 · 2026-12-29/);
+  await clickText(screen,"回到今日");
+  assert.match(screen.textContent,/今日机会/);
+  await changeBoard(screen,"模拟账户","PURE");
+  assert.match(screen.textContent,/50200/);
+  await changeBoard(screen,"数据模式","REPLAY");
+  assert.match(screen.textContent,/回放模式/);
+  assert.doesNotMatch(screen.textContent,/50200|当前持仓|成交记录/);
+  await changeBoard(screen,"数据模式","FORWARD");
+  assert.equal(labeled(screen,"模拟账户").value,"PURE");
+});
+
+test("board 丢弃迟到的切户响应，409 后须刷新再导出",async()=>{
+  const {screen,context}=loadPage();
+  let finish, exports=0;
+  const api=async path=>{
+    if(path.includes("/export?")){
+      exports++;
+      assert.match(path,/version=vs/);
+      throw new Error("数据已更新，请刷新后重新导出");
+    }
+    if(path.includes("account_id=PURE"))return new Promise(resolve=>{finish=()=>resolve(boardFixture("PURE"));});
+    return boardFixture();
+  };
+  await context.window.renderStockPenetration({screen,api,apiRoot:"",isCurrent:()=>true});
+  const slow=changeBoard(screen,"模拟账户","PURE");
+  await changeBoard(screen,"导出","summary.csv");
+  assert.equal(exports,0);
+  await changeBoard(screen,"模拟账户","FUSED");
+  finish();await slow;
+  assert.match(screen.textContent,/49997.55/);
+  assert.doesNotMatch(screen.textContent,/50200/);
+  await changeBoard(screen,"导出","summary.csv");
+  assert.match(screen.textContent,/数据已更新，请刷新后重新导出/);
+  await changeBoard(screen,"导出","summary.csv");
+  assert.equal(exports,1);
+});
+
+test("board 共识与资格、部分成交撤余、简称缺失分别呈现",async()=>{
+  const {screen,context}=loadPage();
+  const d=boardFixture();
+  d.opportunities.items.push({code:"600392.SH",etf:"516150.SH",selected:true,evaluation:"双榜共识",reason:"SUBMIT",
+    orders:[{order:"a",filled:300,submitted:500,cancelled:200}],benchmark:{label:"日线参考",daily_rate:"0.1"},
+    hits:[],sources:[],rate:"0.02"});
+  await context.window.renderStockPenetration({screen,api:async()=>d,apiRoot:"",isCurrent:()=>true});
+  for(const s of ["名称待补","双榜共识","报单","已成 300 / 委托 500，余量已撤","日线参考"])assert.ok(screen.textContent.includes(s));
+  assert.doesNotMatch(screen.textContent,/超额/);
 });

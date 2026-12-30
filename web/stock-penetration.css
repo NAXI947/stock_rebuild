@@ -435,3 +435,51 @@ body.page-stock-rule-tracking .sp-restriction-body .tech-fold td:first-child { c
   .dual-panel .dual-strip, .dual-panel .dual-values { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .dual-panel .dual-bar .rule-event-pager { margin-left:0; }
 }
+
+/* 个股穿透交易工作台 */
+.wb-board {
+  min-width: 0; font-variant-numeric: tabular-nums;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
+}
+.wb-board :is(h1,h3,p,.eyebrow) { margin: 0 }
+.wb-board h1 { font-size: clamp(22px,2vw,29px); margin-right: 4px }
+.wb-board h3 { font-size: 16px }
+.wb-line { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap }
+.wb-line[hidden], .wb-message:empty { display: none }
+.wb-board :is(select,input,button) { min-height: 34px; font-size: 13px; max-width: 100%; width: auto; padding: 6px 10px }
+.wb-board .eyebrow { margin-bottom: -8px; color: var(--brand-dark); font-weight: 700; letter-spacing: .14em }
+.wb-board .muted, .wb-board small { font-size: 13px; color: var(--muted) }
+.wb-board .wb-warn,.wb-message { color: #863c18 }
+.wb-board .wb-warn { background: var(--brand-light); border-color: #caa478 }
+.wb-tiles,.wb-trend,.wb-board>section:not(.wb-trend) {
+  border: 1px solid var(--line); background: var(--paper); border-radius: 6px;
+}
+.wb-tiles { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); padding: 14px 0; border-top: 3px double var(--ink) }
+.wb-tiles>div { display: grid; gap: 4px; padding: 0 clamp(10px,1.5vw,24px); border-left: 1px solid var(--line) }
+.wb-tiles>div:first-child { border-left: none }
+.wb-tiles>p { grid-column: 1/-1; padding: 0 18px }
+.wb-tiles strong { font: 650 clamp(21px,2vw,29px)/1.2 var(--display,serif); letter-spacing: -.02em }
+.wb-trend { padding: 6px 12px; overflow: hidden }
+.wb-trend .wb-line { justify-content: space-between }
+.wb-plot { overflow-x: auto; min-width: 0 }
+.wb-plot svg { display: block; width: 100%; height: 152px }
+.wb-plot [role=button] { cursor: pointer }
+.wb-plot [role=button]:is(:hover,:focus-visible) { stroke: var(--ink); stroke-width: 2px }
+.wb-board .wb-tabs { gap: 4px; border-bottom: 1px solid var(--line) }
+.wb-board .wb-tabs button { background: transparent; color: var(--muted); border: 0; border-bottom: 3px solid transparent; font-size: 15px; border-radius: 0; padding: 8px 15px }
+.wb-board .wb-tabs button:is(.wb-selected,:hover) { color: var(--ink); border-color: var(--brand-dark); font-weight: 700 }
+.wb-board>section:not(.wb-trend) { padding: 16px; display: grid; gap: 12px; grid-template-columns: minmax(0,1fr) }
+.wb-board .wb-empty { padding: 14px; text-align: center; color: var(--muted); background: var(--paper-deep) }
+.wb-board summary { cursor: pointer; font-weight: 600; color: var(--brand-dark) }
+.wb-board details p { white-space: normal; overflow-wrap: anywhere; font-size: 13px; line-height: 1.7; padding: 4px 0 }
+.wb-detail[open] { min-width: 260px; max-width: 400px }
+.wb-board .table-scroll { max-width: 100%; overflow-x: auto }
+.wb-board details .table-scroll { margin-top: 12px }
+.wb-board .wb-detail summary .sp-cell { display: inline-flex }
+.wb-board meter { width: 92px }
+@media (max-width: 850px) {
+  .wb-tiles { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px 0 }
+  .wb-board :is(select,input,button) { min-height: 44px }
+  .wb-board .wb-tabs button { font-size: 14px; padding: 6px }
+  .wb-board>section:not(.wb-trend) { padding: 10px }
+}

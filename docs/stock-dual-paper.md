@@ -9,7 +9,17 @@
 3. 最晚首见为原定轮次加 600 秒及任务更新加 60 秒的较早值。首见后的窗口为 30 秒，仍受轮次加 600 秒及 11:30、14:55 截止限制。首见迟到或锁榜时已过窗则不追单。按首见时钟每 5 秒至多一个决策帧，决策时再核对最新报告。超 600 秒的截点行情禁开仓。
 4. [共享采集](../modules/strategy_hermes/stage2/dual_collect.py) 先合并旧研究、持仓和候选的报价，再为在途及两榜前列补盘口和证券资料。复用后只补缺项。既有 ETF 实时源负责母基，低优先级需求可限时等待现有请求。持仓只需行情和规则，有待撮合单时才取五档。取数在账本事务之外。
 5. [评分](../modules/stock_penetration/dual_rank.py) 对同一快照分别排序。[账户处理](../modules/stock_penetration/dual_account.py) 先处理在途和退出，再处理新买。逐帧决策、两户版本、订单事件、日估值和通知一并提交。账户版本不符或决策键重复时放弃该次写入。已保存行情可复用。Redis 消费原有 stock-penetration 主题。
-6. [页面查询](../modules/stock_penetration/dual_view.py) 使用只读一致性快照。个股穿透验证的 coverage 响应附双榜，切换历史帧才请求 `GET /api/v2/workspace/stock-penetration/dual?trade_date=YYYY-MM-DD&frame=...`。个股交易规则追踪的 rule-tracking 响应附双户指标。切榜、翻页和双户 CSV 导出在浏览器处理。最新账户状态与历史决策时刻分开标注。规则页展示最近 2,000 条区间事件，完整流水使用月度导出。
+6. [工作台](../web/stock-penetration.js) 使用 board 获取账户和四轨数据，通过 export 下载核对结果。策略验证可打开四轨研究明细，保留原 coverage、runs、metrics、dual 和个股规则追踪接口。独立规则追踪页仍使用原有双账户组件和 CSV。
+
+## 工作台 v2.1
+
+- 在相同运行空间与实验中，分别查看 PURE 和 FUSED。默认近 20 个交易日，另有近 5 日及最多 400 个自然日的自定义区间。点击盈亏柱查看当日权益，点击机会数只改变机会焦点。仅观察和停止运行时标注历史快照，清退模式展示退出与未结订单。REPLAY 不计账户金额，ALL 只进入分组验证。
+- [来源](../modules/stock_penetration/board_research.py) 按同一帧 reference 判断双榜共识，按日去重统计入选。leaders 是实际首单，五档可买只描述研究采样。逐笔事件以运行空间、实验、账户、帧键和序号识别。按委托归并本次成交数量与撤余。首笔委托冻结主母基，其他命中来源只供查询。名称、板块和五档均查本地已保存版本。
+- [核算](../modules/stock_penetration/board_ledger.py) 按首笔买入至数量归零还原周期，跨期先回溯。NAV 为现金与持仓市值之和，可用扣除冻结一次。现行模拟账户无出入金。日与区间收益取期末权益减前一交易日有效收盘权益，首日须与建账记录对应才用 50,000 元。缺失或过期估值留空。剩余市值减含费投入为浮盈，已实现优先使用卖出事件的净额，复算按卖出前含费成本占比到分。闭合胜率包含平局，盈亏比按盈利均额除以亏损均额绝对值。
+- 母基采集沿用 ETF 实时源及原帧采集。买卖单携带入场帧，清仓前留存主母基。成交后先查本帧行情，再经独立保存点读取共享快照（单语句超时 100 毫秒）。FILL、PARTIAL 与监控帧保留源时间、有效价格、来源及缺口。历史查询仅回看同日端点之前 10 秒内报价，按投入和分摊成本加权。缺口降级为日线参考或基准待核，排除同期跑赢统计。超额为收益率之差乘 100，单位为百分点。旧事件保持原样。
+- [接口](../modules/strategy_hermes/workspace_web.py) 使用 GET `/api/v2/workspace/stock-penetration/board`。筛选包含 start、end、focus_date、span、account_id、experiment、strategy_version、account_revision、mode、track、consensus_only、search、status、closed_scope 和 sort。account_revision 是报告策略修订，watermark.revision 是账户行修订。读取时间 as_of 与供应商、账本时间分列。
+- [导出](../modules/stock_penetration/board_export.py) 通过同前缀的 GET `export` 原样传递 effective_filters，另传 kind、format、version（取 watermark.versions 中对应项）。summary 为焦点日机会及命中，ledger 为筛选流水和指定范围的闭合周期，candidates 为区间前 15 成分。CSV 使用 UTF-8 BOM，流水 CSV 仅含逐笔，候选只支持 CSV。每次导出在独立只读一致性事务中重建内容，版本冲突返回 409 SNAPSHOT_CHANGED，保留筛选手动刷新。XLSX 超过 4 MiB 按块进入 temp_manager，低磁盘返回 503 LOW_DISK_EXPORT_PAUSED。
+- 发布沿原 Web、API、worker 镜像流程。无需迁移或重算，保持原模块设置。回退先停领并收尾 worker，再切回上一验证镜像。保留原事件、日结及持仓，旧读端可忽略附加字段。
 
 ## 规则与单位
 

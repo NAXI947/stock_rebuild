@@ -288,15 +288,17 @@ function resetRequests(){
   requestController?.abort();
   requestController = AbortCtor ? new AbortCtor() : null;
 }
-async function api(path, method="GET", body) {
+async function api(path, method="GET", body, responseType) {
   const headers = {Authorization:"Bearer "+state.token};
   if (body !== undefined) headers["Content-Type"]="application/json";
   const response=await fetch(path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:"no-store",signal:requestController?.signal});
+  if(response.ok&&responseType==="blob")return response.blob();
   let data;
   try { data=await response.json(); }
   catch { throw new Error("服务返回了无法解析的响应，请稍后重试"); }
   if (!response.ok) {
-    const errors={AUTH_REQUIRED:"访问令牌无效",QUEUE_FULL:"回测队列已满",FILL_REQUEST_CONFLICT:"此请求编号对应另一笔成交",
+    const errors={SNAPSHOT_CHANGED:"数据已更新，请刷新后重新导出",LOW_DISK_EXPORT_PAUSED:"磁盘空间不足，导出已暂停",
+      INVALID_STOCK_PEN_QUERY:"请核对筛选条件，区间最多 400 天",AUTH_REQUIRED:"访问令牌无效",QUEUE_FULL:"回测队列已满",FILL_REQUEST_CONFLICT:"此请求编号对应另一笔成交",
       INVALID_STOCK_PARAMETERS:"请完整填写九组门限。各项须大于 0、低于 100%，二级启动须高于一级。",
       STALE_STOCK_PREVIEW:"版本或生效日期已变化，请重新预览",STALE_STOCK_VERSION:"待生效版本已变化，请刷新页面",
       TRADING_CALENDAR_EXHAUSTED:"缺少后续交易日历，暂时无法预约",INVALID_REASON:"请填写 1 至 300 字的调整原因",
@@ -428,7 +430,9 @@ async function navigate(page, {reuseView = false, ruleId = null, fromRule = fals
   }
   else if (page==="stock-penetration") {
     const token=state.token;
-    await window.renderStockPenetration({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page==="stock-penetration"});
+    const boardRoot=elt("div");
+    $("screen").replaceChildren(boardRoot);
+    await window.renderStockPenetration({openTracking:()=>navigate("stock-rule-tracking"),screen:boardRoot,api,apiRoot,isCurrent:()=>state.token===token&&state.page==="stock-penetration"});
     if(state.page===page&&state.token===token){policyLink(true);if(window.RuleConfiguration)$("screen").prepend(window.RuleConfiguration.strategies("stock"));}
   }
   else if (page==="stock-rule-tracking") {

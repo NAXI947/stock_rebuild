@@ -150,7 +150,7 @@ def match(a, o, now, book, rule):
             p = a["positions"][code] = dict(code=code, sector=o["sector"], board=o["board"], qty=0,
                 day=a["day"], opened=now.isoformat(), next_day=o["next_day"], params=o["params"],
                 version=o["version"], regime=o["regime"], invested="0", basis="0", tier=0,
-                entry_order=o["id"], etf=o["etf"], delay=o["delay"], report=o["report"], replacement=o.get("replacement"))
+                entry_order=o["id"], entry_frame=o.get("entry_frame"), etf=o["etf"], delay=o["delay"], report=o["report"], replacement=o.get("replacement"))
         p["qty"] += qty
         avg = (number(p["basis"])+value)/p["qty"]
         p.update(invested=str(number(p["invested"])+value+cost), basis=str(number(p["basis"])+value),
@@ -172,6 +172,7 @@ def match(a, o, now, book, rule):
         # The fee buffer belongs to the order, not to each partial fill.
         o["reserve"] = str(max(D(0),min(reserve(o["left"], number(o["limit"])),number(o["reserve"])-value-cost)))
     return dict(kind="FILL" if not o["left"] else "PARTIAL", side=side, code=code, order=o["id"],
+                etf=o.get("etf") or p.get("etf"), entry_frame=p.get("entry_frame"),
                 quantity=qty, price=str(px), fee=str(cost), pnl=str(pnl) if pnl is not None else None,
                 reason=o["reason"], book=book["batch"], source=book["source"], limit=o.get("limit"),
                 regime=o["regime"], version=o["version"], entry_order=p["entry_order"], cost=p["cost"],
@@ -212,7 +213,7 @@ def settle(a, frame):
         position_exit(p, frame["quotes"].get(code), frame["rules"].get(code, {}), now)
         if not p.get("exit") or code in a["orders"] or code in frame["halt"] or now.time() >= time(14,56,30):
             continue
-        o = dict(side="SELL", code=code, board=p["board"], sector=p["sector"], sent=now.isoformat(),
+        o = dict(side="SELL", etf=p.get("etf"), entry_frame=p.get("entry_frame"), code=code, board=p["board"], sector=p["sector"], sent=now.isoformat(),
                  expires=min(now+timedelta(seconds=15), now.replace(hour=14, minute=56, second=30, microsecond=0)).isoformat(),
                  left=p["qty"], reserve="0", reason=p["exit"], report=p["report"], delay=p["delay"],
                  stop=p["stop"], cost=p["cost"], entry_order=p["entry_order"],
@@ -251,7 +252,7 @@ def place(a, r, frame, track):
     if qty <= 0:
         return "BUDGET"
     o = dict(side="BUY", id=fingerprint([frame["experiment"], track, key])[:24],
-             report=report["id"], reason=track, code=code, board=r["board"], etf=r["etf"],
+             entry_frame=frame.get("key"), report=report["id"], reason=track, code=code, board=r["board"], etf=r["etf"],
              sector=r["sector"], limit=str(px), left=qty, reserve=str(reserve(qty, px)),
              sent=now.isoformat(), expires=min(now+timedelta(seconds=10), frame["deadline"]).isoformat(),
              next_day=frame["next_day"], params=cfg, version=frame["version"], regime=frame["regime"],

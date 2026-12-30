@@ -8,7 +8,7 @@ from modules.strategy_hermes.simulator import CHINA, moment
 from modules.strategy_hermes.stage2 import market_regime
 from modules.strategy_hermes.stage2.market_snapshots import read_snapshot
 from .dual_account import account, balances, decide
-from .dual_rank import VERSION, TRACKS, POLICY, BEAR, pool, rank, shortlist, window
+from .dual_rank import fresh, number, VERSION, TRACKS, POLICY, BEAR, pool, rank, shortlist, window
 from .exit_thresholds import template
 from .dual_review import visible_books
 from .sampling import _emit_outbox, _json
@@ -67,10 +67,71 @@ def load_holdings(conn, ns, exp):
     return {t:accounts.get(t) or account() for t in TRACKS}, revisions
 
 
+def parent_symbols(accounts):
+    return {item["etf"] for a in accounts.values() for group in ("positions", "orders")
+            for item in a[group].values() if item.get("etf")}
+
+
+def parent_mark(code, q, now, source="frame"):
+    mark = dict(etf=code, etf_price=None, etf_quote_at=None, etf_quote_source=source,
+                etf_missing="NO_QUOTE" if code else "NO_SOURCE")
+    if isinstance(q,dict):
+        try:
+            mark.update(etf_quote_at=q.get("source"), etf_batch=q.get("batch"), etf_missing="INVALID_QUOTE")
+            data = q["payload"]
+            price = number(data.get("price_cny"))
+            if (fresh(q, now) and price > 0 and data.get("trading_status") not in
+                    ("SUSPENDED", "DELISTED", "HALTED")):
+                mark.update(etf_price=str(price), etf_missing=None)
+        except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError):
+            pass
+    return mark
+
+
+def explain_fills(conn, ns, frame, accounts, events, summary):
+    """Only after matching. Reuse the shared ETF feed without new supplier slots."""
+    import psycopg
+    from modules.strategy_hermes.stage2.market_snapshots import LIVE_ETFS
+    fills = [(t,e) for t,items in events.items() for e in items if e["kind"] in ("FILL","PARTIAL")]
+    now = frame["now"]
+    parents = parent_symbols(accounts) | {e["etf"] for _,e in fills if e.get("etf")}
+    marks = {s:parent_mark(s,frame["quotes"].get(s),now) for s in parents}
+    try:
+        if any(not e.get("etf") for _,e in fills) or any(m["etf_missing"] for m in marks.values()):
+            with conn.transaction():
+                old = conn.execute("SHOW statement_timeout").fetchone()[0]
+                conn.execute("SET LOCAL statement_timeout='100ms'")
+                for t,e in fills:
+                    if not e.get("etf") and e.get("entry_order"):
+                        row=conn.execute("""SELECT body->>'etf',frame_key FROM stk_dual_events
+                            WHERE ns=%s AND experiment=%s AND track=%s AND body->>'kind'='SUBMIT'
+                            AND body->>'side'='BUY' AND body->>'order'=%s LIMIT 1""",
+                            (ns,frame["experiment"],t,e["entry_order"])).fetchone()
+                        if row and row[0]:
+                            e.update(etf=row[0],entry_frame=row[1])
+                            marks.setdefault(row[0],parent_mark(row[0],frame["quotes"].get(row[0]),now))
+                live = read_snapshot(conn, ns, LIVE_ETFS) or {}
+                recv = live.get("received_at") or live.get("observed_at")
+                for code,m in marks.items():
+                    raw = live.get("quotes",{}).get(code)
+                    if m["etf_missing"] and raw:
+                        q=dict(source=raw.get("observed_at"),received=recv,available=recv,payload=raw,
+                               quality=raw.get("quality","VALID"),batch=live.get("snapshot_id"))
+                        marks[code]=parent_mark(code,q,now,"etf-live")
+                conn.execute("SELECT set_config('statement_timeout',%s,true)",(old,))
+    except (psycopg.Error, ValueError, KeyError, TypeError, AttributeError) as exc:
+        summary["parent_error"] = type(exc).__name__
+    for _,e in fills:
+        e.update(marks.get(e.get("etf")) or parent_mark(e.get("etf"),None,now))
+    summary.update(parent_marks=marks, parent_gaps=sum(bool(m["etf_missing"]) for m in marks.values())
+                   + sum(not e.get("etf") for _,e in fills))
+
+
 def checkpoint(conn, ns, frame, accounts, versions, rows, events, summary):
     key, exp, now = frame["key"], frame["experiment"], frame["now"]
     day = now.date().isoformat()
     fk = frame["report"]["fk"] if frame["report"] else None
+    explain_fills(conn, ns, frame, accounts, events, summary)
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",(ns+":dual:"+exp,))
     if load_holdings(conn,ns,exp)[1] != versions:
         return False

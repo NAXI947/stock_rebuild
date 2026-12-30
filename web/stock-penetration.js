@@ -537,7 +537,433 @@
     return panel;
   }
 
-  window.renderStockPenetration = async function ({ screen, api, apiRoot, isCurrent }) {
+    function boardButton(label, click, cls = "") {
+    const b = el("button",label,cls);
+    b.type = "button";
+    b.addEventListener("click",click);
+    return b;
+  }
+
+  function boardLine(...nodes) {
+    const box = el("div",null,"wb-line");
+    box.append(...nodes);
+    return box;
+  }
+
+  function boardField(label, value, change, type="date") {
+    const input = el("input");
+    input.type=type;
+    input.value=value;
+    input.placeholder=label;
+    input.setAttribute("aria-label",label);
+    input.addEventListener("change",()=>change(input.value));
+    return input;
+  }
+
+  function security(i) {
+    return srtStack(i.name || i.code, [i.code,({MAINBOARD:"主板",STAR:"科创板",CHINEXT:"创业板",GROWTH:"创业板"})[i.board] || i.board,
+      i.name ? null : "名称待补"].filter(Boolean).join(" · "));
+  }
+
+  function trendChart(series, pick, inspect, comparison) {
+    const box=el("div",null,"wb-plot");
+    const width=Math.max(960,series.length*22+100), step=(width-86)/Math.max(1,series.length);
+    const svg=srtSvg("svg",{viewBox:"0 0 "+width+" 162",role:"group","aria-label":comparison?"两户净值":"每日盈亏、累计盈亏与机会数"});
+    svg.style.minWidth=width>960 ? width+"px":"640px";
+    const vals=comparison ? Object.values(comparison).flatMap(a=>a.timeline.map(d=>d.nav)) : series.flatMap(d=>[d.pnl,d.cumulative]);
+    const nums=vals.filter(v=>v!=null).map(Number);
+    const high=Math.max(1,...nums.map(Math.abs)), max=comparison?Math.max(...nums,0):high;
+    const min=comparison&&nums.length?Math.min(...nums):-high;
+    const y=v=>max===min?61:11+100*(max-Number(v))/(max-min);
+    const x=i=>66+(i+.5)*step;
+    const label=(v,px,py,anchor="middle")=>{
+      const t=srtSvg("text",{x:px,y:py,"text-anchor":anchor,fill:"var(--muted)","font-size":11});
+      t.textContent=v;svg.append(t);
+    };
+    const action=(node,title,fn)=>{
+      const tip=srtSvg("title");tip.textContent=title;node.append(tip);
+      node.setAttribute("aria-label",title);node.setAttribute("tabindex","0");node.setAttribute("role","button");
+      node.addEventListener("click",fn);
+      node.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" ")fn();});
+      svg.append(node);
+    };
+    if(nums.length) for(const v of new Set([max,(max+min)/2,min])){
+      svg.append(srtSvg("line",{x1:66,x2:width-20,y1:y(v),y2:y(v),stroke:"var(--line)","stroke-dasharray":v?"3 4":"0"}));
+      label(fmtNum(v,2),60,y(v)+4,"end");
+    }
+    if(!nums.length) label(comparison?"暂无有效净值":"暂无有效盈亏快照",width/2,60);
+    series.forEach((d,i)=>{
+      if(i%Math.ceil(series.length/12)===0 || series.length<=7) label(d.day.slice(5),x(i),157);
+      if(comparison)return;
+      if(d.pnl!=null){
+        const h=Math.abs(y(d.pnl)-y(0));
+        const rect=srtSvg("rect",{x:x(i)-step*.28,y:Math.min(y(0),y(d.pnl)),width:step*.56,height:Math.max(2,h),
+          fill:Number(d.pnl)>0?"var(--up)":Number(d.pnl)<0?"var(--down)":"var(--muted)",opacity:.76});
+        action(rect,d.day+" 净盈亏 "+srtSignedCny(d.pnl),()=>inspect(d));
+      }
+      if(d.opportunities!=null){
+        const dot=srtSvg("circle",{cx:x(i),cy:131,r:10,fill:d.opportunities?"var(--brand-dark)":"var(--paper)",stroke:"var(--line)"});
+        action(dot,d.day+" 入选 "+d.opportunities+" 只",()=>pick(d.day));
+        label(d.opportunities,x(i),135);
+        const text=svg.children[svg.children.length-1];
+        text.setAttribute("pointer-events","none");
+        if(d.opportunities)text.setAttribute("fill","var(--paper)");
+      }
+    });
+    function curve(points,field,color,dash){
+      let prev;
+      points.forEach((p,i)=>{
+        if(p[field]==null){prev=null;return;}
+        const pt=[x(i),y(p[field])];
+        if(prev)svg.append(srtSvg("line",{x1:prev[0],y1:prev[1],x2:pt[0],y2:pt[1],stroke:color,"stroke-width":2,
+          "stroke-dasharray":dash,"pointer-events":"none"}));
+        svg.append(srtSvg("circle",{cx:pt[0],cy:pt[1],r:2.6,fill:color,"pointer-events":"none"}));
+        prev=pt;
+      });
+    }
+    if(comparison){
+      curve(comparison.PURE.timeline,"nav","var(--ink)","0");
+      curve(comparison.FUSED.timeline,"nav","var(--accent)","5 4");
+    }else curve(series,"cumulative","var(--ink)","0");
+    box.append(svg);
+    return box;
+  }
+
+  function rateBar(item) {
+    const b=item.benchmark, rate=item.rate, value=b.rate;
+    const box=srtStack(srtSignedPct(rate),b.label+(value!=null?" "+fmtPct(value)+" · 超额 "+fmtNum(b.excess_pp,2)+"pp":
+      b.daily_rate!=null?" "+fmtPct(b.daily_rate):""),srtTone(rate));
+    if(rate==null)return box;
+    const svg=srtSvg("svg",{viewBox:"0 0 132 13",width:132,height:13});
+    const scale=60/Math.max(.03,Math.abs(Number(rate)),Math.abs(Number(value||0)));
+    const len=Number(rate)*scale;
+    svg.append(srtSvg("rect",{x:66+Math.min(0,len),y:3,width:Math.abs(len),height:7,fill:len>=0?"var(--up)":"var(--down)"}));
+    for(const v of [0,value]) if(v!=null)svg.append(srtSvg("line",{x1:66+v*scale,x2:66+v*scale,y1:0,y2:13,
+      stroke:v===0?"var(--line)":"var(--ink)","stroke-width":2}));
+    box.append(svg);
+    return box;
+  }
+
+  function orderLabel(o) {
+    const text=o.filled?"已成 "+o.filled+" / 委托 "+(o.submitted??"待核"):"已委托 "+(o.submitted??"待核");
+    return text+(o.cancelled?"，余量已撤 "+o.cancelled:"");
+  }
+
+  function hitDetails(i) {
+    const details=el("details",null,"wb-detail");
+    details.append(el("summary",i.hits.length+" 次命中 · 评分与五档"));
+    for(const h of i.hits){
+      const book=h.book;
+      details.append(el("p",[h.slot, h.frame || h.track,dualLabel(h.reason),"排名 "+(h.rank??"—"),
+        "E "+fmtNum(h.E,2),"F "+fmtNum(h.F,2),"RIGHT "+fmtNum(h.right,2),
+        h.sample?.status?stageLabel(h.sample.status):"",h.sample?.rate!=null?"验证 "+srtSignedPct(h.sample.rate):"",h.reason].filter(Boolean).join(" · ")));
+      if(book){
+        for(const [key,name] of [["ask","卖"],["bid","买"]]){
+          details.append(el("p",name+" "+book[key+"_prices"].map((v,n)=>v+" × "+book[key+"_quantities"][n]).join("　"),"muted"));
+        }
+      }
+    }
+    for(const o of i.orders){
+      details.append(el("p",o.order+" · "+orderLabel(o)));
+      for(const e of o.events||[])details.append(el("p",[dualTime(e.at),dualLabel(e.kind),e.quantity??e.left,e.price].filter(Boolean).join(" · "),"muted"));
+    }
+    if(i.sources.length){
+      const related=boardLine(el("span","关联母基 · 不重复计账"));
+      for(const source of i.sources){
+        related.append(boardButton(source,()=>{
+          const heading=document.getElementById("wb-parent-"+source);
+          if(heading)heading.scrollIntoView({block:"center"});
+          else{
+            const h=i.hits.find(h=>h.sources?.includes(source));
+            info.textContent="关联来源 "+source+" · 见 "+(h?.frame||h?.slot||"冻结排名");
+          }
+        }));
+      }
+      const info=el("p",null,"muted");
+      details.append(related,info);
+    }
+    return details;
+  }
+
+  function opportunityList(data,change) {
+    const f=data.effective_filters,o=data.opportunities;
+    const area=el("section"), past=f.focus_date!==data.today;
+    const line=boardLine(el("h3",past?"机会 · "+f.focus_date:"今日机会"),
+      boardField("机会日期",f.focus_date,v=>change({focus_date:v||data.today})));
+    if(past)line.append(boardButton("回到今日",()=>change({focus_date:data.today})));
+    if(f.mode==="REPLAY")line.append(dualSelect("研究轨道",[["ALL","全部轨道"],["ETF","母 ETF"],["TOP_WEIGHT","第一权重股"],
+      ["PURE","纯分榜"],["FUSED","融合榜"]],f.track,v=>change({track:v})));
+    if(f.mode==="FORWARD")line.append(dualSelect("共识筛选",[["0","全部机会"],["1","仅双榜共识"]],f.consensus_only,v=>change({consensus_only:v})));
+    area.append(line,el("p",f.mode==="REPLAY"?"回放来源 · 已保存四轨样本，收益截至次交易日收盘":
+      "首选 "+o.count+" 只　候选 "+o.candidates+"　拦截 "+o.blocked+"　成交 "+o.filled+
+      "　｜　区间 "+o.stock_days+" 股日 / "+o.distinct+" 只","muted"));
+    const grouped=new Map(),hidden=[];
+    for(const i of o.items){
+      if(!i.selected&&!i.orders.length&&!i.research&&!["STATUS_UNKNOWN","HALTED","RISK_STALE","QUOTE_STALE","BOOK_STALE"].includes(i.reason)){
+        hidden.push(i);continue;
+      }
+      const key=i.etf||"来源待核";
+      if(!grouped.has(key))grouped.set(key,[]);
+      grouped.get(key).push(i);
+    }
+    const rows=items=>makeTable(["股票","策略评价","账户资格","委托执行","净收益 / 母基价格","入选依据"],items.map(i=>{
+      const note=i.sample?.blocked?"卖出受限":i.sample?.status==="FILLABLE"?
+        (i.sample.rate==null?"五档可买 · 待成熟":"五档可买 · 已成熟"):i.sample?.status==="FAULT"?"报价缺失":stageLabel(i.sample?.status);
+      return [security(i),srtStack(i.evaluation||"来源待核",note),i.research?"研究样本":
+        srtStack(i.reason?dualLabel(i.reason):"资格待核",i.eligible?"资格序号 "+i.eligible:i.reason),
+        i.orders.length?i.orders.map(orderLabel).join("；"):i.research?"—":"未委托",rateBar(i),hitDetails(i)];
+    }),o.empty);
+    if(!o.count&&f.mode==="FORWARD"&&f.consensus_only!=="1")area.append(el("p",o.empty,"wb-empty"));
+    if(!o.items.length&&f.consensus_only==="1")area.append(el("p","没有同帧双榜共识","wb-empty"));
+    for(const [code,items] of grouped){
+      const i=items[0];
+      const heading=el("h3",i.etf_name||code);
+      heading.id="wb-parent-"+code;
+      area.append(boardLine(heading,el("span",[code,i.etf_name?"":"名称待补",i.sector_name,items.length+" 只"].filter(Boolean).join(" · "),"muted")),rows(items));
+    }
+    if(hidden.length){
+      const fold=el("details");
+      fold.append(el("summary","普通拦截 · "+hidden.length+" 只"),rows(hidden));area.append(fold);
+    }
+    if(!o.items.length&&f.mode==="REPLAY")area.append(el("p","该日没有回放样本","wb-empty"));
+    return area;
+  }
+
+  function positionsPanel(data) {
+    const box=el("section");
+    box.append(makeTable(["股票 / 入场","主母基","持有 / 可卖","均价 / 现价","浮盈 / 比例","距保护线","状态"],data.positions.map(p=>{
+      const detail=el("details",null,"wb-detail"), title=el("summary");
+      title.append(security(p));detail.append(title);
+      const cy=p.cycle;
+      detail.append(el("p","周期净盈亏 "+srtSignedCny(cy?.pnl)+" · 已实现 "+srtSignedCny(cy?.realized)+" · 最高 "+p.peak+
+        " · 门限 "+p.version+" · "+dualLabel(p.regime)),el("p","入场 "+(cy?.entry_frame||"来源待核")+" · "+p.report+
+        " · "+(cy?.sources.join("、")||"来源待核")));
+      if(cy){
+        detail.append(rateBar(cy));
+        for(const leg of cy.endpoints)detail.append(el("p",[leg.side,leg.price,leg.source,leg.at,leg.gap].filter(Boolean).join(" · ")));
+      }
+      const risk=srtStack(fmtPct(p.distance),"保护价 "+fmtNum(p.stop,3));
+      const meter=el("meter");meter.min=0;meter.max=.1;meter.value=Number(p.distance);risk.append(meter);
+      return [detail,srtStack(p.etf_name||p.etf,p.etf),srtStack(p.qty,p.sellable),srtStack(fmtNum(p.cost,3),fmtNum(p.last,3)),
+        srtStack(srtSignedCny(p.floating),fmtPct(p.floating_rate),srtTone(p.floating)),risk,
+        srtStack(p.stale?"估值待复核":p.exit?dualLabel(p.exit):p.pending?"委托中":"持有",dualTime(p.last_at))];
+    }),data.accounts[data.effective_filters.account_id]?.state+" · 暂无持仓"));
+    if(data.pending.length)box.append(el("h3","在途委托"),makeTable(["股票","方向","订单","余量","预占","发出时间"],
+      data.pending.map(o=>[security(o),o.side==="BUY"?"买入":"卖出",o.id,o.left,dualMoney(o.reserve),dualTime(o.sent)])));
+    return box;
+  }
+
+  function tradePanel(data,change) {
+    const box=el("section"),t=data.trades,f=data.effective_filters,s=t.stats;
+    if(!s){box.append(el("p","尚无账户流水","wb-empty"));return box;}
+    const select=(name,key,opts)=>dualSelect(name,opts,f[key],v=>change({[key]:v}));
+    box.append(boardLine(boardField("代码或简称",f.search,v=>change({search:v}),"search"),
+      select("流水状态","status",[["ALL","全部流水"],["BUY","买入"],["SELL","卖出"],["SUBMIT","委托"],["PARTIAL","部分成交"],["FILL","全部成交"],["CANCEL","撤余"]]),
+      select("时间排序","sort",[["desc","最新在前"],["asc","最早在前"]]),
+      select("闭合范围","closed_scope",[["range","闭合 · 所选区间"],["20","闭合 · 近20日"],["all","闭合 · 全部"]])),
+      el("h3","已闭合周期 · "+(f.closed_scope==="all"?"全部":t.scope.join(" 至 "))),
+      el("p","盈利 "+s.wins+" / "+s.total+"　胜率 "+fmtPct(s.win_rate)+"　盈亏比 "+fmtNum(s.payoff,2)+
+        "　跑赢母基 "+s.outperform+" / "+s.paired+"　排除 "+s.excluded,"muted"),
+      makeTable(["股票","建仓","清仓","含费买入","累计费用","净盈亏","同期基准"],t.closed.map(c=>[
+        security(c),dualTime(c.opened),dualTime(c.closed),dualMoney(c.bought),dualMoney(c.fees),srtSignedCny(c.pnl),rateBar(c)]),"暂无闭合周期"),
+      el("h3","逐笔流水 · "+t.events.length+" 条"),
+      makeTable(["时间","股票","方向 / 状态","数量 / 余量","价格 / 费用","已实现","关联订单"],t.events.map(e=>{
+        const detail=el("details",null,"wb-detail");
+        detail.append(el("summary",dualLabel(e.reason)),el("p","委托 "+e.order+" · 入场 "+(e.entry_order||"—")+
+          " · 递补原单 "+(e.replacement||"—")+" · "+e.frame+" · "+(e.etf||"来源待核")),
+          el("p","周期 "+(e.cycle_id||"—")+" · 母基 "+(e.etf_price||e.etf_missing||"—")+" "+(e.etf_quote_at||"")));
+        return [dualTime(e.at),security(e),srtStack(e.side==="BUY"?"买入":"卖出",dualLabel(e.kind)),
+          srtStack(e.quantity??e.left,e.remaining),srtStack(e.price||e.limit||"—",dualMoney(e.fee)),srtSignedCny(e.pnl),detail];
+      }),"筛选范围内没有委托或成交"));
+    for(const gap of data.gaps)box.append(el("p",gap));
+    return box;
+  }
+
+  function validationPanel(data,config) {
+    const box=el("section");
+    if(data.accounts.PURE){
+      const missing=data.daily_timeline.filter(d=>d.pnl==null&&d.day>=(data.account_kpis.period?.start||"9999"));
+      if(missing.length)box.append(el("p","缺少有效估值或期初 · "+missing.map(d=>d.day).join("、"),"wb-warn"));
+      box.append(el("h3","双账户净值 · PURE 实线 / FUSED 虚线"),
+        boardLine(...["PURE","FUSED"].map(t=>{
+          const a=data.accounts[t];
+          return srtStack(t+"　"+dualMoney(a.kpis.nav),a.state+" · "+dualTime(a.ledger_time));
+        })),trendChart(data.daily_timeline,null,null,data.accounts));
+    }
+    for(const g of data.validation){
+      box.append(el("h3",[g.mode==="REPLAY"?"回放":"前向",g.strategy_version,g.account_revision].join(" · ")),
+        makeTable(["轨道","五档可买","成熟 / 缺失","共同可比","胜率","平均净收益","往返费率 bp"],g.tracks.map(t=>[
+          ({ETF:"母 ETF",TOP_WEIGHT:"第一权重股"})[t.track]||t.track,t.fillable,t.mature+" / "+t.missing,t.common,
+          fmtPct(t.win_rate),srtSignedPct(t.mean),t.fees.join(" / ")||"—"])));
+    }
+    if(!data.validation.length)box.append(el("p","区间内暂无研究样本","wb-empty"));
+    box.append(boardLine(boardButton("个股交易规则追踪",()=>config.openTracking?.(),"primary"),
+      boardButton("四轨研究明细",async()=>{
+        const back=boardButton("返回交易工作台",()=>window.renderStockPenetration(config));
+        const panel=el("div");
+        config.screen.replaceChildren(back,panel);
+        await window.renderStockResearch({...config,screen:panel});
+      })));
+    return box;
+  }
+
+  window.renderStockPenetration = async function(config){
+    const {screen,api,apiRoot,isCurrent}=config,root=apiRoot+"/stock-penetration/";
+    let generation=0, data=null, current=null, tab="opportunities", folded=false, params={}, busy=false;
+    const key=(ns,exp)=>"penetration.account."+ns+"."+exp;
+    const message=el("p",null,"wb-message");
+    message.setAttribute("role","status");
+    function remembered(ns,exp){
+      try {return window.localStorage.getItem(key(ns,exp))==="PURE"?"PURE":"FUSED";}
+      catch{return "FUSED";}
+    }
+    async function load(patch={},background=false){
+      if(background&&(busy||document.activeElement?.closest?.(".wb-board input, .wb-board select")))return;
+      const id=++generation;
+      const first=!data;
+      current=null;
+      busy=true;
+      message.textContent="正在读取账本…";
+      params={...params,...patch};
+      if(patch.span&&patch.span!=="custom"){delete params.start;delete params.end;}
+      if(patch.experiment&&data)params.account_id=remembered(data.namespace,patch.experiment);
+      if(patch.mode){params.track="ALL";params.account_revision="ALL";params.strategy_version="ALL";params.consensus_only="0";}
+      try{
+        const response=await api(root+"board?"+new URLSearchParams(params));
+        if(!isCurrent()||generation!==id||spUI.reload!==reload)return;
+        const f=response.effective_filters;
+        data=response;
+        if(first&&!params.account_id&&remembered(data.namespace,f.experiment)!==f.account_id)
+          return load({account_id:remembered(data.namespace,f.experiment)});
+        params={...f};
+        if(f.span!=="custom"){delete params.start;delete params.end;}
+        if(f.focus_date===response.today)delete params.focus_date;
+        if(f.mode==="FORWARD"){
+          try {window.localStorage.setItem(key(data.namespace,f.experiment),f.account_id);} catch {}
+        }
+        if(f.mode==="ALL")tab="validation";
+        else if(f.mode==="REPLAY"&&tab!=="validation")tab="opportunities";
+        busy=false;current=response;
+        message.textContent="";
+        paint();
+      }catch(e){
+        if(id!==generation||!isCurrent())return;
+        busy=false;
+        message.textContent=e.message;
+        if(!data)screen.replaceChildren(message,boardButton("重试",()=>load()));
+      }
+    }
+    const reload=()=>load({},true);
+    spUI.reload=reload;
+    async function download(value,sel){
+      sel.value="";
+      if(!value||!current)return;
+      const id=generation, [kind,format]=value.split(".");
+      const qs=new URLSearchParams({...current.effective_filters,kind,format,version:current.watermark.versions[kind]});
+      try {
+        busy=true;
+        const blob=await api(root+"export?"+qs,"GET",undefined,"blob");
+        if(id!==generation||!isCurrent()||!current)return;
+        const a=el("a");a.href=URL.createObjectURL(blob);
+        a.download="个股穿透-"+current.effective_filters.account_id+"-"+value;
+        a.click();URL.revokeObjectURL(a.href);
+      }catch(e){
+        if(id!==generation||!isCurrent())return;
+        message.textContent=e.message;
+        current=null;
+      }finally{
+        if(id===generation)busy=false;
+      }
+    }
+    function paint(){
+      const f=data.effective_filters, forward=f.mode==="FORWARD",a=data.accounts[f.account_id],k=data.account_kpis;
+      const w=data.watermark, state=a?.state||(f.mode==="REPLAY"?"回放模式":"分组验证");
+      const page=el("div",null,"wb-board");
+      const eyebrow=el("p","个股穿透 · 交易工作台","eyebrow");
+      const title=el("h1","个股穿透验证"),badge=srtPill(state,forward?"ok":"info");
+      badge.dataset.testid="sp-badge";
+      const top=boardLine(title,badge);
+      const select=(label,key,opts)=>dualSelect(label,opts,f[key],v=>load({[key]:v}));
+      if(forward)top.append(select("模拟账户","account_id",[["FUSED","融合榜 FUSED"],["PURE","纯分榜 PURE"]]));
+      top.append(select("数据模式","mode",[["FORWARD","前向验证"],["REPLAY","回放研究"],["ALL","全部模式 · 验证"]]));
+      const period=dualSelect("统计区间",[["5","近 5 日"],["20","近 20 日"],["custom","自定义"]],f.span,v=>
+        load(v==="custom"?{span:v,start:f.start,end:f.end}:{span:v}));
+      top.append(period);
+      if(f.span==="custom"){
+        let start=f.start,end=f.end;
+        top.append(boardField("起始日",start,v=>{start=v;}),boardField("截止日",end,v=>{end=v;}),
+          boardButton("应用",()=>load({start,end})));
+      }
+      const exports=[["","导出 ↓"]];
+      for(const [id,label] of [["summary","机会与决策"],["ledger","账户流水"],["candidates","前15成分"]]){
+        if(!w.versions[id])continue;
+        for(const fmt of id==="candidates"?["csv"]:["xlsx","csv"])exports.push([id+"."+fmt,label+" · "+fmt.toUpperCase()]);
+      }
+      if(exports.length>1)top.append(dualSelect("导出",exports,"",download));
+      top.append(boardButton("刷新",()=>load(),"primary"));
+      const subtitle=el("span",forward?"行情 "+dualTime(w.quote_time)+"　账本 "+dualTime(w.ledger_time):"仅展示成熟研究收益率","muted");
+      subtitle.dataset.testid="sp-conclusion";
+      const controls=boardLine(subtitle);
+      if(forward)controls.append(select("实验","experiment",data.experiments.map(x=>[x,x])),el("span",k.setup||"","muted"));
+      const versions=data.versions.filter(v=>f.mode==="ALL"||v.mode===f.mode);
+      for(const [key,label] of [["strategy_version","研究版本"],["account_revision","账户策略版本"]]){
+        const opts=[...new Set(versions.map(v=>v[key]))];
+        if(opts.length>1)controls.append(dualSelect(label,[["ALL",label],...opts.map(v=>[v,v])],f[key],v=>
+          load({account_revision:"ALL",strategy_version:"ALL",[key]:v})));
+        else if(opts.length)controls.append(el("span",opts[0],"muted"));
+      }
+      page.append(eyebrow,top,controls,message);
+      const tiles=el("div",null,"wb-tiles");tiles.dataset.testid="sp-kpis";
+      if(k.nav!=null){
+        for(const [label,value,note,tone] of [
+          [k.historical?"历史权益 · "+k.day:k.stale.length?"账户权益 · 待复核":"账户总权益",dualMoney(k.nav),"可用 "+dualMoney(k.free)+"　冻结 "+dualMoney(k.locked)],
+          ["今日净盈亏",srtSignedCny(k.today.pnl),k.today.pnl==null?"等待有效估值":fmtPct(k.today.rate),k.today.pnl],
+          ["区间净盈亏",srtSignedCny(k.period.pnl),fmtPct(k.period.rate)+"　"+(k.period.start||f.start)+" 起",k.period.pnl],
+          ["当前仓位",fmtPct(k.exposure),"持仓 "+k.positions+" 只　在途"+k.orders+" 笔"]]){
+          const tile=el("div");
+          tile.append(el("small",label),el("strong",value,srtTone(tone)),el("small",note));tiles.append(tile);
+        }
+      }else tiles.append(el("p",state+(forward?" · 最后决策 "+dualTime(w.decision_time):" · 研究样本不计账户金额"),"muted"));
+      page.append(tiles);
+      const alerts=boardLine();alerts.dataset.testid="sp-alerts";alerts.hidden=!data.alerts.length;
+      for(const item of data.alerts)alerts.append(boardButton(item.label+" "+item.count,()=>{
+        tab=item.tab;
+        if(tab==="opportunities"&&f.focus_date!==data.today)return load({focus_date:data.today});
+        paint();
+        screen.querySelector?.(".wb-tabs")?.scrollIntoView({block:"start"});
+      },"wb-warn"));
+      page.append(alerts);
+
+      if(forward){
+        const plot=el("section",null,"wb-trend");
+        const note=el("span","柱 · 日净盈亏　线 · 累计净盈亏　圆点 · 入选数","muted");
+        plot.append(boardLine(note,boardButton(folded?"展开走势":"收起走势",()=>{folded=!folded;paint();})));
+        if(!folded)plot.append(trendChart(data.daily_timeline,day=>{
+          tab="opportunities";return load({focus_date:day,consensus_only:"0"});
+        },d=>{note.textContent=d.day+"　期初 "+dualMoney(d.opening)+" → 权益 "+dualMoney(d.nav)+
+          "　当日 "+srtSignedCny(d.pnl)+"　累计 "+srtSignedCny(d.cumulative);}));
+        page.append(plot);
+      }
+      const tabs=boardLine();tabs.classList.add("wb-tabs");
+      const panels={positions:()=>positionsPanel(data),opportunities:()=>opportunityList(data,load),
+        trades:()=>tradePanel(data,load),validation:()=>validationPanel(data,config)};
+      for(const [id,title] of [["positions","当前持仓"],["opportunities",f.focus_date===data.today?"今日机会":"机会 · "+f.focus_date],
+        ["trades","成交记录"],["validation","策略验证"]]){
+        if(!forward&&id!=="validation"&&!(id==="opportunities"&&f.mode==="REPLAY"))continue;
+        const button=boardButton(title,()=>{tab=id;paint();},tab===id?"wb-selected":"");
+        button.setAttribute("aria-pressed",String(tab===id));tabs.append(button);
+      }
+      const caliber=el("details");caliber.dataset.testid="sp-caliber";
+      caliber.append(el("summary","统计口径与数据时间"),el("p","账户金额单位为元。浮盈扣除买费，持仓均价不含费。双户单边 7.5bp。四轨取样本记录的往返费率和次日收盘净收益。母基为价格基准，日线参考不计同期跑赢。"),
+        el("p","区间 "+f.start+" 至 "+f.end+" · 读取 "+w.as_of+" · 账户修订 "+(w.revision??"—")));
+      page.append(tabs,panels[tab](),caliber);
+      screen.replaceChildren(page);
+    }
+    await load();
+  };
+
+
+  window.renderStockResearch = async function ({ screen, api, apiRoot, isCurrent }) {
     const load = async () => {
       const qs = new URLSearchParams();
       if (spUI.mode) qs.set("mode", spUI.mode);

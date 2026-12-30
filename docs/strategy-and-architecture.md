@@ -611,6 +611,11 @@ python -B -m modules.strategy_hermes.stage2.v22_replay --env-file "$PRIVATE_TEST
 
 [完整方案和运行口径](stock-dual-paper.md)。原 v1.4 锁榜后合并成分，按主权重、相对强度和量价计算 PURE。牛、震荡、熊分别取 25/45/30、35/35/30、45/20/35。FUSED 取 70% PURE 单帧分和 30% 固定 RIGHT。首见起最多 30 秒，五秒重排、连续两帧确认。每户五万元独立占款、成交和退出。同一 worker 处理，迁移 0033 新增独立账本、帧、事件与日结，沿用数据库 Outbox 和 Redis 广播。原四轨和 QMT 交易通道保持隔离。
 
+### 个股穿透验证工作台 v2.1
+
+[工作台查询](../modules/stock_penetration/board_view.py) 在工作空间鉴权后，用一次 PostgreSQL 只读可重复读事务合并账户、日结、跨期事件、动态排名和四轨研究。页面默认 FUSED，机会日期与账户区间独立。切户只查询，REPLAY 展示研究收益率，ALL 按模式及策略修订分组。原四轨研究详情、个股规则追踪及月度对账入口保留。
+
+[成交说明](../modules/stock_penetration/dual_service.py) 在撮合后复用帧内行情和已提交的 etf-live 快照，增加主母基端点及缺口说明。仅扩展原 JSONB，无新表、定时器、供应商请求或发单通道。[核算、导出与回退](stock-dual-paper.md#工作台-v21)。
 
 ## 策略与模块开关（迁移 0035）
 

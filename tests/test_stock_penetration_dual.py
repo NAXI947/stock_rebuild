@@ -111,6 +111,55 @@ class Journal(TestCase):
         self.assertEqual((e["left"],D(e["locked"])),(600,D(5369)))
         return a
 
+    def test_monitor_keeps_parent_even_for_unfilled_and_legacy_sell(self):
+        from modules.stock_penetration.dual_service import parent_symbols, parent_mark
+        a=self.start()
+        self.assertEqual(parent_symbols({"PURE":a,"FUSED":account()}),{"e"})
+        f=frame(5)
+        f["report"]=None
+        f["books"][A]=book(5,"8.93",400)
+        partial=settle(a,f)[0]
+        self.assertEqual((partial["kind"],partial["etf"]),("PARTIAL","e"))
+        self.assertEqual(parent_mark("e",None,f["now"])["etf_missing"],"NO_QUOTE")
+        for sec in (-10,6):
+            self.assertIsNone(parent_mark("e",obs(sec,price_cny="1.33"),f["now"])["etf_price"])
+        mark=parent_mark("e",obs(2,price_cny="1.33"),f["now"])
+        self.assertEqual((mark["etf_price"],mark["etf_quote_at"]),("1.33",stamp(2)))
+        self.assertEqual(settle(a,frame(10))[0]["kind"],"CANCEL")
+        sec=3*86400
+        sell=frame(sec)
+        sell["quotes"][A]=obs(sec,price_cny="8.20")
+        self.assertEqual(settle(a,sell)[0]["etf"],"e")
+        del a["orders"][A]["etf"]
+        self.assertEqual(parent_symbols({"PURE":a}),{"e"})
+        event=settle(a,frame(sec+5))[0]
+        self.assertEqual(event["etf"],"e")
+        self.assertFalse(a["positions"])
+
+    def test_monitor_shared_parent_keeps_vendor_time_and_failure_isolated(self):
+        from unittest.mock import MagicMock
+        from modules.stock_penetration.dual_service import explain_fills
+        accounts={"PURE":self.start()}
+        f=dict(frame(5),report=None)
+        result={"PURE":settle(accounts["PURE"],f)}
+        before=balances(accounts["PURE"])
+        live=dict(received_at=stamp(4),snapshot_id="etf-observed",
+                  quotes={"e":dict(price_cny="1.01",observed_at=stamp(3))})
+        conn=MagicMock()
+        with patch("modules.stock_penetration.dual_service.read_snapshot",return_value=live):
+            summary={}
+            explain_fills(conn,"test",f,accounts,result,summary)
+            e=result["PURE"][0]
+            self.assertEqual((e["etf_price"],e["etf_quote_at"],e["etf_quote_source"]),("1.01",stamp(3),"etf-live"))
+            self.assertEqual(summary["parent_gaps"],0)
+        import psycopg
+        with patch("modules.stock_penetration.dual_service.read_snapshot",side_effect=psycopg.errors.QueryCanceled()):
+            summary={}
+            explain_fills(conn,"test",f,accounts,result,summary)
+            self.assertEqual(summary["parent_gaps"],1)
+            self.assertIsNone(result["PURE"][0]["etf_price"])
+            self.assertEqual(balances(accounts["PURE"]),before)
+
     def test_equal_cash_one_seat_and_regime_caps(self):
         acc={t:account() for t in ("PURE","FUSED")}
         f=frame()
@@ -452,6 +501,16 @@ class Batch(TestCase):
                 self.assertEqual(D(r["confirmed"]["value"]),D(5364))
                 self.assertEqual(r["calls"],7)
             self.assertFalse(data["accounts"]["PURE"]["positions"])
+            from modules.stock_penetration.board_view import read as board
+            for track in ("PURE","FUSED"):
+                view=board(ledger,days,"start="+DAY+"&end=2026-12-28&focus_date="+DAY+"&account_id="+track)
+                fills=[e for e in view["trades"]["events"] if e["kind"]=="FILL"]
+                self.assertEqual([e["etf"] for e in fills],[etf,etf])
+                self.assertTrue(fills[0]["etf_missing"])
+                self.assertEqual(D(fills[1]["etf_price"]),1)
+                self.assertEqual(len({e["cycle_id"] for e in fills}),1)
+                self.assertEqual(view["trades"]["stats"]["total"],1)
+                self.assertEqual(view["trades"]["stats"]["paired"],0)
             with ledger._connect() as conn:
                 sheets=stock_dual_sheets(conn,ns,"2026-12-01","2027-01-01")
                 self.assertEqual([len(s[2]) for s in sheets],[4,8])

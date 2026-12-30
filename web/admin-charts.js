@@ -55,8 +55,8 @@
     const width = 620;
     const rowH = 34;
     const padTop = 10;
-    const labelW = 190;
-    const barMaxW = 290;
+    const labelW = 188;
+    const barMaxW = 326;
     const height = padTop + Math.max(1, items.length) * rowH + 8;
     const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, class: "em-chart-svg", role: "img", "aria-label": options.ariaLabel || "统计柱状图" });
     if (!items.length) {
@@ -176,7 +176,7 @@
     const height = 14;
     const wrap = el("span", undefined, "mc-latency" + (options.compact ? " mc-latency--compact" : ""));
     if (!sample || sample.total == null) {
-      wrap.append(el("span", "—", "mc-latency__empty"));
+      wrap.append(el("span", options.emptyText || "—", "mc-latency__empty"));
       return wrap;
     }
     const segs = sample.segments || [null, null, null];

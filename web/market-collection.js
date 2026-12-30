@@ -55,9 +55,9 @@
     const cacheKey = () => [data?.meta?.environment, data?.meta?.ns, ui.trade_date, ui.asset_type,
       ui.report_id, ui.frame_key].join("|");
 
-    const root = el("div", undefined, "admin-page data-updates-page etf-mapping-page market-collection-page");
+    const root = el("div", undefined, "admin-page data-updates-page etf-mapping-page etf-collection-page market-collection-page");
     const stateBox = el("div");
-    const contentBox = el("div");
+    const contentBox = el("div", undefined, "mc-content");
     const statusMsg = el("p", undefined, "shell-note");
     statusMsg.hidden = true;
     statusMsg.setAttribute("role", "status");
@@ -94,8 +94,10 @@
     // ---------- 第一屏：页头 + 四张状态卡 ----------
     function header() {
       const meta = data.meta, verdict = data.verdict;
-      const head = el("header", undefined, "admin-page__header");
-      const intro = el("div");
+      const head = el("header", undefined, "admin-page__header mc-header");
+
+      const topRow = el("div", undefined, "mc-header-top");
+      const intro = el("div", undefined, "mc-header-intro");
       const concl = el("p", undefined, "page-conclusion");
       const conclText = el("span", verdict.summary, undefined);
       conclText.dataset.testid = "mc-conclusion";
@@ -105,6 +107,7 @@
       concl.append(conclText, verdictBadge);
       intro.append(el("p", "系统管理 · 数据与采集", "admin-page__eyebrow"), el("h1", "行情与数据采集"), concl);
 
+      const navRow = el("div", undefined, "mc-header-nav");
       const capsules = el("div", undefined, "mc-capsules");
       capsules.setAttribute("role", "group");
       capsules.setAttribute("aria-label", "品种视图");
@@ -119,17 +122,21 @@
         });
         capsules.append(btn);
       }
-      intro.append(capsules);
+      const jumpBtn = el("button", "查看异常 ↓", "ui-button admin-button admin-button--quiet mc-btn-compact");
+      jumpBtn.type = "button";
+      jumpBtn.addEventListener("click", () => {
+        contentBox.querySelector("[data-testid=mc-items]")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      const refreshBtn = el("button", loading ? "读取中…" : "刷新数据", "ui-button admin-button admin-button--quiet mc-btn-compact");
+      refreshBtn.type = "button";
+      refreshBtn.disabled = loading;
+      refreshBtn.addEventListener("click", () => load());
+      navRow.append(capsules, jumpBtn, refreshBtn);
+      topRow.append(intro, navRow);
 
-      const strip = el("div", undefined, "em-meta-strip");
-      strip.append(
-        el("span", meta.trading_day ? (meta.market_phase === "HOLIDAY" ? "所选日期休市" : "交易日") : "非交易日", "admin-pill"),
-        el("span", "统计截至 " + fmtTime(meta.as_of), "admin-pill"),
-        el("span", meta.selected_frame ? "帧 " + meta.selected_frame.key : "无决策帧", "admin-pill"));
-      intro.append(strip);
-
-      const actions = el("div", undefined, "admin-page__actions mc-header-actions");
-      const dateField = el("label", "交易日", "admin-field");
+      const bar = el("div", undefined, "mc-header-bar");
+      const filters = el("div", undefined, "mc-header-filters");
+      const dateField = el("label", "交易日", "admin-field mc-field-inline");
       const dateInput = el("input");
       dateInput.type = "date";
       dateInput.value = ui.trade_date || meta.trade_date;
@@ -138,7 +145,7 @@
         load();
       });
       dateField.append(dateInput);
-      const reportField = el("label", "轮次报告", "admin-field");
+      const reportField = el("label", "轮次报告", "admin-field mc-field-inline");
       const reportSelect = el("select");
       reportSelect.append(el("option", "最新已锁榜"));
       reportSelect.children[0].value = "";
@@ -153,12 +160,20 @@
         load();
       });
       reportField.append(reportSelect);
-      const frameField = el("label", "决策帧", "admin-field");
+      const frameField = el("label", "决策帧", "admin-field mc-field-inline");
       const frameSelect = el("select");
       frameSelect.append(el("option", "最新已保存"));
       frameSelect.children[0].value = "";
+      const fmtFrameTime = v => {
+        if (!v) return "—";
+        const d = new Date(v);
+        if (Number.isNaN(d.getTime())) return String(v);
+        const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+        const hms = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false, timeZone: "Asia/Shanghai" }).format(d);
+        return day === (ui.trade_date || meta.trade_date) ? hms : fmtTime(v);
+      };
       for (const f of meta.frames || []) {
-        const opt = el("option", f.key + " · " + fmtTime(f.at));
+        const opt = el("option", f.key + " · " + fmtFrameTime(f.at));
         opt.value = f.key;
         frameSelect.append(opt);
       }
@@ -168,17 +183,16 @@
         load();
       });
       frameField.append(frameSelect);
-      const jumpBtn = el("button", "查看异常 ↓", "ui-button admin-button admin-button--quiet");
-      jumpBtn.type = "button";
-      jumpBtn.addEventListener("click", () => {
-        contentBox.querySelector("[data-testid=mc-items]")?.scrollIntoView({ behavior: "smooth", block: "start" });
-      });
-      const refreshBtn = el("button", loading ? "读取中…" : "刷新数据", "ui-button admin-button admin-button--quiet");
-      refreshBtn.type = "button";
-      refreshBtn.disabled = loading;
-      refreshBtn.addEventListener("click", () => load());
-      actions.append(dateField, reportField, frameField, jumpBtn, refreshBtn);
-      head.append(intro, actions);
+      filters.append(dateField, reportField, frameField);
+
+      const strip = el("div", undefined, "em-meta-strip mc-meta-strip");
+      strip.append(
+        el("span", meta.trading_day ? (meta.market_phase === "HOLIDAY" ? "所选日期休市" : "交易日") : "非交易日", "admin-pill"),
+        el("span", "统计截至 " + fmtTime(meta.as_of), "admin-pill"),
+        el("span", meta.selected_frame ? "帧 " + meta.selected_frame.key : "无决策帧", "admin-pill"));
+      bar.append(filters, strip);
+
+      head.append(topRow, bar);
       return head;
     }
 
@@ -246,8 +260,8 @@
         const flags = channel.sub_flags;
         body.append(el("p", "STARTED " + integer(flags.started) + " · 未知 " + integer(flags.unknown)
           + " · 共享批次 " + integer(flags.shared), "admin-metric__hint"));
-        body.append(el("p", "审计覆盖 " + flags.audit_coverage.covered.length + " 个通道，未覆盖 "
-          + flags.audit_coverage.uncovered.length + " 个（详见底部折叠区）", "admin-metric__hint"));
+        body.append(el("p", "审计已覆盖 " + flags.audit_coverage.covered.length + " · 未覆盖 "
+          + flags.audit_coverage.uncovered.length + " 个通道", "admin-metric__hint"));
         const rows = assetRows(channel);
         if (rows) body.append(rows);
         wrap.append(section);
@@ -291,8 +305,7 @@
         body.append(lights);
         const cached = flags.shared_hits.cached || {}, shared = flags.shared_hits.shared || {};
         const sum = o => Object.values(o).reduce((a, b) => a + Number(b || 0), 0);
-        body.append(el("p", "共享命中：缓存 " + integer(sum(cached)) + " · 共享 " + integer(sum(shared))
-          + "（按数据集与需求统计，不从观测行数推算）", "admin-metric__hint"));
+        body.append(el("p", "缓存命中 " + integer(sum(cached)) + " · 共享命中 " + integer(sum(shared)), "admin-metric__hint"));
         const rows = assetRows(intraday);
         if (rows) body.append(rows);
         wrap.append(section);
@@ -355,20 +368,19 @@
       demand.append(el("p", "按需分支：交易准备数据（不扣主漏斗）", "admin-metric__label"));
       for (const [key, label] of [["depth", "五档"], ["instrument", "撮合资料"]]) {
         const part = funnel.on_demand[key];
-        const line = el("p", undefined, "mc-ondemand__line");
-        line.append(el("span", label + " ", undefined),
+        const line = el("div", undefined, "mc-ondemand__line");
+        line.append(el("span", label, "mc-ondemand__label"),
           C().share(part.usable.length, part.required.length, part.usable.length >= part.required.length ? "ok" : "warning",
             integer(part.usable.length) + "/" + integer(part.required.length)),
-          el("span", " 未要求 " + integer(part.not_required.length), "admin-table__secondary"));
+          el("span", "未要求 " + integer(part.not_required.length), "admin-table__secondary mc-ondemand__rest"));
         demand.append(line);
       }
       body.append(demand);
 
       const exit = el("div", undefined, "mc-exit");
-      exit.append(el("span", "- - - 业务分界（浅灰非故障）- - -", "mc-exit__divider"));
       const exitRow = el("div", undefined, "mc-exit__row");
-      exitRow.append(el("span", "进入策略评判 →", undefined));
-      const go = el("button", "去个股穿透验证 ↗", "ui-button admin-button admin-button--quiet");
+      exitRow.append(el("span", "业务出口 · 策略评判（非数据故障）", "mc-exit__label"));
+      const go = el("button", "去个股穿透验证 ↗", "ui-button admin-button admin-button--quiet mc-btn-compact");
       go.type = "button";
       go.addEventListener("click", () => navigate?.("stock-penetration"));
       exitRow.append(go);
@@ -379,42 +391,90 @@
     }
 
     function etfSummaryPanel() {
-      const box = el("section", undefined, "admin-card");
+      const box = el("section", undefined, "admin-card mc-etf-summary mc-span-full");
       box.dataset.testid = "mc-etf-summary";
       const head = el("div", undefined, "admin-card__header");
       head.append(el("h2", "ETF 日线与实时摘要"));
+      const go = el("button", "打开完整 ETF 采集视图 →", "ui-button admin-button admin-button--quiet mc-btn-compact");
+      go.type = "button";
+      go.addEventListener("click", () => { ui.asset_type = "etf"; ui.cursor = 0; load(); });
+      head.append(go);
       box.append(head);
       const body = el("div", undefined, "admin-card__body");
       if (!legacy) {
         body.append(el("p", "正在读取 ETF 采集摘要…", "admin-empty"));
       } else {
+        const grid = el("div", undefined, "mc-etf-summary__grid");
         const daily = (legacy.datasets || []).find(d => d.key === "etf_daily");
         const readings = (legacy.datasets || []).find(d => d.key === "readings");
         for (const item of [daily, readings].filter(Boolean)) {
-          const line = el("div", undefined, "mc-etf-summary__line");
-          line.append(pair(item.label, item.summary),
+          const tile = el("div", undefined, "mc-etf-summary__item");
+          const top = el("div", undefined, "mc-etf-summary__top");
+          top.append(el("strong", item.label, "mc-etf-summary__title"),
             badge(item.status === "BAD" ? "danger" : item.status === "WARN" ? "warning" : "ok",
               item.status === "BAD" ? "需处理" : item.status === "WARN" ? "需关注" : "正常"));
-          if (item.total != null) line.append(C().share(item.complete, item.total, item.status === "BAD" ? "danger" : "ok",
-            integer(item.complete) + "/" + integer(item.total)));
-          body.append(line);
+          tile.append(top);
+          if (item.total != null) {
+            tile.append(C().share(item.complete, item.total, item.status === "BAD" ? "danger" : "ok",
+              integer(item.complete) + "/" + integer(item.total)));
+          }
+          tile.append(el("p", item.summary, "admin-metric__hint"));
+          grid.append(tile);
         }
-        const go = el("button", "打开完整 ETF 采集视图 →", "ui-button admin-button admin-button--quiet");
-        go.type = "button";
-        go.addEventListener("click", () => { ui.asset_type = "etf"; ui.cursor = 0; load(); });
-        body.append(go);
+        body.append(grid);
       }
       box.append(body);
       return box;
     }
 
-    function attributionPanel() {
-      const box = el("section", undefined, "admin-card");
+    function pickLatencyFocus() {
+      const rows = data.items.rows || [];
+      const hasClocks = r => r && r.clocks && r.clocks.total != null;
+      return rows.find(i => i.code === ui.focusCode && hasClocks(i))
+        || rows.find(i => (i.state === "ISSUE" || i.state === "PENDING") && hasClocks(i))
+        || rows.find(hasClocks)
+        || rows.find(i => i.code === ui.focusCode)
+        || rows[0];
+    }
+
+    function buildLatencyPanel() {
+      const focus = pickLatencyFocus();
+      const latencyBox = el("div", undefined, "mc-latency-panel");
+      latencyBox.dataset.testid = "mc-latency-panel";
+      latencyBox.append(el("p", "单证券四时钟耗时条" + (focus ? " · " + focus.code : ""), "admin-metric__label"));
+      latencyBox.append(C().latencySplitBar(focus?.clocks, {
+        threshold: data.latency_breakdown?.thresholds?.quote ?? 10,
+        width: 260,
+        emptyText: "当前证券无可用报价四时钟记录",
+      }));
+      const legend = el("div", undefined, "mc-latency-legend");
+      for (const [cls, text] of [
+        ["brand", "源→接收"], ["warning", "接收→可用"], ["unknown", "可用→决策"], ["threshold", "10s 警戒线"],
+      ]) {
+        const chip = el("span", undefined, "mc-latency-legend__item");
+        chip.append(el("i", undefined, "mc-latency-legend__dot mc-latency-legend__dot--" + cls), document.createTextNode(text));
+        legend.append(chip);
+      }
+      latencyBox.append(legend);
+      latencyBox.append(el("p", "悬浮或聚焦查看三段明细；竖线为双账户报价 10s 警戒，股基同步另按 5s 判定", "admin-metric__hint"));
+      return latencyBox;
+    }
+
+    function refreshLatencyPanel(code) {
+      const target = (data.items.rows || []).find(i => i.code === code);
+      if (!target || !target.clocks || target.clocks.total == null) return;
+      ui.focusCode = code;
+      const old = contentBox.querySelector("[data-testid=mc-latency-panel]");
+      if (old && old.replaceWith) old.replaceWith(buildLatencyPanel());
+    }
+
+    function attributionPanel(spanFull = false) {
+      const box = el("section", undefined, "admin-card mc-attribution" + (spanFull ? " mc-span-full" : ""));
       box.dataset.testid = "mc-attribution";
       const head = el("div", undefined, "admin-card__header");
       head.append(el("h2", "卡点排行（互斥主因）"));
       box.append(head);
-      const body = el("div", undefined, "admin-card__body");
+      const body = el("div", undefined, "admin-card__body mc-attribution__body");
       const ranking = data.attribution.primary_counts;
       if (!ranking.length) {
         body.append(el("p", "该范围暂无已确认卡点", "admin-empty"));
@@ -439,15 +499,7 @@
         body.append(fold);
       }
 
-      const focus = (data.items.rows || []).find(i => i.code === ui.focusCode)
-        || (data.items.rows || []).find(i => i.state === "ISSUE" || i.state === "PENDING")
-        || (data.items.rows || [])[0];
-      const latencyBox = el("div", undefined, "mc-latency-panel");
-      latencyBox.dataset.testid = "mc-latency-panel";
-      latencyBox.append(el("p", "单证券四时钟耗时条" + (focus ? " · " + focus.code : ""), "admin-metric__label"));
-      latencyBox.append(C().latencySplitBar(focus?.clocks, { threshold: data.latency_breakdown?.thresholds?.quote ?? 10, width: 260 }));
-      latencyBox.append(el("p", "悬浮或聚焦查看三段明细；竖线为双账户报价 10s 警戒，股基同步另按 5s 判定", "admin-metric__hint"));
-      body.append(latencyBox);
+      body.append(buildLatencyPanel());
 
       const lb = data.latency_breakdown;
       if (lb) {
@@ -482,26 +534,22 @@
 
     function screen2() {
       const wrap = el("div", undefined, "mc-screen2");
-      const left = el("div", undefined, "mc-screen2__left");
-      const right = el("div", undefined, "mc-screen2__right");
       if (ui.asset_type === "etf") {
-        // ETF 视图完整保留原有能力：嵌入既有采集页（含补采与导出），同一容器复用避免重复加载。
+        // ETF 视图完整保留原有能力：全宽嵌入既有采集页（含补采与导出），同一容器复用避免重复加载。
         if (!legacyBox) {
-          legacyBox = el("div", undefined, "mc-legacy");
+          legacyBox = el("div", undefined, "mc-legacy mc-span-full");
           legacyBox.dataset.testid = "mc-legacy";
           window.renderEtfCollection({
             screen: legacyBox, api, apiRoot, newRequestId,
             isCurrent: () => live() && ui.asset_type === "etf",
           });
         }
-        left.append(legacyBox);
+        wrap.append(legacyBox, attributionPanel(true));
       } else if (ui.asset_type === "all") {
-        left.append(funnelPanel(), etfSummaryPanel());
+        wrap.append(funnelPanel(), attributionPanel(), etfSummaryPanel());
       } else {
-        left.append(funnelPanel());
+        wrap.append(funnelPanel(), attributionPanel());
       }
-      right.append(attributionPanel());
-      wrap.append(left, right);
       return wrap;
     }
 
@@ -558,7 +606,7 @@
       const tbody = el("tbody");
       for (const item of rows) {
         const tr = el("tr", undefined, item.state === "ISSUE" ? "em-row--manual-high" : item.state === "PENDING" ? "em-row--manual-medium" : "");
-        const c1 = pair(item.code, item.name || "—");
+        const c1 = pair(item.code, item.name || "");
         c1.append(el("span", item.role + (item.parents.length ? " · 母基 " + item.parents.join("、") : ""), "admin-table__secondary"));
         const c2 = el("div", undefined, "ec-lines");
         c2.append(badge(item.tone, item.label));
@@ -569,7 +617,7 @@
           : el("span", item.skew.toFixed(2) + "s / 5s" + (item.skew > 5 ? " ⚠" : ""),
             "tabular" + (item.skew > 5 ? " mc-skew--over" : ""));
         const c5 = pair(item.provider, item.reuse + (item.reuse_note ? " · " + item.reuse_note : ""));
-        const expand = el("button", ui.expanded.has(item.code) ? "收起" : "展开", "ui-button admin-button admin-button--quiet");
+        const expand = el("button", ui.expanded.has(item.code) ? "收起" : "展开", "ui-button admin-button admin-button--quiet mc-btn-table");
         expand.type = "button";
         expand.setAttribute("aria-expanded", String(ui.expanded.has(item.code)));
         expand.addEventListener("click", () => {
@@ -583,7 +631,7 @@
           td.append(cell);
           return td;
         }));
-        tr.addEventListener("mouseenter", () => { ui.focusCode = item.code; });
+        tr.addEventListener("mouseenter", () => refreshLatencyPanel(item.code));
         tbody.append(tr);
         if (ui.expanded.has(item.code)) tbody.append(detailRow(item));
       }
@@ -602,29 +650,30 @@
       const body = el("div", undefined, "admin-card__body");
 
       const toolbar = el("div", undefined, "admin-toolbar mc-toolbar");
-      const onlyLabel = el("label", undefined, "admin-field mc-only");
+      const onlyLabel = el("label", undefined, "mc-only");
       const onlyCheck = el("input");
       onlyCheck.type = "checkbox";
       onlyCheck.checked = ui.only_issues;
       onlyCheck.addEventListener("change", () => { ui.only_issues = onlyCheck.checked; ui.cursor = 0; loadItems(); });
-      onlyLabel.append(onlyCheck, document.createTextNode(" 仅看异常"));
-      const searchWrap = el("label", "代码 / 名称", "admin-field");
+      onlyLabel.append(onlyCheck, document.createTextNode("仅看异常"));
+      const searchWrap = el("label", "代码 / 名称", "admin-field mc-field-inline mc-search-field");
       const search = el("input");
       search.type = "search";
       search.placeholder = "例如 000026、半导体";
       search.value = ui.q;
       search.addEventListener("input", () => { ui.q = search.value; ui.cursor = 0; loadItems(); });
       searchWrap.append(search);
-      const exportBtn = el("button", "⬇ 导出 CSV", "ui-button admin-button admin-button--quiet");
+      const exportBtn = el("button", "⬇ 导出 CSV", "ui-button admin-button admin-button--quiet mc-btn-compact mc-export-btn");
       exportBtn.type = "button";
       exportBtn.addEventListener("click", exportCsv);
-      toolbar.append(onlyLabel, searchWrap, exportBtn);
+      toolbar.append(onlyLabel, searchWrap);
       if (ui.issue_code) {
         const chip = el("button", "筛选：" + ui.issue_code + " ✕", "em-callout__chip");
         chip.type = "button";
         chip.addEventListener("click", () => { ui.issue_code = ""; ui.cursor = 0; loadItems(); });
         toolbar.append(chip);
       }
+      toolbar.append(exportBtn);
       body.append(toolbar);
 
       const verdict = data.verdict;

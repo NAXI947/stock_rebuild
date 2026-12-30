@@ -406,3 +406,32 @@ test("detail drawer exposes raw clocks, ids and evidence; row hover focuses the 
   assert.ok(chip);
   assert.equal(chip.children[1].textContent, "复制");
 });
+
+test("layout hygiene: compact checkbox, full-width ETF panels, latency focus skips empty clocks", async () => {
+  const data = sample();
+  data.items.rows = [
+    item("159930.SZ", { asset_type: "etf", role: "母 ETF", parents: [], parent: null,
+      state: "PENDING", label: "历史证据待核", primary_diag: "EVIDENCE_INCOMPLETE", clocks: null }),
+    item("000983.SZ", { state: "PENDING", label: "历史证据待核", primary_diag: "EVIDENCE_INCOMPLETE" }),
+  ];
+  const { screen, done } = open((method, path) => path.includes("/etf-collection") ? legacySample() : data);
+  await done;
+  // 复选框标签不继承 admin-field（避免 138x44px 巨型框）。
+  const onlyLabel = walk(screen, n => n.tagName === "label" && cls(n).includes("mc-only"))[0];
+  assert.ok(onlyLabel);
+  assert.equal(cls(onlyLabel).includes("admin-field"), false);
+  // 全部视图下 ETF 摘要跨双栏全宽，且不包含字面量伪分隔线文本。
+  assert.ok(cls(byTestId(screen, "mc-etf-summary")).includes("mc-span-full"));
+  assert.equal(screen.textContent.includes("- - - 业务分界"), false);
+  // 首行为无时钟的母 ETF 时，四时钟面板自动聚焦具备 clocks 的异常/待核证券。
+  const latencyPanel = byTestId(screen, "mc-latency-panel");
+  assert.match(latencyPanel.textContent, /000983\.SZ/);
+  assert.ok(walk(latencyPanel, n => cls(n).includes("mc-latency__svg")).length >= 1);
+
+  // ETF 视图下内嵌旧采集页跨双栏全宽。
+  const etfRes = open(defaultRespond, { initial: { asset_type: "etf" } });
+  await etfRes.done;
+  await new Promise(r => setImmediate(r));
+  assert.ok(cls(byTestId(etfRes.screen, "mc-legacy")).includes("mc-span-full"));
+  assert.ok(cls(byTestId(etfRes.screen, "mc-attribution")).includes("mc-span-full"));
+});

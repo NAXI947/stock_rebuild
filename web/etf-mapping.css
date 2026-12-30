@@ -108,6 +108,7 @@
 .etf-mapping-page .em-tone-warning { stroke: var(--em-warn); fill: var(--em-warn); }
 .etf-mapping-page .em-tone-danger { stroke: var(--em-danger); fill: var(--em-danger); }
 .etf-mapping-page .em-tone-unknown { stroke: #94A3B8; fill: #94A3B8; }
+.etf-mapping-page .em-donut-arc[class*="em-tone-"] { fill: none; }
 
 .etf-mapping-page .em-donut-pct {
   fill: var(--em-ink);

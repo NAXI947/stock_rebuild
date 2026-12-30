@@ -1,52 +1,169 @@
 /* 行情与数据采集：单页三屏布局。卡片、表格与色调沿用 data-updates.css / etf-mapping.css 令牌。 */
 
-.market-collection-page .mc-capsules {
-  display: inline-flex;
-  gap: 6px;
-  margin-top: 8px;
+.market-collection-page {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 100%;
 }
 
-.market-collection-page .mc-capsule {
-  min-height: 30px;
-  padding: 0 14px;
+.market-collection-page .mc-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.market-collection-page .em-svg-label {
+  font-size: 13.5px;
+}
+
+.market-collection-page .em-svg-value {
+  font-size: 13px;
+}
+
+.market-collection-page .mc-header,
+.market-collection-page .mc-cards,
+.market-collection-page .mc-screen2,
+.market-collection-page .mc-content > .admin-card,
+.market-collection-page .mc-screen2 > .admin-card {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.market-collection-page .mc-content > .tech-fold {
+  margin-bottom: 0;
+}
+
+/* ---------- 紧凑双层刊头 ---------- */
+.market-collection-page .mc-header {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+  padding: 16px 20px;
+}
+
+.market-collection-page .mc-header-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+
+.market-collection-page .mc-header-intro {
+  min-width: 0;
+}
+
+.market-collection-page .mc-header-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.market-collection-page .mc-capsules {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
   border: 1px solid var(--em-border);
   border-radius: 999px;
   background: var(--em-bg);
+}
+
+.market-collection-page .mc-capsule {
+  min-height: 28px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
   color: var(--em-muted);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
+}
+
+.market-collection-page .mc-capsule:hover:not(.mc-capsule--active) {
+  color: var(--em-ink);
 }
 
 .market-collection-page .mc-capsule--active {
-  border-color: var(--em-brand);
   background: var(--em-brand);
   color: #fff;
   font-weight: 600;
 }
 
-/* 覆盖 data-updates.css 的 flex-shrink:0，窄屏时页头操作区整体换行并内部折行 */
-.market-collection-page .admin-page__header { flex-wrap: wrap; }
-.market-collection-page .mc-header-actions {
+.market-collection-page .mc-header-bar {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 8px;
-  flex-shrink: 1;
-  min-width: 0;
-  max-width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--em-border-soft);
 }
 
-/* 第一屏：固定四卡，桌面四列并排 */
+.market-collection-page .mc-header-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.market-collection-page .mc-field-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.market-collection-page .mc-field-inline input,
+.market-collection-page .mc-field-inline select {
+  min-height: 32px;
+  min-width: 0;
+  width: auto;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.market-collection-page .mc-meta-strip {
+  margin-top: 0;
+}
+
+.market-collection-page .mc-btn-compact {
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.market-collection-page .mc-btn-table {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* ---------- 第一屏：固定四卡，桌面四列等高并排 ---------- */
 .market-collection-page .mc-cards {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
-  margin: 14px 0;
+  margin: 0;
 }
 
 .market-collection-page .mc-card {
+  display: flex;
+  flex-direction: column;
   cursor: pointer;
-  border-left: 4px solid var(--em-ok);
+  border-left: 3px solid var(--em-ok);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.market-collection-page .mc-card:hover {
+  box-shadow: 0 2px 10px rgba(23, 43, 54, 0.06);
 }
 
 .market-collection-page .mc-card:focus-visible {
@@ -59,16 +176,89 @@
 .market-collection-page .mc-card--idle,
 .market-collection-page .mc-card--unknown { border-left-color: #94A3B8; }
 
+.market-collection-page .mc-card .admin-card__header {
+  align-items: center;
+  padding: 11px 14px;
+}
+
+.market-collection-page .mc-card .admin-card__header h2 {
+  font-size: 15px;
+  line-height: 1.3;
+}
+
 .market-collection-page .mc-card .admin-card__body {
-  display: grid;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
-  justify-items: start;
+  padding: 12px 14px 13px;
+}
+
+/* 卡片内环形仪表紧凑化，移除内嵌重复边框与重复徽标 */
+.market-collection-page .mc-card .admin-gauge-card {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  gap: 10px;
+}
+
+.market-collection-page .mc-card .em-donut-svg {
+  width: 66px;
+  height: 66px;
+}
+
+.market-collection-page .mc-card .em-donut-arc {
+  fill: none;
+}
+
+.market-collection-page .mc-card .admin-gauge-card__body {
+  gap: 2px;
+}
+
+.market-collection-page .mc-card .admin-gauge-card__body .admin-badge {
+  display: none;
+}
+
+/* 卡片内主比例条数值放大与满宽对齐 */
+.market-collection-page .mc-card .em-mini-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.market-collection-page .mc-card .em-mini-svg {
+  width: 82px;
+  height: 8px;
+}
+
+.market-collection-page .mc-card .em-mini-bar > span {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--em-ink);
+  white-space: nowrap;
+}
+
+.market-collection-page .mc-card .admin-empty {
+  margin: 0;
+  padding: 6px 0;
+  font-size: 13px;
+  color: var(--em-muted);
+}
+
+.market-collection-page .mc-card .admin-metric__hint {
+  margin: 0;
+  line-height: 1.45;
 }
 
 .market-collection-page .mc-card__assets {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px dashed var(--em-border-soft);
 }
 
 .market-collection-page .mc-card__asset {
@@ -83,23 +273,39 @@
 .market-collection-page .mc-lights {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 
-/* 第二屏：桌面双栏并排，窄屏纵向堆叠 */
+.market-collection-page .mc-lights .admin-badge {
+  min-height: 22px;
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+
+/* ---------- 第二屏：桌面双栏等高，跨列项 100% 铺满 ---------- */
 .market-collection-page .mc-screen2 {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 12px;
-  align-items: start;
-  margin-bottom: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: stretch;
+  margin: 0;
 }
 
-.market-collection-page .mc-screen2__left,
-.market-collection-page .mc-screen2__right {
-  display: grid;
-  gap: 12px;
+.market-collection-page .mc-span-full {
+  grid-column: 1 / -1;
+}
+
+.market-collection-page .mc-screen2 > .admin-card {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+}
+
+.market-collection-page .mc-screen2 > .admin-card > .admin-card__body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .market-collection-page .mc-funnel__notes {
@@ -107,79 +313,149 @@
   gap: 2px;
 }
 
+.market-collection-page .mc-funnel__notes p {
+  margin: 0;
+}
+
 .market-collection-page .mc-ondemand {
   display: grid;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 11px 14px;
   border: 1px dashed var(--em-border);
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--em-bg);
 }
 
-.market-collection-page .mc-ondemand__line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+.market-collection-page .mc-ondemand > .admin-metric__label {
   margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.market-collection-page .mc-ondemand__line {
+  display: grid;
+  grid-template-columns: 64px auto 1fr;
+  align-items: center;
+  gap: 10px;
   font-size: 12px;
   color: var(--em-ink);
 }
 
-.market-collection-page .mc-exit {
-  display: grid;
-  gap: 6px;
-  margin-top: 4px;
+.market-collection-page .mc-ondemand__label {
+  font-weight: 600;
+  white-space: nowrap;
 }
 
-.market-collection-page .mc-exit__divider {
-  color: #9CA3AF;
-  font-size: 11px;
-  letter-spacing: 1px;
+.market-collection-page .mc-ondemand__rest {
+  margin-top: 0;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.market-collection-page .mc-exit {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px dashed var(--em-border);
 }
 
 .market-collection-page .mc-exit__row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 8px 12px;
   color: var(--em-muted);
   font-size: 12px;
 }
 
-.market-collection-page .mc-etf-summary__line {
-  display: flex;
-  flex-wrap: wrap;
+.market-collection-page .mc-exit__label {
+  color: var(--em-muted);
+}
+
+/* 第二行全宽：ETF 日线与实时摘要 */
+.market-collection-page .mc-etf-summary .admin-card__header {
   align-items: center;
-  gap: 10px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--em-border-soft);
+}
+
+.market-collection-page .mc-etf-summary__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.market-collection-page .mc-etf-summary__item {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--em-border-soft);
+  border-radius: 6px;
+  background: var(--em-bg);
+  align-content: start;
+}
+
+.market-collection-page .mc-etf-summary__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.market-collection-page .mc-etf-summary__title {
+  font-size: 13px;
+  color: var(--em-ink);
+}
+
+.market-collection-page .mc-etf-summary__item .admin-metric__hint {
+  margin: 0;
+  line-height: 1.5;
+}
+
+/* 四时钟面板与图例 */
+.market-collection-page .mc-attribution__body .tech-fold {
+  margin-bottom: 0;
 }
 
 .market-collection-page .mc-latency-panel {
   display: grid;
-  gap: 6px;
+  gap: 8px;
   justify-items: start;
-  padding-top: 8px;
+  padding-top: 12px;
   border-top: 1px solid var(--em-border-soft);
 }
 
-/* 四时钟分段横条 */
+.market-collection-page .mc-latency-panel > .admin-metric__label,
+.market-collection-page .mc-latency-panel > .admin-metric__hint {
+  margin: 0;
+}
+
 .market-collection-page .mc-latency {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  width: 100%;
   max-width: 100%;
+  min-width: 0;
 }
 
 .market-collection-page .mc-latency__svg {
-  width: 160px;
-  height: 14px;
-  flex: none;
+  width: 260px;
+  max-width: 100%;
+  height: 16px;
+  flex: 1 1 auto;
+  min-width: 48px;
+}
+
+.market-collection-page .mc-latency-panel .mc-latency {
+  width: 100%;
+  max-width: 420px;
 }
 
 .market-collection-page .mc-latency--compact .mc-latency__svg {
-  width: 120px;
+  width: auto;
+  max-width: 112px;
+  min-width: 44px;
+  height: 14px;
+  flex: 1 1 auto;
 }
 
 .market-collection-page .mc-latency__svg:focus-visible {
@@ -207,47 +483,111 @@
 
 .market-collection-page .mc-latency__total {
   font-size: 11px;
+  font-weight: 600;
   color: var(--em-ink);
   white-space: nowrap;
 }
 
 .market-collection-page .mc-latency__empty {
   color: var(--em-muted);
+  font-size: 12px;
 }
 
-/* 第三屏：6 列明细 */
+.market-collection-page .mc-latency-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 11px;
+  color: var(--em-muted);
+}
+
+.market-collection-page .mc-latency-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.market-collection-page .mc-latency-legend__dot {
+  display: inline-block;
+  width: 10px;
+  height: 6px;
+  border-radius: 1px;
+}
+
+.market-collection-page .mc-latency-legend__dot--brand { background: var(--em-brand); }
+.market-collection-page .mc-latency-legend__dot--warning { background: var(--em-warn); }
+.market-collection-page .mc-latency-legend__dot--unknown { background: #94A3B8; }
+.market-collection-page .mc-latency-legend__dot--threshold {
+  width: 2px;
+  height: 10px;
+  background: var(--em-danger);
+}
+
+/* ---------- 第三屏：工具栏与 6 列明细 ---------- */
 .market-collection-page .mc-toolbar {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 10px;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 0 0 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--em-border-soft);
 }
 
 .market-collection-page .mc-only {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--em-border);
+  border-radius: 999px;
+  background: var(--em-bg);
   font-size: 12px;
+  font-weight: 600;
   color: var(--em-ink);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.market-collection-page .mc-only input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  min-width: 15px;
+  min-height: 15px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--em-brand);
+  cursor: pointer;
+}
+
+.market-collection-page .mc-search-field input {
+  min-width: 190px;
+}
+
+.market-collection-page .mc-export-btn {
+  margin-left: auto;
 }
 
 .market-collection-page .mc-table {
   table-layout: fixed;
   width: 100%;
+  min-width: 680px;
 }
 
 .market-collection-page .mc-table th,
 .market-collection-page .mc-table td {
   word-break: break-word;
-  vertical-align: top;
+  vertical-align: middle;
 }
 
-.market-collection-page .mc-table th:nth-child(1) { width: 19%; }
+.market-collection-page .mc-table th:nth-child(1) { width: 17%; }
 .market-collection-page .mc-table th:nth-child(2) { width: 24%; }
-.market-collection-page .mc-table th:nth-child(3) { width: 19%; }
+.market-collection-page .mc-table th:nth-child(3) { width: 23%; }
 .market-collection-page .mc-table th:nth-child(4) { width: 12%; }
-.market-collection-page .mc-table th:nth-child(5) { width: 16%; }
-.market-collection-page .mc-table th:nth-child(6) { width: 10%; }
+.market-collection-page .mc-table th:nth-child(5) { width: 15%; }
+.market-collection-page .mc-table th:nth-child(6) { width: 9%; }
 
 .market-collection-page .mc-skew--over {
   color: var(--em-warn);
@@ -260,8 +600,8 @@
 
 .market-collection-page .mc-detail {
   display: grid;
-  gap: 4px;
-  padding: 6px 4px;
+  gap: 5px;
+  padding: 8px 4px;
 }
 
 .market-collection-page .mc-detail__line {
@@ -287,7 +627,7 @@
 }
 
 .market-collection-page .mc-pending-note {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   padding: 8px 12px;
   border-left: 3px solid var(--em-warn);
   background: #FFFBEF;
@@ -301,11 +641,22 @@
   border-radius: 8px;
 }
 
+/* ETF 视图嵌入旧页：全宽显示并隐藏重复刊头与重复口径折叠 */
 .market-collection-page .mc-legacy {
   min-width: 0;
+  width: 100%;
 }
 
-/* 窄屏：四卡两列 → 单列，双栏堆叠，避免横向滚动 */
+.market-collection-page .mc-legacy .etf-collection-page {
+  padding-bottom: 0;
+}
+
+.market-collection-page .mc-legacy .admin-page__header,
+.market-collection-page .mc-legacy [data-testid="ec-caliber"] {
+  display: none;
+}
+
+/* ---------- 响应式断点 ---------- */
 @media (max-width: 1100px) {
   .market-collection-page .mc-cards {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -313,33 +664,111 @@
 }
 
 @media (max-width: 900px) {
-  .market-collection-page .mc-screen2 {
+  .market-collection-page .mc-screen2,
+  .market-collection-page .mc-etf-summary__grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .market-collection-page .mc-header-actions {
+  .market-collection-page .mc-export-btn {
+    margin-left: 0;
+  }
+
+  .market-collection-page .mc-header-nav,
+  .market-collection-page .mc-header-filters {
     width: 100%;
   }
 }
 
 @media (max-width: 600px) {
+  body.page-etf-collection .shell-main {
+    padding: 14px 12px 24px;
+  }
+
+  .market-collection-page .mc-header {
+    padding: 14px;
+  }
+
   .market-collection-page .mc-cards {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .market-collection-page .mc-etf-summary .admin-card__header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .market-collection-page .mc-ondemand__line {
+    grid-template-columns: 56px auto auto;
+    gap: 6px;
+  }
+
+  .market-collection-page .mc-ondemand__line .em-mini-svg {
+    width: 56px;
+  }
+
+  .market-collection-page .mc-table {
+    min-width: 0;
+  }
+
   .market-collection-page .mc-table th:nth-child(3),
-  .market-collection-page .mc-table td:nth-child(3) {
+  .market-collection-page .mc-table td:nth-child(3),
+  .market-collection-page .mc-table th:nth-child(5),
+  .market-collection-page .mc-table td:nth-child(5) {
     display: none;
+  }
+
+  .market-collection-page .mc-table th:nth-child(1) { width: 28%; }
+  .market-collection-page .mc-table th:nth-child(2) { width: 34%; }
+  .market-collection-page .mc-table th:nth-child(4) { width: 20%; }
+  .market-collection-page .mc-table th:nth-child(6) { width: 18%; }
+
+  .market-collection-page .mc-header-filters,
+  .market-collection-page .mc-header-nav,
+  .market-collection-page .mc-toolbar {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .market-collection-page .mc-field-inline {
+    flex: 1 1 100%;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .market-collection-page .mc-field-inline input,
+  .market-collection-page .mc-field-inline select,
+  .market-collection-page .mc-search-field input {
+    flex: 1 1 0;
+    min-width: 0;
+    width: 0;
+  }
+
+  .market-collection-page .mc-meta-strip .admin-pill {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .market-collection-page .em-mini-bar {
+    flex-wrap: wrap;
+  }
+
+  .market-collection-page .mc-exit__row {
+    align-items: flex-start;
   }
 }
 
 /* ============ 纸感研报主题（沿用 body.page-etf-collection 令牌） ============ */
-body.page-etf-collection .market-collection-page .mc-capsule {
+body.page-etf-collection .market-collection-page .mc-capsules,
+body.page-etf-collection .market-collection-page .mc-capsule,
+body.page-etf-collection .market-collection-page .mc-card,
+body.page-etf-collection .market-collection-page .mc-only,
+body.page-etf-collection .market-collection-page .mc-card__asset {
   border-radius: 2px;
 }
 
-body.page-etf-collection .market-collection-page .mc-card {
-  border-radius: 2px;
+body.page-etf-collection .market-collection-page .mc-capsules {
+  background: var(--paper-deep);
 }
 
 body.page-etf-collection .market-collection-page .mc-card--ok { border-left-color: var(--accent); }
@@ -357,11 +786,34 @@ body.page-etf-collection .market-collection-page .mc-pending-note {
   background: var(--amber-soft);
 }
 
-body.page-etf-collection .market-collection-page .mc-ondemand {
+body.page-etf-collection .market-collection-page .mc-ondemand,
+body.page-etf-collection .market-collection-page .mc-etf-summary__item,
+body.page-etf-collection .market-collection-page .mc-only {
   border-radius: 2px;
   background: var(--paper-deep);
 }
 
+body.page-etf-collection .market-collection-page .em-donut-track {
+  stroke: var(--line-soft);
+}
+
+body.page-etf-collection .market-collection-page .em-svg-track {
+  fill: var(--line-soft);
+}
+
+body.page-etf-collection .market-collection-page .em-tone-unknown {
+  stroke: var(--quiet);
+  fill: var(--quiet);
+}
+
+body.page-etf-collection .market-collection-page .mc-latency-legend__dot--unknown {
+  background: var(--quiet);
+}
+
 body.page-etf-collection .market-collection-page .mc-latency__threshold {
   stroke: var(--plum);
+}
+
+body.page-etf-collection .market-collection-page .mc-latency-legend__dot--threshold {
+  background: var(--plum);
 }

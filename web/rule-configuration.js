@@ -26,9 +26,12 @@
     if(rule.triggers!=null)a.addEventListener("click",e=>{
       if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
       const dates=range?.start&&range?.end?range.start+" 至 "+range.end+" · ":"";
-      const amount=rule.net_impact_cny==null||!rule.decided?"待评估":Number(rule.net_impact_cny).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:2})+" 元";
+      const fmtCny=v=>Number(v).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:2});
+      const amount=rule.net_impact_cny==null||!rule.decided?"待评估":fmtCny(rule.net_impact_cny)+" 元";
+      const split=rule.decided&&rule.avoided_risk_cny!=null&&rule.missed_profit_cny!=null
+        ?"（规避 +"+fmtCny(rule.avoided_risk_cny)+" / 丢失 "+fmtCny(rule.missed_profit_cny)+"）":"";
       feedback={scope,id,range,text:dates+"触发 "+rule.triggers+" 次 · 已判定 "+(rule.decided||0)+" 次 · "+
-        (rule.diagnostic?"诊断项":"单规则")+"估算净贡献 "+amount};
+        (rule.diagnostic?"诊断项":"单规则")+"估算净贡献 "+amount+split};
     });
     return a;
   }

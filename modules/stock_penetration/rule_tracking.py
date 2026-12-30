@@ -48,7 +48,7 @@ from modules.strategy_hermes.v22_views import read_live_account
 
 from . import TRACKS
 
-EVAL_VERSION = "stk-pen-rule-tracking-v3"
+EVAL_VERSION = "stk-pen-rule-tracking-v4"
 STANDARD_CAPITAL = Decimal("50000.00")
 # 30 bps round-trip cost for A-share stocks (7.5 bps fee + 7.5 bps slippage per side).
 STOCK_RULES = ExecutionRules(
@@ -1353,26 +1353,39 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
                           budget_override=budget)
 
     # Deduplicate per (rule_id, trade_date, symbol) and cross-rule ENTRY_BLOCK (trade_date, symbol).
-    # Parent-ETF upstream rules are capped at the regime's daily slot limit to prevent multi-slot inflation.
+    # All ENTRY_BLOCK rules are capped per day at the regime slot limit; cross-rule virtual slots cap at max_slots.
     seen_rule = set()
     seen_entry = set()
     parent_daily = Counter()
+    entry_slot_daily = Counter()
+    max_slots = CAPS["BULL_OFFENSE"][0]
     for ev in events:
         key = (ev["rule_id"], ev["trade_date"], ev["symbol"])
         is_primary = key not in seen_rule
         seen_rule.add(key)
-        if ev["rule_id"] in ("STK_SIGNAL_PHASE_OR_REUSE", "STK_PARENT_ETF_UNREADY") and is_primary:
+        if ev["mechanism"] == "ENTRY_BLOCK" and is_primary and ev.get("touch_first") != "UNFILLABLE":
             day_cap = (CAPS.get(ev["regime"]) or CAPS["RANGE_ROTATION"])[0]
             if parent_daily[(ev["rule_id"], ev["trade_date"])] >= day_cap:
                 is_primary = False
+                if "超出当档席位上限" not in (ev.get("detail") or ""):
+                    ev["detail"] = (ev.get("detail") or "") + "；超出当档席位上限·未累加"
             else:
                 parent_daily[(ev["rule_id"], ev["trade_date"])] += 1
         ev["dedup_primary"] = is_primary
         is_diag = RULES[ev["rule_id"]]["diagnostic"]
         if ev["mechanism"] == "ENTRY_BLOCK" and not is_diag and is_primary:
             ek = (ev["trade_date"], ev["symbol"])
-            ev["_entry_primary"] = ek not in seen_entry
-            seen_entry.add(ek)
+            if ek in seen_entry:
+                ev["_entry_primary"] = False
+            elif ev.get("touch_first") == "UNFILLABLE":
+                seen_entry.add(ek)
+                ev["_entry_primary"] = True
+            elif entry_slot_daily[ev["trade_date"]] < max_slots:
+                seen_entry.add(ek)
+                entry_slot_daily[ev["trade_date"]] += 1
+                ev["_entry_primary"] = True
+            else:
+                ev["_entry_primary"] = False
         else:
             ev["_entry_primary"] = False
 
@@ -1418,12 +1431,12 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
         if (e["_entry_primary"] if e["mechanism"] == "ENTRY_BLOCK" else e["dedup_primary"])
     ]
 
-    def _bucket(bucket_id, label, bucket_rules, triggers_count, primary_rows):
+    def _bucket(bucket_id, label, bucket_rules, triggers_count, primary_rows, *, global_rows=None):
         bc = Counter(e["verdict"] for e in primary_rows)
         b_decided = bc["AVOIDED_RISK"] + bc["MISSED_PROFIT"] + bc["NEUTRAL"]
         b_priced = [e for e in primary_rows if e["_impact"] is not None]
         b_av, b_ms, b_net = _gross_split(b_priced)
-        return dict(
+        out = dict(
             id=bucket_id, label=label,
             catalog_rules=len(bucket_rules),
             live_connected_rules=0,
@@ -1438,12 +1451,19 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             net_impact_cny=str(b_net),
             verdict=None if not b_priced else _signed_verdict(b_net),
         )
+        if global_rows is not None:
+            g_av, g_ms, g_net = _gross_split(global_rows)
+            out["attributed_avoided_risk_cny"] = str(g_av)
+            out["attributed_missed_profit_cny"] = str(g_ms)
+            out["attributed_net_impact_cny"] = str(g_net)
+        return out
 
     categories_out = []
     for cat_id, cat_label in CATEGORIES:
         cat_rules = [s for s in summary if s["category"] == cat_id]
         cat_counted = [e for e in counted if e["category"] == cat_id]
         seen_cat = set()
+        cat_day_slots = Counter()
         cat_primary = []
         for e in cat_counted:
             if e["mechanism"] == "ENTRY_BLOCK":
@@ -1453,10 +1473,20 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
                 if ek in seen_cat:
                     continue
                 seen_cat.add(ek)
-                cat_primary.append(e)
+                if e.get("touch_first") == "UNFILLABLE":
+                    cat_primary.append(e)
+                else:
+                    day_cap = (CAPS.get(e["regime"]) or CAPS["RANGE_ROTATION"])[0]
+                    if cat_day_slots[e["trade_date"]] < day_cap:
+                        cat_day_slots[e["trade_date"]] += 1
+                        cat_primary.append(e)
             elif e["dedup_primary"]:
                 cat_primary.append(e)
-        categories_out.append(_bucket(cat_id, cat_label, cat_rules, len(cat_counted), cat_primary))
+        cat_global = [
+            e for e in cat_counted
+            if (e["_entry_primary"] if e["mechanism"] == "ENTRY_BLOCK" else e["dedup_primary"])
+        ]
+        categories_out.append(_bucket(cat_id, cat_label, cat_rules, len(cat_counted), cat_primary, global_rows=cat_global))
 
     mechanisms_out = []
     for mech_id, mech_label in MECHANISMS:

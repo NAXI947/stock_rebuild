@@ -4,7 +4,7 @@
 
 ## 个股交易规则追踪的刷新方式
 
-`stk-pen-rule-tracking-v3` 将三日先达 +2.2% / −2.0% 与动态退出分列，将非入场母基阶段（`STK_SIGNAL_PHASE_OR_REUSE`）单列为诊断，并对母基轨道保留 `REPLAY` 因果模拟净收益。两榜同股率只在纯榜和融合榜都有首选标的的样本中，统计两榜首选相同的比例。个股门限收益只取有个股版本且已退出的样本（严禁使用 ETF 门限）。未成交的拦截事件保留触发原因，缺入场价不以收盘价补算。母 ETF 参数仅用于 ETF 对照。图表累加每日均值，缺值断线。研究页按共享连接的 `datasets/stock-penetration` 更新刷新。详见[门限与对账](stock-exit-thresholds.md)。
+`stk-pen-rule-tracking-v4` 将三日先达 +2.2% / −2.0% 与动态退出分列，将非入场母基阶段（`STK_SIGNAL_PHASE_OR_REUSE`）单列为诊断，并对母基轨道保留 `REPLAY` 因果模拟净收益；所有 `ENTRY_BLOCK` 规则单日 `dedup_primary` 均按当档席位上限封顶，跨规则总账新增虚拟席位上限 `5` 席，分类卡主数字展示归属总账值并内联每条规则的双边规避/丢失金额或 T+1 避跌/踏空笔数。两榜同股率只在纯榜和融合榜都有首选标的的样本中，统计两榜首选相同的比例。个股门限收益只取有个股版本且已退出的样本（严禁使用 ETF 门限）。未成交的拦截事件保留触发原因，缺入场价不以收盘价补算。母 ETF 参数仅用于 ETF 对照。图表累加每日均值，缺值断线。研究页按共享连接的 `datasets/stock-penetration` 更新刷新。详见[门限与对账](stock-exit-thresholds.md)。
 
 页面和 CSV 导出按请求读取已保存的研究记录，不触发行情采集。新轮次入库、历史回放补齐、成交或退出记录修订、日线补采、交易日历与策略参数变化，都可能影响相同日期范围的结果。系统核对实际计算输入，内容一致时复用四轨模拟和规则归因。账户最新市值单独变化时无需重算。每次响应仍按读取时刻显示当前生效的门限，历史事件继续按各自的决策时点取值。
 
@@ -111,9 +111,9 @@ worker 的维护线程每 5 分钟检查一次，交易日只在 09:00 前和 15
 
 所有机制统一使用 `rule_impact_cny > 0` 表示规则带来正向贡献（少亏或保住利润），`< 0` 表示负向代价（少赚或扩大回撤）：
 
-- **`ENTRY_BLOCK`**（评估版本 `restriction-impact-v7`）：
-  - **双侧透明**：所有规则、分类、机制及顶部汇总同时输出 `avoided_risk_cny`（规避风险，正向之和 `≥0`）、`missed_profit_cny`（丢失利润，负向之和 `≤0`）及 `net_impact_cny`（净贡献）；页面在保持 7 列以内的前提下同步显示双侧金额。
-  - **顺位降级诊断（`PRIORITY_DEMOTION_UNFILLED`）**：仅作全天五轮排尾诊断，已剔除同板块次选（`SECTOR_LOWER_RANK`）及在持/板块占用（`SKIP_ACTIVE` / `SECTOR_OCCUPIED`）样本，并按当日档位席位上限封顶，明细标注当轮实因，不计入顶部合计。
+- **`ENTRY_BLOCK`**（评估版本 `restriction-impact-v8`）：
+  - **双侧透明与卡片总账对齐**：所有规则、分类、机制及顶部汇总同时输出 `avoided_risk_cny`（规避风险，正向之和 `≥0`）、`missed_profit_cny`（丢失利润，负向之和 `≤0`）及 `net_impact_cny`（净贡献）。分类卡片顶部主数字统一展示跨类去重后的总账归属净贡献（`attributed_*`），单类独立额下沉为辅助说明；卡片内每条已触发规则及「规则与参数」跳转提示均同步显示双边规避/丢失金额。
+  - **单规则席位封顶与顺位降级诊断（`PRIORITY_DEMOTION_UNFILLED`）**：所有 `ENTRY_BLOCK` 规则（除 `SAME_DAY_BOUGHT` / `UNFILLABLE` 及已单独处理的 `LIMIT_*` 规则外）单日 `dedup_primary` 均按当档席位上限截断，分类内 `ENTRY_BLOCK` 同日同 ETF 去重后同样按当档席位封顶；`PRIORITY_DEMOTION_UNFILLED` 仅作全天五轮排尾诊断，已剔除同板块次选（`SECTOR_LOWER_RANK`）及在持/板块占用（`SKIP_ACTIVE` / `SECTOR_OCCUPIED`）样本，明细标注当轮实因，不计入顶部合计。
   - **跨规则全局总账（`global_primary`）**：同日同 ETF 优先保留已定价的实质交易风控（避免早盘 `0 元` 或 `SKIP_ACTIVE` / `SECTOR_LOWER_RANK` 遮蔽后续 `STOP_COOLDOWN_TODAY`、`PRICE_DEVIATION_CANCEL`），并按账户 5 席位物理上限封顶单日新增虚拟仓位（`SAME_DAY_BOUGHT` / `UNFILLABLE` 不占新席位）；在途 `ADD` 单计入资金预占。
   - **买入价**：取决策时刻（拦截、撤单或报告发布的那一刻）之前最新的保存报价，用卖一价，没有卖一时用最新价。来源是 TickFlow 全池观测和账户自己的秒级报价（`v22_quotes`），两者同时命中时取观测时间更近的一条。报告期跳过的记录，查到的报价不早于候选冻结报价时才采用，否则沿用候选的冻结参考价。成交前撤单若订单已留存撤单时的价格（追高校验的 `last_price`）则直接使用。
   - **因果持仓推演（零未来函数）**：`restriction_impacts` 通过 `_parameters_at`、`revision_history`（`_revision_at`）及 `_holding_day_schedule` 严格按事件发生时刻及后续各持仓日 09:00 盘前**已生效**的三档门限版本（`exit_parameter_sets` / `parameter_history`）、入场前已收盘 20 日 ATR 与前收盘大盘档位逐日调用 `ratchet_v22.reprice` / `apply_parameters`，绝不把后续门限修改回溯到更早事件。同时同步硬止损、保本止盈、目标减半、移动止盈、滞涨退出、持有上限（含实测 ATR 强势豁免延展最多 2 日）及账户佣金滑点。容量计算先重建查询开始前的历史影子占用，再输出区间内的触发。容量影子槽位池排除 `sys_risk_at_open=true` 的历史未跟仓位。每条规则及五大机制卡片按当前策略修订动态标注 `live_connected`（`实盘已接入` / `尚未接入`）。

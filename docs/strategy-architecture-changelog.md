@@ -1,5 +1,15 @@
 # 策略与架构变更记录
 
+## 2026-12-30 · 交易规则分类卡总账口径对齐与单规则席位封顶（`v8` / `v4`）
+
+已完成本地与调测服务器全量验收，按盘中研判空窗发布上线。
+
+1. **ETF 规则追踪（`restriction-impact-v8`）**：将单日当档席位上限从 `PRIORITY_DEMOTION_UNFILLED` 推广至所有 `ENTRY_BLOCK` 规则（排除 `SAME_DAY_BOUGHT` / `UNFILLABLE` 及已单独处理的 `LIMIT_*`），分类汇总 `categories` 的 `ENTRY_BLOCK` 同样按 `(trade_date, etf)` 去重并按当档席位封顶。
+2. **个股规则追踪（`stk-pen-rule-tracking-v4`）**：所有 `ENTRY_BLOCK` 单规则及分类内 `ENTRY_BLOCK` 按当档席位上限封顶，跨规则总账新增虚拟席位封顶 `5` 席；`categories` 补充 `attributed_avoided_risk_cny`、`attributed_missed_profit_cny`、`attributed_net_impact_cny`。
+3. **前端展示（`web/app.js`、`web/stock-penetration.js`、`web/rule-configuration.js`）**：五张风控分类卡片顶部主数字与副行改为跨类去重计入总账的归属金额及双边拆分，单类独立额下沉为带双边拆分的辅助说明；卡片内每条已触发规则摘要及「规则与参数」跳转提示均同步展示双边规避/丢失金额（未定门限实股规则展示 `T+1 避跌 / 踏空` 笔数）。
+
+入口文档：[ETF 交易规则追踪](candidate-validation.md)、[个股门限与追踪](stock-exit-thresholds.md)。
+
 ## 2026-12-29 · 交易规则追踪与策略回测防失真修复（双侧展示规避风险与丢失利润）
 
 完成本地修复，待发布。针对全系统核查发现的回测失真与净额掩盖踏空问题，同步升级评估口径并严守 `account_v22.py` 判定顺序与状态摘要不变：

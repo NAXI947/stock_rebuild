@@ -28,13 +28,13 @@ test("directory searches name/id and loads actual frozen indicators for the sele
   const r=harness().RuleConfiguration,screen=new Node("main"),calls=[];
   const rules=[{rule_id:"STK_ADV5_LIQUIDITY",name:"流动性",category_label:"范围",condition:"近五日均额",config:{editor:"fixed",fields:["adv5_min_cny"],note:"冻结参数"}},
     {rule_id:"EXIT",name:"退出",category_label:"退出",condition:"门限",config:{editor:"stock-exit"}}];
-  r.link("stock",{...rules[0],triggers:9,decided:6,net_impact_cny:"-150.20"},undefined,{start:"2026-12-01",end:"2026-12-28"}).listeners.click({});
+  r.link("stock",{...rules[0],triggers:9,decided:6,avoided_risk_cny:"120.00",missed_profit_cny:"-270.20",net_impact_cny:"-150.20"},undefined,{start:"2026-12-01",end:"2026-12-28"}).listeners.click({});
   await r.directory({screen,scope:"stock",ruleId:"STK_ADV5_LIQUIDITY",apiRoot:"/api",isCurrent:()=>true,navigate(){},api:async p=>{
     calls.push(p);return p.includes("rule-configuration")?{rules}:{research:{strategy_version:"v1.4",adv5_min_cny:"200000000"}};
   }});
   assert.deepEqual(calls,["/api/rule-configuration?scope=stock","/api/module-policies"]);
   assert.ok(screen.all().some(n=>n.textContent==="200,000,000"));
-  assert.ok(screen.all().some(n=>n.textContent?.includes("2026-12-01 至 2026-12-28 · 触发 9 次 · 已判定 6 次 · 单规则估算净贡献 -150.20 元")));
+  assert.ok(screen.all().some(n=>n.textContent?.includes("2026-12-01 至 2026-12-28 · 触发 9 次 · 已判定 6 次 · 单规则估算净贡献 -150.20 元（规避 +120.00 / 丢失 -270.20）")));
   const fold={open:false};let focused=false;
   r.restore("stock",{querySelector:selector=>{
     assert.match(selector,/STK_ADV5_LIQUIDITY/);

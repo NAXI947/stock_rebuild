@@ -29,7 +29,7 @@ from . import red_light_skips
 LIVE_START = "2026-12-07"
 STANDARD_CAPITAL = Decimal("50000.00")
 LOT = 100
-EVAL_VERSION = "restriction-impact-v7"
+EVAL_VERSION = "restriction-impact-v8"
 ATR_LAG_DAYS = 2
 # Sessions after max_days that the strong-trend exemption of the time exit can extend a holding by.
 ATR_EXEMPT_DAYS = 2
@@ -1463,7 +1463,7 @@ def _calculate(data, days, markets, runs, events, capital, real_cycles, buy_orde
     # so the same withheld lot is never counted three times.
     # Candidates blocked past the 5-slot / 90% ceiling are swap comparisons against actual holdings and never
     # add to the regime-limit net impact.
-    seen_rule, bull_daily, pdu_daily = set(), Counter(), Counter()
+    seen_rule, bull_daily, rule_daily = set(), Counter(), Counter()
     for row in rows:
         target = row["cycle_id"] or row["etf"]
         if row["mechanism"] == "EXIT_HOLD" and row["cycle_id"]:
@@ -1483,13 +1483,14 @@ def _calculate(data, days, markets, runs, events, capital, real_cycles, buy_orde
                 is_primary = False
             else:
                 bull_daily[row["trade_date"]] += 1
-        elif row["rule_id"] == "PRIORITY_DEMOTION_UNFILLED" and is_primary:
+        elif row["mechanism"] == "ENTRY_BLOCK" and is_primary and row.get("touch_first") not in ("SAME_DAY_BOUGHT", "UNFILLABLE"):
             day_cap = (CAPS.get(row["regime"]) or CAPS["RANGE_ROTATION"])[0]
-            if pdu_daily[row["trade_date"]] >= day_cap:
+            if rule_daily[(row["rule_id"], row["trade_date"])] >= day_cap:
                 is_primary = False
-                row["detail"] += "；超出当档席位上限·未累加"
+                if "超出当档席位上限" not in (row.get("detail") or ""):
+                    row["detail"] = (row.get("detail") or "") + "；超出当档席位上限·未累加"
             else:
-                pdu_daily[row["trade_date"]] += 1
+                rule_daily[(row["rule_id"], row["trade_date"])] += 1
         row["dedup_primary"] = is_primary
 
     # Cross-rule global primary selection:
@@ -1605,18 +1606,14 @@ def _calculate(data, days, markets, runs, events, capital, real_cycles, buy_orde
     for cat_id, cat_label in CATEGORIES:
         cat_rules = [s for s in summary if s["category"] == cat_id]
         cat_counted = [r for r in counted if r["category"] == cat_id]
-        seen_cat_entry = set()
+        cat_entry_by_day_etf = defaultdict(list)
         seen_cat_hold = set()
         cat_primary = []
         for r in cat_counted:
             if not r["dedup_primary"]:
                 continue
             if r["mechanism"] == "ENTRY_BLOCK":
-                ek = (r["trade_date"], r["etf"])
-                if ek in seen_cat_entry:
-                    continue
-                seen_cat_entry.add(ek)
-                cat_primary.append(r)
+                cat_entry_by_day_etf[(r["trade_date"], r["etf"])].append(r)
             elif r["mechanism"] == "EXIT_HOLD":
                 hk = (r["cycle_id"] or r["etf"], r["_hold_batch"])
                 if hk in seen_cat_hold:
@@ -1625,6 +1622,29 @@ def _calculate(data, days, markets, runs, events, capital, real_cycles, buy_orde
                 cat_primary.append(r)
             else:
                 cat_primary.append(r)
+        cat_reps_by_day = defaultdict(list)
+        for (day, _etf), group_rows in cat_entry_by_day_etf.items():
+            winner = min(
+                group_rows,
+                key=lambda r: (
+                    r["touch_first"] in ("UNFILLABLE", "BOTH"),
+                    r["rule_id"] in structural_rules,
+                    r["_impact"] is None,
+                    r["at"],
+                ),
+            )
+            cat_reps_by_day[day].append(winner)
+        for day, reps in cat_reps_by_day.items():
+            slot_used = 0
+            ordered = sorted(reps, key=lambda r: (r["rule_id"] in structural_rules, r["at"]))
+            for r in ordered:
+                if r["touch_first"] in ("SAME_DAY_BOUGHT", "UNFILLABLE"):
+                    cat_primary.append(r)
+                else:
+                    day_cap = (CAPS.get(r["regime"]) or CAPS["RANGE_ROTATION"])[0]
+                    if slot_used < day_cap:
+                        cat_primary.append(r)
+                        slot_used += 1
         cat_global = [r for r in cat_counted if r["_global_primary"]]
         categories_out.append(_bucket(cat_id, cat_label, cat_rules, len(cat_counted), cat_primary, global_rows=cat_global))
 

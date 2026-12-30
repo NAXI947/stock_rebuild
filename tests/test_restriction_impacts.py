@@ -563,6 +563,12 @@ class RestrictionImpactsIntegration(unittest.TestCase):
             audit=[
                 dict(event="octop-d1", etf="510100.SH", reason="SECTOR_LOWER_RANK",
                      published_at="2026-12-16T09:38:00+08:00", last_price="1.000"),
+                dict(event="octop-d1", etf="510700.SH", reason="SECTOR_LOWER_RANK",
+                     published_at="2026-12-16T09:38:00+08:00", last_price="1.000"),
+                dict(event="octop-d1", etf="510800.SH", reason="SECTOR_LOWER_RANK",
+                     published_at="2026-12-16T09:38:00+08:00", last_price="1.000"),
+                dict(event="octop-d1", etf="510900.SH", reason="SECTOR_LOWER_RANK",
+                     published_at="2026-12-16T09:38:00+08:00", last_price="1.000"),
                 dict(event="octop-d1", etf="510200.SH", reason="SKIP_ACTIVE",
                      published_at="2026-12-16T09:38:00+08:00", last_price="1.000"),
                 dict(event="octop-d2", etf="510200.SH", reason="SKIP_STOPPED_TODAY",
@@ -594,15 +600,18 @@ class RestrictionImpactsIntegration(unittest.TestCase):
         # All ETFs rally +3% -> STOP_COOLDOWN_TODAY misses profit and MUST be global_primary.
         self.bars.add("2026-12-17", [
             dict(ts_code=c, open=1.03, high=1.04, low=1.02, close=1.035)
-            for c in ("510100.SH", "510200.SH", "510300.SH", "510400.SH", "510500.SH", "510600.SH")
+            for c in ("510100.SH", "510200.SH", "510300.SH", "510400.SH", "510500.SH", "510600.SH",
+                      "510700.SH", "510800.SH", "510900.SH")
         ])
         now = datetime(2026, 12, 23, 15, 30, tzinfo=CHINA)
         res = ri.read(self.ledger, DAYS, "start=2026-12-16&end=2026-12-16", now=now)
-        self.assertEqual(res["label_version"], "restriction-impact-v7")
+        self.assertEqual(res["label_version"], "restriction-impact-v8")
         pdu = [e for e in res["events"] if e["rule_id"] == "PRIORITY_DEMOTION_UNFILLED"]
         self.assertNotIn("510100.SH", {e["etf"] for e in pdu})
-        # RANGE_ROTATION default slot cap is 3 (when no market series is seeded).
+        # RANGE_ROTATION default slot cap is 3 (when no market series is seeded); applies to every ENTRY_BLOCK rule.
         self.assertEqual(sum(1 for e in pdu if e["dedup_primary"]), 3)
+        slr = next(r for r in res["rules"] if r["rule_id"] == "SECTOR_LOWER_RANK")
+        self.assertEqual((slr["triggers"], slr["unique_targets"]), (4, 3))
         cd = next(e for e in res["events"] if e["rule_id"] == "STOP_COOLDOWN_TODAY")
         sa = next(e for e in res["events"] if e["rule_id"] == "SKIP_ACTIVE_OR_SECTOR")
         self.assertTrue(cd["global_primary"])

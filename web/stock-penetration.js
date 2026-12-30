@@ -1001,14 +1001,35 @@
           paint();
         };
         cardEl.addEventListener("click", toggle);
+        const hasAttr = cat.attributed_net_impact_cny != null;
+        const mainNet = hasAttr ? cat.attributed_net_impact_cny : cat.net_impact_cny;
+        const mainAv = cat.attributed_avoided_risk_cny ?? cat.avoided_risk_cny;
+        const mainMs = cat.attributed_missed_profit_cny ?? cat.missed_profit_cny;
+        const verdict = (hasAttr && cat.attributed_net_impact_cny !== cat.net_impact_cny)
+          ? (cat.decided ? (Number(mainNet) > 0 ? "AVOIDED_RISK" : Number(mainNet) < 0 ? "MISSED_PROFIT" : "NEUTRAL") : null)
+          : cat.verdict;
+        const catRules = rules.filter((r) => r.category === cat.id && r.triggers > 0);
+        const fmtSrtBrief = (r) => {
+          if (r.decided > 0 && r.avoided_risk_cny != null && r.missed_profit_cny != null) {
+            return `${r.name} ${srtSignedCny(r.net_impact_cny)}（避 ${srtSignedCny(r.avoided_risk_cny)} / 失 ${srtSignedCny(r.missed_profit_cny)}）`;
+          }
+          if (r.decided === 0 && ((r.t1_avoided_count || 0) + (r.t1_missed_count || 0) > 0)) {
+            return `${r.name}（T+1 避跌 ${r.t1_avoided_count} / 踏空 ${r.t1_missed_count}）`;
+          }
+          return `${r.name}（${r.triggers} 次）`;
+        };
         const head = el("div", undefined, "sp-cat-head");
-        head.append(el("strong", cat.label), srtVerdictPill({mechanism: "ENTRY_BLOCK"}, cat.triggers, cat.decided, cat.verdict));
+        head.append(el("strong", cat.label), srtVerdictPill({mechanism: "ENTRY_BLOCK"}, cat.triggers, cat.decided, verdict));
         cardEl.append(
           head,
-          el("strong", `${srtSignedCny(cat.net_impact_cny)} 元`, "sp-cat-val " + srtTone(cat.net_impact_cny)),
-          el("small", `${cat.active_rules}/${cat.catalog_rules} 项触发 · 正 ${cat.positive_count} / 负 ${cat.negative_count}` + (cat.avoided_risk_cny != null ? ` · 规避 ${srtSignedCny(cat.avoided_risk_cny)} / 丢失 ${srtSignedCny(cat.missed_profit_cny)}` : ""), "muted"),
-          el("small", "研究模式（尚未接入实盘发单）", "muted")
+          el("strong", `${srtSignedCny(mainNet)} 元`, "sp-cat-val " + srtTone(mainNet)),
+          el("small", `${cat.active_rules}/${cat.catalog_rules} 项触发 · 正 ${cat.positive_count} / 负 ${cat.negative_count}` + (mainAv != null ? ` · 规避 ${srtSignedCny(mainAv)} / 丢失 ${srtSignedCny(mainMs)}` : ""), "muted"),
+          el("small", catRules.length ? catRules.map(fmtSrtBrief).join(" · ") : "研究模式（尚未接入实盘发单）", "muted")
         );
+        if (hasAttr && cat.attributed_net_impact_cny !== cat.net_impact_cny) {
+          const subDual = cat.avoided_risk_cny != null ? `（避 ${srtSignedCny(cat.avoided_risk_cny)} / 失 ${srtSignedCny(cat.missed_profit_cny)}）` : "";
+          cardEl.append(el("small", `单类独立（未跨类去重）${srtSignedCny(cat.net_impact_cny)}${subDual}`, "muted"));
+        }
         catGrid.append(cardEl);
       }
 

@@ -3319,7 +3319,7 @@ function restrictionImpactsCard(impacts) {
   const signed = (value, text) => elt("span",text,"numeric "+toneOf(value));
   const paint = () => {
     const catSection = elt("div",undefined,"restriction-cat-section");
-    catSection.append(elt("p","各风控机制独立收益（点击卡片筛选，再次点击恢复全部）","muted restriction-cat-title"));
+    catSection.append(elt("p","各风控机制计入总账与各风控机制独立收益（点击卡片筛选，再次点击恢复全部）","muted restriction-cat-title"));
     const catGrid = elt("div",undefined,"restriction-cat-grid");
     catGrid.dataset.testid = "restriction-cat-grid";
     for (const cat of (impacts.categories || [])) {
@@ -3328,15 +3328,21 @@ function restrictionImpactsCard(impacts) {
       const catNet = cat.net_impact_cny != null
         ? cat.net_impact_cny
         : catRulesNonDiag.reduce((s, r) => s + Number(r.net_impact_cny || 0), 0).toFixed(2);
+      const hasAttr = cat.attributed_net_impact_cny != null;
+      const mainNet = hasAttr ? cat.attributed_net_impact_cny : catNet;
+      const mainAv = cat.attributed_avoided_risk_cny ?? cat.avoided_risk_cny;
+      const mainMs = cat.attributed_missed_profit_cny ?? cat.missed_profit_cny;
       const activeRules = cat.active_rules ?? catRulesAll.filter(r => r.triggers > 0).length;
       const catalogRules = cat.catalog_rules ?? catRulesAll.length;
       const pos = cat.positive_count ?? catRulesNonDiag.reduce((s, r) => s + (r.positive_count || 0), 0);
       const neg = cat.negative_count ?? catRulesNonDiag.reduce((s, r) => s + (r.negative_count || 0), 0);
       const decided = cat.decided ?? catRulesNonDiag.reduce((s, r) => s + (r.decided || 0), 0);
       const triggers = cat.triggers ?? catRulesNonDiag.reduce((s, r) => s + (r.triggers || 0), 0);
-      const verdict = cat.verdict !== undefined
-        ? cat.verdict
-        : (decided ? (Number(catNet) > 0 ? "AVOIDED_RISK" : Number(catNet) < 0 ? "MISSED_PROFIT" : "NEUTRAL") : null);
+      const verdict = (hasAttr && cat.attributed_net_impact_cny !== catNet)
+        ? (decided ? (Number(mainNet) > 0 ? "AVOIDED_RISK" : Number(mainNet) < 0 ? "MISSED_PROFIT" : "NEUTRAL") : null)
+        : (cat.verdict !== undefined
+          ? cat.verdict
+          : (decided ? (Number(catNet) > 0 ? "AVOIDED_RISK" : Number(catNet) < 0 ? "MISSED_PROFIT" : "NEUTRAL") : null));
       const allHold = catRulesNonDiag.length > 0 && catRulesNonDiag.every(r => r.mechanism === "EXIT_HOLD");
       const verdictNode = restrictionVerdictPill({mechanism: allHold ? "EXIT_HOLD" : "ENTRY_BLOCK"}, triggers, decided, verdict);
       const cardEl = elt("div",undefined,"restriction-cat-card"+(validationUI.restrictionCat === cat.id ? " restriction-cat-active" : ""));
@@ -3355,10 +3361,10 @@ function restrictionImpactsCard(impacts) {
       });
       const head = elt("div",undefined,"restriction-cat-head");
       head.append(elt("strong", cat.label), verdictNode);
-      const val = elt("strong", fmtSignedDecimal(catNet)+" 元", "restriction-cat-value numeric "+toneOf(catNet));
+      const val = elt("strong", fmtSignedDecimal(mainNet)+" 元", "restriction-cat-value numeric "+toneOf(mainNet));
       const meta = elt("small",
         activeRules+"/"+catalogRules+" 项触发 · 正 "+pos+" / 负 "+neg+(decided ? "（"+pct(pos / decided, 100)+"）" : "")
-        +(cat.avoided_risk_cny != null ? " · 规避 "+fmtSignedDecimal(cat.avoided_risk_cny)+" / 丢失 "+fmtSignedDecimal(cat.missed_profit_cny) : ""),
+        +(mainAv != null ? " · 规避 "+fmtSignedDecimal(mainAv)+" / 丢失 "+fmtSignedDecimal(mainMs) : ""),
         "muted");
       const liveRules = catRulesAll.filter(r => r.live_connected !== false);
       const shadowRules = catRulesAll.filter(r => r.live_connected === false);
@@ -3367,7 +3373,14 @@ function restrictionImpactsCard(impacts) {
         pill("实盘已接入 "+liveRules.length+" 项", "ok"),
         pill("尚未接入 "+shadowRules.length+" 项", shadowRules.length ? "warn" : "muted"),
       );
-      const fmtRuleBrief = r => r.name+(r.triggers > 0 ? " "+fmtSignedDecimal(r.net_impact_cny) : "（未触发）");
+      const fmtRuleBrief = r => {
+        if (!(r.triggers > 0)) return r.name+"（未触发）";
+        const base = r.name+" "+fmtSignedDecimal(r.net_impact_cny);
+        if (r.avoided_risk_cny == null || r.missed_profit_cny == null) return base;
+        const p = r.mechanism === "EXIT_HOLD" ? "保 " : "避 ";
+        const n = r.mechanism === "EXIT_HOLD" ? "撤 " : "失 ";
+        return base+"（"+p+fmtSignedDecimal(r.avoided_risk_cny)+" / "+n+fmtSignedDecimal(r.missed_profit_cny)+"）";
+      };
       const liveLine = elt("small", undefined, "restriction-cat-group");
       liveLine.append(elt("strong", "实盘已接入："), document.createTextNode(liveRules.length ? liveRules.map(fmtRuleBrief).join(" · ") : "无"));
       const shadowLine = elt("small", undefined, "restriction-cat-group"+(shadowRules.length ? " is-pending" : ""));
@@ -3375,8 +3388,11 @@ function restrictionImpactsCard(impacts) {
         ? shadowRules.map(r => fmtRuleBrief(r)+(r.live_status_note ? " ["+r.live_status_note+"]" : "")).join(" · ")
         : "无"));
       cardEl.append(head, val, meta, statusRow, liveLine, shadowLine);
-      if (cat.attributed_net_impact_cny != null && cat.attributed_net_impact_cny !== cat.net_impact_cny) {
-        cardEl.append(elt("small", "跨类去重计入总账 "+fmtSignedDecimal(cat.attributed_net_impact_cny), "muted restriction-cat-rules"));
+      if (hasAttr && cat.attributed_net_impact_cny !== catNet) {
+        const subDual = cat.avoided_risk_cny != null
+          ? "（避 "+fmtSignedDecimal(cat.avoided_risk_cny)+" / 失 "+fmtSignedDecimal(cat.missed_profit_cny)+"）"
+          : "";
+        cardEl.append(elt("small", "单类独立（未跨类去重）"+fmtSignedDecimal(catNet)+subDual, "muted restriction-cat-rules"));
       }
       catGrid.append(cardEl);
     }

@@ -261,6 +261,7 @@ test("srt dual-sided avoided risk, missed profit, and T+1 pending counts render 
   const text = screen.textContent;
   assert.ok(text.includes("+300.00") && text.includes("-120.00"));
   assert.ok(text.includes("T+1 避跌 1 / 踏空 1"));
+  assert.ok(text.includes("锁榜前盘中涨幅超限硬剔除（T+1 避跌 1 / 踏空 1）"));
   const ruleTable = byTestId(screen, "srt-rule-table");
   assert.equal(ruleTable.children[0].children[0].children[0].children.length, 7);
 });
@@ -470,6 +471,7 @@ test("srt impacts show dual-sided avoided risk, missed profit, and pending T+1 c
   const text = screen.textContent;
   assert.ok(text.includes("+300.00") && text.includes("-120.00"));
   assert.ok(text.includes("T+1 避跌 1 / 踏空 1"));
+  assert.ok(text.includes("锁榜前盘中涨幅超限硬剔除（T+1 避跌 1 / 踏空 1）"));
   const ruleTable = byTestId(screen, "srt-rule-table");
   assert.equal(ruleTable.children[0].children[0].children[0].children.length, 7);
 });

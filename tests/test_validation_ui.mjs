@@ -215,7 +215,7 @@ test("navigate scopes paper theme to stock-rule-tracking; logout restores the lo
 test("restriction summary and rule table show both avoided risk and missed profit",async()=>{
   const dualImpacts={
     ...impactsData,
-    categories:[{...impactsData.categories[0],avoided_risk_cny:"600.00",missed_profit_cny:"-250.00",net_impact_cny:"350.00",attributed_net_impact_cny:"350.00"}],
+    categories:[{...impactsData.categories[0],avoided_risk_cny:"600.00",missed_profit_cny:"-250.00",net_impact_cny:"350.00",attributed_avoided_risk_cny:"400.00",attributed_missed_profit_cny:"-200.00",attributed_net_impact_cny:"200.00"}],
     totals:{...impactsData.totals,positive_count:3,negative_count:2,avoided_risk_cny:"600.00",missed_profit_cny:"-250.00",total_net_impact_cny:"350.00"},
     rules:[{...impactsData.rules[0],avoided_risk_cny:"600.00",missed_profit_cny:"-250.00",net_impact_cny:"350.00"}],
   };
@@ -224,5 +224,10 @@ test("restriction summary and rule table show both avoided risk and missed profi
   const fold=tid(page.root,"restriction-fold");
   assert.ok(fold.textContent.includes("+600.00")&&fold.textContent.includes("-250.00"),"展示规避与丢失双侧总额");
   assert.ok(fold.textContent.includes("避险 +600.00 / 少赚 -250.00"),"规则表展示双侧拆解");
+  const card=css(fold,"restriction-cat-card")[0];
+  assert.ok(card.textContent.includes("+200.00 元"),"分类卡主数字展示总账归属净贡献");
+  assert.ok(card.textContent.includes("规避 +400.00 / 丢失 -200.00"),"分类卡副行展示归属双边金额");
+  assert.ok(card.textContent.includes("（避 +600.00 / 失 -250.00）"),"卡片内规则摘要展示双边金额");
+  assert.ok(card.textContent.includes("单类独立（未跨类去重）+350.00（避 +600.00 / 失 -250.00）"),"单类独立额下沉并带双边金额");
   assert.equal(headCols(page.root,"restriction-rule-table"),7,"保持七列以内");
 });

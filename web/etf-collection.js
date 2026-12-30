@@ -100,35 +100,9 @@
       for (const text of texts) box.append(el("p", text));
       return box;
     };
-    const techFold = (summaryText, testid) => {
-      const fold = el("details", undefined, "tech-fold");
-      if (testid) fold.dataset.testid = testid;
-      const body = el("div", undefined, "fold-body");
-      fold.append(el("summary", summaryText), body);
-      return { fold, body };
-    };
-    // 长标识截断展示，完整值留在 title，可一键复制；复制不可用时就地展开。
-    const idChip = value => {
-      const s = String(value ?? "");
-      if (!s) return el("span", "—", "admin-table__secondary");
-      const wrap = el("span", undefined, "id-chip");
-      const label = el("span", s.length <= 14 ? s : s.slice(0, 8) + "…" + s.slice(-4), "id-text");
-      label.title = s;
-      wrap.append(label);
-      if (s.length > 14) {
-        const copy = el("button", "复制", "id-copy");
-        copy.type = "button";
-        copy.title = "复制完整标识";
-        copy.addEventListener("click", async () => {
-          try {
-            if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) await navigator.clipboard.writeText(s);
-            else label.textContent = s;
-          } catch { label.textContent = s; }
-        });
-        wrap.append(copy);
-      }
-      return wrap;
-    };
+    // 公共组件已抽取至 admin-charts.js（window.AdminCharts），保留同名委托。
+    const techFold = (...args) => window.AdminCharts.techFold(...args);
+    const idChip = (...args) => window.AdminCharts.idChip(...args);
     const metric = (label, testid) => {
       const box = el("section", undefined, "admin-metric");
       box.dataset.testid = testid;
@@ -170,16 +144,8 @@
       wrap.append(tbl);
       return wrap;
     };
-    // Share of a total as a small bar; widths are SVG attributes, the page has no inline styles.
-    const share = (value, total, tone, text) => {
-      const box = el("span", undefined, "em-mini-bar");
-      const svg = svgEl("svg", { viewBox: "0 0 64 8", class: "em-mini-svg", role: "img", "aria-label": text });
-      const width = total > 0 ? Math.max(0, Math.min(64, Math.round((value / total) * 64))) : 0;
-      svg.append(svgEl("rect", { x: 0, y: 0, width: 64, height: 8, rx: 4, class: "em-svg-track" }),
-        svgEl("rect", { x: 0, y: 0, width, height: 8, rx: 4, class: "em-tone-" + tone }));
-      box.append(svg, el("span", text, "tabular"));
-      return box;
-    };
+    // Share of a total as a small bar（公共组件）。
+    const share = (...args) => window.AdminCharts.share(...args);
 
     const root = el("div", undefined, "admin-page data-updates-page etf-mapping-page etf-collection-page");
     const stateBox = el("div");

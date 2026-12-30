@@ -84,6 +84,8 @@ jobs:
           node --check web/data-updates.js
           node --check web/etf-mapping.js
           node --check web/etf-collection.js
+          node --check web/admin-charts.js
+          node --check web/market-collection.js
           node --check web/exit-thresholds.js
           node --check web/stock-exit-thresholds.js
           node --check web/stock-penetration.js
@@ -91,6 +93,7 @@ jobs:
           node --test tests/test_data_coverage_ui.mjs
           node --test tests/test_etf_mapping_ui.mjs
           node --test tests/test_etf_collection_ui.mjs
+          node --test tests/test_market_collection_ui.mjs
           node --test tests/test_left_right_ui.mjs
           node --test tests/test_exit_thresholds_ui.mjs
           node --test tests/test_backtest_trades_ui.mjs

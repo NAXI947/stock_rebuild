@@ -214,94 +214,11 @@
       }
     }
 
-    function donutGauge(title, pctValue, subText, hintText, tone, badgeText) {
-      const box = el("div", undefined, "admin-gauge-card");
-      const r = 33;
-      const circ = 2 * Math.PI * r;
-      const pct = Math.max(0, Math.min(100, Number(pctValue || 0)));
-      const arcLen = (circ * pct) / 100;
-      const svg = svgEl("svg", { viewBox: "0 0 84 84", class: "em-donut-svg", role: "img", "aria-label": title + " " + pct + "%" });
-      svg.append(
-        svgEl("circle", { cx: 42, cy: 42, r, class: "em-donut-track" }),
-        svgEl("circle", {
-          cx: 42, cy: 42, r,
-          class: "em-donut-arc em-tone-" + tone,
-          "stroke-dasharray": arcLen.toFixed(2) + " " + circ.toFixed(2),
-        }),
-        svgEl("text", { x: 42, y: 39, class: "em-donut-pct" }, pct.toFixed(1) + "%"),
-        svgEl("text", { x: 42, y: 55, class: "em-donut-sub" }, subText)
-      );
-      const body = el("div", undefined, "admin-gauge-card__body");
-      body.append(el("p", title, "admin-metric__label"), badge(tone === "brand" ? "ok" : tone, badgeText), el("p", hintText, "admin-metric__hint"));
-      box.append(svg, body);
-      return box;
-    }
-
-    function horizontalBarsSvg(items, maxVal, options = {}) {
-      const width = 620;
-      const rowH = 34;
-      const padTop = 10;
-      const labelW = 190;
-      const barMaxW = 290;
-      const height = padTop + Math.max(1, items.length) * rowH + 8;
-      const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, class: "em-chart-svg", role: "img", "aria-label": options.ariaLabel || "统计柱状图" });
-      if (!items.length) {
-        svg.append(svgEl("text", { x: 10, y: 24, class: "em-svg-note" }, options.emptyText || "暂无数据"));
-        return svg;
-      }
-      const denom = Math.max(1, maxVal);
-      items.forEach((item, idx) => {
-        const y = padTop + idx * rowH;
-        const barW = item.count > 0 ? Math.max(4, Math.round((item.count / denom) * barMaxW)) : 0;
-        const g = svgEl("g", options.onClick ? { class: "em-svg-clickable" } : {});
-        const label = item.needsManual ? "⚠️ " + item.label : item.label;
-        g.append(
-          svgEl("text", { x: 4, y: y + 15, class: "em-svg-label" }, label.slice(0, 18)),
-          svgEl("rect", { x: labelW, y: y + 5, width: barMaxW, height: 14, rx: 7, class: "em-svg-track" }),
-          svgEl("rect", { x: labelW, y: y + 5, width: barW, height: 14, rx: 7, class: "em-tone-" + (item.tone || "brand") }),
-          svgEl("text", { x: width - 6, y: y + 15, class: "em-svg-value" }, item.valueText)
-        );
-        if (item.note) g.append(svgEl("title", {}, item.note));
-        if (options.onClick) g.addEventListener("click", () => options.onClick(item));
-        svg.append(g);
-      });
-      return svg;
-    }
-
-    function stackedBarSvg(segments, total) {
-      const width = 620;
-      const svg = svgEl("svg", { viewBox: `0 0 ${width} 22`, class: "em-chart-svg", role: "img", "aria-label": "板块穿透状态比例条" });
-      svg.append(svgEl("rect", { x: 0, y: 4, width, height: 14, rx: 7, class: "em-svg-track" }));
-      if (!total) return svg;
-      let cursor = 0;
-      for (const seg of segments) {
-        if (!seg.count) continue;
-        const w = Math.max(3, (seg.count / total) * width);
-        const rect = svgEl("rect", {
-          x: cursor.toFixed(2),
-          y: 4,
-          width: Math.min(w, width - cursor).toFixed(2),
-          height: 14,
-          class: "em-tone-" + seg.tone,
-        });
-        rect.append(svgEl("title", {}, `${seg.label}：${seg.count}（${seg.pct}%）`));
-        svg.append(rect);
-        cursor += w;
-      }
-      return svg;
-    }
-
-    function miniExposureBar(pctVal, tone = "brand") {
-      const wrap = el("div", undefined, "em-mini-bar");
-      const pct = Math.max(0, Math.min(100, Number(pctVal || 0)));
-      const svg = svgEl("svg", { viewBox: "0 0 64 8", class: "em-mini-svg", "aria-hidden": "true" });
-      svg.append(
-        svgEl("rect", { x: 0, y: 1, width: 64, height: 6, rx: 3, class: "em-svg-track" }),
-        svgEl("rect", { x: 0, y: 1, width: Math.round((pct / 100) * 64), height: 6, rx: 3, class: "em-tone-" + tone })
-      );
-      wrap.append(svg, el("span", pctVal == null ? "—" : pct.toFixed(1) + "%", "tabular"));
-      return wrap;
-    }
+    // 图表组件已抽取至公共 admin-charts.js（window.AdminCharts），此处保留同名委托以兼容既有调用。
+    const donutGauge = (...args) => window.AdminCharts.donutGauge(...args);
+    const horizontalBarsSvg = (...args) => window.AdminCharts.horizontalBarsSvg(...args);
+    const stackedBarSvg = (...args) => window.AdminCharts.stackedBarSvg(...args);
+    const miniExposureBar = (...args) => window.AdminCharts.miniExposureBar(...args);
 
     function filterAndRenderTable(tableWrap, pagerInfo, prevBtn, nextBtn) {
       const needle = ui.q.trim().toLowerCase();

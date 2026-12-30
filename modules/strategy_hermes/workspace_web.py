@@ -44,6 +44,9 @@ ASSETS = {"":("index.html","text/html"), "/":("index.html","text/html"),
           "/etf-mapping.css":("etf-mapping.css","text/css"),
           "/etf-collection.js":("etf-collection.js","text/javascript"),
           "/etf-collection.css":("etf-collection.css","text/css"),
+          "/admin-charts.js":("admin-charts.js","text/javascript"),
+          "/market-collection.js":("market-collection.js","text/javascript"),
+          "/market-collection.css":("market-collection.css","text/css"),
           "/stock-exit-thresholds.js":("stock-exit-thresholds.js","text/javascript"),
           "/exit-thresholds.js":("exit-thresholds.js","text/javascript"),
           "/stock-penetration.js":("stock-penetration.js","text/javascript"),
@@ -503,6 +506,27 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
             return 200, export_dataset(ledger, calendar, env.get("QUERY_STRING", ""), mapping_file=mapping_file)
         except ValueError:
             raise APIError(400, "INVALID_ETF_MAPPING_QUERY") from None
+    base = API+"/market-collection"
+    if path == base or path in (base+"/items", base+"/export"):
+        if method != "GET":
+            raise APIError(405, "METHOD_NOT_ALLOWED")
+        from . import market_collection as mc
+        from modules.stock_penetration.board_export import LowDisk
+        qs = env.get("QUERY_STRING", "")
+        try:
+            if path == base:
+                return 200, mc.read(ledger, calendar, qs)
+            if path == base+"/items":
+                return 200, mc.items(ledger, calendar, qs)
+            return 200, mc.export(ledger, calendar, qs)
+        except mc.SnapshotChanged:
+            raise APIError(409, "SNAPSHOT_CHANGED") from None
+        except mc.QueryError:
+            raise APIError(400, "INVALID_MARKET_COLLECTION_QUERY") from None
+        except LowDisk:
+            raise APIError(503, "LOW_DISK_EXPORT_PAUSED") from None
+        except ValueError:
+            raise APIError(400, "INVALID_MARKET_COLLECTION_QUERY") from None
     if path in (API+"/etf-collection", API+"/etf-collection/backfill"):
         from . import etf_collection
         from .etf_maintenance import BackfillRefused

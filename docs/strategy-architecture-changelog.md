@@ -1,5 +1,16 @@
 # 策略与架构变更记录
 
+## 2026-12-30 · 行情与数据采集统一监控（第一期 · 调测完成待发布）
+
+- **阶段与边界**。第一期「可见性与最小证据」在调测机 106.53.186.201 独立检出（`/opt/workspace/market-collection-20261230`，`main@1473ff0` + 本轮 overlay）开发并验收完成。未触碰执行服务器 36.134.112.19（仅按方案做只读回放核验），未提交未推送 GitHub。上一轮「个股策略与模块开关」「ETF 交易规则与风控」成果与旧评审环境保留不回退。
+- **变更前**。原「ETF 数据采集」页仅覆盖 ETF 日线补采；个股双账户采集缺统一监控，历史帧报价超时无法区分母基证据缺失与个股自身超时，准入漏斗与四时钟不可见。
+- **变更后**。升级为「行情与数据采集」单页三屏（页头四卡 → 准入阶梯与卡点归因 → 异常优先明细），ETF 视图完整嵌入原采集能力。新增只读聚合 [market_collection.py](../modules/strategy_hermes/market_collection.py)（四张状态卡、四层准入漏斗 + 按需分支、10 类互斥归因、四时钟、快照指纹、CSV 导出、空态矩阵、日志归属），[workspace_web.py](../modules/strategy_hermes/workspace_web.py) 注册 `/market-collection`、`/items`、`/export` 三个只读路由。最小写入补强：[dual_collect.py](../modules/stock_penetration/dual_collect.py) 帧诊断 `diag_v1`、[dual_service.py](../modules/stock_penetration/dual_service.py) summary 窄保护、[bulk_collect.py](../modules/stock_penetration/bulk_collect.py) `RequestLog` 补 `ns`（仅审计 STARTED/FAILED，SAVED 与复用返回值原样）。前端抽取 [admin-charts.js](../web/admin-charts.js) 公共图表组件，新增 [market-collection.js](../web/market-collection.js)/css；[index.html](../web/index.html)/[app.js](../web/app.js) 菜单升级并兼容旧 `etf-collection` 路由。
+- **关键口径**。历史帧 ETF 报价严格用决策时点前批次，严禁当前快照回填；历史证据不足单列「待核」（`EVIDENCE_INCOMPLETE`/`PARTIAL`），不伪装全绿、不静默回退日期；分段 P95 独立计算严禁相加；页面只读已入库数据，刷新/重连/导出不新增供应商请求。
+- **本轮修复**。页头操作区窄屏横向溢出（覆盖 `data-updates.css` 的 `flex-shrink:0`）；`load()` 缓存命中未复位 `loading` 致刷新按钮停留「读取中…」（补 [回归测试](../tests/test_market_collection_ui.mjs)）。
+- **验证**。调测机全量 CI（迁移 OK、Python 1548 通过跳过 11、ETF 验收 OK）；修复后复核 web 仓库口径 133 通过、采集 Python 14 通过、本地 Node 全量 155 通过。浏览器按 12 项矩阵验收（headless Chrome 1280/900/375 + 交互）：四卡 4/2/1 列、结论 14 字 ≤30、明细 6 列、无横滚；基准帧 `report:110:3` 漏斗 43→43→37→11、29 条待核（26 股 + 3 ETF）全显示、母基 560700.SH/563900.SH 如实呈现；000026.SZ 详情四时钟三段和 = 总耗时、`EVIDENCE_INCOMPLETE`/`PARTIAL`、日级 COMPLETE/盘中 UNOBSERVED/门禁 PASS；卡片/漏斗联动、仅看异常 29↔46、搜索、分页 29→2 页、空日期空态不回落、ETF legacy 补采/导出/维护/映射 intact；409 `SNAPSHOT_CHANGED` 提示刷新（客户端注入 + API 双证）；CSV 29 行与筛选一致；交互前后 `collection_requests`=3/`stk_dual_frames`=1 零写入。证据存 `mc-acceptance/`（11 截图 + layout/interact JSON + CSV）。
+- **入口文档**。[数据更新与采集](data-updates.md)、[个股双账户 · 帧诊断](stock-dual-paper.md)、[架构](strategy-and-architecture.md)。
+- **待办**。生产发布另行审批；3 只新 ETF（512070/560700/563900.SH）缺 `etf_basic` 目录为生产真实缺口（daily_ref 43/46）；第二期物理审计（覆盖 Tushare 日级、5s 实时流与内部重试）通过后再启用全局接口预算进度条。
+
 ## 2026-12-30 · 个股穿透验证工作台 v2.1（调测阶段）
 
 - 在 `e982cff` 上实现 [个股工作台](stock-dual-paper.md#工作台-v21)。从多接口分别查询改为 [board 单事务聚合](../modules/stock_penetration/board_view.py)，增加跨期周期核账、机会分组、图表和版本校验导出。[模拟引擎](../modules/stock_penetration/dual_account.py) 和 [帧存储](../modules/stock_penetration/dual_service.py) 增补入场及母基说明。保持 v1.4、dual-v1.1 版本、交易门槛、撮合、费用、持仓及退出规则。复核月度账本和规则追踪，旧字段与算法沿用。

@@ -1,0 +1,367 @@
+/* 行情与数据采集：单页三屏布局。卡片、表格与色调沿用 data-updates.css / etf-mapping.css 令牌。 */
+
+.market-collection-page .mc-capsules {
+  display: inline-flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.market-collection-page .mc-capsule {
+  min-height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--em-border);
+  border-radius: 999px;
+  background: var(--em-bg);
+  color: var(--em-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.market-collection-page .mc-capsule--active {
+  border-color: var(--em-brand);
+  background: var(--em-brand);
+  color: #fff;
+  font-weight: 600;
+}
+
+/* 覆盖 data-updates.css 的 flex-shrink:0，窄屏时页头操作区整体换行并内部折行 */
+.market-collection-page .admin-page__header { flex-wrap: wrap; }
+.market-collection-page .mc-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* 第一屏：固定四卡，桌面四列并排 */
+.market-collection-page .mc-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+
+.market-collection-page .mc-card {
+  cursor: pointer;
+  border-left: 4px solid var(--em-ok);
+}
+
+.market-collection-page .mc-card:focus-visible {
+  outline: 2px solid var(--em-brand);
+  outline-offset: 2px;
+}
+
+.market-collection-page .mc-card--warn { border-left-color: var(--em-warn); }
+.market-collection-page .mc-card--bad { border-left-color: var(--em-danger); }
+.market-collection-page .mc-card--idle,
+.market-collection-page .mc-card--unknown { border-left-color: #94A3B8; }
+
+.market-collection-page .mc-card .admin-card__body {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.market-collection-page .mc-card__assets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.market-collection-page .mc-card__asset {
+  padding: 2px 8px;
+  border: 1px solid var(--em-border-soft);
+  border-radius: 999px;
+  color: var(--em-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.market-collection-page .mc-lights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 第二屏：桌面双栏并排，窄屏纵向堆叠 */
+.market-collection-page .mc-screen2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  margin-bottom: 14px;
+}
+
+.market-collection-page .mc-screen2__left,
+.market-collection-page .mc-screen2__right {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.market-collection-page .mc-funnel__notes {
+  display: grid;
+  gap: 2px;
+}
+
+.market-collection-page .mc-ondemand {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--em-border);
+  border-radius: 8px;
+  background: var(--em-bg);
+}
+
+.market-collection-page .mc-ondemand__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--em-ink);
+}
+
+.market-collection-page .mc-exit {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.market-collection-page .mc-exit__divider {
+  color: #9CA3AF;
+  font-size: 11px;
+  letter-spacing: 1px;
+}
+
+.market-collection-page .mc-exit__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  color: var(--em-muted);
+  font-size: 12px;
+}
+
+.market-collection-page .mc-etf-summary__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--em-border-soft);
+}
+
+.market-collection-page .mc-latency-panel {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding-top: 8px;
+  border-top: 1px solid var(--em-border-soft);
+}
+
+/* 四时钟分段横条 */
+.market-collection-page .mc-latency {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.market-collection-page .mc-latency__svg {
+  width: 160px;
+  height: 14px;
+  flex: none;
+}
+
+.market-collection-page .mc-latency--compact .mc-latency__svg {
+  width: 120px;
+}
+
+.market-collection-page .mc-latency__svg:focus-visible {
+  outline: 2px solid var(--em-brand);
+  outline-offset: 2px;
+}
+
+.market-collection-page .mc-latency__threshold {
+  stroke: var(--em-danger);
+  stroke-width: 1.5;
+  stroke-dasharray: 2 2;
+}
+
+.market-collection-page .mc-latency__missing {
+  fill: none;
+  stroke: #94A3B8;
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+
+.market-collection-page .mc-latency__negative {
+  fill: var(--em-danger);
+  opacity: .55;
+}
+
+.market-collection-page .mc-latency__total {
+  font-size: 11px;
+  color: var(--em-ink);
+  white-space: nowrap;
+}
+
+.market-collection-page .mc-latency__empty {
+  color: var(--em-muted);
+}
+
+/* 第三屏：6 列明细 */
+.market-collection-page .mc-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.market-collection-page .mc-only {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--em-ink);
+}
+
+.market-collection-page .mc-table {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.market-collection-page .mc-table th,
+.market-collection-page .mc-table td {
+  word-break: break-word;
+  vertical-align: top;
+}
+
+.market-collection-page .mc-table th:nth-child(1) { width: 19%; }
+.market-collection-page .mc-table th:nth-child(2) { width: 24%; }
+.market-collection-page .mc-table th:nth-child(3) { width: 19%; }
+.market-collection-page .mc-table th:nth-child(4) { width: 12%; }
+.market-collection-page .mc-table th:nth-child(5) { width: 16%; }
+.market-collection-page .mc-table th:nth-child(6) { width: 10%; }
+
+.market-collection-page .mc-skew--over {
+  color: var(--em-warn);
+  font-weight: 600;
+}
+
+.market-collection-page .mc-detail-row td {
+  background: var(--em-bg);
+}
+
+.market-collection-page .mc-detail {
+  display: grid;
+  gap: 4px;
+  padding: 6px 4px;
+}
+
+.market-collection-page .mc-detail__line {
+  margin: 0;
+  color: var(--em-muted);
+  font-size: 11px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+
+.market-collection-page .mc-greenbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--em-ok);
+  border-radius: 8px;
+  background: #F3FAF7;
+  color: var(--em-ink);
+  font-size: 13px;
+}
+
+.market-collection-page .mc-pending-note {
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--em-warn);
+  background: #FFFBEF;
+  color: var(--em-ink);
+  font-size: 12px;
+}
+
+.market-collection-page .mc-empty {
+  padding: 16px;
+  border: 1px dashed var(--em-border);
+  border-radius: 8px;
+}
+
+.market-collection-page .mc-legacy {
+  min-width: 0;
+}
+
+/* 窄屏：四卡两列 → 单列，双栏堆叠，避免横向滚动 */
+@media (max-width: 1100px) {
+  .market-collection-page .mc-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .market-collection-page .mc-screen2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .market-collection-page .mc-header-actions {
+    width: 100%;
+  }
+}
+
+@media (max-width: 600px) {
+  .market-collection-page .mc-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .market-collection-page .mc-table th:nth-child(3),
+  .market-collection-page .mc-table td:nth-child(3) {
+    display: none;
+  }
+}
+
+/* ============ 纸感研报主题（沿用 body.page-etf-collection 令牌） ============ */
+body.page-etf-collection .market-collection-page .mc-capsule {
+  border-radius: 2px;
+}
+
+body.page-etf-collection .market-collection-page .mc-card {
+  border-radius: 2px;
+}
+
+body.page-etf-collection .market-collection-page .mc-card--ok { border-left-color: var(--accent); }
+body.page-etf-collection .market-collection-page .mc-card--warn { border-left-color: var(--amber); }
+body.page-etf-collection .market-collection-page .mc-card--bad { border-left-color: var(--plum); }
+
+body.page-etf-collection .market-collection-page .mc-greenbar {
+  border-radius: 2px;
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+body.page-etf-collection .market-collection-page .mc-pending-note {
+  border-left-color: var(--amber);
+  background: var(--amber-soft);
+}
+
+body.page-etf-collection .market-collection-page .mc-ondemand {
+  border-radius: 2px;
+  background: var(--paper-deep);
+}
+
+body.page-etf-collection .market-collection-page .mc-latency__threshold {
+  stroke: var(--plum);
+}

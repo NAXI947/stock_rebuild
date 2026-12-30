@@ -167,6 +167,7 @@ function open(respond) {
   }
   const MockURL = { createObjectURL: () => "blob:test-url", revokeObjectURL: () => {} };
   const context = vm.createContext({ window, document, Blob: FakeBlob, URL: MockURL, JSON, String, Number, Object, Array, Set, Promise, Intl, encodeURIComponent, Math, Date, setTimeout });
+  vm.runInContext(readFileSync(new URL("../web/admin-charts.js", import.meta.url), "utf8"), context);
   vm.runInContext(readFileSync(new URL("../web/etf-mapping.js", import.meta.url), "utf8"), context);
   const calls = [];
   const screen = new Node("div");

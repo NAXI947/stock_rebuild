@@ -18,7 +18,7 @@
 
 盘中系统性风险红灯（OCTOP v2.2.1）的分钟数据也不走日更队列：worker 独立线程在交易日 09:25–11:31、12:59–15:01 每分钟采开盘啦 018 一次、041 全部分页（同分钟分页按板块编号去重，去重后有效板块 ≥200 才计算板块上涨比例），存 `supplier_market_batches`（`scope.purpose=intraday-breadth / intraday-boards`），请求记入 `collection_requests`（`intraday-breadth:<日>:<HHMM>`、`intraday-boards:<日>:<HHMM>`），不补采、不回填，见[现行策略 6.5 与 8](strategy-and-architecture.md)。
 
-ETF 历史统计（`etf_statistics_daily/adj`，来源 TickFlow）也不走本页的日更队列：交易日 05:00 的 `eod_history`（补前一交易日）、10:00 主维护与 14:15 复核三个维护窗口采集，见 [ETF 资料维护](etf-reference-maintenance.md)。板块穿透到 ETF 用到的各类数据（ETF 日线、板块成员、指数权重、目录与规模、盘中红灯分钟数据）的入库情况、维护任务执行记录和 ETF 日线的手动补采在工作台「系统管理 → ETF 数据采集」查看，本页只管个股侧的 11 类数据。
+ETF 历史统计（`etf_statistics_daily/adj`，来源 TickFlow）也不走本页的日更队列：交易日 05:00 的 `eod_history`（补前一交易日）、10:00 主维护与 14:15 复核三个维护窗口采集，见 [ETF 资料维护](etf-reference-maintenance.md)。板块穿透到 ETF 用到的各类数据（ETF 日线、板块成员、指数权重、目录与规模、盘中红灯分钟数据）的入库情况、维护任务执行记录和 ETF 日线的手动补采在工作台「系统管理 → 行情与数据采集」的 ETF 视图查看（原「ETF 数据采集」路由保留兼容，深链接默认选中 ETF 视图），本页只管个股侧的 11 类数据。
 
 研判候选的日线（研判对比用）不单独采集，直接读上面 ETF 历史统计存下的 TickFlow 日线。口径见[研判对比](candidate-validation.md)。
 
@@ -54,3 +54,16 @@ node --check web/data-updates.js
 ## 双账户补采（dual-v1.1）
 
 沿用个股穿透消费者、ETF 行情监控、个股行情批次和持久 Outbox。原 MAIN / R2、两榜、在途及持仓按同一日期、数据集和时窗合并。先读有效存档，复用现有采集入口的返回值，再合并差集。大于 100 只的报价仍只发一次标的池 POST，五档、未复权分钟分别每批 100 只，证券资料每批 1,000 只。按交易日、决策帧、接口和代码集合在 collection_requests 记账，失败留给后续帧。账本事务回滚后重试仍按同一决策帧核算已发请求。动态五档按滚动一分钟保留原 ETF 监控和维护容量。跨入口在途复用限同一 worker 进程，重启后仍可复用已提交的 stock_quotes 和 etf-live。Web 刷新、导出、回放及通知重投都不访问供应商。[实现、先后顺序与调测](stock-dual-paper.md)。
+
+## 行情与数据采集监控（第一期）
+
+工作台「系统管理 → 行情与数据采集」统一承载 `全部 / ETF / 个股` 实时行情采集监控：页头四张状态卡（已记账通道、日级资料、盘中行情、数据就绪）、个股四层数据准入漏斗与交易准备数据按需分支、互斥主因排行、单证券四时钟耗时条，以及异常优先的 6 列明细与 CSV 导出。ETF 视图完整保留原 20 日日线覆盖、ATR20 读数、数据集概览、定时维护执行表、维护任务折叠记录、CSV 导出与手动补采。
+
+只读接口（均在鉴权前缀 `/api/v2/workspace` 下，单事务 `REPEATABLE READ, READ ONLY`、`statement_timeout=10000ms`，零新增供应商请求）：
+
+- `GET /market-collection` 首屏聚合：四卡、漏斗、归因、四时钟、第 1 页明细与回执日志摘要。
+- `GET /market-collection/items` 明细分页 / 诊断码联动过滤 / 失败回执分页（`log_cursor`）；绑定 `snapshot_version`，不一致返回 `409 SNAPSHOT_CHANGED`。
+- `GET /market-collection/export` CSV 导出，复用相同筛选与诊断分类，绑定 `snapshot_version`，最多 5,000 行，临时写入经 `temp_manager`。
+- `GET /etf-collection` 与 `POST /etf-collection/backfill` 兼容保留，鉴权、参数校验、暂停检查与每日预算不变。
+
+统计口径：顶部候选取选中帧，采集通道卡取选中交易日，回执日志取选中日及此前两个交易日；持仓与候选分离标时点。成功率 `SAVED/(SAVED+FAILED)`，`STARTED` 与未知单列；混合批次按唯一标识去重，ETF/个股重叠单列共享。请求归属优先读 `result.ns`（第一期起 `RequestLog.call()` 自动注入），历史按 `stk_dual_frames.summary->'data'->>'run_key'` 与 `left_right_backfill_jobs` 反查，仍无法归属的单列环境级统计。互斥主因优先级与 10 类诊断码见 [个股双账户](stock-dual-paper.md#帧诊断-diag_v1)；历史证据不足单列待核，不伪装全绿。实现见 [聚合模块](../modules/strategy_hermes/market_collection.py)、[管理页](../web/market-collection.js) 与 [公共图表](../web/admin-charts.js)。

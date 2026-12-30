@@ -11,6 +11,16 @@
 5. [评分](../modules/stock_penetration/dual_rank.py) 对同一快照分别排序。[账户处理](../modules/stock_penetration/dual_account.py) 先处理在途和退出，再处理新买。逐帧决策、两户版本、订单事件、日估值和通知一并提交。账户版本不符或决策键重复时放弃该次写入。已保存行情可复用。Redis 消费原有 stock-penetration 主题。
 6. [工作台](../web/stock-penetration.js) 使用 board 获取账户和四轨数据，通过 export 下载核对结果。策略验证可打开四轨研究明细，保留原 coverage、runs、metrics、dual 和个股规则追踪接口。独立规则追踪页仍使用原有双账户组件和 CSV。
 
+## 帧诊断 diag_v1
+
+第一期最小写入补强，零 DDL、零新增供应商请求、零交易结果影响：
+
+- [FrameBatch](../modules/strategy_hermes/stage2/dual_collect.py) 在 `fetch()` 中记录各数据集需求、最终输入与延迟归属（`IN_FLIGHT` / `WINDOW_CLOSED` / `BUDGET_EXHAUSTED` / `PROBE_ERROR`），`diag()` 在帧事务内组装 `summary["diag_v1"]`，由 [dual_service.tick](../modules/stock_penetration/dual_service.py) 随 `checkpoint()` 原子提交。诊断组装失败只记录 `error` 类型，不影响帧提交。
+- 结构：`diag_version`、`live_etf_feed_enabled`、`datasets.{QUOTE,DEPTH,INSTRUMENT}`，各含 `deadline`、`required_count`、`usable_count` 与 `missing_symbols`。仅记录缺失或被过滤的证券，无缺失时为空字典。每个缺失项含 `role`（`PARENT`/`STOCK`）、`start_bound`、`drop_code`、`last_source_at/received_at/available_at/batch_id`、`quality` 与 `fetch_status`。
+- `drop_code` 枚举：`NEVER_SEEN`、`OLDER_THAN_10S`、`NOT_AFTER_START`、`QUALITY_INVALID`、`TIME_ORDER_INVALID`、`WINDOW_CLOSED`、`IN_FLIGHT`、`BUDGET_EXHAUSTED`、`PROBE_ERROR`。`fetch_status` 枚举：`SKIPPED_LIVE_ETF_FEED`、`DEFERRED_IN_FLIGHT`、`DEFERRED_BUDGET`、`DEFERRED_WINDOW`、`FETCH_FAILED`、`FETCH_EMPTY`、`FETCHED_STALE`。
+- [RequestLog.call()](../modules/strategy_hermes/stage2/bulk_collect.py) 向 `audit` 注入运行空间 `ns`（STARTED/FAILED 行的 `result` 携带）；SAVED 行结果与复用返回值原样保留，归属经 `run_key` 链路反查。历史无 `ns` 的回执按 `stk_dual_frames.summary->'data'->>'run_key'` 或 `left_right_backfill_jobs` 反查归属，仍无法归属的单列环境级统计。
+- 监控层 [market_collection.py](../modules/strategy_hermes/market_collection.py) 独立输出 `diag_codes`（全量命中）与 `primary_diag`（互斥主因），保留原始交易 `reason` 不变。优先级：`EVIDENCE_INCOMPLETE` > `NO_USABLE_QUOTE` > `NO_USABLE_PARENT` > `QUALITY_INVALID` > `TIME_ORDER_INVALID` > `BEFORE_RANK` > `PARENT_STALE` > `STOCK_STALE` > `PAIR_SKEW` > `PRICE_FIELDS_INVALID`。历史帧优先用 `ranks.evidence` 与 `batch` 引用，关联观测严格 `available_at <= decision_at` 且匹配同一 `ns/symbol/batch_id`；缺母基证据的行单列待核，不得全部归因为个股自身超时。阈值沿用现行 `fresh` 10s 与股基差 5s（边界等于阈值仍新鲜/不算错位）。页面与接口口径见 [数据更新与补采](data-updates.md#行情与数据采集监控第一期)。
+
 ## 工作台 v2.1
 
 - 在相同运行空间与实验中，分别查看 PURE 和 FUSED。默认近 20 个交易日，另有近 5 日及最多 400 个自然日的自定义区间。点击盈亏柱查看当日权益，点击机会数只改变机会焦点。仅观察和停止运行时标注历史快照，清退模式展示退出与未结订单。REPLAY 不计账户金额，ALL 只进入分组验证。

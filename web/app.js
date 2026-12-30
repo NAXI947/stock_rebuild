@@ -384,7 +384,7 @@ async function navigate(page, {reuseView = false, ruleId = null, fromRule = fals
   document.body?.classList.toggle("page-hot",page==="hot-sectors");
   document.body?.classList.toggle("page-validation",page==="validation");
   document.body?.classList.toggle("page-data-updates",page==="data-updates"||page==="collections");
-  document.body?.classList.toggle("page-etf-collection",page==="etf-collection");
+  document.body?.classList.toggle("page-etf-collection",page==="etf-collection"||page==="market-collection");
   document.body?.classList.toggle("page-exit-thresholds",(page==="exit-thresholds" || page==="stock-exit-thresholds"));
   document.body?.classList.toggle("page-etf-mapping",page==="etf-mapping");
   document.body?.classList.toggle("page-stock-penetration",page==="stock-penetration");
@@ -448,9 +448,12 @@ async function navigate(page, {reuseView = false, ruleId = null, fromRule = fals
     const token=state.token;
     await window.renderEtfMapping({screen:$("screen"),api,apiRoot,isCurrent:()=>state.token===token&&state.page===page});
   }
-  else if (page==="etf-collection") {
+  else if (page==="market-collection" || page==="etf-collection") {
+    // 旧 etf-collection 路由与深链接兼容：升级后渲染「行情与数据采集」，深链接默认选中 ETF 视图。
     const token=state.token;
-    await window.renderEtfCollection({screen:$("screen"),api,apiRoot,newRequestId,isCurrent:()=>state.token===token&&state.page===page});
+    await window.renderMarketCollection({screen:$("screen"),api,apiRoot,newRequestId,navigate,
+      initial:page==="etf-collection"?{asset_type:"etf"}:{},
+      isCurrent:()=>state.token===token&&(state.page==="market-collection"||state.page==="etf-collection")});
   }
   else if (page==="sector-etf") await renderSectorEtf();
   else if (page==="left-right") await renderLeftRight();

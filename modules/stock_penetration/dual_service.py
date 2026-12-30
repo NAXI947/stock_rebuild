@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, time
 import os
 import re
 
+import psycopg
+
 from modules.strategy_hermes.ledger import encode, fingerprint
 from modules.strategy_hermes.simulator import CHINA, moment
 from modules.strategy_hermes.stage2 import market_regime
@@ -299,6 +301,12 @@ def tick(ledger, collector, days, ids, paused, *, clock=None, settings=None, mod
                 for r in rows.values():
                     reason = r.get(t+"_reason") or r.get("reason") or "UNKNOWN"
                     counts[reason] = counts.get(reason,0)+1
+        # 第一期最小帧诊断：只增补 summary 元数据，不参与排名、撮合与风控；
+        # 诊断组装失败不得影响帧提交。
+        try:
+            summary["diag_v1"] = batch.diag(conn, now, etfs)
+        except (psycopg.Error, ValueError, KeyError, TypeError, AttributeError) as exc:
+            summary["diag_v1"] = dict(diag_version="v1", error=type(exc).__name__)
         if checkpoint(conn,ns,frame,accounts,versions,rows,events,summary):
             batch.finish(conn)
     return bool(active or held or ids)

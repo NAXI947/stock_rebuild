@@ -63,6 +63,11 @@ class FrameBatch:
         self.instruments = set()
         self.priority = set()
         self.order = {}
+        # 第一期最小帧诊断：记录各数据集需求、最终输入与延迟归属，随帧事务写入 diag_v1。
+        self.diag_required = {}
+        self.diag_data = {}
+        self.diag_deferred = {}
+        self.live_etf_feed = False
 
     def legacy(self, ids):
         if not ids:
@@ -166,6 +171,7 @@ class FrameBatch:
         }
         self.stats.setdefault("bounds",{})[dataset] = dict(deadline=self.end.isoformat(),
             starts={s:self.starts[s].isoformat() for s in symbols} if not static else {})
+        self.diag_required[dataset] = sorted(symbols)
         data = self.read(symbols)[dataset]
         needs = missing(symbols,data,self.starts,self.clock(),static)
         self.stats["cached"][dataset] = len(symbols)-len(needs)
@@ -175,15 +181,19 @@ class FrameBatch:
             data = self.read(symbols)[dataset]
             needs = missing(symbols,data,self.starts,self.clock(),static)
         self.stats["shared"][dataset] = max(0,len(symbols)-len(needs)-self.stats["cached"][dataset])
-        if dataset == "QUOTE" and uses_live_etf_feed(self.ledger):
-            # The existing 5s monitor owns the live ETF universe. Never race it.
-            needs = [s for s in needs if s not in etfs]
+        if dataset == "QUOTE":
+            self.live_etf_feed = uses_live_etf_feed(self.ledger)
+            if self.live_etf_feed:
+                # The existing 5s monitor owns the live ETF universe. Never race it.
+                needs = [s for s in needs if s not in etfs]
         # A timed-out wait defers missing symbols, without racing an unfinished producer.
         config = self.collector.tickflow_config_path
         for feed in (("ETF","STOCK") if dataset=="QUOTE" else ("DEPTH",) if dataset=="DEPTH" else ()):
             if in_flight(config,feed):
                 before = len(needs)
-                needs = [s for s in needs if (feed=="ETF" and s not in etfs) or (feed=="STOCK" and s in etfs)]
+                kept = [s for s in needs if (feed=="ETF" and s not in etfs) or (feed=="STOCK" and s in etfs)]
+                self.diag_deferred.setdefault(dataset,{}).update({s:"IN_FLIGHT" for s in needs if s not in set(kept)})
+                needs = kept
                 if len(needs)<before:
                     self.stats["errors"].append(feed+":IN_FLIGHT")
         if dataset!="QUOTE":
@@ -196,6 +206,7 @@ class FrameBatch:
             timeout = min(3., (self.end-self.clock()).total_seconds())
             if timeout < .25 or self.paused():
                 self.stats["errors"].append(dataset+":WINDOW_CLOSED")
+                self.diag_deferred.setdefault(dataset,{}).update({s:"WINDOW_CLOSED" for s in needs[pos:]})
                 break
             scope = {"dataset":dataset,"codes":batch}
             if dataset=="DEPTH":
@@ -206,6 +217,7 @@ class FrameBatch:
                 if used>=16:
                     self.stats["errors"].append("DEPTH:BUDGET_EXHAUSTED")
                     self.stats.setdefault("deferred",[]).extend(needs[pos:])
+                    self.diag_deferred.setdefault(dataset,{}).update({s:"BUDGET_EXHAUSTED" for s in needs[pos:]})
                     break
             def call():
                 ref, obs = fn(batch,self.day,timeout=timeout)
@@ -217,8 +229,103 @@ class FrameBatch:
             except Exception as exc:
                 self.stats["errors"].append(dataset+":"+type(exc).__name__)
                 self.stats.setdefault("deferred",[]).extend(batch)
+                self.diag_deferred.setdefault(dataset,{}).update({s:"PROBE_ERROR" for s in batch})
                 LOG.warning("Dynamic batch %s failed (%s)", dataset,type(exc).__name__)
-        return self.read(symbols)[dataset]
+        data = self.read(symbols)[dataset]
+        self.diag_data[dataset] = data
+        return data
+
+    def _usable(self, obs, start, now, static):
+        """与 read_data/missing 同口径：决策时点该证券的输入是否可用。"""
+        if not obs or obs.get("quality") != "VALID":
+            return False
+        if static:
+            return all(obs["payload"].get(k) for k in ("tick_size", "limit_up", "limit_down"))
+        src, rec, at = moment(obs["source"]), moment(obs["received"]), moment(obs["available"])
+        return (src.date() == now.date() and src <= rec <= at <= now
+                and now - src <= timedelta(seconds=10) and (start is None or src > start))
+
+    def _drop_code(self, o, start, now, static):
+        if not o:
+            return "NEVER_SEEN"
+        if o["quality"] != "VALID":
+            return "QUALITY_INVALID"
+        src, rec, at = o["source"], o["received"], o["available"]
+        if src.date() != now.date() or not src <= rec <= at <= now:
+            return "TIME_ORDER_INVALID"
+        if static:
+            return "QUALITY_INVALID"  # 静态资料齐全性由 _usable 判定，缺失即质量不合格
+        if start is not None and src <= start:
+            return "NOT_AFTER_START"
+        if now - src > timedelta(seconds=10):
+            return "OLDER_THAN_10S"
+        return "QUALITY_INVALID"
+
+    def _fetch_status(self, dataset, s, etfs, request, o):
+        if dataset == "QUOTE" and self.live_etf_feed and s in etfs:
+            return "SKIPPED_LIVE_ETF_FEED"
+        deferred = self.diag_deferred.get(dataset, {}).get(s)
+        if deferred == "IN_FLIGHT":
+            return "DEFERRED_IN_FLIGHT"
+        if deferred == "BUDGET_EXHAUSTED":
+            return "DEFERRED_BUDGET"
+        if deferred == "WINDOW_CLOSED":
+            return "DEFERRED_WINDOW"
+        if request:
+            if request.get("status") == "FAILED":
+                return "FETCH_FAILED"
+            return "FETCHED_STALE" if o else "FETCH_EMPTY"
+        if deferred == "PROBE_ERROR":
+            return "FETCH_FAILED"
+        return None
+
+    def diag(self, conn, now, etfs):
+        """随帧事务组装最小输入诊断 diag_v1：仅记录缺失或被过滤的证券，无缺失时为空字典。"""
+        datasets = {}
+        for dataset in ("QUOTE", "DEPTH", "INSTRUMENT"):
+            required = self.diag_required.get(dataset)
+            if required is None:
+                continue
+            static = dataset == "INSTRUMENT"
+            data = self.diag_data.get(dataset, {})
+            bounds = self.stats.get("bounds", {}).get(dataset, {})
+            starts = {s: moment(v) for s, v in (bounds.get("starts") or {}).items()}
+            usable, missing = 0, []
+            for s in required:
+                if self._usable(data.get(s), starts.get(s), now, static):
+                    usable += 1
+                else:
+                    missing.append(s)
+            last = {}
+            if missing:
+                for s, batch, src, rec, at, quality in conn.execute("""SELECT DISTINCT ON(symbol)
+                        symbol,batch_id,source_at,received_at,available_at,quality
+                        FROM stk_pen_observations
+                        WHERE ns=%s AND trade_date=%s AND dataset=%s AND symbol=ANY(%s) AND available_at<=%s
+                        ORDER BY symbol,source_at DESC,available_at DESC,id DESC""",
+                        (self.ns, self.day, dataset, missing, now)).fetchall():
+                    last[s] = dict(batch=batch, source=src, received=rec, available=at, quality=quality)
+            requests = {}
+            for item in self.stats.get("requests", []):
+                if item.get("dataset") == dataset:
+                    for s in item.get("codes") or []:
+                        requests[s] = item
+            entries = {}
+            for s in missing:
+                o, start = last.get(s), starts.get(s)
+                entry = dict(role="PARENT" if dataset == "QUOTE" and s in etfs else "STOCK",
+                             start_bound=start.isoformat() if start else None,
+                             drop_code=self._drop_code(o, start, now, static),
+                             last_source_at=None, last_received_at=None, last_available_at=None,
+                             last_batch_id=None, quality=None,
+                             fetch_status=self._fetch_status(dataset, s, etfs, requests.get(s), o))
+                if o:
+                    entry.update(last_source_at=o["source"].isoformat(), last_received_at=o["received"].isoformat(),
+                                 last_available_at=o["available"].isoformat(), last_batch_id=o["batch"], quality=o["quality"])
+                entries[s] = entry
+            datasets[dataset] = dict(deadline=bounds.get("deadline"), required_count=len(required),
+                                     usable_count=usable, missing_symbols=entries)
+        return dict(diag_version="v1", live_etf_feed_enabled=self.live_etf_feed, datasets=datasets)
 
     def receipts(self,conn):
         """Count the durable supplier attempts, even if an earlier ledger transaction rolled back."""

@@ -161,6 +161,7 @@ function open(respond) {
     JSON, String, Number, Object, Array, Set, Promise, Intl, Math, Date,
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout: () => {},
   });
+  vm.runInContext(readFileSync(new URL("../web/admin-charts.js", import.meta.url), "utf8"), context);
   vm.runInContext(readFileSync(new URL("../web/etf-collection.js", import.meta.url), "utf8"), context);
   const calls = [];
   const screen = new Node("div");

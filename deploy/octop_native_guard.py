@@ -251,12 +251,21 @@ def current_ai_calls(state):
     return count
 
 
-def native_filesystem_middleware():
+ALLOWED_NATIVE_WORKSPACES = (
+    "/data/.octop/stock-native-workspace",
+    "/data/stock-native-workspace",
+    "/data/stock-light-workspace",
+)
+
+
+def native_filesystem_middleware(root_dir="/data/.octop/stock-native-workspace"):
     """Keep complete MCP evidence in context; expose no filesystem tools."""
     from deepagents.backends.filesystem import FilesystemBackend
     from deepagents.middleware.filesystem import FilesystemMiddleware
+    if root_dir not in ALLOWED_NATIVE_WORKSPACES:
+        raise ValueError("Stock native rounds require an allowed isolated filesystem backend")
     return FilesystemMiddleware(
-        backend=FilesystemBackend(root_dir="/data/.octop/stock-native-workspace", virtual_mode=True),
+        backend=FilesystemBackend(root_dir=root_dir, virtual_mode=True),
         # Deepagents requires read_file in this middleware; the native guard
         # removes it from model tools and rejects direct invocation.
         tools=["read_file"], tool_token_limit_before_evict=None, human_message_token_limit_before_evict=None)

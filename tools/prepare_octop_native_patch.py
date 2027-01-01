@@ -19,11 +19,15 @@ INSERT = '''        # Stock V4: scoped native-round tool and completion boundary
             native_backend = cfg.get("backend") or {}
             if (not isinstance(native_backend, dict)
                     or native_backend.get("type") != "filesystem"
-                    or native_backend.get("root_dir") != "/data/.octop/stock-native-workspace"
+                    or native_backend.get("root_dir") not in (
+                        "/data/.octop/stock-native-workspace",
+                        "/data/stock-native-workspace",
+                        "/data/stock-light-workspace",
+                    )
                     or native_backend.get("virtual_mode") is not True):
                 raise ValueError("Stock native rounds require the isolated filesystem backend")
             from octop.infra.agents.middleware.stock_native_rounds import StockNativeRoundsMiddleware, native_filesystem_middleware
-            agent_middleware.append(native_filesystem_middleware())
+            agent_middleware.append(native_filesystem_middleware(native_backend["root_dir"]))
             agent_middleware.append(StockNativeRoundsMiddleware())
 
         if row.agent_id == "my-stock":

@@ -63,6 +63,27 @@ def makepos(number,closed="2026-12-01T10:00:00+08:00"):
 
 
 class MonthlyBookTest(unittest.TestCase):
+    def test_policy_sheets_use_account_namespace_for_entry_opportunities(self):
+        from unittest.mock import Mock, patch
+        from modules.strategy_hermes import restriction_impacts
+        from modules.stock_penetration import rule_tracking
+
+        first, stop = date(2026, 12, 1), date(2027, 1, 1)
+        pg = Mock()
+        pg.execute.side_effect = [
+            Rows([({"calendar": []}, {})]),
+            Rows([("entry_opportunities",)]),
+            Rows([("opp", "2026-12-31", "510300.SH", "SHADOW", "DONE", 3)]),
+        ]
+        with patch.object(restriction_impacts, "read", return_value={}), patch.object(
+                rule_tracking, "read_rule_tracking", return_value={}) as stocks:
+            sheets = book.policy_sheets(pg, "test:monthly", first, stop)
+        self.assertEqual(pg.execute.call_args.args[1], ("test:monthly", first, stop))
+        self.assertEqual(stocks.call_args.args[0].ns, "test:monthly")
+        self.assertEqual(stocks.call_args.args[2], "start=2026-12-01&end=2026-12-31&mode=FORWARD")
+        rows = next(s[2] for s in sheets if s[0] == "买点机会与口径")
+        self.assertEqual((rows[0][0], rows[0][-1]), ("opp", 3))
+
     def test_dual_account_journal_in_workbook(self):
         class Dual:
             def execute(self,sql,args):

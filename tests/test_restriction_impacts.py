@@ -20,12 +20,18 @@ def _bar(o, h, l, c):
 
 class PureHelpers(unittest.TestCase):
     def test_catalog_covers_all_five_categories_and_25_rules(self):
-        self.assertEqual(len(ri.CATALOG), 25)
-        self.assertEqual(len({r["rule_id"] for r in ri.CATALOG}), 25)
+        self.assertEqual(len(ri.CATALOG), 32)
+        self.assertEqual(len({r["rule_id"] for r in ri.CATALOG}), 32)
         self.assertEqual({r["category"] for r in ri.CATALOG}, {cid for cid, _ in ri.CATEGORIES})
-        self.assertEqual([r["rule_id"] for r in ri.CATALOG if r["diagnostic"]], ["PRIORITY_DEMOTION_UNFILLED"])
+        self.assertEqual(
+            [r["rule_id"] for r in ri.CATALOG if r["diagnostic"]],
+            ["PRIORITY_DEMOTION_UNFILLED", "ENTRY_HIGH_VWAP", "ENTRY_PULSE_SUPPORT"],
+        )
         for rid in ("PRIORITY_DEMOTION_BLOCK", "SKIP_ADD_EXTREME_PANIC",
-                    "T0_CLOSE_RECOVERED_CANCELLED", "SUPERSEDED_BY_STAGED_ADD"):
+                    "T0_CLOSE_RECOVERED_CANCELLED", "SUPERSEDED_BY_STAGED_ADD",
+                    "ENTRY_ANCHOR_CAP", "ENTRY_WAIT_RECOVERY",
+                    "ENTRY_HIGH_VWAP", "ENTRY_PULSE_SUPPORT",
+                    "FOLLOW_BASE_POSITION", "FOLLOW_TRANCHE_LIMIT", "FOLLOW_CANCEL_PENDING"):
             self.assertIn(rid, ri.RULES)
 
     def test_entry_outcome_follows_half_reduce_exits(self):
@@ -311,7 +317,7 @@ class RestrictionImpactsIntegration(unittest.TestCase):
         now = datetime(2026, 12, 23, 15, 30, tzinfo=CHINA)
         res = ri.read(self.ledger, DAYS, "start=2026-12-01&end=2026-12-23", now=now)
         by_id = {r["rule_id"]: r for r in res["rules"]}
-        self.assertEqual(res["totals"]["catalog_rules"], 25)
+        self.assertEqual(res["totals"]["catalog_rules"], 32)
         self.assertIn("thresholds", res)
         self.assertEqual(set(res["thresholds"]["regimes"]), {"BEAR_DEFENSE", "RANGE_ROTATION", "BULL_OFFENSE"})
 
@@ -417,7 +423,7 @@ class RestrictionImpactsIntegration(unittest.TestCase):
 
         code, raw = call("GET", API + "/restriction-impacts", "start=2026-12-01&end=2026-12-23")
         self.assertEqual(code, 200, raw)
-        self.assertEqual(json.loads(raw)["totals"]["catalog_rules"], 25)
+        self.assertEqual(json.loads(raw)["totals"]["catalog_rules"], 32)
         self.assertEqual(call("GET", API + "/restriction-impacts", "bad=1")[0], 400)
         self.assertEqual(call("GET", API + "/restriction-impacts", auth=False)[0], 401)
         self.assertEqual(call("POST", API + "/restriction-impacts")[0], 404)

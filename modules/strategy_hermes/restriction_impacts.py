@@ -120,6 +120,27 @@ CATALOG = (
     _rule("LIVE_LINK_AND_FUSE_SKIP", "EXIT_AND_LIVE", "实盘跟单其他门禁未跟周期核对",
           "实盘启用日之后开仓的非红灯模拟周期，因链路、心跳、开盘对账、人工撤单锁定或保险丝等原因未进入实盘",
           "LIVE_SKIP"),
+    _rule("ENTRY_ANCHOR_CAP", "BOOK_EXECUTION", "首仓锚价封顶保护（3.5.1）",
+          "首仓卖一高于按最小价位向下取整的锚价允许上限时进入等待或拦截；早盘与盘中独立配置，滑点单独计成本",
+          "ENTRY_BLOCK"),
+    _rule("ENTRY_WAIT_RECOVERY", "BOOK_EXECUTION", "首仓超价等待回带确认（3.5.1）",
+          "超价后按独立绝对到期时钟等待卖一回带，并以独立新盘口连续确认后进入撮合，超时释放预占",
+          "ENTRY_BLOCK"),
+    _rule("ENTRY_HIGH_VWAP", "BOOK_EXECUTION", "首仓高位偏离均价观察（3.5.1 诊断）",
+          "锚价偏离已知 VWAP 叠加日高特征仅作观察记录，首期禁止服务端开启执行模式",
+          "ENTRY_BLOCK", True),
+    _rule("ENTRY_PULSE_SUPPORT", "BOOK_EXECUTION", "首仓量价脉冲支撑观察（3.5.1 诊断）",
+          "记录 30/60/180 秒量价、成分与资金字段证据仅作观察，首期禁止服务端开启执行模式",
+          "ENTRY_BLOCK", True),
+    _rule("FOLLOW_BASE_POSITION", "EXIT_AND_LIVE", "实盘跟单底仓防孤立保护（只读）",
+          "仅在策略首仓实成且自有持仓 >0 时允许第二批补仓；零底仓终结为 SKIP_NO_BASE_POSITION",
+          "LIVE_SKIP"),
+    _rule("FOLLOW_TRANCHE_LIMIT", "EXIT_AND_LIVE", "实盘跟单分批独立授权上限（只读）",
+          "第二批补仓上限独立按 sim_add*k 计算，首仓部分成交缺口不结转至第二笔；首同步多批阻断",
+          "LIVE_SKIP"),
+    _rule("FOLLOW_CANCEL_PENDING", "EXIT_AND_LIVE", "实盘跟单撤单在途挂起重审（只读）",
+          "首仓撤单在途时持久化 WAIT_BASE_FINAL 挂起补仓，待终态回执到达后再重审一次",
+          "LIVE_SKIP"),
 )
 RULES = {row["rule_id"]: row for row in CATALOG}
 
@@ -483,6 +504,18 @@ def _rule_live_status(rule_id, revision, policy=None):
     known = isinstance(revision, dict)
     sys_risk = (revision.get("sys_risk") or {}) if known else {}
     guard = (revision.get("chase_guard") or {}) if known else {}
+    if rule_id in ("ENTRY_ANCHOR_CAP", "ENTRY_WAIT_RECOVERY", "ENTRY_HIGH_VWAP", "ENTRY_PULSE_SUPPORT"):
+        eg = (policy or {}).get("entry_guard") if isinstance(policy, dict) else None
+        if not isinstance(eg, dict):
+            return out(False, "未启用 etf-policy-3 首仓保护（当前按 P0 基线只读观察）")
+        if rule_id in ("ENTRY_HIGH_VWAP", "ENTRY_PULSE_SUPPORT"):
+            return out(False, "首期仅观察（SHADOW），禁止服务端开启执行模式")
+        mode = (eg.get("anchor_cap") or {}).get("mode", "OFF")
+        if mode == "ENFORCE":
+            return out(True, "etf-policy-3 首仓保护执行中")
+        return out(False, "首仓保护处于观察期（SHADOW）" if mode == "SHADOW" else "首仓保护已关闭（OFF）")
+    if rule_id in ("FOLLOW_BASE_POSITION", "FOLLOW_TRANCHE_LIMIT", "FOLLOW_CANCEL_PENDING"):
+        return out(True, "由实盘跟单版本独立控制，不可通过买点开关或影子配置关闭")
     if rule_id == "PRIORITY_DEMOTION_UNFILLED":
         return out(False, "仅顺位排尾诊断，未启用硬拦截")
     if rule_id in ("PRIORITY_DEMOTION_BLOCK", "SKIP_ADD_EXTREME_PANIC",
@@ -1312,6 +1345,7 @@ def read(ledger, calendar, query="", *, now=None):
                 ORDER BY occurred_at DESC, event_id,rule_id,etf LIMIT 1001""",
                 (ledger.ns,datetime.combine(date.fromisoformat(start),time.min,CHINA),
                  datetime.combine(date.fromisoformat(end)+timedelta(days=1),time.min,CHINA),now)).fetchall()]
+        opps = _read_entry_opportunities_conn(conn, ledger.ns, start, end)
     for i, event in enumerate(events):
         quote = prices.get(i)
         if not quote or event.get("ref"):
@@ -1352,8 +1386,10 @@ def read(ledger, calendar, query="", *, now=None):
                           buy_orders, held_quotes, regimes_of, exec_rules, param_sets, bars, sched_horizon))
     available = [d for d in days if d<=now.date().isoformat()]
     first = min((r.get("published_at","9999")[:10] for r in data["state"].get("audit",[]) if r.get("published_at")),default=start)
+    opp_eval = evaluate_entry_opportunities(opps)
     result.update(available_days=available[-401:],earliest=max(first,(now.date()-timedelta(days=400)).isoformat()),
                   shadow_events=shadows[:1000],shadow_truncated=len(shadows)>1000,
+                  entry_opportunities=opp_eval, three_columns=opp_eval["three_columns"],
                   observed_at=now.isoformat(), range=dict(start=start, end=end),
                   thresholds=_threshold_snapshot(data["state"], param_sets, result.pop("versions_used"), now))
     return result
@@ -1683,3 +1719,165 @@ def _calculate(data, days, markets, runs, events, capital, real_cycles, buy_orde
                 sim_capital=str(capital), **dimensions,
                 categories=categories_out, mechanisms=mechanisms_out, totals=totals,
                 rules=summary, events=rows)
+
+
+def _read_entry_opportunities(ledger, start, end):
+    with ledger._connect() as conn:
+        return _read_entry_opportunities_conn(conn, ledger.ns, start, end)
+
+
+def _read_entry_opportunities_conn(conn, ns, start, end):
+    exists = conn.execute("SELECT to_regclass('entry_opportunities')").fetchone()
+    if not exists or not exists[0]:
+        return []
+    rows = conn.execute(
+        """SELECT o.opportunity_id, o.trade_date::text, o.etf, o.guard_mode, o.final_state,
+                  o.anchor_price, o.cap_price, o.final_reason, o.created_at, o.updated_at, o.body,
+                  (SELECT count(*) FROM entry_checks c WHERE c.ns=o.ns AND c.opportunity_id=o.opportunity_id)
+           FROM entry_opportunities o
+           WHERE o.ns=%s AND o.trade_date>=%s AND o.trade_date<=%s
+           ORDER BY o.created_at, o.opportunity_id""",
+        (ns, start, end),
+    ).fetchall()
+    out = []
+    for r in rows:
+        body = r[10] if isinstance(r[10], dict) else (json.loads(r[10]) if isinstance(r[10], str) else {})
+        out.append(dict(
+            opportunity_id=r[0],
+            trade_date=r[1],
+            etf=r[2],
+            trial_group=r[3],
+            status=r[4],
+            anchor_price=str(r[5]) if r[5] is not None else None,
+            cap_price=str(r[6]) if r[6] is not None else None,
+            raw_fill_price=body.get("raw_fill_price"),
+            wait_reason=r[7],
+            first_triggered_at=r[8].astimezone(CHINA).isoformat() if r[8] else None,
+            deadline_at=(body.get("entry_wait") or {}).get("deadline_at"),
+            resolved_at=r[9].astimezone(CHINA).isoformat() if r[9] else None,
+            checks_count=int(r[11] or 0),
+        ))
+    return out
+
+
+def evaluate_entry_opportunities(opportunities, *, actual_fills=None, sim_outcomes=None, portfolio_delta_cny=None):
+    """Deduplicate by opportunity_id (1 trigger per opportunity) and keep calibers strictly separate.
+
+    - SHADOW period: emits both `LIVE_ACTUAL_BENCHMARK` (real QMT fills/fees) and `SIM_STANDARD_BENCHMARK`.
+    - ENFORCE period: emits `COUNTERFACTUAL_BOOK` (blocked ask1 / delayed fill B-A).
+    - Missing fills/quotes remain PENDING (never filled with zero).
+    """
+    actual_fills = actual_fills or {}
+    sim_outcomes = sim_outcomes or {}
+    by_opp = {}
+    for row in opportunities or ():
+        oid = row.get("opportunity_id")
+        if not oid:
+            continue
+        # Keep the latest terminal/status snapshot per opportunity_id; never double-count wait frames.
+        prev = by_opp.get(oid)
+        if prev is None or (row.get("resolved_at") or "") >= (prev.get("resolved_at") or ""):
+            by_opp[oid] = row
+
+    items = []
+    shadow_live_vals, sim_std_vals, enforce_cf_vals = [], [], []
+    for oid in sorted(by_opp):
+        opp = by_opp[oid]
+        group = str(opp.get("trial_group") or "SHADOW").upper()
+        act = actual_fills.get(oid)
+        sim = sim_outcomes.get(oid)
+        live_impact = None
+        sim_impact = None
+        cf_impact = None
+        pending_reason = None
+        if group == "SHADOW":
+            caliber = "LIVE_ACTUAL_BENCHMARK"
+            if isinstance(act, dict) and act.get("net_pnl_cny") is not None:
+                # Positive rule impact = avoided loss if actual PnL < 0; negative = missed profit if actual PnL > 0.
+                if opp.get("would_block") is True:
+                    live_impact = money(-decimal(str(act["net_pnl_cny"])))
+                elif act.get("delayed_delta_cny") is not None:
+                    live_impact = money(decimal(str(act["delayed_delta_cny"])))
+                else:
+                    live_impact = money(Decimal(0))
+                shadow_live_vals.append(live_impact)
+            else:
+                pending_reason = "ACTUAL_FILL_MISSING"
+            if isinstance(sim, dict) and sim.get("sim_impact_cny") is not None:
+                sim_impact = money(decimal(str(sim["sim_impact_cny"])))
+                sim_std_vals.append(sim_impact)
+        else:
+            caliber = "COUNTERFACTUAL_BOOK"
+            if isinstance(sim, dict) and sim.get("counterfactual_impact_cny") is not None:
+                cf_impact = money(decimal(str(sim["counterfactual_impact_cny"])))
+                enforce_cf_vals.append(cf_impact)
+            else:
+                pending_reason = (sim or {}).get("pending_reason") or "COUNTERFACTUAL_UNPRICED"
+        items.append(dict(
+            opportunity_id=oid,
+            trade_date=opp.get("trade_date"),
+            etf=opp.get("etf"),
+            trial_group=group,
+            status=opp.get("status"),
+            benchmark_caliber=caliber,
+            live_actual_impact_cny=str(live_impact) if live_impact is not None else None,
+            sim_standard_impact_cny=str(sim_impact) if sim_impact is not None else None,
+            counterfactual_impact_cny=str(cf_impact) if cf_impact is not None else None,
+            pending_reason=pending_reason,
+            checks_count=int(opp.get("checks_count") or 0),
+        ))
+
+    def _agg(vals):
+        av = money(sum((v for v in vals if v > 0), Decimal(0)))
+        ms = money(sum((v for v in vals if v < 0), Decimal(0)))
+        return dict(count=len(vals), avoided_risk_cny=str(av), missed_profit_cny=str(ms), net_cny=str(av + ms))
+
+    shadow_live = _agg(shadow_live_vals)
+    sim_std = _agg(sim_std_vals)
+    enforce_cf = _agg(enforce_cf_vals)
+    three_columns = dict(
+        mutually_exclusive_do_not_sum=True,
+        live_pnl=dict(label="实盘盈亏", caliber="LIVE_ACTUAL", value_cny=None, note="按 QMT 真实成交与费用独立核算"),
+        feature_net_contribution=dict(
+            label="功能组合净贡献",
+            caliber="PORTFOLIO_DELTA",
+            value_cny=str(money(decimal(str(portfolio_delta_cny)))) if portfolio_delta_cny is not None else None,
+            note="同资金/费用/退出规则下开启减关闭组合期末净资产差",
+        ),
+        single_rule_summary=dict(
+            label="单规则解释",
+            caliber="SINGLE_RULE_SPLIT",
+            shadow_live_actual=shadow_live,
+            sim_standard=sim_std,
+            enforce_counterfactual=enforce_cf,
+            note="影子期实盘真单基准、模拟标准基准与启用期反事实回算分列展示，严禁跨口径相加",
+        ),
+    )
+    return dict(
+        unique_opportunities=len(items),
+        opportunities=items,
+        totals_by_caliber=dict(
+            LIVE_ACTUAL_BENCHMARK=shadow_live,
+            SIM_STANDARD_BENCHMARK=sim_std,
+            COUNTERFACTUAL_BOOK=enforce_cf,
+        ),
+        three_columns=three_columns,
+    )
+
+
+def recommend_monthly_action(summary):
+    """Section 8.3 monthly review recommendation (human approval required)."""
+    trading_days = int(summary.get("trading_days") or 0)
+    settled = int(summary.get("settled_triggers") or 0)
+    net = summary.get("portfolio_delta_cny")
+    safety_fault = bool(summary.get("safety_fault"))
+    if safety_fault:
+        return "回退"
+    if trading_days < 20 or settled < 30 or net is None:
+        return "继续观察"
+    net_d = decimal(str(net))
+    if net_d < 0:
+        return "回退" if summary.get("consecutive_negative_months", 1) >= 2 else "收紧"
+    if summary.get("missed_on_strong_breadth"):
+        return "放宽"
+    return "保留"

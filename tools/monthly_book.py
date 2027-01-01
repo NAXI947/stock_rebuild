@@ -35,6 +35,8 @@ GUARD_REASONS = {
     "SKIP_CARRIER_DIVERGENT",
     "SKIP_PRIORITY_DEMOTED",
     "SKIP_ADD_EXTREME_PANIC",
+    "SKIP_ENTRY_WAIT_EXPIRED",
+    "ENTRY_ANCHOR_CAP",
 }
 CHASE_REASONS = {"SKIP_CHASE_DAY_GAIN", "SKIP_CHASE_DAY_HIGH"}
 
@@ -1651,7 +1653,31 @@ def policy_sheets(pg, namespace, first, stop, now=None):
     return [("规则贡献",["资产","口径","分组","触发","主项","判定","待评估","正向率","规避风险元","丢失利润元","净影响元","算法","截止时间"],rows,set()),
             ("规则主项",["资产","事件键","触发时刻","标的","规则","子原因","板块","大盘","执行档","入场档","纪元",
                         "证据","生命周期","规则内元","总账元","待评估代码","待评估原因","总账主项","事件时策略版本","校验器"],events,set()),
+            ("买点机会与口径",["机会ID","交易日","ETF","试验组","状态","基准口径","实盘真单基准元","模拟标准基准元","反事实回算元","待评估原因","检查帧数"],
+             _entry_opportunity_rows(pg, ns, first, stop), set()),
             ("规则配置索引",["资产","规则编号","规则名称","分类","编辑入口","参数组","规则说明","页面定位"],workbook_rows(),set())]
+
+
+def _entry_opportunity_rows(pg, ns, first, stop):
+    try:
+        exists = pg.execute("SELECT to_regclass('entry_opportunities')").fetchone()
+        if not exists or not exists[0]:
+            return []
+        rows = pg.execute(
+            """SELECT o.opportunity_id, o.trade_date::text, o.etf, o.guard_mode, o.final_state,
+                      (SELECT count(*) FROM entry_checks c WHERE c.ns=o.ns AND c.opportunity_id=o.opportunity_id)
+               FROM entry_opportunities o
+               WHERE o.ns=%s AND o.trade_date>=%s AND o.trade_date<%s
+               ORDER BY o.created_at, o.opportunity_id""",
+            (ns, first, stop),
+        ).fetchall()
+    except Exception:
+        return []
+    out = []
+    for oid, day, etf, group, status, checks in rows:
+        caliber = "LIVE_ACTUAL_BENCHMARK" if str(group or "SHADOW").upper() == "SHADOW" else "COUNTERFACTUAL_BOOK"
+        out.append([oid, day, etf, group, status, caliber, None, None, None, "PENDING_SETTLEMENT", int(checks or 0)])
+    return out
 
 
 def export_month(pg, db, ns, month, output, *, start_day=None):

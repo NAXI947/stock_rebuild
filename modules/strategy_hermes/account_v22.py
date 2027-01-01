@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import date, time, timedelta
 from decimal import Decimal as D
 
+from . import entry_guard
 from . import ratchet_v22 as exits
 from .ledger import fingerprint
 from . import policy_events as shadow
@@ -136,6 +137,104 @@ def pending_add(state, code):
 
 def pending_exit(state, code):
     return active_order(state, code, ("EXIT", "REDUCE"))
+
+
+def _entry_guard_cfg(state, order=None):
+    pol = (order or {}).get("strategy_policy") or state.get("strategy_policy") or {}
+    return pol.get("entry_guard") if isinstance(pol.get("entry_guard"), dict) else None
+
+
+def _entry_guard_enforce(state, order):
+    if order.get("action") != "BUY" or order.get("reason") != "REPORT_ENTRY":
+        return None
+    cfg = _entry_guard_cfg(state, order)
+    if not cfg:
+        return None
+    cap = cfg.get("anchor_cap") or {}
+    if cap.get("mode") != "ENFORCE":
+        return None
+    if "REPORT_ENTRY" not in (cap.get("paths") or ()):
+        return None
+    return cfg
+
+
+def _session_deadline(at_dt):
+    t = at_dt.time()
+    if t < time(11, 30):
+        return at_dt.replace(hour=11, minute=30, second=0, microsecond=0)
+    return at_dt.replace(hour=14, minute=55, second=0, microsecond=0)
+
+
+def _emit_entry_telemetry(state, event, o, rule_id, verdict, *, reason=None, body=None, variant_id="active"):
+    tel = event.get("_entry_telemetry")
+    if tel is None:
+        return
+    c = o.get("candidate") or {}
+    opp_id = o.get("opportunity_id") or entry_guard.make_opportunity_id(
+        tel.get("ns"), c.get("report_id"), c.get("sector"), o.get("etf"), o.get("reason") or "REPORT_ENTRY"
+    )
+    cfg = _entry_guard_cfg(state, o) or entry_guard.ENTRY_GUARD_DEFAULTS
+    baseline = entry_guard.p0_baseline_snapshot(state)
+    tel["opportunities"].append(dict(
+        opportunity_id=opp_id,
+        trade_date=moment(event["at"]).date().isoformat(),
+        report_id=c.get("report_id"),
+        order_id=o["id"],
+        etf=o["etf"],
+        sector_id=c.get("sector"),
+        entry_path=o.get("reason") or "REPORT_ENTRY",
+        slot=c.get("slot"),
+        regime=state.get("regime"),
+        buy_priority=c.get("entry_rank"),
+        anchor_price=o.get("entry_anchor_price") or c.get("reference_price"),
+        cap_price=o.get("entry_cap_price"),
+        policy_version=o.get("policy_version") or state.get("policy_version") or 0,
+        baseline_id=baseline["baseline_id"],
+        guard_mode=((cfg.get("anchor_cap") or {}).get("mode") or "OFF"),
+        final_state=o.get("state") or "PENDING",
+        final_reason=reason or o.get("close_reason") or o.get("last_block"),
+        body=dict(opportunity_id=opp_id, entry_wait=deepcopy(o.get("entry_wait")), **(body or {})),
+    ))
+    tel["checks"].append(dict(
+        opportunity_id=opp_id,
+        variant_id=variant_id,
+        rule_id=rule_id,
+        event_id=event["id"],
+        checked_at=event["at"],
+        verdict=verdict,
+        reason=reason,
+        body=body or {},
+    ))
+
+
+def expire_entry_waits(state, event):
+    """Expire overdue WAIT_ENTRY_PRICE BUY orders independently of quote arrival."""
+    now = moment(event["at"])
+    expired = 0
+    for o in list(state.get("orders", [])):
+        if o.get("state") != "PENDING" or o.get("action") != "BUY":
+            continue
+        wait = o.get("entry_wait")
+        if not isinstance(wait, dict) or not wait.get("deadline_at"):
+            continue
+        deadline = moment(wait["deadline_at"])
+        if now >= deadline:
+            cancel(
+                state, event, o, "ENTRY_WAIT_EXPIRED",
+                opportunity_id=o.get("opportunity_id"),
+                planned_deadline_at=wait["deadline_at"],
+                processed_at=event["at"],
+                cap_price=wait.get("cap_price") or o.get("entry_cap_price"),
+            )
+            _emit_entry_telemetry(
+                state, event, o, "ENTRY_WAIT_RECOVERY", "EXPIRED",
+                reason="ENTRY_WAIT_EXPIRED",
+                body=dict(planned_deadline_at=wait["deadline_at"], processed_at=event["at"]),
+            )
+            expired += 1
+    if expired:
+        allocate(state, event)
+    return expired
 
 
 def is_v226_account(state):
@@ -321,6 +420,23 @@ def allocate(state, event):
         )
         if state.get("strategy_revision"):
             item["strategy_revision"] = deepcopy(state["strategy_revision"])
+        cfg = _entry_guard_cfg(state, item)
+        if cfg and candidate.get("reference_price"):
+            anchor_mode = (cfg.get("anchor_cap") or {}).get("mode", "OFF")
+            if anchor_mode in ("SHADOW", "ENFORCE"):
+                opp_id = entry_guard.make_opportunity_id(
+                    state.get("ns"), candidate.get("report_id"), candidate.get("sector"), code, "REPORT_ENTRY"
+                )
+                cap_px = entry_guard.compute_anchor_cap(candidate["reference_price"], candidate.get("slot"), cfg)
+                if anchor_mode == "ENFORCE":
+                    item["opportunity_id"] = opp_id
+                    item["entry_anchor_price"] = str(candidate["reference_price"])
+                    item["entry_cap_price"] = str(cap_px)
+                _emit_entry_telemetry(
+                    state, event, item, "ENTRY_ANCHOR_CAP", "REGISTERED",
+                    body=dict(anchor_price=str(candidate["reference_price"]), cap_price=str(cap_px), mode=anchor_mode),
+                    variant_id="shadow" if anchor_mode == "SHADOW" else "active",
+                )
         if event["kind"] != "report":
             execution_change(event, "PROMOTED", item, reason="CAPACITY_AVAILABLE",
                              buy_priority=candidate.get("entry_rank"))
@@ -701,13 +817,30 @@ def buy_quote(state, event, o, q, calendar, dispatch=None):
     if moment(event["at"]).time() >= time(14, 55) or clock.date() != moment(c["at"]).date():
         cancel(state, event, o, "SKIP_ENTRY_CUTOFF")
         return
+    guard_cfg = _entry_guard_enforce(state, o)
+    existing_wait = o.get("entry_wait")
+    if guard_cfg and isinstance(existing_wait, dict) and existing_wait.get("deadline_at"):
+        if moment(event["at"]) >= moment(existing_wait["deadline_at"]):
+            cancel(
+                state, event, o, "ENTRY_WAIT_EXPIRED",
+                opportunity_id=o.get("opportunity_id"),
+                planned_deadline_at=existing_wait["deadline_at"],
+                processed_at=event["at"],
+                cap_price=existing_wait.get("cap_price") or o.get("entry_cap_price"),
+            )
+            _emit_entry_telemetry(
+                state, event, o, "ENTRY_WAIT_RECOVERY", "EXPIRED",
+                reason="ENTRY_WAIT_EXPIRED",
+                body=dict(planned_deadline_at=existing_wait["deadline_at"], processed_at=event["at"]),
+            )
+            return
     if state["paused"] or clock < moment(o["at"]):
         return
     if q.get("entry_paused"):
         o["was_paused"] = True
         o["last_block"] = q.get("entry_pause_reason") or "PRODUCT_REVIEW_REQUIRED"
         return
-    if o.get("checked") and moment(event["at"]) < moment(o["checked"]) + timedelta(seconds=5):
+    if not (guard_cfg and o.get("entry_wait")) and o.get("checked") and moment(event["at"]) < moment(o["checked"]) + timedelta(seconds=5):
         return
     if v221_account(state) and red(state, event["at"]):
         # The light may have turned RED after the order was queued: refuse the fill outside the late slots.
@@ -719,7 +852,8 @@ def buy_quote(state, event, o, q, calendar, dispatch=None):
     if (is_v226_account(state) and c.get("slot") == "09:35"
             and _rule(state,"priority_guard").get("morning_enabled",True)):
         after = time.fromisoformat(_rule(state,"priority_guard")["morning_fill_after"])
-        if clock.time() < after or moment(event["at"]).time() < after:
+        book_before = bool(guard_cfg and q.get("book_observed_at") and moment(q["book_observed_at"]).time() < after)
+        if clock.time() < after or moment(event["at"]).time() < after or book_before:
             o["last_block"] = "WAIT_MORNING_GATE"
             return
     price = decimal(q["price_cny"])
@@ -770,6 +904,58 @@ def buy_quote(state, event, o, q, calendar, dispatch=None):
     if q["tradeable"] and ask <= 0 < bid:
         cancel(state, event, o, "SKIP_LIMIT_UP")
         return
+    # Passive shadow telemetry for anchor cap & high-VWAP when telemetry collector is attached.
+    shadow_cfg = _entry_guard_cfg(state, o)
+    if shadow_cfg and event.get("_entry_telemetry") is not None and c.get("reference_price"):
+        if (shadow_cfg.get("high_vwap") or {}).get("mode") == "SHADOW":
+            hv = entry_guard.evaluate_high_vwap(q, shadow_cfg)
+            _emit_entry_telemetry(state, event, o, "ENTRY_HIGH_VWAP", hv.get("verdict") or hv["status"],
+                                  reason=hv.get("reason"), body=hv, variant_id="shadow")
+        if (shadow_cfg.get("anchor_cap") or {}).get("mode") == "SHADOW" and ask > 0:
+            s_cap = entry_guard.compute_anchor_cap(c["reference_price"], c.get("slot"), shadow_cfg)
+            _emit_entry_telemetry(
+                state, event, o, "ENTRY_ANCHOR_CAP", "WOULD_WAIT" if ask > s_cap else "PASS",
+                reason="ASK_ABOVE_CAP" if ask > s_cap else None,
+                body=dict(ask1_cny=str(ask), cap_price=str(s_cap), anchor_price=str(c["reference_price"])),
+                variant_id="shadow",
+            )
+    if guard_cfg:
+        cap_px = decimal(o["entry_cap_price"]) if o.get("entry_cap_price") else entry_guard.compute_anchor_cap(
+            c["reference_price"], c.get("slot"), guard_cfg
+        )
+        o.setdefault("entry_anchor_price", str(c["reference_price"]))
+        o.setdefault("entry_cap_price", str(cap_px))
+        if not q["tradeable"] or min(ask, bid) <= 0 or bid > ask:
+            if isinstance(o.get("entry_wait"), dict):
+                o["entry_wait"]["recovery_samples"] = []
+                o["last_block"] = "WAIT_ENTRY_PRICE"
+                return
+        elif ask > cap_px:
+            # WAIT_ENTRY_PRICE while ask1 > cap never increments retry_book / SKIP_THIN_BOOK.
+            wait_sec = int(guard_cfg["wait_recovery"]["wait_seconds"])
+            ev_dt = moment(event["at"])
+            if not isinstance(o.get("entry_wait"), dict):
+                deadline = min(ev_dt + timedelta(seconds=wait_sec), _session_deadline(ev_dt))
+                o["entry_wait"] = dict(
+                    started_at=event["at"],
+                    deadline_at=deadline.isoformat(),
+                    cap_price=str(cap_px),
+                    anchor_price=str(c["reference_price"]),
+                    recovery_samples=[],
+                )
+                record(state, event, "WAIT_ENTRY_PRICE_STARTED", code,
+                       opportunity_id=o.get("opportunity_id"),
+                       anchor_price=str(c["reference_price"]),
+                       cap_price=str(cap_px), ask1_cny=str(ask),
+                       deadline_at=deadline.isoformat())
+                _emit_entry_telemetry(
+                    state, event, o, "ENTRY_ANCHOR_CAP", "WAIT", reason="ASK_ABOVE_CAP",
+                    body=dict(ask1_cny=str(ask), cap_price=str(cap_px), deadline_at=deadline.isoformat()),
+                )
+            else:
+                o["entry_wait"]["recovery_samples"] = []
+            o["last_block"] = "WAIT_ENTRY_PRICE"
+            return
     if not q["tradeable"]:
         block = "HALTED"
     elif min(ask, bid) <= 0:
@@ -783,6 +969,8 @@ def buy_quote(state, event, o, q, calendar, dispatch=None):
     else:
         block = None
     if block:
+        if guard_cfg and isinstance(o.get("entry_wait"), dict):
+            o["entry_wait"]["recovery_samples"] = []
         retry_book(state, event, o, block)
         return
     rules = execution_rules(state, o)
@@ -790,6 +978,51 @@ def buy_quote(state, event, o, q, calendar, dispatch=None):
     if quantity == 0:
         cancel(state, event, o, "BELOW_TRADING_UNIT")
         return
+    if guard_cfg:
+        req_depth = max(D(MIN_ASK_DEPTH_CNY), D(quantity) * ask)
+        if decimal(q.get("ask1_depth_cny") or "0") < req_depth:
+            if isinstance(o.get("entry_wait"), dict):
+                o["entry_wait"]["recovery_samples"] = []
+            retry_book(state, event, o, "ASK_DEPTH_TOO_LOW")
+            return
+        if isinstance(o.get("entry_wait"), dict):
+            need = int(guard_cfg["wait_recovery"]["recheck_samples"])
+            book_at = q.get("book_observed_at") or q["observed_at"]
+            samples = o["entry_wait"].setdefault("recovery_samples", [])
+            if not samples:
+                samples.append(dict(ask=str(ask), book_at=book_at, at=event["at"]))
+                if need > 1:
+                    o["last_block"] = "WAIT_ENTRY_RECOVERY"
+                    _emit_entry_telemetry(
+                        state, event, o, "ENTRY_WAIT_RECOVERY", "WAIT", reason="RECOVERY_SAMPLE_1",
+                        body=dict(ask1_cny=str(ask), book_at=book_at, count=1, required=need),
+                    )
+                    return
+            else:
+                if moment(book_at) <= moment(samples[-1]["book_at"]):
+                    return
+                if ask < decimal(samples[-1]["ask"]):
+                    o["entry_wait"]["recovery_samples"] = [dict(ask=str(ask), book_at=book_at, at=event["at"])]
+                    o["last_block"] = "WAIT_ENTRY_RECOVERY"
+                    return
+                samples.append(dict(ask=str(ask), book_at=book_at, at=event["at"]))
+                if len(samples) < need:
+                    o["last_block"] = "WAIT_ENTRY_RECOVERY"
+                    return
+            record(state, event, "ENTRY_WAIT_RECOVERED", code,
+                   opportunity_id=o.get("opportunity_id"),
+                   ask1_cny=str(ask), cap_price=o.get("entry_cap_price"),
+                   samples=len(o["entry_wait"]["recovery_samples"]))
+            _emit_entry_telemetry(
+                state, event, o, "ENTRY_WAIT_RECOVERY", "PASS", reason="RECOVERED",
+                body=dict(ask1_cny=str(ask), cap_price=o.get("entry_cap_price"),
+                          samples=len(o["entry_wait"]["recovery_samples"])),
+            )
+        else:
+            _emit_entry_telemetry(
+                state, event, o, "ENTRY_ANCHOR_CAP", "PASS",
+                body=dict(ask1_cny=str(ask), cap_price=o.get("entry_cap_price"), immediate=True),
+            )
     day = clock.date()
     next_day = calendar.next(day)
     if next_day is None:
@@ -836,15 +1069,26 @@ def book_buy_fill(state, event, o, q, quantity, ask, day, next_day, *, actual=No
                 pass
         p.update(
             tranche_count=1,
-            tranches=[dict(tranche=1, price=result["price"], quantity=result["quantity"],
-                           amount=result["amount"], fee=result["fee"], at=event["at"], reason="REPORT_ENTRY")],
+            tranches=[dict(tranche=1, price=result["price"], raw_price=result.get("raw_price", str(ask)),
+                           quantity=result["quantity"], amount=result["amount"],
+                           trade_amount=result.get("trade_amount"), slippage_cny=result.get("slippage_cny"),
+                           fee=result["fee"], at=event["at"], reason="REPORT_ENTRY")],
             first_buy_at=event["at"],
             first_cost=result["price"],
+            raw_buy_price=result.get("raw_price", str(ask)),
             latest_buy_price=result["price"],
+            latest_raw_buy_price=result.get("raw_price", str(ask)),
             post_entry_low=result["price"],
             post_entry_low_at=event["at"],
             t0_high_seen=str(high_seen),
             add_budget=o.get("staged_add_budget") or "0.00",
+        )
+    if o.get("opportunity_id") or o.get("entry_cap_price"):
+        p.update(
+            opportunity_id=o.get("opportunity_id"),
+            entry_anchor_price=o.get("entry_anchor_price"),
+            entry_cap_price=o.get("entry_cap_price"),
+            entry_valid_until=(o.get("entry_wait") or {}).get("deadline_at"),
         )
     state["positions"][code] = p
     finish(state, event, o, result, q)
@@ -1055,10 +1299,13 @@ def book_add_fill(state, event, o, q, quantity, ask, day, next_day, *, actual=No
     )
     pos["tranche_count"] = int(pos.get("tranche_count", 1)) + 1
     pos["latest_buy_price"] = result["price"]
+    pos["latest_raw_buy_price"] = result.get("raw_price", str(ask))
     pos["add_budget"] = "0.00"
     pos.setdefault("tranches", []).append(
-        dict(tranche=pos["tranche_count"], price=result["price"], quantity=result["quantity"],
-             amount=result["amount"], fee=result["fee"], at=event["at"], reason=o["reason"])
+        dict(tranche=pos["tranche_count"], price=result["price"], raw_price=result.get("raw_price", str(ask)),
+             quantity=result["quantity"], amount=result["amount"],
+             trade_amount=result.get("trade_amount"), slippage_cny=result.get("slippage_cny"),
+             fee=result["fee"], at=event["at"], reason=o["reason"])
     )
     finish(state, event, o, result, q, action_override="BUY", order_action="ADD", tranche=pos["tranche_count"])
     # Supersede a pending T+0 WAIT_T1 hard stop if the current price sits above the re-averaged stop floor.
@@ -1071,8 +1318,16 @@ def book_add_fill(state, event, o, q, quantity, ask, day, next_day, *, actual=No
 
 
 def finish(state, event, o, result, q, *, action_override=None, order_action=None, tranche=None):
+    modern = (
+        exits.is_v226(o.get("strategy_revision") or state.get("strategy_revision"))
+        or bool(_entry_guard_cfg(state, o))
+    )
+    clean_result = result if modern else {
+        k: v for k, v in result.items()
+        if k not in ("raw_price", "trade_amount", "slippage_cny", "cost_model_version")
+    }
     fill = dict(
-        result,
+        clean_result,
         order_id=o["id"],
         action=action_override or o["action"],
         etf=o["etf"],

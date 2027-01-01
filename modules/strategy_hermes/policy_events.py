@@ -90,6 +90,43 @@ def digest(state):
     return fingerprint({k:v for k,v in state.items() if k not in ("view_report","view_revision")})
 
 
+def _persist_entry_telemetry(conn, ns, telemetry):
+    if not telemetry or (not telemetry.get("opportunities") and not telemetry.get("checks")):
+        return
+    exists = conn.execute("SELECT to_regclass('entry_opportunities')").fetchone()
+    if not exists or not exists[0]:
+        return
+    for opp in telemetry["opportunities"]:
+        conn.execute(
+            """INSERT INTO entry_opportunities
+               (ns, opportunity_id, trade_date, report_id, order_id, etf, sector_id, entry_path,
+                slot, regime, buy_priority, anchor_price, cap_price, policy_version, baseline_id,
+                guard_mode, final_state, final_reason, body, updated_at)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp())
+               ON CONFLICT (ns, opportunity_id) DO UPDATE SET
+                   order_id=COALESCE(EXCLUDED.order_id, entry_opportunities.order_id),
+                   cap_price=COALESCE(EXCLUDED.cap_price, entry_opportunities.cap_price),
+                   final_state=EXCLUDED.final_state,
+                   final_reason=COALESCE(EXCLUDED.final_reason, entry_opportunities.final_reason),
+                   body=EXCLUDED.body,
+                   updated_at=clock_timestamp()""",
+            (ns, opp["opportunity_id"], opp["trade_date"], opp.get("report_id"), opp.get("order_id"),
+             opp["etf"], opp.get("sector_id"), opp["entry_path"], opp.get("slot"), opp.get("regime"),
+             opp.get("buy_priority"), opp.get("anchor_price"), opp.get("cap_price"),
+             opp.get("policy_version"), opp.get("baseline_id"), opp["guard_mode"],
+             opp["final_state"], opp.get("final_reason"), encode(opp.get("body") or {})),
+        )
+    for chk in telemetry["checks"]:
+        conn.execute(
+            """INSERT INTO entry_checks
+               (ns, opportunity_id, variant_id, rule_id, event_id, checked_at, verdict, reason, body)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+               ON CONFLICT (ns, opportunity_id, variant_id, rule_id, event_id) DO NOTHING""",
+            (ns, chk["opportunity_id"], chk["variant_id"], chk["rule_id"], chk["event_id"],
+             chk["checked_at"], chk["verdict"], chk.get("reason"), encode(chk.get("body") or {})),
+        )
+
+
 def process(conn,ns,state,event,calendar,apply):
     from .stage2.v22_monitor import scope
     # Disabling new reservations never discards an active policy or its comparison evidence.
@@ -118,10 +155,14 @@ def process(conn,ns,state,event,calendar,apply):
                 raw[key] = {k:v for k,v in raw[key].items() if k in codes}
         raw["account_scope"] = sorted(codes)
     items = {}
-    effective = dict(event,_comparisons=items) if state.get("policy_version") else event
+    telemetry = {"ns": ns, "opportunities": [], "checks": []}
+    effective = dict(event, _entry_telemetry=telemetry)
+    if state.get("policy_version"):
+        effective["_comparisons"] = items
     apply(state,effective,calendar)
     for item in items.values():
         save(conn,ns,raw,item)
+    _persist_entry_telemetry(conn, ns, telemetry)
     state_digest = digest(state) if kind in ("premarket","report","cutoff") else None
     conn.execute("""INSERT INTO strategy_journal(ns,event_id,at,kind,event,opening,state_digest)
         VALUES (%s,%s,%s,%s,%s,%s,%s)""",

@@ -230,7 +230,15 @@ class FrameBatch:
                 self.stats["errors"].append(dataset+":"+type(exc).__name__)
                 self.stats.setdefault("deferred",[]).extend(batch)
                 self.diag_deferred.setdefault(dataset,{}).update({s:"PROBE_ERROR" for s in batch})
-                LOG.warning("Dynamic batch %s failed (%s)", dataset,type(exc).__name__)
+                details = getattr(exc, "details", None)
+                diag = details.get("diagnostics") if isinstance(details, dict) else None
+                if isinstance(diag, dict):
+                    LOG.warning("Dynamic batch %s failed (%s phase=%s elapsed_ms=%s fresh=%s err=%s)",
+                                dataset, type(exc).__name__, diag.get("phase"),
+                                diag.get("elapsed_ms"), diag.get("fresh_connection"),
+                                diag.get("error_class"))
+                else:
+                    LOG.warning("Dynamic batch %s failed (%s)", dataset, type(exc).__name__)
         data = self.read(symbols)[dataset]
         self.diag_data[dataset] = data
         return data

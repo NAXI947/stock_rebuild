@@ -251,7 +251,8 @@ def _format_order(item):
         requested_at=item.get("at"),
         closed_at=item.get("closed_at"),
         last_block=item.get("last_block"),
-        **{k: item[k] for k in ("trigger_lines", "trigger_target", "sys_risk_event") if k in item},
+        **{k: item[k] for k in ("trigger_lines", "trigger_target", "sys_risk_event",
+                                "opportunity_id", "entry_anchor_price", "entry_cap_price", "entry_wait") if k in item},
     )
 
 
@@ -355,8 +356,23 @@ def _position_view(code, pos, state, at, days, names, orders):
     lines = pos.get("lines") or {}
     # v221 positions opened under the intraday RED light; the live follower never follows them.
     risk_flags = {k: pos[k] for k in ("fast_exit", "sys_risk_at_open", "tranche_count", "add_budget",
-                                      "first_buy_at", "first_cost", "latest_buy_price", "tranches",
-                                      "t0_recovery_unlocked") if k in pos}
+                                      "first_buy_at", "first_cost", "raw_buy_price", "latest_buy_price",
+                                      "latest_raw_buy_price", "tranches", "t0_recovery_unlocked",
+                                      "opportunity_id", "entry_anchor_price", "entry_cap_price",
+                                      "entry_valid_until") if k in pos}
+    if pos.get("entry_cap_price") or pos.get("opportunity_id"):
+        risk_flags["entry_auth"] = dict(
+            opportunity_id=pos.get("opportunity_id"),
+            entry_kind="REPORT_ENTRY",
+            anchor_price=pos.get("entry_anchor_price"),
+            cap_price=pos.get("entry_cap_price"),
+            raw_buy_price=pos.get("raw_buy_price"),
+            latest_raw_buy_price=pos.get("latest_raw_buy_price"),
+            valid_until=pos.get("entry_valid_until"),
+            policy_version=pos.get("policy_version"),
+            current_ask1_cny=(quote or {}).get("ask1_cny"),
+            current_book_at=(quote or {}).get("book_observed_at") or (quote or {}).get("observed_at"),
+        )
     pending_reason = None
     if pending:
         overnight = moment(pending["requested_at"]).date() < end.date()

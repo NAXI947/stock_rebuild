@@ -45,6 +45,9 @@ def tool_error(name,error):
         'stock_hermes_prepare':'slot为09:35/10:35/13:05/14:05/14:30之一，须与本次指令一致。',
         'stock_hermes_submit':'run_id复制原prepare回执；decisions为完整JSON数组字符串，遵循该回执的instructions。',
         'stock_hermes_status':'run_id复制原prepare返回的轮次ID。',
+        'stock_hermes_light_prepare':'slot为10:05/11:05/13:35/14:50之一，仅用于只读轮间观察。',
+        'stock_hermes_light_submit':'run_id复制原light prepare回执；observations为JSON数组字符串。',
+        'stock_hermes_light_status':'run_id复制原light prepare返回的观察任务ID。',
         'stock_news_prepare':'window为N0/N1/N2/N3/N4/N5之一，须与本次指令一致。',
         'stock_news_status':'window_id复制原prepare回执中的window_id。',
         'stock_news_submit':'window_id复制READY回执；part为当前READY回执的part整数；scores为JSON数组字符串，每项按instructions填写，i取items中的序号。'}
@@ -59,7 +62,7 @@ def tool_error(name,error):
     return {'content':[{'type':'text','text':encode(result)}],'isError':True}
 
 
-def tools_schema(maintenance=False, news=False):
+def tools_schema(maintenance=False, news=False, light=False):
     research = [
         {"name": "stock_hermes_prepare", "description": "开始本轮或取得同一轮已冻结的研判证据。仅允许当前交易日的指定轮次，自动去重。READY后依据sectors研判并调用submit；PENDING时调用status。SKIPPED/FAILED时反馈原因。",
          "inputSchema": {"type": "object", "additionalProperties": False, "required": ["slot"], "properties": {"slot": {"type": "string", "enum": ["09:35", "10:35", "13:05", "14:05", "14:30"]}}}},
@@ -77,7 +80,21 @@ def tools_schema(maintenance=False, news=False):
         ])
     if news:
         research.extend(NEWS_TOOLS)
+    if light:
+        research.extend(LIGHT_TOOLS)
     return research
+
+
+LIGHT_TOOLS = [
+    {"name": "stock_hermes_light_prepare", "description": "开始或取得指定轮间轻观察任务（10:05/11:05/13:35/14:50）。严格只读观察，不调用正式五轮或产生买卖授权。",
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["slot"], "properties": {"slot": {"type": "string", "enum": ["10:05", "11:05", "13:35", "14:50"]}}}},
+    {"name": "stock_hermes_light_submit", "description": "提交轮间轻观察结论JSON数组字符串。14:50固定为退出信号观察，禁止输出买卖授权字段。",
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["run_id", "observations"], "properties": {
+         "run_id": {"type": "string", "maxLength": 80},
+         "observations": {"type": "string", "maxLength": 131072}}}},
+    {"name": "stock_hermes_light_status", "description": "查询轮间轻观察任务状态。",
+     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["run_id"], "properties": {"run_id": {"type": "string", "maxLength": 80}}}},
+]
 
 
 NEWS_TOOLS = [
@@ -92,12 +109,12 @@ NEWS_TOOLS = [
 ]
 
 
-def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None, news=None):
+def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None, news=None, light=None):
     if not TOKEN.fullmatch(token) or not 0 <= wait_seconds <= 50:
         raise ValueError("invalid native MCP configuration")
     expected = ("Bearer " + token).encode("ascii")
     stop = stop or Event()
-    known_tools={tool["name"] for tool in tools_schema(maintenance is not None, news is not None)}
+    known_tools={tool["name"] for tool in tools_schema(maintenance is not None, news is not None, light is not None)}
     # Five long-lived calls at most; the remaining HTTP threads can still answer
     # notices, ping, initialization and excess calls without joining their queues.
     maintenance_slots = BoundedSemaphore(2)
@@ -105,6 +122,7 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None, n
     research_slots = BoundedSemaphore(2)
     ledger_slot = BoundedSemaphore(1)
     news_slots = BoundedSemaphore(2)
+    light_slots = BoundedSemaphore(1)
 
     def wait(call, service=None, terminal=None):
         """Run one queue call and follow its run until a terminal state or the wait limit.
@@ -176,6 +194,20 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None, n
             except ValueError:
                 raise ValueError("SCORES_JSON_STRING_REQUIRED") from None
             result = news.submit(args["window_id"], part, scores)
+        elif light is not None and name == "stock_hermes_light_prepare" and set(args) == {"slot"}:
+            from .stage2.light_rounds import TERMINAL as LIGHT_TERMINAL
+            result = wait(lambda: light.prepare(args["slot"]), light, LIGHT_TERMINAL)
+        elif light is not None and name == "stock_hermes_light_status" and set(args) == {"run_id"}:
+            from .stage2.light_rounds import TERMINAL as LIGHT_TERMINAL
+            result = wait(lambda: light.status(args["run_id"]), light, LIGHT_TERMINAL)
+        elif light is not None and name == "stock_hermes_light_submit" and set(args) == {"run_id", "observations"}:
+            if not isinstance(args["observations"], str) or len(args["observations"]) > 131072:
+                raise ValueError("OBSERVATIONS_JSON_STRING_REQUIRED")
+            try:
+                observations = json.loads(args["observations"], object_pairs_hook=unique_object)
+            except ValueError:
+                raise ValueError("OBSERVATIONS_JSON_STRING_REQUIRED") from None
+            result = light.submit(args["run_id"], observations)
         else:
             raise ValueError("UNKNOWN_TOOL_OR_ARGUMENTS")
         return result
@@ -190,7 +222,7 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None, n
         if method == "ping":
             return {}
         if method == "tools/list":
-            return {"tools": tools_schema(maintenance is not None, news is not None)}
+            return {"tools": tools_schema(maintenance is not None, news is not None, light is not None)}
         if method != "tools/call":
             raise LookupError("METHOD_NOT_FOUND")
         name, args = params.get("name"), params.get("arguments", {})
@@ -199,7 +231,7 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None, n
         if name not in known_tools:
             raise ValueError("UNKNOWN_TOOL")
         slots = (maintenance_slots if name.startswith("stock_etf_") else news_slots if name.startswith("stock_news_")
-                 else research_slots)
+                 else light_slots if name.startswith("stock_hermes_light_") else research_slots)
         if name == "stock_hermes_status":
             slots = status_slots
         if not slots.acquire(blocking=False):
@@ -315,11 +347,11 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None, n
 
 
 @contextmanager
-def listener(queue, token, port=8001, *, maintenance=None, news=None):
+def listener(queue, token, port=8001, *, maintenance=None, news=None, light=None):
     if not 1024 <= port <= 65535:
         raise ValueError("invalid native MCP port")
     stop = Event()
-    with make_server("0.0.0.0", port, application(queue, token, stop=stop,maintenance=maintenance,news=news),
+    with make_server("0.0.0.0", port, application(queue, token, stop=stop,maintenance=maintenance,news=news,light=light),
                      server_class=BoundedHTTPServer, handler_class=QuietHandler) as server:
         server.timeout = .5
         def serve():

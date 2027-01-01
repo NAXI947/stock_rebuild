@@ -340,15 +340,21 @@ class PostgresLedger(Ledger):
         return result
 
     def publish(self, claim, report, days, instruments, input_meta, *, targets=("redis",), rule=None,
-                etf_projection=None,v22_context=None):
+                etf_projection=None, v22_context=None, timer=None):
+        from contextlib import nullcontext
+        from time import monotonic
+        ctx = timer.span if timer is not None else (lambda _name, **_kw: nullcontext())
         if report.get("kind") != "report" or set(targets) - {"redis","octop"}:
             raise ValueError("invalid report or destination")
-        with self._connect() as conn, conn.transaction():
+        with ctx("ledger_transaction"), self._connect() as conn, conn.transaction():
+            t_sub = monotonic() if timer is not None else 0.0
             task=conn.execute(
                 """SELECT planned_at FROM round_tasks WHERE ns=%s AND trade_date=%s AND slot=%s
                    AND state='RUNNING' AND lease_token=%s AND lease_until>clock_timestamp() FOR UPDATE""",
                 (self.ns,claim.day,claim.slot,claim.token),
             ).fetchone()
+            if timer is not None:
+                timer.add_sub("ledger_transaction", "lease_check_seconds", monotonic() - t_sub)
             if not task:
                 raise LeaseLost("round no longer owns its publishing lease")
             _,_,decoded,_=event_pair(report)
@@ -358,12 +364,15 @@ class PostgresLedger(Ledger):
             execution_days = execution_calendar(conn, self.ns, self.origin, days)
             units = execution_units(conn, self.ns, self.origin, instruments)
             if self.origin == "LIVE":
+                t_sub = monotonic() if timer is not None else 0.0
                 states = read_states(conn, self.ns, candidate_codes(report))
                 report, blocked = filter_report(report, states, units)
                 report, unit_blocks = eligible_report(report, instruments, units)
                 blocked += unit_blocks
                 input_meta = apply_candidate_blocks(input_meta, blocked)
                 input_meta = {**input_meta, 'entry_admission': states}
+                if timer is not None:
+                    timer.add_sub("ledger_transaction", "entry_admission_seconds", monotonic() - t_sub)
                 # Reuse this transaction's locked admission result for the report
                 # projection so a second read failure cannot silently contradict
                 # the persisted QQ/workbench candidate explanation.
@@ -379,55 +388,71 @@ class PostgresLedger(Ledger):
             if live_v22:
                 db.skip_legacy_cycles = True
             rule = rule or self._rules()
+            t_sub = monotonic() if timer is not None else 0.0
             committed,_=self._store(db,[report],execution_days,units,rule)
+            if timer is not None:
+                timer.add_sub("ledger_transaction", "store_events_seconds", monotonic() - t_sub)
             if len(committed)!=1:
                 raise ValueError("report ID already belongs to a committed round")
             published=committed[0]
+            t_sub = monotonic() if timer is not None else 0.0
             from .compact_research import finalize_buy_priority
             input_meta=finalize_buy_priority(input_meta, published["sectors"], published["candidates"])
             published["input_meta"]=input_meta
+            if timer is not None:
+                timer.add_sub("ledger_transaction", "finalize_priority_seconds", monotonic() - t_sub)
             # Retire directions the round's frozen retention dropped, in the report's own transaction.
+            t_sub = monotonic() if timer is not None else 0.0
             self._retire_directions(db,self.ns,[published])
+            if timer is not None:
+                timer.add_sub("ledger_transaction", "retire_directions_seconds", monotonic() - t_sub)
             published["planned_at"]=task[0].isoformat()
             published["round_slot"]=claim.slot
             execution_notices = []
-            v22_state = self.v22_worker.published(
-                conn, published, v22_context, deferred_notices=execution_notices
-            ) if live_v22 else None
+            with ctx("account_apply", parent="ledger_transaction"):
+                v22_state = self.v22_worker.published(
+                    conn, published, v22_context, deferred_notices=execution_notices
+                ) if live_v22 else None
             if live_v22 and v22_state is None:
                 raise RuntimeError("live v2.2 publication did not return its account state")
-            if etf_projection is not None:
+            from .report_enrichment import (
+                async_enrichment_enabled,
+                build_frozen_snapshot,
+                enqueue_enrichment,
+            )
+            async_enrich = async_enrichment_enabled() and ("octop" in targets or etf_projection is not None)
+            if async_enrich:
+                published["input_meta"] = {**input_meta, "detail_status": "PENDING"}
+            elif etf_projection is not None:
+                t_sub = monotonic() if timer is not None else 0.0
                 from .etf_support_facts import finalize_support_facts
                 published["input_meta"] = {**input_meta, "representation": finalize_support_facts(
                     conn, self.ns, etf_projection, published, input_meta["etf_recommendations"], v22_state)}
+                if timer is not None:
+                    timer.add_sub("ledger_transaction", "support_facts_seconds", monotonic() - t_sub)
+            t_sub = monotonic() if timer is not None else 0.0
             db.execute("UPDATE events SET payload=? WHERE ns=? AND kind='report' AND id=?",
                        (encode(published),self.ns,published["id"]))
             payload={"input_kind":self.origin,"report_id":published["id"],"published_at":published["at"],
                      "trade_date":claim.day,"round_slot":claim.slot}
-            for target in targets:
-                target_payload = payload
-                if target == "octop":
-                    from ..qq_templates import MESSAGE_FORMAT
-                    from .notifications import visual_brief_sections
-                    at, trade_days = moment(published["at"]), Calendar(execution_days).days
-                    regime = self._stored_regime(conn, at, trade_days, rule) if self.origin == "LIVE" else {}
-                    buy_plan = None
+            if async_enrich:
+                at, trade_days = moment(published["at"]), Calendar(execution_days).days
+                regime = self._stored_regime(conn, at, trade_days, rule) if self.origin == "LIVE" else {}
+                prev_at = None
+                etf_names = None
+                legacy_orders = None
+                legacy_holdings = None
+                if "octop" in targets:
                     if live_v22 and v22_state is not None:
-                        from ..v22_views import qq_buy_plan, qq_orders_and_holdings, read_etf_names
+                        from ..v22_views import read_etf_names
                         prev_row = conn.execute(
                             "SELECT max(at) FROM events WHERE ns=%s AND kind='report' AND id<>%s",
                             (self.ns, published["id"]),
                         ).fetchone()
-                        prev_at = moment(prev_row[0]) if prev_row and prev_row[0] else None
-                        names = read_etf_names(conn, self.ns, at)
-                        orders, holdings = qq_orders_and_holdings(
-                            v22_state, published["id"], prev_at, at, trade_days, names=names
-                        )
-                        buy_plan = qq_buy_plan(v22_state, published["id"])
+                        prev_at = prev_row[0] if prev_row and prev_row[0] else None
+                        etf_names = read_etf_names(conn, self.ns, at)
                     else:
-                        orders = conn.execute(
-                            # Exits raised by a quote since the previous report are listed even when already filled;
-                            # one that a later exit replaced is not a node any more.
+                        legacy_orders = conn.execute(
                             """SELECT c.etf,o.action,o.remaining_quantity,o.status,o.evidence->>'eligible_at',
                                       (o.evidence->>'report_id'=%s) AS is_new,o.evidence->>'last_block',
                                       o.evidence->>'trigger_reason',o.evidence->>'trigger_price',o.target_quantity
@@ -439,18 +464,74 @@ class PostgresLedger(Ledger):
                                         WHERE ns=%s AND kind='report' AND id<>%s), '-infinity')))
                                ORDER BY is_new DESC NULLS LAST,o.requested_at DESC,c.etf,o.action""",
                             (published["id"],self.ns,published["id"],self.ns,published["id"])).fetchall()
-                        holdings = self._qq_holdings(conn, at, trade_days)
-                    target_payload = {**payload, "format":MESSAGE_FORMAT, "template_kind":"research",
-                                      "sections":visual_brief_sections(claim.slot, published, orders, cycles=holdings, buy_plan=buy_plan,
-                                          regime=regime.get("market_regime") if not regime.get("flags") else None)}
-                conn.execute(
-                    """INSERT INTO outbox(ns,report_id,event_key,target,payload)
-                       VALUES (%s,%s,%s,%s,%s)""",
-                    (self.ns,published["id"],"report:"+published["id"],target,encode(target_payload)),
+                        legacy_holdings = self._qq_holdings(conn, at, trade_days)
+                if "redis" in targets:
+                    conn.execute(
+                        """INSERT INTO outbox(ns,report_id,event_key,target,payload)
+                           VALUES (%s,%s,%s,'redis',%s)""",
+                        (self.ns,published["id"],"report:"+published["id"],encode(payload)),
+                    )
+                snapshot = build_frozen_snapshot(
+                    origin=self.origin, slot=claim.slot, trade_date=claim.day,
+                    published_at=published["at"], execution_days=execution_days,
+                    targets=targets, prev_at=prev_at, regime=regime,
+                    live_v22=live_v22, v22_state=v22_state,
+                    legacy_orders=legacy_orders, legacy_holdings=legacy_holdings,
+                    etf_names=etf_names, etf_projection=etf_projection,
                 )
+                enqueue_enrichment(conn, self.ns, published["id"], snapshot)
+            else:
+                for target in targets:
+                    target_payload = payload
+                    if target == "octop":
+                        from ..qq_templates import MESSAGE_FORMAT
+                        from .notifications import visual_brief_sections
+                        at, trade_days = moment(published["at"]), Calendar(execution_days).days
+                        regime = self._stored_regime(conn, at, trade_days, rule) if self.origin == "LIVE" else {}
+                        buy_plan = None
+                        if live_v22 and v22_state is not None:
+                            from ..v22_views import qq_buy_plan, qq_orders_and_holdings, read_etf_names
+                            prev_row = conn.execute(
+                                "SELECT max(at) FROM events WHERE ns=%s AND kind='report' AND id<>%s",
+                                (self.ns, published["id"]),
+                            ).fetchone()
+                            prev_at = moment(prev_row[0]) if prev_row and prev_row[0] else None
+                            names = read_etf_names(conn, self.ns, at)
+                            orders, holdings = qq_orders_and_holdings(
+                                v22_state, published["id"], prev_at, at, trade_days, names=names
+                            )
+                            buy_plan = qq_buy_plan(v22_state, published["id"])
+                        else:
+                            orders = conn.execute(
+                                # Exits raised by a quote since the previous report are listed even when already filled;
+                                # one that a later exit replaced is not a node any more.
+                                """SELECT c.etf,o.action,o.remaining_quantity,o.status,o.evidence->>'eligible_at',
+                                          (o.evidence->>'report_id'=%s) AS is_new,o.evidence->>'last_block',
+                                          o.evidence->>'trigger_reason',o.evidence->>'trigger_price',o.target_quantity
+                                   FROM simulation_orders o JOIN cycles c ON (c.ns,c.id)=(o.ns,o.cycle_id)
+                                   WHERE o.ns=%s AND (o.status='PENDING' OR o.evidence->>'report_id'=%s
+                                       OR (o.evidence->'evidence'->>'quote_id' IS NOT NULL AND o.status<>'SUPERSEDED'
+                                           AND o.requested_at > COALESCE(
+                                           (SELECT max(at)::timestamptz FROM events
+                                            WHERE ns=%s AND kind='report' AND id<>%s), '-infinity')))
+                                   ORDER BY is_new DESC NULLS LAST,o.requested_at DESC,c.etf,o.action""",
+                                (published["id"],self.ns,published["id"],self.ns,published["id"])).fetchall()
+                            holdings = self._qq_holdings(conn, at, trade_days)
+                        target_payload = {**payload, "format":MESSAGE_FORMAT, "template_kind":"research",
+                                          "sections":visual_brief_sections(claim.slot, published, orders, cycles=holdings, buy_plan=buy_plan,
+                                              regime=regime.get("market_regime") if not regime.get("flags") else None)}
+                    conn.execute(
+                        """INSERT INTO outbox(ns,report_id,event_key,target,payload)
+                           VALUES (%s,%s,%s,%s,%s)""",
+                        (self.ns,published["id"],"report:"+published["id"],target,encode(target_payload)),
+                    )
             if execution_notices:
                 from .v22_execution_notices import enqueue_execution_notices
                 enqueue_execution_notices(conn, self.ns, execution_notices)
+            if timer is not None:
+                timer.add_sub("ledger_transaction", "outbox_seconds", monotonic() - t_sub)
+                timer.delivery = {"targets": list(targets), "event_key": "report:" + published["id"],
+                                  "execution_notices": len(execution_notices)}
             changed=conn.execute(
                 """UPDATE round_tasks SET state='PUBLISHED',report_id=%s,lease_token=NULL,lease_until=NULL
                    WHERE ns=%s AND trade_date=%s AND slot=%s AND state='RUNNING' AND lease_token=%s
@@ -460,7 +541,8 @@ class PostgresLedger(Ledger):
             if not changed:
                 raise LeaseLost("round publishing lease expired")
             if v22_context is not None and not live_v22:
-                self.v22_worker.published(conn,published,v22_context)
+                with ctx("account_apply", parent="ledger_transaction"):
+                    self.v22_worker.published(conn,published,v22_context)
         return published
 
     def inspect(self, ns=None):

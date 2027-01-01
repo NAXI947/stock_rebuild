@@ -205,3 +205,82 @@ class BatchingTests(IsolatedAsyncioTestCase):
         self.response = ready(15)
         other = self.request().override(model=self.model.model_copy(update={"model_name": "other"}))
         self.assertEqual(await self.guard.awrap_model_call(other, ordinary), "normal")
+
+    async def test_never_stuck_batches_without_reasoning_effort(self):
+        seen_effort = []
+        async def capture(model, messages, label):
+            if label == "rank":
+                return list(reversed(self.parts)), USAGE
+            seen_effort.append(getattr(model, "kwargs", {}).get("reasoning_effort"))
+            ids = [s["sector_id"] for s in json.loads(messages[-1].content)["analysis"]["sectors"]]
+            self.parts.append(ids[0])
+            rows = [dict(sector_id=sid, phase="NEW", evidence_refs=["ref"], etf_choices=[]) for sid in ids]
+            rows[0].update(etf_choices=["e" + ids[0][1:]], buy_priority=1)
+            return dict(run_id="run", decisions=json.dumps(rows)), USAGE
+        req = self.request().override(model=self.model.model_copy(update={"model_name": guard.NEVER_STUCK_ROUTE}))
+        with patch.object(guard, "_stream_draft", capture):
+            result = await self.guard.awrap_model_call(req, lambda _: self.fail("unexpected model"))
+        self.assertEqual(result.result[0].response_metadata["model_name"], guard.NEVER_STUCK_ROUTE)
+        self.assertTrue(all(val is None for val in seen_effort))
+        self.assertEqual(len(self.parts), 3)
+
+    async def test_switch_combinations_and_4_5_batches(self):
+        import os
+        async def ordinary(request):
+            return request.model_settings.get("reasoning_effort") if request.model_settings else None
+        # off / off
+        with patch.dict(os.environ, {"STOCK_NATIVE_BATCH_ENABLED": "0", "STOCK_NATIVE_REASONING_EFFORT_ENABLED": "0"}):
+            self.assertIsNone(await self.guard.awrap_model_call(self.request(), ordinary))
+        # off / on
+        with patch.dict(os.environ, {"STOCK_NATIVE_BATCH_ENABLED": "0", "STOCK_NATIVE_REASONING_EFFORT_ENABLED": "1"}):
+            self.assertEqual(await self.guard.awrap_model_call(self.request(), ordinary), "low")
+        # 4-batch and 5-batch partitioning for 20 sectors
+        groups4 = guard._partition(ready(20)["analysis"], max_groups=4)
+        groups5 = guard._partition(ready(20)["analysis"], max_groups=5)
+        self.assertEqual(len(groups4), 4)
+        self.assertEqual(len(groups5), 5)
+        self.assertEqual(sum(len(g) for g in groups5), 20)
+
+    async def test_reasoning_effort_400_downgrades_once_and_generic_400_raises(self):
+        calls = []
+        async def reject_effort(model, messages, label):
+            eff = getattr(model, "kwargs", {}).get("reasoning_effort")
+            calls.append((label, eff))
+            if eff is not None:
+                err = RuntimeError("Unsupported parameter: reasoning_effort is not supported")
+                err.status_code = 400
+                raise err
+            if label == "rank":
+                return [p[0] for p in reversed(self.parts)], USAGE
+            ids = [s["sector_id"] for s in json.loads(messages[-1].content)["analysis"]["sectors"]]
+            self.parts.append(ids)
+            rows = [dict(sector_id=sid, phase="NEW", evidence_refs=["ref"], etf_choices=[]) for sid in ids]
+            rows[0].update(etf_choices=["e" + ids[0][1:]], buy_priority=1)
+            return dict(run_id="run", decisions=json.dumps(rows)), USAGE
+        with patch.object(guard, "_stream_draft", reject_effort):
+            res = await self.guard.awrap_model_call(self.request(), lambda _: self.fail("unexpected model"))
+        self.assertEqual(len(res.result[0].tool_calls), 1)
+        self.assertTrue(any(eff is None for _, eff in calls))
+
+        async def generic_400(model, messages, label):
+            err = RuntimeError("invalid request payload")
+            err.status_code = 400
+            raise err
+        with patch.object(guard, "_stream_draft", generic_400):
+            with self.assertRaisesRegex(RuntimeError, "invalid request payload"):
+                await self.guard.awrap_model_call(self.request(), lambda _: self.fail("unexpected model"))
+
+    async def test_exact_budget_boundary_no_double_claim_on_rank(self):
+        request = self.request()
+        request.state["messages"][1:1] = [AIMessage(content="wait")] * 56
+        # 56 prior + 3 batches + 1 rank == 60 must succeed without double claiming the rank slot.
+        with patch.object(guard, "_stream_draft", self.draft):
+            res = await self.guard.awrap_model_call(request, lambda _: self.fail("unexpected model"))
+        self.assertEqual(self.ranking_calls, 1)
+        self.assertEqual(res.result[0].additional_kwargs["stock_native_model_calls"], 4)
+
+    async def test_web_ui_unknown_model_falls_back_smoothly(self):
+        async def ordinary(request):
+            return request.model_settings.get("reasoning_effort") if request.model_settings else "none"
+        req = self.request().override(model=self.model.model_copy(update={"model_name": "custom/new-web-model"}))
+        self.assertEqual(await self.guard.awrap_model_call(req, ordinary), "none")

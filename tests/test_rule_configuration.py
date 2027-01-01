@@ -7,7 +7,10 @@ from modules.stock_penetration import frozen_parameters
 
 class RuleConfigurationTests(unittest.TestCase):
     def test_every_tracking_rule_has_exactly_one_configuration_owner(self):
-        policy = sp.normalize_policy(None, sp.VALIDATOR, None)
+        from modules.strategy_hermes.entry_guard import default_entry_guard
+        raw_v3 = sp.normalize_policy(None, sp.VALIDATOR, None)
+        raw_v3["entry_guard"] = default_entry_guard()
+        policy = sp.normalize_policy(raw_v3, sp.V3, None)
         for scope, tracking in (("etf", ETF), ("stock", STOCK)):
             rows = rc.catalog(scope)["rules"]
             self.assertEqual(len(rows), len({r["rule_id"] for r in rows}))

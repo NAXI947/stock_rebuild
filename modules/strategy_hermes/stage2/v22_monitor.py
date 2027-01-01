@@ -11,6 +11,7 @@ from redis.exceptions import RedisError
 from time import monotonic
 
 from .. import account_v22 as engine
+from ..ledger import fingerprint
 from ..simulator import Calendar, moment
 from .provider_errors import ProviderFailure
 from .inputs import CLOSED_STATUS
@@ -62,8 +63,45 @@ def pending_depth_orders(state, day):
                 yield order
 
 
+def due_entry_expiries(state, now):
+    """Return pending BUY orders whose WAIT_ENTRY_PRICE absolute deadline has passed."""
+    due = []
+    for o in (state or {}).get("orders", []):
+        if o.get("state") != "PENDING" or o.get("action") != "BUY":
+            continue
+        wait = o.get("entry_wait")
+        if isinstance(wait, dict) and wait.get("deadline_at") and now >= moment(wait["deadline_at"]):
+            due.append(o)
+    return due
+
+
 SAMPLE_SECONDS = 5
+FAST_DEPTH_SECONDS = 2.0
+PREHEAT_START = time(9, 40, 55)
+PREHEAT_END = time(9, 41, 30)
+EXPIRY_POLL_SECONDS = 0.5
 DRAIN_SECONDS = 120
+
+
+def batch_research_codes(codes, chunk_size=100):
+    """Split research watchlist (>100 ETFs) into bounded batches without touching order limits."""
+    unique = sorted(dict.fromkeys(codes or ()))
+    if not unique:
+        return []
+    size = max(1, min(100, int(chunk_size)))
+    return [unique[i:i + size] for i in range(0, len(unique), size)]
+
+
+def _needs_fast_depth(state, now):
+    if now is None:
+        return False
+    clk = now.time()
+    if PREHEAT_START <= clk <= PREHEAT_END:
+        return True
+    for o in (state or {}).get("orders", []):
+        if o.get("state") == "PENDING" and o.get("action") == "BUY" and isinstance(o.get("entry_wait"), dict):
+            return True
+    return False
 
 
 class QuoteMonitor:
@@ -71,6 +109,7 @@ class QuoteMonitor:
     def __init__(
         self, store, days, market, depth, clock, *, failure_threshold, maintenance=None,
         paused=lambda: False, fetch_enabled=lambda: True, alerts=None, independent_feed=False,
+        fast_depth_enabled=False, fast_depth_seconds=FAST_DEPTH_SECONDS,
     ):
         if not 1 <= failure_threshold <= 100:
             raise ValueError("positive failure threshold required")
@@ -79,6 +118,10 @@ class QuoteMonitor:
         self.maintenance, self.paused = maintenance, paused
         self.fetch_enabled, self.alerts = fetch_enabled, alerts
         self.threshold = failure_threshold
+        self.fast_depth_enabled = bool(fast_depth_enabled)
+        self.fast_depth_seconds = max(1.0, min(float(SAMPLE_SECONDS), float(fast_depth_seconds)))
+        self._fast_depth_degraded = False
+        self._depth_fail_streak = 0
         self.latest = None
         self.stop = Event()
         self._lock = Lock()
@@ -94,6 +137,7 @@ class QuoteMonitor:
         self.thread = Thread(target=self.run, name="hermes-v22-quotes", daemon=False)
         self._consumer = (Thread(target=self._consume, name="hermes-v22-account", daemon=False)
                           if independent_feed else None)
+        self._expiry_watcher = Thread(target=self._watch_expiry, name="hermes-v22-expiry", daemon=False)
         self._notifier = (Thread(target=self._notify, name="hermes-v22-alerts", daemon=False) if alerts else None)
 
     @property
@@ -119,12 +163,15 @@ class QuoteMonitor:
             return {"stages": {k: dict(v) for k, v in self._health.items()},
                     "backpressure": self._backpressure, "feed_alive": self.thread.is_alive(),
                     "account_alive": self._consumer.is_alive() if self._consumer else self.thread.is_alive(),
+                    "expiry_alive": self._expiry_watcher.is_alive(),
+                    "fast_depth_degraded": self._fast_depth_degraded,
+                    "depth_interval_seconds": self._delays["depth"],
                     "alerts_alive": self._notifier.is_alive() if self._notifier else None}
 
     def __enter__(self):
         started = []
         try:
-            for thread in (self._notifier, self._consumer, self.thread):
+            for thread in (self._notifier, self._expiry_watcher, self._consumer, self.thread):
                 if thread is not None:
                     thread.start()
                     started.append(thread)
@@ -141,16 +188,53 @@ class QuoteMonitor:
     def __exit__(self, *_):
         self.stop.set()
         deadline = monotonic() + DRAIN_SECONDS
-        for thread in (self.thread, self._consumer):
+        for thread in (self.thread, self._consumer, self._expiry_watcher):
             if thread is not None:
                 thread.join(max(0, deadline - monotonic()))
         if self._notifier:
             self._alerts_stop.set()
             self._alerts_due.set()
             self._notifier.join(max(0, deadline - monotonic()))
-        active = [t.name for t in (self.thread, self._consumer, self._notifier) if t and t.is_alive()]
+        active = [t.name for t in (self.thread, self._consumer, self._expiry_watcher, self._notifier) if t and t.is_alive()]
         if active:
             raise RuntimeError("v2.2 worker did not drain: " + ", ".join(active))
+
+    def sweep_expiry(self, now=None, state=None):
+        """Independently expire overdue WAIT_ENTRY_PRICE orders even during quote outage."""
+        at = now or self.clock()
+        if state is None:
+            state = self.store.read()
+        due = due_entry_expiries(state, at)
+        if not due:
+            return 0
+        ns = getattr(getattr(self.store, "ledger", None), "ns", "")
+        emitted = 0
+        for o in due:
+            deadline = o["entry_wait"]["deadline_at"]
+            eid = "entry-expiry:" + fingerprint([ns, o.get("opportunity_id") or "", o["id"], deadline])[:28]
+            stamp = at.isoformat()
+            self.store.process(dict(
+                kind="entry_expiry",
+                id=eid,
+                at=stamp,
+                data_at=min(stamp, deadline),
+                opportunity_id=o.get("opportunity_id"),
+                order_id=o["id"],
+            ))
+            emitted += 1
+        return emitted
+
+    def _watch_expiry(self):
+        # Immediate startup sweep recovers any wait whose deadline passed while down.
+        while True:
+            try:
+                self.sweep_expiry()
+                self._observe("expiry")
+            except Exception as exc:
+                self._observe("expiry", exc)
+            if self.stop.is_set():
+                return
+            self.stop.wait(EXPIRY_POLL_SECONDS)
 
     def _notify(self):
         while True:
@@ -170,9 +254,19 @@ class QuoteMonitor:
             self._delays[stage] = min(30, self._delays[stage] * 2)
         stamp = self.clock().isoformat()
         code = getattr(exc, "code", None) or getattr(exc, "kind", None) or type(exc).__name__
-        return dict(kind="feed", id="failed:" + stamp, at=stamp, data_at=stamp, success=False,
-                    threshold=self.threshold, error_code=str(code)[:64], error=str(exc)[:160],
-                    elapsed_ms=int((monotonic() - started) * 1000))
+        event = dict(kind="feed", id="failed:" + stamp, at=stamp, data_at=stamp, success=False,
+                     threshold=self.threshold, error_code=str(code)[:64], error=str(exc)[:160],
+                     elapsed_ms=int((monotonic() - started) * 1000))
+        details = getattr(exc, "details", None)
+        if isinstance(details, dict) and isinstance(details.get("diagnostics"), dict):
+            diag = details["diagnostics"]
+            safe = {k: diag[k] for k in (
+                "phase", "fresh_connection", "reused_idle_ms", "lock_wait_ms",
+                "connect_ms", "send_ms", "ttfb_ms", "read_ms", "wire_bytes",
+                "stale_discarded", "error_class", "elapsed_ms",
+            ) if k in diag}
+            event["diagnostics"] = safe
+        return event
 
     def _capture(self, now):
         with self._lock:
@@ -227,6 +321,8 @@ class QuoteMonitor:
         if event is None:
             return
         state = self.store.read()
+        if self.sweep_expiry(now, state=state):
+            state = self.store.read()
         preview = deepcopy(state)
         snapshot_event(preview, event, self.calendar)
         day = moment(event["at"]).date()
@@ -249,6 +345,13 @@ class QuoteMonitor:
                 # Account for this one physical attempt; preserve price-trigger evidence.
                 event["books"] = {}
                 event["at"] = self.clock().isoformat()
+                code = str(getattr(exc, "code", None) or getattr(exc, "kind", None) or "").upper()
+                status_num = getattr(exc, "http_status", None) or (getattr(exc, "details", None) or {}).get("http_status")
+                with self._lock:
+                    self._depth_fail_streak += 1
+                    if self.fast_depth_enabled and (status_num == 429 or code in ("RATE_LIMITED", "LOCAL_RATE_LIMIT") or self._depth_fail_streak >= 2):
+                        self._fast_depth_degraded = True
+                        self._delays["depth"] = SAMPLE_SECONDS
                 failure = self._feed_failure("depth", exc, started)
                 self.store.process(event)
                 self.store.process(failure)
@@ -268,7 +371,11 @@ class QuoteMonitor:
             self.store.process(dict(kind="feed", id="restored:" + finished, at=finished, data_at=finished,
                                     success=True, threshold=self.threshold))
         with self._lock:
-            self._delays["depth"] = SAMPLE_SECONDS
+            self._depth_fail_streak = 0
+            if self.fast_depth_enabled and not self._fast_depth_degraded and _needs_fast_depth(preview, now):
+                self._delays["depth"] = self.fast_depth_seconds
+            else:
+                self._delays["depth"] = SAMPLE_SECONDS
         self._observe("account")
 
     def tick(self):

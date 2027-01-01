@@ -81,6 +81,31 @@ def news_lane(ledger, args, paused):
 
 
 @contextmanager
+def light_lane(ledger, args, paused):
+    """OCTOP-triggered inter-round light observations (D5): isolated background lane."""
+    if (args.once or args.octop_stdio or ledger.origin != "LIVE"
+            or not hasattr(ledger, "_connect")):
+        yield lambda: {}
+        return
+    from .light_rounds import LightRounds, light_tick
+    light = LightRounds(ledger, args.calendar, paused=paused)
+
+    def tick(stop):
+        if stop.is_set() or paused():
+            return {}
+        try:
+            res = light_tick(light)
+            if res.get("state") not in ("IDLE", "BUSY", "PAUSED"):
+                return {"light_round": {k: res.get(k) for k in ("state", "slot", "run_id") if res.get(k)}}
+            return {}
+        except (psycopg.Error, OSError, ValueError, KeyError, TypeError) as exc:
+            return {"light_round": {"state": "UNAVAILABLE", "error": type(exc).__name__}}
+
+    with periodic("light-rounds", tick, interval=2, drain_seconds=60) as status:
+        yield status
+
+
+@contextmanager
 def connection(args):
     if args.octop_stdio:
         yield OctopClient(sys.stdin.fileno(), sys.stdout.fileno())
@@ -212,9 +237,12 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
     previous_handlers = {sig: signal.signal(sig, shutdown) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         from .v22_worker import monitor_worker
+        from .report_enrichment import enrichment_lane
         with (connection(args) as client, executor, monitor_worker(ledger,cache,args,paused),
               qq_lane(ledger, args, client, lambda: stop.is_set() or paused()) as qq_status,
-              news_lane(ledger, args, lambda: stop.is_set() or paused()) as news_status):
+              news_lane(ledger, args, lambda: stop.is_set() or paused()) as news_status,
+              light_lane(ledger, args, lambda: stop.is_set() or paused()) as light_status,
+              enrichment_lane(ledger, lambda: stop.is_set() or paused(), args=args) as enrich_status):
             while not stop.is_set():
                 pulse()
                 if paused():
@@ -261,6 +289,9 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
                 news = news_status().get("news_window")
                 if news and news.get("state") not in ("IDLE", "BUSY", "PAUSED"):
                     result["news_window"] = news
+                light = light_status().get("light_round")
+                if light:
+                    result["light_round"] = light
                 if args.once or result.get("pending_quotes") or result["round"] not in ("NO_DUE_ROUND", "ROUND_ALREADY_CLAIMED"):
                     print(encode(result), file=output, flush=True)
                 if args.once:

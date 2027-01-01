@@ -27,6 +27,131 @@ MODEL_TIMEOUT_SECONDS = 240
 ANALYSIS_TIMEOUT_SECONDS = 360
 PUBLICATION_RESERVE_SECONDS = 170
 COMMANDCODE_FLASH = "commandcode-plan/deepseek/deepseek-v4.1-flash"
+NEVER_STUCK_ROUTE = "group/never-stuck"
+DEFAULT_BATCH_ROUTES = frozenset((COMMANDCODE_FLASH, NEVER_STUCK_ROUTE))
+DEFAULT_REASONING_EFFORT_MODELS = frozenset((COMMANDCODE_FLASH,))
+DEFAULT_BATCH_MAX_GROUPS = 3
+DEFAULT_QUOTA_WARN_RATIO = 0.45
+
+
+def _parse_bool_env(name, default):
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _parse_set_env(name, default):
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return set(default)
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
+def guard_options():
+    """Versioned, decoupled runtime switches for batching, reasoning_effort, and quota fuse."""
+    cfg = {}
+    raw_json = os.environ.get("STOCK_NATIVE_GUARD_CONFIG", "").strip()
+    if raw_json:
+        try:
+            loaded = json.loads(raw_json)
+            if isinstance(loaded, dict):
+                cfg = loaded
+        except ValueError:
+            LOG.warning("STOCK_NATIVE_GUARD_CONFIG_INVALID")
+    batch_enabled = cfg.get("native_batch_enabled")
+    if not isinstance(batch_enabled, bool):
+        batch_enabled = _parse_bool_env("STOCK_NATIVE_BATCH_ENABLED", True)
+    batch_routes = cfg.get("native_batch_routes")
+    if isinstance(batch_routes, list) and all(isinstance(x, str) and x.strip() for x in batch_routes):
+        batch_routes = {x.strip() for x in batch_routes}
+    else:
+        batch_routes = _parse_set_env("STOCK_NATIVE_BATCH_ROUTES", DEFAULT_BATCH_ROUTES)
+    max_groups = cfg.get("native_batch_max_groups")
+    if type(max_groups) is not int or not 2 <= max_groups <= 6:
+        try:
+            val = int(os.environ.get("STOCK_NATIVE_BATCH_MAX_GROUPS", str(DEFAULT_BATCH_MAX_GROUPS)))
+            max_groups = val if 2 <= val <= 6 else DEFAULT_BATCH_MAX_GROUPS
+        except ValueError:
+            max_groups = DEFAULT_BATCH_MAX_GROUPS
+    effort_enabled = cfg.get("native_reasoning_effort_enabled")
+    if not isinstance(effort_enabled, bool):
+        effort_enabled = _parse_bool_env("STOCK_NATIVE_REASONING_EFFORT_ENABLED", True)
+    effort_models = cfg.get("native_reasoning_effort_models")
+    if isinstance(effort_models, list) and all(isinstance(x, str) and x.strip() for x in effort_models):
+        effort_models = {x.strip() for x in effort_models}
+    else:
+        effort_models = _parse_set_env("STOCK_NATIVE_REASONING_EFFORT_MODELS", DEFAULT_REASONING_EFFORT_MODELS)
+    effort_value = cfg.get("native_reasoning_effort_value") or os.environ.get("STOCK_NATIVE_REASONING_EFFORT_VALUE") or "low"
+    try:
+        warn_ratio = float(cfg.get("quota_warn_ratio", os.environ.get("STOCK_NATIVE_QUOTA_WARN_RATIO", DEFAULT_QUOTA_WARN_RATIO)))
+    except (TypeError, ValueError):
+        warn_ratio = DEFAULT_QUOTA_WARN_RATIO
+    return dict(
+        native_batch_enabled=batch_enabled,
+        native_batch_routes=frozenset(batch_routes),
+        native_batch_max_groups=max_groups,
+        native_reasoning_effort_enabled=effort_enabled,
+        native_reasoning_effort_models=frozenset(effort_models),
+        native_reasoning_effort_value=str(effort_value).strip() or "low",
+        quota_warn_ratio=warn_ratio,
+    )
+
+
+def _model_name(model):
+    for attr in ("model_name", "model"):
+        value = getattr(model, attr, None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _is_reasoning_effort_error(exc):
+    """True only for explicit upstream parameter rejection of reasoning_effort."""
+    seen = set()
+    current = exc
+    for _ in range(6):
+        if current is None or id(current) in seen:
+            break
+        seen.add(id(current))
+        response = getattr(current, "response", None)
+        status = getattr(current, "status_code", None) or getattr(response, "status_code", None)
+        text = str(current).lower()
+        if status == 400 and "reasoning_effort" in text and any(
+                token in text for token in ("unsupported", "unknown", "invalid", "unrecognized", "extra", "not supported", "not allowed")):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _quota_ratio():
+    """Read optional rolling 5h quota usage ratio (0..1) from env or status file."""
+    raw = os.environ.get("STOCK_NATIVE_QUOTA_RATIO")
+    if raw is not None and raw.strip():
+        try:
+            return float(raw.strip())
+        except ValueError:
+            return None
+    path = os.environ.get("STOCK_NATIVE_QUOTA_FILE")
+    if path:
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            val = data.get("rolling_5h_ratio")
+            return float(val) if val is not None else None
+        except (OSError, ValueError, TypeError):
+            return None
+    return None
+
+
+def _check_quota_fuse(slot, opts):
+    """Tiered fuse: 正式五轮 > 持仓转弱复核 > 轮间轻轮 > 影子反证."""
+    if not slot.startswith(("light:", "counter:")):
+        return
+    used = _quota_ratio()
+    if used is not None and used >= opts["quota_warn_ratio"]:
+        LOG.warning("STOCK_NATIVE_QUOTA_FUSE_SKIP slot=%s used=%.3f warn=%.3f",
+                    slot, used, opts["quota_warn_ratio"])
+        raise RuntimeError("STOCK_NATIVE_QUOTA_FUSE_SKIP")
 SUBMIT_TOOL = f"{SERVER}_stock_hermes_submit"
 SLOT_PATTERN = re.compile(r"执行北京时间\s+(09:35|10:35|13:05|14:05|14:30)\s+板块轮动")
 MAINTENANCE_PATTERN = re.compile(r"执行ETF资料维护\s+(market|retry|verify|materials|close|review|preopen)\b")
@@ -245,13 +370,19 @@ def _batch_input(request, slot):
     return None
 
 
-def _partition(analysis):
+def _partition(analysis, *, max_groups=DEFAULT_BATCH_MAX_GROUPS):
     """Balance payload and explanation work while keeping the original order within each batch."""
     sectors = analysis["sectors"]
     research = set(analysis.get("research_sector_ids", []))
     sizes = [len(json.dumps(s, ensure_ascii=False)) + (3500 if s["sector_id"] in research else 0)
              for s in sectors]
-    groups = [[] for _ in range(2 if len(sectors) <= 14 else 3)]
+    if len(sectors) <= 14:
+        count = 2
+    elif len(sectors) >= 20 and max_groups >= 4:
+        count = min(max_groups, len(sectors) // 4)
+    else:
+        count = min(max_groups, 3)
+    groups = [[] for _ in range(max(2, count))]
     for i in sorted(range(len(sectors)), key=sizes.__getitem__, reverse=True):
         min(groups, key=lambda group: sum(sizes[j] for j in group)).append(i)
     return [[sectors[i] for i in sorted(group)] for group in groups]
@@ -316,14 +447,20 @@ def _unknown_batch_rows(group):
     return rows
 
 
-async def _retry_sector_draft(request, ready, group, index, claim_model_call):
+async def _retry_sector_draft(request, ready, group, index, claim_model_call, effort_state=None):
     usage = None
+    downgraded_once = False
     for attempt in range(1, MAX_BATCH_ATTEMPTS + 1):
         if not claim_model_call():
             LOG.warning("STOCK_NATIVE_BATCH_FALLBACK slot=%s part=%s reason=CALL_BUDGET", ready["slot"], index)
             return _unknown_batch_rows(group), usage, attempt - 1
+        eff_req = request
+        if effort_state is not None and not effort_state.get("active"):
+            stripped = dict(request.model_settings or {})
+            stripped.pop("reasoning_effort", None)
+            eff_req = request.override(model_settings=stripped)
         try:
-            rows, stats = await _sector_draft(request, ready, group, index)
+            rows, stats = await _sector_draft(eff_req, ready, group, index)
             usage = stats
             if attempt > 1:
                 LOG.info("STOCK_NATIVE_BATCH_RECOVERED slot=%s part=%s attempts=%d", ready["slot"], index, attempt)
@@ -331,6 +468,14 @@ async def _retry_sector_draft(request, ready, group, index, claim_model_call):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if (not downgraded_once and effort_state is not None and effort_state.get("injected")
+                    and effort_state.get("active") and _is_reasoning_effort_error(exc)
+                    and attempt < MAX_BATCH_ATTEMPTS):
+                downgraded_once = True
+                effort_state["active"] = False
+                LOG.warning("STOCK_NATIVE_EFFORT_DOWNGRADE slot=%s model=%s part=%s",
+                            ready["slot"], effort_state.get("model"), index)
+                continue
             if not _transient_model_error(exc):
                 raise
             if attempt < MAX_BATCH_ATTEMPTS:
@@ -363,7 +508,8 @@ async def _sector_draft(request, ready, group, index):
     args, usage = await _stream_draft(model, [request.system_message, *request.messages[:-1], tool], index)
     if args.get("run_id") != ready["run_id"]:
         raise RuntimeError("STOCK_NATIVE_DRAFT_RUN_MISMATCH")
-    rows = json.loads(args["decisions"])
+    raw_dec = args.get("decisions")
+    rows = raw_dec if isinstance(raw_dec, list) else json.loads(raw_dec)
     if not isinstance(rows, list) or sorted(r["sector_id"] for r in rows) != sorted(ids):
         raise RuntimeError("STOCK_NATIVE_DRAFT_COVERAGE_MISMATCH")
     return rows, usage
@@ -396,16 +542,30 @@ async def _rank_drafts(request, analysis, candidates):
     return usage
 
 
-async def _retry_rank_drafts(request, analysis, candidates, claim_model_call):
+async def _retry_rank_drafts(request, analysis, candidates, claim_model_call, effort_state=None):
+    downgraded_once = False
     for attempt in range(1, MAX_BATCH_ATTEMPTS + 1):
         if not claim_model_call(ranking=True):
             return None, attempt - 1, False
+        eff_req = request
+        if effort_state is not None and not effort_state.get("active"):
+            stripped = dict(request.model_settings or {})
+            stripped.pop("reasoning_effort", None)
+            eff_req = request.override(model_settings=stripped)
         try:
-            usage = await _rank_drafts(request, analysis, candidates)
+            usage = await _rank_drafts(eff_req, analysis, candidates)
             return usage, attempt, True
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            if (not downgraded_once and effort_state is not None and effort_state.get("injected")
+                    and effort_state.get("active") and _is_reasoning_effort_error(exc)
+                    and attempt < MAX_BATCH_ATTEMPTS):
+                downgraded_once = True
+                effort_state["active"] = False
+                LOG.warning("STOCK_NATIVE_EFFORT_DOWNGRADE slot=rank model=%s",
+                            effort_state.get("model"))
+                continue
             if not _transient_model_error(exc):
                 raise
             if attempt < MAX_BATCH_ATTEMPTS:
@@ -421,7 +581,7 @@ async def _retry_rank_drafts(request, analysis, candidates, claim_model_call):
     return None, 0, False
 
 
-async def _batched_response(request, ready):
+async def _batched_response(request, ready, *, max_groups=DEFAULT_BATCH_MAX_GROUPS, effort_state=None, model_label=None):
     from contextvars import Context
     from uuid import uuid4
     from langchain.agents.middleware import ModelResponse
@@ -429,7 +589,7 @@ async def _batched_response(request, ready):
     from langchain_core.messages.ai import add_usage
 
     analysis = ready["analysis"]
-    groups = _partition(analysis)
+    groups = _partition(analysis, max_groups=max_groups)
     ids = [s["sector_id"] for s in analysis["sectors"]]
     if len(ids) != len(set(ids)):
         raise RuntimeError("STOCK_NATIVE_DUPLICATE_SECTOR")
@@ -443,8 +603,10 @@ async def _batched_response(request, ready):
             return False
         used_calls[0] += 1
         return True
-    LOG.info("STOCK_NATIVE_BATCH slot=%s sizes=%s call_budget=%d", ready["slot"], [len(group) for group in groups], MAX_MODEL_CALLS)
-    tasks = [asyncio.create_task(_retry_sector_draft(request, ready, group, i, claim_model_call), context=Context())
+    LOG.info("STOCK_NATIVE_BATCH slot=%s model=%s sizes=%s call_budget=%d",
+             ready["slot"], model_label or "unknown", [len(group) for group in groups], MAX_MODEL_CALLS)
+    tasks = [asyncio.create_task(_retry_sector_draft(request, ready, group, i, claim_model_call, effort_state),
+                                 context=Context())
              for i, group in enumerate(groups)]
     try:
         drafts = await asyncio.gather(*tasks)
@@ -466,9 +628,9 @@ async def _batched_response(request, ready):
             nominations.append(ranked)
     if len(nominations) > 1:
         candidates = [row for group in nominations for row in group]
-        if not claim_model_call(ranking=True):
+        if used_calls[0] >= MAX_MODEL_CALLS:
             raise RuntimeError("STOCK_NATIVE_MODEL_CALL_BUDGET_EXHAUSTED")
-        rank_task = asyncio.create_task(_retry_rank_drafts(request, analysis, candidates, claim_model_call),
+        rank_task = asyncio.create_task(_retry_rank_drafts(request, analysis, candidates, claim_model_call, effort_state),
                                         context=Context())
         rank_usage, rank_calls, ranked = await rank_task
         calls += rank_calls
@@ -479,10 +641,12 @@ async def _batched_response(request, ready):
                 candidate.pop("buy_priority", None)
     rows = [by_id[sid] for sid in ids]
     args = dict(run_id=ready["run_id"], decisions=json.dumps(rows, ensure_ascii=False, separators=(",", ":")))
-    LOG.info("STOCK_NATIVE_MERGED slot=%s sectors=%d calls=%d", ready["slot"], len(rows), calls)
+    LOG.info("STOCK_NATIVE_MERGED slot=%s model=%s sectors=%d calls=%d",
+             ready["slot"], model_label or "unknown", len(rows), calls)
     return ModelResponse(result=[AIMessage(content="", usage_metadata=usage,
         additional_kwargs={"stock_native_model_calls": calls},
-        response_metadata={"model_name": COMMANDCODE_FLASH, "finish_reason": "tool_calls"},
+        response_metadata={"model_name": model_label or _model_name(request.model) or "unknown",
+                           "finish_reason": "tool_calls"},
         tool_calls=[dict(type="tool_call", id="call_" + uuid4().hex, name=SUBMIT_TOOL, args=args)])])
 
 
@@ -580,20 +744,57 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
     async def awrap_model_call(self, request, handler):
         filtered = self._filter(request)
         slot = expected_slot(request.state)
+        opts = guard_options()
+        _check_quota_fuse(slot, opts)
         budget = analysis_timeout(request.state, slot)
         timeout = MODEL_TIMEOUT_SECONDS if budget is None else budget
         model = getattr(filtered, "model", None)
+        model_label = _model_name(model) or "unknown"
         ready = None
-        if budget is not None and getattr(model, "model_name", None) == COMMANDCODE_FLASH:
-            # Bind per request. The cached model also serves news and maintenance.
-            settings = dict(filtered.model_settings or {})
-            settings.setdefault("reasoning_effort", "low")
-            filtered = filtered.override(model_settings=settings)
-            ready = _batch_input(filtered, slot)
-            LOG.info("STOCK_NATIVE_ANALYSIS_EFFORT slot=%s effort=%s", slot, settings["reasoning_effort"])
+        effort_state = {"injected": False, "active": False, "model": model_label}
+        batch_reason = "NOT_ANALYSIS_PHASE"
+        if budget is not None:
+            raw_settings = getattr(filtered, "model_settings", None)
+            settings = dict(raw_settings or {})
+            if opts["native_reasoning_effort_enabled"] and model_label in opts["native_reasoning_effort_models"]:
+                if "reasoning_effort" not in settings:
+                    settings["reasoning_effort"] = opts["native_reasoning_effort_value"]
+                    effort_state["injected"] = True
+                effort_state["active"] = True
+                filtered = filtered.override(model_settings=settings)
+                LOG.info("STOCK_NATIVE_ANALYSIS_EFFORT slot=%s model=%s effort=%s",
+                         slot, model_label, settings["reasoning_effort"])
+            elif "reasoning_effort" in settings and not opts["native_reasoning_effort_enabled"]:
+                settings.pop("reasoning_effort", None)
+                filtered = filtered.override(model_settings=settings)
+            if not opts["native_batch_enabled"]:
+                batch_reason = "BATCH_SWITCH_OFF"
+            elif model_label not in opts["native_batch_routes"]:
+                batch_reason = "ROUTE_NOT_IN_ALLOWLIST"
+            else:
+                ready = _batch_input(filtered, slot)
+                batch_reason = "MATCHED" if ready is not None else "INPUT_NOT_ELIGIBLE"
+            cur_settings = getattr(filtered, "model_settings", None) or {}
+            LOG.info("STOCK_NATIVE_GUARD_DECISION slot=%s model=%s batch=%s effort=%s reason=%s",
+                     slot, model_label, ready is not None,
+                     cur_settings.get("reasoning_effort"),
+                     batch_reason)
         try:
-            work = _batched_response(filtered, ready) if ready else handler(filtered)
-            return await asyncio.wait_for(work, timeout=timeout)
+            if ready is not None:
+                work = _batched_response(filtered, ready, max_groups=opts["native_batch_max_groups"],
+                                         effort_state=effort_state, model_label=model_label)
+                return await asyncio.wait_for(work, timeout=timeout)
+            try:
+                return await asyncio.wait_for(handler(filtered), timeout=timeout)
+            except Exception as exc:
+                if (effort_state["injected"] and effort_state["active"]
+                        and _is_reasoning_effort_error(exc)
+                        and current_ai_calls(request.state) + 1 < MAX_MODEL_CALLS):
+                    stripped = dict(filtered.model_settings or {})
+                    stripped.pop("reasoning_effort", None)
+                    LOG.warning("STOCK_NATIVE_EFFORT_DOWNGRADE slot=%s model=%s part=single", slot, model_label)
+                    return await asyncio.wait_for(handler(filtered.override(model_settings=stripped)), timeout=timeout)
+                raise
         except TimeoutError as exc:
             LOG.warning("STOCK_NATIVE_MODEL_TIMEOUT slot=%s budget=%.1f", slot, timeout)
             raise TimeoutError(f"STOCK_NATIVE_MODEL_TIMEOUT slot={slot} budget={timeout:.1f}s") from exc

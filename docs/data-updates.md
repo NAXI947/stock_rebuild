@@ -67,3 +67,16 @@ node --check web/data-updates.js
 - `GET /etf-collection` 与 `POST /etf-collection/backfill` 兼容保留，鉴权、参数校验、暂停检查与每日预算不变。
 
 统计口径：顶部候选取选中帧，采集通道卡取选中交易日，回执日志取选中日及此前两个交易日；持仓与候选分离标时点。成功率 `SAVED/(SAVED+FAILED)`，`STARTED` 与未知单列；混合批次按唯一标识去重，ETF/个股重叠单列共享。请求归属优先读 `result.ns`（第一期起 `RequestLog.call()` 自动注入），历史按 `stk_dual_frames.summary->'data'->>'run_key'` 与 `left_right_backfill_jobs` 反查，仍无法归属的单列环境级统计。互斥主因优先级与 10 类诊断码见 [个股双账户](stock-dual-paper.md#帧诊断-diag_v1)；历史证据不足单列待核，不伪装全绿。实现见 [聚合模块](../modules/strategy_hermes/market_collection.py)、[管理页](../web/market-collection.js) 与 [公共图表](../web/admin-charts.js)。
+
+## 实时 TickFlow 会话隔离与阶段诊断（D1a · 2026-12-31 开发验证完成，待批准切流）
+
+针对生产日全市场 `CN_ETF` 快照（约 172 KB gzipped、1,667 只 ETF）偶发 10 秒 `CONNECTION_FAILED` 及慢快照阻塞五档盘口问题，做了三项改动：
+
+1. **阶段级耗时诊断与半开连接预检（[http_json.py](../modules/strategy_hermes/stage2/http_json.py)、[provider_errors.py](../modules/strategy_hermes/stage2/provider_errors.py)）**：`ProviderSession._acquire` 复用空闲连接前通过 `select.select(..., 0)` 识别服务端已关闭或含残余字节的半开套接字并丢弃重连（计入 `stale_discarded`）。每次请求记录 `lock_wait_ms`、`connect_ms`、`send_ms`、`ttfb_ms`、`read_ms`、`decode_ms`、`wire_bytes`、`elapsed_ms`、`phase`、`fresh_connection`、`reused_idle_ms` 与 `error_class`；`safe_details()` 仅放行枚举与有界数值，禁止自由字符串。为保留 `HTTP_STATUS`（如 302）既有 `details` 契约，仅在 `CONNECTION_FAILED` 时将 `diagnostics` 写入异常 `details`。
+2. **双会话隔离与超时对齐（[v22_worker.py](../modules/strategy_hermes/stage2/v22_worker.py)）**：新增独立 `TICKFLOW_DEPTH_SESSION` 供 `fetch_live_etf_depth` 使用，慢 `CN_ETF` 流式下载不再占用五档盘口锁。全市场快照 `fetch_live_etf_quotes` 默认超时从 `10s` 对齐至 `15.0s`（与 `bulk_collect.py`、`stock_research.py` 一致），支持环境变量 `HERMES_LIVE_QUOTE_TIMEOUT_SECONDS`（钳制 `[5.0, 30.0]`）；盘口 `fetch_live_etf_depth` 保持默认 `10.0s`，支持 `HERMES_LIVE_DEPTH_TIMEOUT_SECONDS`（钳制 `[2.0, 20.0]`）。
+3. **执行机只读并发实测（2026-12-31）**：探针复现旧 10s 上限下 `CN_ETF` 在 `ttfb_ms=3217.4` 后于 `phase='read'` 满 `10001.6ms` 被截断；调整为 15s + 双会话隔离后，10/10 次 `CN_ETF` 快照全部成功（`883.1~5960.0ms`），4/4 次与慢快照并行的 `DEPTH` 请求全部成功且 `lock_wait_ms=0.0`（复用连接 `422.6ms`，新建连接 `744.1/893.2ms`，单次 TCP 握手抖动 `4867.8ms`）。
+
+## 自适应快速五档与研究盘口分批（D5 · 2026-12-31 开发验证完成，默认关闭待批准启用）
+
+- [v22_monitor.py](../modules/strategy_hermes/stage2/v22_monitor.py) `QuoteMonitor` 新增 `fast_depth_enabled`（默认 `False`）与 `fast_depth_seconds`（钳制 `[1.0, 5.0]`，默认 `2.0`）：仅在早盘预热窗 `09:40:55–09:41:30` 或存在带 `entry_wait.deadline_at` 的待买单时临时提频；遇 HTTP `429`、`RATE_LIMITED`/`LOCAL_RATE_LIMIT` 或连续 2 次超时即置位 `fast_depth_degraded=True`，立即走既有失败退避（`>= 5s`），并在恢复后维持 `5s` 基准间隔不再提频。
+- 新增 `batch_research_codes()` 与 [intraday.py](../modules/strategy_hermes/stage2/intraday.py) `collect_research_books()`，研究盘口按每批最多 `100` 只分块请求（如 230 只切为 `100/100/30` 三批），保持进程内采集与既有 `supplier_market_batches` / `v22_quotes` 存储边界，不引入 Redis 行情广播总线。

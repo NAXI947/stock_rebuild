@@ -42,6 +42,13 @@ ETF = {
     "WEAK_CONFIRMATION_HOLD": target("policy", "weak"),
     "T0_LOCK_WEAK_HOLD": target(note="T+1 交收约束由执行规则校验。"),
     "LIVE_LINK_AND_FUSE_SKIP": target(note="链路连接、急停和本地保险丝在 Windows QMT 控制台管理。"),
+    "ENTRY_ANCHOR_CAP": target("policy", "entry_guard", note="早盘与盘中封顶独立配置，禁止自动随延迟切档；封顶与等待须配套。", fields=("anchor_cap",)),
+    "ENTRY_WAIT_RECOVERY": target("policy", "entry_guard", note="超价等待绝对截止与独立新盘口确认帧数，与首仓封顶配套。", fields=("wait_recovery",)),
+    "ENTRY_HIGH_VWAP": target("policy", "entry_guard", note="首期仅允许观察（SHADOW），禁止服务端开启执行模式。", fields=("high_vwap",)),
+    "ENTRY_PULSE_SUPPORT": target("policy", "entry_guard", note="首期仅允许观察（SHADOW），数值门限待校准。", fields=("pulse_support",)),
+    "FOLLOW_BASE_POSITION": target("fixed", note="由实盘跟单版本控制，禁止通过买点开关、历史参数或影子配置关闭底仓与数量保护。"),
+    "FOLLOW_TRANCHE_LIMIT": target("fixed", note="由实盘跟单版本控制，独立第二笔授权上限，不结转首仓部分成交缺口。"),
+    "FOLLOW_CANCEL_PENDING": target("fixed", note="由实盘跟单版本控制，撤单在途持久化挂起并等待终态回执重审。"),
 }
 STOCK = {
     "STK_SIGNAL_PHASE_OR_REUSE": target(),

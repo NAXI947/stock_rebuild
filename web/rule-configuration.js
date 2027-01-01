@@ -4,7 +4,9 @@
   const fieldNames={top_n:"成分股数量",adv5_min_cny:"近 5 日均额下限（元）",mainboard_chase_gain:"主板禁追高上限",growth_chase_gain:"创业板 / 科创板禁追高上限",
     max_quote_age_seconds:"报价最大时延（秒）",max_stock_etf_skew_seconds:"股基报价最大时差（秒）",mainboard_soft_pen_gain:"主板软扣分起点",
     growth_soft_pen_gain:"创业板 / 科创板软扣分起点",soft_penalty_points:"软扣分（分）",sampling_window_seconds:"采样窗口（秒）",
-    max_receive_latency_seconds:"最大接收时延（秒）",max_quote_book_skew_seconds:"报价与盘口最大时差（秒）",max_pair_source_skew_seconds:"配对源最大时差（秒）",weights:"打分权重",r2_reasons:"R2 切换原因"};
+    max_receive_latency_seconds:"最大接收时延（秒）",max_quote_book_skew_seconds:"报价与盘口最大时差（秒）",max_pair_source_skew_seconds:"配对源最大时差（秒）",weights:"打分权重",r2_reasons:"R2 切换原因",
+    anchor_cap:"首仓锚价封顶",wait_recovery:"超价等待回带",high_vwap:"高位偏离均价（观察）",pulse_support:"量价脉冲支撑（观察）",
+    max_anchor_gap_morning:"早盘封顶偏离",max_anchor_gap_intraday:"盘中封顶偏离",wait_seconds:"等待秒数",recheck_samples:"独立确认帧数"};
   const reasonNames={LIMIT_LOCKED:"封板不可买",CHASE_GUARD:"禁追高",NO_ASK:"无卖盘",THIN_BOOK:"盘口不足",LIMIT_POLICY:"涨停价限买"};
   function el(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=String(text);if(cls)n.className=cls;return n;}
   function button(text,fn,cls){const n=el("button",text,cls);n.type="button";n.addEventListener("click",fn);return n;}

@@ -1,5 +1,6 @@
 """Typed provider diagnostics: persist only bounded, explicitly safe facts."""
 from datetime import date
+import math
 import re
 
 
@@ -10,6 +11,43 @@ KINDS = frozenset({
     'RESPONSE_TOO_LARGE', 'INCOMPLETE_RESPONSE', 'CONFIG_UNAVAILABLE',
     'REQUEST_BUDGET_EXHAUSTED', 'LOCAL_RATE_LIMIT', 'QUOTA_UNAVAILABLE',
 })
+_DIAG_PHASES = frozenset({'lock_wait', 'connect', 'send', 'ttfb', 'read', 'decode', 'ok'})
+_DIAG_MS_FIELDS = (
+    'reused_idle_ms', 'lock_wait_ms', 'connect_ms', 'send_ms',
+    'ttfb_ms', 'read_ms', 'decode_ms', 'elapsed_ms',
+)
+_DIAG_INT_FIELDS = ('wire_bytes', 'stale_discarded')
+_DIAG_CLASS_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,63}')
+
+
+def _safe_diagnostics(raw):
+    """Allow only bounded numeric/enum HTTP phase timings; never free-form strings."""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    phase = raw.get('phase')
+    if isinstance(phase, str) and phase in _DIAG_PHASES:
+        out['phase'] = phase
+    fresh = raw.get('fresh_connection')
+    if isinstance(fresh, bool) or fresh is None:
+        if 'fresh_connection' in raw:
+            out['fresh_connection'] = fresh
+    err_cls = raw.get('error_class')
+    if isinstance(err_cls, str) and _DIAG_CLASS_RE.fullmatch(err_cls):
+        out['error_class'] = err_cls
+    for field in _DIAG_MS_FIELDS:
+        if field in raw:
+            val = raw[field]
+            if val is None:
+                out[field] = None
+            elif type(val) in (int, float) and math.isfinite(val) and 0 <= val <= 86400000:
+                out[field] = round(float(val), 1)
+    for field in _DIAG_INT_FIELDS:
+        if field in raw:
+            val = raw[field]
+            if type(val) is int and 0 <= val <= 10**9:
+                out[field] = val
+    return out or None
 _LEGACY_KINDS = {
     'source data not published yet': 'NOT_PUBLISHED',
     'empty provider result': 'NOT_PUBLISHED',
@@ -25,6 +63,10 @@ def safe_details(details):
     for key, value in details.items():
         if key == 'http_status' and type(value) is int and 100 <= value <= 599:
             result[key] = value
+        elif key == 'diagnostics':
+            cleaned = _safe_diagnostics(value)
+            if cleaned is not None:
+                result[key] = cleaned
         elif key == 'provider_code':
             if isinstance(value, str) and re.fullmatch(r'-?[0-9]{1,12}', value):
                 value = int(value)

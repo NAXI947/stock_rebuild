@@ -367,6 +367,24 @@ def _usable_stock_quotes(stock_quotes, at, reference, cache):
     return cache[key]
 
 
+def _usable_stock_window(stock_quotes, at, reference, cache):
+    """Delegate through _usable_stock_quotes so monkeypatch tests work, returning a value-based window key."""
+    from .momentum import MAX_SKEW_SECONDS
+    if reference is None:
+        return None, {}, None
+    usable = _usable_stock_quotes(stock_quotes, at, reference, cache)
+    if not usable:
+        return None, {}, None
+    snap_entry = cache.get((id(stock_quotes), at))
+    if snap_entry is None:
+        return None, usable, None
+    _, clocks, ratios = snap_entry
+    skew = timedelta(seconds=MAX_SKEW_SECONDS)
+    first, last = reference - skew, reference + skew
+    win_id = (id(stock_quotes), at, bisect_left(clocks, first), bisect_right(clocks, last))
+    return win_id, usable, ratios
+
+
 def _aligned_returns(stock_quotes, at, cache):
     """Returns parsed for the snapshot that _usable_stock_quotes aligned, or None before any alignment."""
     entry = cache.get((id(stock_quotes), at))
@@ -411,9 +429,125 @@ def missing_strategy_weights(mapping, at):
                for code, product in mapping["products"].items())
 
 
+def _index_geometry(rows, w):
+    """Precompute index-level invariants shared across sectors and ETFs sharing an index."""
+    w_keys = frozenset(w.keys())
+    mainboard = sorted({row["code"] for row in rows if row.get("mainboard") is True} & w_keys)
+    unknown_mb = sorted({row["code"] for row in rows if row.get("mainboard") is None} & w_keys)
+    top3 = [row["code"] for row in rows[:3]]
+    top3_keys = sorted(w_keys & set(top3))
+    top10 = frozenset(row["code"] for row in rows[:10])
+    return dict(
+        w_keys=w_keys,
+        known_weight=str(sum(w.values())),
+        M=sum((w[c] for c in mainboard), Decimal(0)),
+        M_unknown=sum((w[c] for c in unknown_mb), Decimal(0)),
+        top3=top3,
+        top3_weight=sum((w[c] for c in top3_keys), Decimal(0)),
+        top10=top10,
+    )
+
+
+def _window_index_metrics(index, geom, w, win_id, usable, ratios, win_cache):
+    """Cache index-level quote coverage/returns per value-keyed stock-quote window."""
+    if not usable:
+        return (Decimal(0), None, None)
+    key = (index, win_id) if win_id is not None else None
+    if key is not None:
+        cached = win_cache.get(key)
+        if cached is not None:
+            return cached
+    if ratios is not None:
+        covered_codes = sorted(geom["w_keys"] & usable.keys())
+        q_val = sum((w[c] for c in covered_codes), Decimal(0))
+        r_est = sum((w[c] * ratios[c] for c in covered_codes), Decimal(0)) / q_val if q_val >= Decimal(".85") else None
+        top3 = geom["top3"]
+        r_top3 = (
+            sum((w[c] * ratios[c] for c in top3), Decimal(0)) / geom["top3_weight"]
+            if top3 and all(c in usable for c in top3) and geom["top3_weight"]
+            else None
+        )
+        result = (q_val, r_est, r_top3)
+    else:
+        covered = {}
+        for code in geom["w_keys"]:
+            row = usable.get(code)
+            if not isinstance(row, dict):
+                continue
+            try:
+                moment(row["observed_at"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            ratio = number(row.get("return_ratio"))
+            if ratio is not None:
+                covered[code] = ratio
+        covered_codes = sorted(covered)
+        q_val = sum((w[c] for c in covered_codes), Decimal(0))
+        r_est = sum((w[c] * covered[c] for c in covered_codes), Decimal(0)) / q_val if q_val >= Decimal(".85") else None
+        top3 = geom["top3"]
+        r_top3 = (
+            sum((w[c] * covered[c] for c in top3), Decimal(0)) / geom["top3_weight"]
+            if top3 and all(c in covered for c in top3) and geom["top3_weight"]
+            else None
+        )
+        result = (q_val, r_est, r_top3)
+    if key is not None and len(win_cache) < 4096:
+        win_cache[key] = result
+    return result
+
+
+def _etf_static_info(etf, product, index, quote, market_body, iopv_val, at, direction_policy, etf_cache):
+    """Cache per-ETF immutable stats, rule checks, momentum, and execution facts within one run."""
+    from .momentum import check, evaluate as momentum, history_ready, history_count, valid_quote
+    key = (etf, index, id(product), id(quote), id(market_body), id(iopv_val), at, direction_policy)
+    cached = etf_cache.get(key)
+    if cached is not None:
+        return cached
+    stats = {**(product.get("stats") or {}), **(product.get("recommendation_stats") or {})}
+    history = history_ready(stats, at)
+    adv20 = number(stats.get("adv20")) if history and history_count(stats) >= 20 else None
+    adv5 = number(stats.get("adv5")) if history and history_count(stats) >= 5 else None
+    aum = number(stats.get("aum_yuan")) if stats.get("aum_verified") is True else None
+    try:
+        aum_day = date.fromisoformat(stats["aum_as_of"])
+        aum_until = date.fromisoformat(stats["aum_valid_until"])
+        if not aum_day <= at.date() <= aum_until or moment(stats["aum_available_at"]) > at:
+            aum = None
+    except (KeyError, TypeError, ValueError):
+        aum = None
+    rule = product.get("rule") or {}
+    product_status = "PASS" if _verified_product(product, at, legacy=True) else "UNKNOWN"
+    try:
+        rule_available = rule.get("verified") is True and moment(rule["verified_at"]) <= at
+    except (KeyError, TypeError, ValueError):
+        rule_available = False
+    if rule_available and (rule.get("scope") not in (None, "domestic_passive_sector")
+            or (number(rule.get("price_limit_ratio")) is not None
+                and number(rule["price_limit_ratio"]) != Decimal(".1"))
+            or rule.get("index_code") not in (None, index)):
+        product_status = "FAIL"
+    ref = valid_quote(quote, at)
+    product_check = check(product_status, "PRODUCT_RULE", rule.get("scope"))
+    liq_check = check("UNKNOWN" if adv20 is None else "PASS" if adv20 >= MIN_ADV20 else "FAIL",
+                      "ADV20_UNKNOWN" if adv20 is None else "MIN_ADV20_30_MILLION", adv20)
+    aum_check = check("UNKNOWN" if aum is None else "PASS" if aum >= MIN_AUM else "FAIL",
+                      "AUM_UNAVAILABLE" if aum is None else "MIN_AUM_200_MILLION", aum, required=False)
+    exec_facts = _execution_facts(etf, product, quote, at, market_body=market_body)
+    info = dict(
+        stats=stats, adv20=adv20, adv5=adv5, aum=aum, rule=rule, ref=ref,
+        product_check=product_check, liq_check=liq_check, aum_check=aum_check,
+        exec_facts=exec_facts,
+    )
+    if len(etf_cache) < 8192:
+        etf_cache[key] = info
+    return info
+
+
 def _recommend_sector(mapping, sid, market, at, core, core_status, events, *, quote_cache=None,
-                      direction_policy=False, weight_cache=None):
-    from .momentum import aggregate, check, evaluate as momentum, history_ready, history_count, valid_quote
+                      direction_policy=False, weight_cache=None, index_cache=None,
+                      win_cache=None, etf_cache=None):
+    from .momentum import aggregate, check, evaluate as momentum, valid_quote
+    from .findesk_iopv import usable_reading
 
     members, complete_members = _formal_members(mapping, sid, at)
     sector = mapping["sectors"].get(sid) or {}
@@ -426,14 +560,22 @@ def _recommend_sector(mapping, sid, market, at, core, core_status, events, *, qu
     scope = "event_members" if event_scope else "sector_plus_event_members" if events else "sector_members"
     core_outside = sorted(set(core) - target)
     core = set(core).intersection(target)
-    quotes = market.body.get("quotes", {}) if market else {}
-    research = market.body.get("stock_research", {}) if market else {}
+    market_body = market.body if market else None
+    quotes = market_body.get("quotes", {}) if market_body else {}
+    research = market_body.get("stock_research", {}) if market_body else {}
     stock_quotes = research.get("quotes", {})
-    iopvs = market.body.get("iopv", {}).get("readings", {}) if market else {}
+    iopvs = market_body.get("iopv", {}).get("readings", {}) if market_body else {}
     products, eligible = [], {}
     missing_weights, in_scope, missing_indexes = 0, 0, set()
     quote_cache = {} if quote_cache is None else quote_cache
     weight_cache = {} if weight_cache is None else weight_cache
+    index_cache = {} if index_cache is None else index_cache
+    win_cache = {} if win_cache is None else win_cache
+    etf_cache = {} if etf_cache is None else etf_cache
+    sector_index_cache = {}
+    sector_win_cache = {}
+    target_core = core.intersection(members)
+    empty_quote = {}
     for etf, product in sorted(mapping["products"].items()):
         if not isinstance(product, dict) or not CODE.fullmatch(etf):
             continue
@@ -451,52 +593,87 @@ def _recommend_sector(mapping, sid, market, at, core, core_status, events, *, qu
                 missing_indexes.add(index)
             continue
         weight_date, rows, w = basis
-        complete_weights = mapping["weights"][index].get("complete") is True
-        if not target.intersection(w):
+        geom = index_cache.get(index)
+        if geom is None:
+            geom = _index_geometry(rows, w)
+            index_cache[index] = geom
+        sec_idx = sector_index_cache.get(index)
+        if sec_idx is None:
+            target_overlap = sorted(geom["w_keys"] & target)
+            if not target_overlap:
+                sector_index_cache[index] = False
+                continue
+            member_overlap = sorted(geom["w_keys"] & members) if members else []
+            cw_codes = sorted(geom["w_keys"] & target_core)
+            exposure_val = sum((w[c] for c in target_overlap), Decimal(0))
+            e_sector_val = sum((w[c] for c in member_overlap), Decimal(0)) if members else None
+            matched_rows = [dict(code=row["code"], weight=str(w[row["code"]]), core=row["code"] in core)
+                            for row in rows if row["code"] in target]
+            complete_weights = raw_basis.get("complete") is True
+            sec_idx = dict(
+                target_overlap=target_overlap,
+                E=exposure_val,
+                E_sector=e_sector_val,
+                Cw=sum((w[c] for c in cw_codes), Decimal(0)),
+                Cc=Decimal(len(target_core.intersection(w))) / len(target_core) if target_core else None,
+                Hit10=len(target_core.intersection(geom["top10"])),
+                core_count=len(target_core),
+                matched=matched_rows,
+                complete_weights=complete_weights,
+                weight_source=raw_basis.get("source"),
+            )
+            sector_index_cache[index] = sec_idx
+        elif sec_idx is False:
             continue
-        quote = quotes.get(etf) or {}
-        ref = valid_quote(quote, at)
-        usable = _usable_stock_quotes(stock_quotes, at, ref or (at if direction_policy else None), quote_cache)
-        m = _metrics(rows, w, target, core, usable, at,
-                     ratios=_aligned_returns(stock_quotes, at, quote_cache) if usable else None)
-        m["E_sector"] = sum((w[code] for code in sorted(w.keys() & members)), Decimal(0)) if members else None
-        m["core_outside_target"] = core_outside
-        stats = {**(product.get("stats") or {}), **(product.get("recommendation_stats") or {})}
-        history = history_ready(stats, at)
-        adv20 = number(stats.get("adv20")) if history and history_count(stats) >= 20 else None
-        adv5 = number(stats.get("adv5")) if history and history_count(stats) >= 5 else None
-        aum = number(stats.get("aum_yuan")) if stats.get("aum_verified") is True else None
-        try:
-            aum_day = date.fromisoformat(stats["aum_as_of"])
-            aum_until = date.fromisoformat(stats["aum_valid_until"])
-            if not aum_day <= at.date() <= aum_until or moment(stats["aum_available_at"]) > at:
-                aum = None
-        except (KeyError, TypeError, ValueError):
-            aum = None
-        main_status = "PASS" if m["M"] >= Decimal(".65") else "UNKNOWN" if m["M"]+m["M_unknown"] >= Decimal(".65") else "FAIL"
-        rule = product.get("rule") or {}
-        product_status = "PASS" if _verified_product(product, at, legacy=True) else "UNKNOWN"
-        try:
-            rule_available = rule.get("verified") is True and moment(rule["verified_at"]) <= at
-        except (KeyError,TypeError,ValueError):
-            rule_available = False
-        if rule_available and (rule.get("scope") not in (None,"domestic_passive_sector")
-                or (number(rule.get("price_limit_ratio")) is not None
-                    and number(rule["price_limit_ratio"]) != Decimal(".1"))
-                or rule.get("index_code") not in (None,index)):
-            product_status = "FAIL"
+        complete_weights = sec_idx["complete_weights"]
+        quote = quotes.get(etf)
+        quote_dict = quote if quote is not None else empty_quote
+        iopv_val = iopvs.get(etf)
+        einfo = _etf_static_info(etf, product, index, quote_dict, market_body, iopv_val, at, direction_policy, etf_cache)
+        ref = einfo["ref"]
+        win_id, usable, ratios = _usable_stock_window(stock_quotes, at, ref or (at if direction_policy else None), quote_cache)
+        q_val, r_est, r_top3 = _window_index_metrics(index, geom, w, win_id, usable, ratios, win_cache)
+        sw_key = (index, win_id) if win_id is not None else None
+        sw_metrics = sector_win_cache.get(sw_key) if sw_key is not None else None
+        if sw_metrics is None:
+            if usable and ratios is not None:
+                targets_cov = [c for c in sec_idx["target_overlap"] if c in usable]
+                tw = sum((w[c] for c in targets_cov), Decimal(0))
+                qt = tw / sec_idx["E"] if sec_idx["E"] else None
+                u_active = sum((w[c] for c in targets_cov if ratios[c] >= Decimal(".015")), Decimal(0)) / tw if tw else None
+            elif usable:
+                local_ratios = {
+                    c: r for c in sec_idx["target_overlap"]
+                    if c in usable and isinstance(usable[c], dict)
+                    and (r := number(usable[c].get("return_ratio"))) is not None
+                }
+                tw = sum((w[c] for c in local_ratios), Decimal(0))
+                qt = tw / sec_idx["E"] if sec_idx["E"] else None
+                u_active = sum((w[c] for c, r in local_ratios.items() if r >= Decimal(".015")), Decimal(0)) / tw if tw else None
+            else:
+                qt = Decimal(0) / sec_idx["E"] if sec_idx["E"] else None
+                u_active = None
+            sw_metrics = (qt, u_active)
+            if sw_key is not None:
+                sector_win_cache[sw_key] = sw_metrics
+        qt, u_active = sw_metrics
+        m = dict(
+            E=sec_idx["E"], E_sector=sec_idx["E_sector"], Cw=sec_idx["Cw"], Cc=sec_idx["Cc"],
+            Hit10=sec_idx["Hit10"], core_count=sec_idx["core_count"],
+            M=geom["M"], M_unknown=geom["M_unknown"], Q=q_val, Qt=qt,
+            R_top3=r_top3, U_active=u_active, R_est=r_est,
+            core_outside_target=core_outside,
+        )
         exposure = m["E"] if scope == "event_members" else m["E_sector"]
         threshold = Decimal(".30") if scope == "event_members" else Decimal(".50")
+        main_status = "PASS" if m["M"] >= Decimal(".65") else "UNKNOWN" if m["M"]+m["M_unknown"] >= Decimal(".65") else "FAIL"
         checks = {
-            "product": check(product_status, "PRODUCT_RULE", rule.get("scope")),
+            "product": dict(einfo["product_check"]),
             "weights": check("PASS" if complete_weights else "UNKNOWN", "COMPLETE_WEIGHTS" if complete_weights else "PARTIAL_WEIGHTS", weight_date.isoformat()),
             "mainboard": check(main_status, "MIN_MAINBOARD_65_PERCENT", m["M"]),
             "exposure": check("PASS" if exposure >= threshold else "FAIL" if complete_weights and (complete_members or scope == "event_members") else "UNKNOWN", "MIN_EXPOSURE", exposure),
-            "liquidity": check("UNKNOWN" if adv20 is None else "PASS" if adv20 >= MIN_ADV20 else "FAIL",
-                               "ADV20_UNKNOWN" if adv20 is None else "MIN_ADV20_30_MILLION", adv20),
-            "aum": check("UNKNOWN" if aum is None else "PASS" if aum >= MIN_AUM else "FAIL",
-                         "AUM_UNAVAILABLE" if aum is None else "MIN_AUM_200_MILLION", aum,
-                         required=False),
+            "liquidity": dict(einfo["liq_check"]),
+            "aum": dict(einfo["aum_check"]),
         }
         if core_status != "VERIFIED":
             checks["core"] = check("UNKNOWN", "CORE_NOT_RESEARCHED")
@@ -507,9 +684,8 @@ def _recommend_sector(mapping, sid, market, at, core, core_status, events, *, qu
                                    "CORE_WEIGHT_OR_TOP10", {"Cw":str(m["Cw"]), "Hit10":m["Hit10"]})
         # Geometry is separate from evidence/representative quality.
         static_status = aggregate([checks[key] for key in ("product", "weights", "mainboard", "exposure")])
-        result = momentum(quote, m, stats, at, iopv=iopvs.get(etf))
-        from .findesk_iopv import usable_reading
-        result["iopv"] = iopvs.get(etf) if usable_reading(iopvs.get(etf), at) else None
+        result = momentum(quote_dict, m, einfo["stats"], at, iopv=iopv_val)
+        result["iopv"] = iopv_val if usable_reading(iopv_val, at) else None
         result["checks"] = {**checks, **result["checks"]}
         known_static_fail = static_status == "FAIL" or checks["liquidity"]["result"] == "FAIL" or checks["aum"]["result"] == "FAIL"
         if known_static_fail:
@@ -529,14 +705,14 @@ def _recommend_sector(mapping, sid, market, at, core, core_status, events, *, qu
         result.update(etf=etf,index=index,weight_as_of=weight_date.isoformat(),static_status=static_status,
             exposure_basis="COMPLETE" if complete_weights and complete_members else "KNOWN_LOWER_BOUND",
             coverage=dict(known_members=len(members), reported_members=sector.get("reported_count"),
-                          known_weight=str(sum(w.values())), weights_complete=complete_weights,
-                          members_complete=complete_members, weight_source=mapping["weights"][index].get("source")),
+                          known_weight=geom["known_weight"], weights_complete=complete_weights,
+                          members_complete=complete_members, weight_source=sec_idx["weight_source"]),
             recommendation_status=status,representative_current=False,quality=quality,rejection_reasons=rejection_reasons,
             metrics={key:str(value) if isinstance(value, Decimal) else value for key,value in m.items()},
-            matched=[dict(code=row["code"], weight=str(w[row["code"]]),core=row["code"] in core)
-                     for row in rows if row["code"] in target])
+            matched=list(sec_idx["matched"]))
         products.append(result)
         if not known_static_fail and static_status == "PASS":
+            adv20, adv5 = einfo["adv20"], einfo["adv5"]
             rank=(-adv20 if adv20 is not None else Decimal(0),-adv5 if adv5 is not None else Decimal(0),
                   result["spread"] is None, Decimal(result["spread"]) if result["spread"] is not None else Decimal(0),etf)
             eligible.setdefault(index,[]).append((result,rank,m))
@@ -565,13 +741,18 @@ def _recommend_sector(mapping, sid, market, at, core, core_status, events, *, qu
 
 
 def evaluate_recommendations_legacy(report_event, mapping, market, *, core_leaders=None, event_members=None,
-                                    _direction_policy=False):
+                                    _direction_policy=False, _timer=None, _index_cache=None,
+                                    _win_cache=None, _etf_cache=None):
     """Evaluate the new recommendation version separately from immutable automatic candidates."""
     from .momentum import check, valid_quote
+    from time import monotonic
     report = normalize(report_event)
     raw = document(report["raw"])
     at = moment(report["at"])
     explanations, quote_cache, weight_cache = {}, {}, {}
+    index_cache = {} if _index_cache is None else _index_cache
+    win_cache = {} if _win_cache is None else _win_cache
+    etf_cache = {} if _etf_cache is None else _etf_cache
     with localcontext(PRECISION):
         for sid, signal in report["sectors"].items():
             source = raw["sectors"][signal["row"]]
@@ -586,8 +767,14 @@ def evaluate_recommendations_legacy(report_event, mapping, market, *, core_leade
                            or valid_quote(stock_quotes.get(code),at) is None for code in codes)):
                 codes, status = [], "UNKNOWN"
             events = _verified_events((event_members or {}).get(sid),at,set(signal.get("sources",[])))
+            t0 = monotonic() if _timer is not None else 0.0
             details = _recommend_sector(mapping,sid,market,at,codes,status,events,quote_cache=quote_cache,
-                                        direction_policy=_direction_policy, weight_cache=weight_cache)
+                                        direction_policy=_direction_policy, weight_cache=weight_cache,
+                                        index_cache=index_cache, win_cache=win_cache, etf_cache=etf_cache)
+            if _timer is not None:
+                _timer.add_sub("recommendations", "recommend_sector_seconds", monotonic() - t0)
+                _timer.add_sub("recommendations", "recommend_sector_calls", 1)
+                _timer.add_sub("recommendations", "product_pair_count", len(details.get("products") or ()))
             positive = signal["phase"] in ("NEW","MAINTAIN","STRENGTHEN")
             details["direction"] = signal["phase"]
             for product in details["products"]:
@@ -811,50 +998,166 @@ def freeze_pair_facts(mapping, at, sector_ids, policy):
 
 
 def prepare_etf_facts(mapping, market, at, sector_ids, *, held_codes=(), limit=8, representation=None):
-    """Bounded shared facts for AI selection; no strategy preference filters this list."""
+    """Bounded shared facts for AI selection via two-stage lightweight prescreen + shortlist detail."""
     if type(limit) is not int or not 1 <= limit <= 32:
         raise ValueError("invalid ETF facts limit")
     at = moment(at) if isinstance(at, str) else at
     if representation is None:
         from .etf_representativeness import freeze_policy
         representation = freeze_pair_facts(mapping, at, sector_ids, freeze_policy(mapping, at))
+    from .momentum import check, evaluate as momentum, history_ready, history_count
+    from .findesk_iopv import usable_reading
     held = set(held_codes)
-    result, quote_cache, weight_cache = {}, {}, {}
+    market_body = market.body if market else None
+    quotes = market_body.get("quotes", {}) if market_body else {}
+    research = market_body.get("stock_research", {}) if market_body else {}
+    stock_quotes = research.get("quotes", {})
+    iopvs = market_body.get("iopv", {}).get("readings", {}) if market_body else {}
+    all_products = sorted(
+        (code, prod) for code, prod in (mapping.get("products") or {}).items()
+        if isinstance(prod, dict) and CODE.fullmatch(code)
+    )
+    research_prods = research_products(mapping, at)
+    result, quote_cache, weight_cache, index_cache, win_cache, etf_cache = {}, {}, {}, {}, {}, {}
+    empty_quote = {}
+    sectors_map = mapping.get("sectors") or {}
+    weights_map = mapping.get("weights") or {}
+    products_map = mapping.get("products") or {}
     for sid in dict.fromkeys(sector_ids):
-        details = _recommend_sector(mapping, sid, market, at, [], "UNKNOWN", set(),
-                                    quote_cache=quote_cache, direction_policy=True, weight_cache=weight_cache)
+        members, complete_members = _formal_members(mapping, sid, at)
+        sector = sectors_map.get(sid) or {}
         pairs = representation.get(sid, {})
-        _add_explicit_relations(details, mapping, sid, market, at)
-        for item in details["products"]:
-            quote = (market.body.get("quotes", {}) if market else {}).get(item["etf"]) or {}
-            item.update(_execution_facts(item["etf"], mapping["products"][item["etf"]], quote, at,
-                                        market_body=market.body if market else None))
-        ranked = sorted(details["products"], key=lambda item: _fact_rank(item, mapping, held))
-        chosen, indexes, ready_indexes = [], set(), set()
-        observations = []
-        held_count = sum(item["etf"] in held for item in ranked)
-        for item in ranked:
-            ready_alternative = item["execution_eligibility"] == "READY" and item["index"] not in ready_indexes
-            pair = pairs.get(item["etf"])
+        relations = _explicit_relations(mapping, sid, at)
+        missing_weights, in_scope, missing_indexes = 0, 0, set()
+        sector_index_cache = {}
+        entries = []
+        seen_codes = set()
+        # Stage 1: lightweight exact rank key for every associated ETF (weighted + explicit).
+        if members:
+            for etf, product in all_products:
+                index = product.get("index_code")
+                raw_basis = weights_map.get(index)
+                if index not in weight_cache:
+                    weight_cache[index] = _dated_weights(raw_basis, at)
+                basis = weight_cache[index]
+                if basis is None:
+                    missing_weights += 1
+                    in_scope += (product.get("rule") or {}).get("scope") == STRATEGY_SCOPE
+                    if isinstance(index, str):
+                        missing_indexes.add(index)
+                    continue
+                weight_date, rows, w = basis
+                geom = index_cache.get(index)
+                if geom is None:
+                    geom = _index_geometry(rows, w)
+                    index_cache[index] = geom
+                sec_idx = sector_index_cache.get(index)
+                if sec_idx is None:
+                    overlap = sorted(geom["w_keys"] & members)
+                    if not overlap:
+                        sector_index_cache[index] = False
+                        continue
+                    e_val = sum((w[c] for c in overlap), Decimal(0))
+                    e_rank = number(str(e_val)) or Decimal(0)
+                    sec_idx = (overlap, e_val, e_rank, len(overlap), raw_basis.get("complete") is True, raw_basis.get("source"))
+                    sector_index_cache[index] = sec_idx
+                elif sec_idx is False:
+                    continue
+                overlap, e_val, e_rank, matched_len, complete_weights, weight_source = sec_idx
+                quote_dict = quotes.get(etf) or empty_quote
+                einfo = _etf_static_info(etf, product, index, quote_dict, market_body, iopvs.get(etf), at, True, etf_cache)
+                exec_facts = einfo["exec_facts"]
+                adv_rank = (number(str(einfo["adv20"])) if einfo["adv20"] is not None else None) or Decimal(0)
+                rank_key = (etf not in held, exec_facts["execution_eligibility"] != "READY",
+                            -e_rank, -adv_rank, -matched_len, etf)
+                entries.append((rank_key, etf, index, False, (weight_date, rows, w, geom, overlap, e_val, complete_weights, weight_source, einfo)))
+                seen_codes.add(etf)
+        if relations:
+            for code, product in sorted(research_prods.items()):
+                index = product["index_code"]
+                if code in seen_codes or index not in relations:
+                    continue
+                quote_dict = quotes.get(code) or empty_quote
+                einfo = _etf_static_info(code, product, index, quote_dict, market_body, iopvs.get(code), at, True, etf_cache)
+                exec_facts = einfo["exec_facts"]
+                rank_key = (code not in held, exec_facts["execution_eligibility"] != "READY",
+                            Decimal(0), Decimal(0), 0, code)
+                entries.append((rank_key, code, index, True, (relations[index], einfo)))
+                seen_codes.add(code)
+        entries.sort(key=lambda row: row[0])
+        # Stage 2: run identical admission limits first, then compute full details for shortlist only.
+        chosen, observations = [], []
+        indexes, ready_indexes = set(), set()
+        held_count = sum(row[1] in held for row in entries)
+        for _, etf, index, is_explicit, payload in entries:
+            pair = pairs.get(etf)
             rejected = not (pair and pair["entry_allowed"])
-            if rejected and (not pair or (len(observations) >= limit and item["etf"] not in held)):
+            if rejected and (not pair or (len(observations) >= limit and etf not in held)):
                 continue
-            if not rejected and item["etf"] not in held and (len(chosen) >= max(limit, held_count)
-                    or (item["index"] in indexes and not ready_alternative)):
+            exec_facts = (payload[1] if is_explicit else payload[8])["exec_facts"]
+            ready_alternative = exec_facts["execution_eligibility"] == "READY" and index not in ready_indexes
+            if not rejected and etf not in held and (len(chosen) >= max(limit, held_count)
+                    or (index in indexes and not ready_alternative)):
                 continue
-            product = mapping["products"][item["etf"]]
-            quote = (market.body.get("quotes", {}) if market else {}).get(item["etf"]) or {}
-            execution = {key:item[key] for key in ("execution_eligibility", "execution_reasons", "execution_checks", "trade_unit")}
-            option = dict(etf=item["etf"], name=product.get("name"), index=item["index"],
+            product = products_map[etf]
+            quote_dict = quotes.get(etf) or empty_quote
+            execution = {key: exec_facts[key] for key in ("execution_eligibility", "execution_reasons", "execution_checks", "trade_unit")}
+            if is_explicit:
+                rel, einfo = payload
+                metrics = dict.fromkeys(("E", "E_sector", "M", "M_unknown", "Q", "Qt", "Cw", "Cc", "Hit10",
+                                         "R_top3", "U_active", "R_est", "core_count"))
+                item = momentum(quote_dict, metrics, einfo["stats"], at)
+                item.update(weight_as_of=None, exposure_basis="UNAVAILABLE",
+                            association_basis="EXPLICIT_INDEX_RELATION",
+                            association_evidence=rel["evidence_refs"],
+                            matched_count=0, matched=[], metrics=metrics,
+                            coverage=dict(known_members=None, reported_members=None, known_weight=None,
+                                          weights_complete=False, members_complete=False, weight_source=None))
+            else:
+                weight_date, rows, w, geom, overlap, e_val, complete_weights, weight_source, einfo = payload
+                win_id, usable, ratios = _usable_stock_window(stock_quotes, at, einfo["ref"] or at, quote_cache)
+                q_val, r_est, r_top3 = _window_index_metrics(index, geom, w, win_id, usable, ratios, win_cache)
+                if usable and ratios is not None:
+                    targets_cov = [c for c in overlap if c in usable]
+                    tw = sum((w[c] for c in targets_cov), Decimal(0))
+                    qt = tw / e_val if e_val else None
+                    u_active = sum((w[c] for c in targets_cov if ratios[c] >= Decimal(".015")), Decimal(0)) / tw if tw else None
+                elif usable:
+                    local_ratios = {
+                        c: r for c in overlap
+                        if c in usable and isinstance(usable[c], dict)
+                        and (r := number(usable[c].get("return_ratio"))) is not None
+                    }
+                    tw = sum((w[c] for c in local_ratios), Decimal(0))
+                    qt = tw / e_val if e_val else None
+                    u_active = sum((w[c] for c, r in local_ratios.items() if r >= Decimal(".015")), Decimal(0)) / tw if tw else None
+                else:
+                    qt = Decimal(0) / e_val if e_val else None
+                    u_active = None
+                m = dict(E=e_val, E_sector=e_val, Cw=Decimal(0), Cc=None, Hit10=0, core_count=0,
+                         M=geom["M"], M_unknown=geom["M_unknown"], Q=q_val, Qt=qt,
+                         R_top3=r_top3, U_active=u_active, R_est=r_est, core_outside_target=[])
+                matched_rows = [dict(code=row["code"], weight=str(w[row["code"]]), core=False)
+                                for row in rows if row["code"] in members]
+                item = dict(weight_as_of=weight_date.isoformat(),
+                            exposure_basis="COMPLETE" if complete_weights and complete_members else "KNOWN_LOWER_BOUND",
+                            association_basis="WEIGHTED_MEMBERS",
+                            association_evidence=[],
+                            matched_count=len(matched_rows), matched=matched_rows[:8],
+                            metrics={k: str(v) if isinstance(v, Decimal) else v for k, v in m.items()},
+                            coverage=dict(known_members=len(members), reported_members=sector.get("reported_count"),
+                                          known_weight=geom["known_weight"], weights_complete=complete_weights,
+                                          members_complete=complete_members, weight_source=weight_source))
+            option = dict(etf=etf, name=product.get("name"), index=index,
                 weight_as_of=item["weight_as_of"], association_status="VERIFIED",
-                association_basis=item.get("association_basis", "WEIGHTED_MEMBERS"),
-                association_evidence=item.get("association_evidence", []), exposure_basis=item["exposure_basis"],
+                association_basis=item["association_basis"],
+                association_evidence=item["association_evidence"], exposure_basis=item["exposure_basis"],
                 metrics=item["metrics"], coverage=item["coverage"], reference_stats=_reference_stats(product, at),
-                matched_count=len(item["matched"]),
-                matched=item["matched"][:8], held=item["etf"] in held,
-                quote=dict(price_cny=quote.get("price_cny", quote.get("last")), observed_at=quote.get("observed_at"),
-                           source=quote.get("source", market.body.get("source") if market else None),
-                           trading_status=quote.get("trading_status")),
+                matched_count=item["matched_count"],
+                matched=item["matched"], held=etf in held,
+                quote=dict(price_cny=quote_dict.get("price_cny", quote_dict.get("last")), observed_at=quote_dict.get("observed_at"),
+                           source=quote_dict.get("source", market_body.get("source") if market_body else None),
+                           trading_status=quote_dict.get("trading_status")),
                 rule=dict(scope=(product.get("rule") or {}).get("scope"),
                           verified=verified_product(product, at),
                           review_required=(product.get("rule") or {}).get("review_required") is True,
@@ -862,49 +1165,78 @@ def prepare_etf_facts(mapping, market, at, sector_ids, *, held_codes=(), limit=8
                           price_limit_ratio=(product.get("rule") or {}).get("price_limit_ratio")),
                 **execution)
             if pair is not None:
-                option.update(representativeness=pair, exposure_basis=pair["exposure_basis"],
-                              matched_count=pair["matched_count"])
+                option.update(
+                    representativeness=pair,
+                    exposure_basis=pair.get("exposure_basis", option["exposure_basis"]),
+                    matched_count=pair.get("matched_count", option["matched_count"]),
+                )
             if rejected:
                 observations.append(option)
                 continue
             chosen.append(option)
-            indexes.add(item["index"])
-            if item["execution_eligibility"] == "READY":
-                ready_indexes.add(item["index"])
-        result[sid] = dict(products=chosen, coverage_gaps=details.get("coverage_gaps", {}),
-                           reason=details.get("reason"), associated_products=len(ranked),
-                           omitted_products=max(0, len(ranked)-len(chosen)), method=V3_METHOD,
-                           mapping_version=mapping["version"])
-        result[sid].update(observation_products=observations,
-                               omitted_count=max(0, len(pairs)-len(observations)-len(chosen)))
+            indexes.add(index)
+            if exec_facts["execution_eligibility"] == "READY":
+                ready_indexes.add(index)
+        gaps = (dict(weights=dict(reason="WEIGHTS_UNVERIFIED", products=missing_weights,
+                                  scope_products=in_scope, indexes=len(missing_indexes)))
+                if members else {})
+        result[sid] = dict(products=chosen,
+                           coverage_gaps=gaps,
+                           reason=None if complete_members else "SECTOR_MEMBERS_UNAVAILABLE",
+                           associated_products=len(entries),
+                           omitted_products=max(0, len(entries)-len(chosen)), method=V3_METHOD,
+                           mapping_version=mapping.get("version"),
+                           observation_products=observations,
+                           omitted_count=max(0, len(pairs)-len(observations)-len(chosen)))
     return result
 
 
 def evaluate_recommendations(report_event, mapping, market, *, core_leaders=None, event_members=None,
-                             etf_choices=None, representation=None, selection_audit=None):
+                             etf_choices=None, representation=None, selection_audit=None, timer=None):
     """One direction-first result for notification, workbench and new signal entries."""
+    from time import monotonic
     report = normalize(report_event)
     at = moment(report["at"])
+    index_cache, win_cache, etf_cache = {}, {}, {}
     result = evaluate_recommendations_legacy(report_event, mapping, market, core_leaders=core_leaders,
-                                            event_members=event_members, _direction_policy=True)
+                                            event_members=event_members, _direction_policy=True, _timer=timer,
+                                            _index_cache=index_cache, _win_cache=win_cache, _etf_cache=etf_cache)
     if representation is None:
         from .etf_representativeness import freeze_policy
         representation = freeze_pair_facts(mapping, at, result["sectors"], freeze_policy(mapping, at))
     result.update(method=V3_METHOD, automatic_method=V3_METHOD)
     all_choices = etf_choices if isinstance(etf_choices, dict) else {}
+    market_body = market.body if market else None
+    quotes = market_body.get("quotes", {}) if market_body else {}
+    iopvs = market_body.get("iopv", {}).get("readings", {}) if market_body else {}
+    weight_cache = {}
+    quote_cache = {}
     for sid, details in result["sectors"].items():
         pairs = representation.get(sid, {})
         if details["scope_mode"] != "sector_members":
             already = {item["etf"] for item in details["products"]}
-            formal = _recommend_sector(mapping, sid, market, at, [], "UNKNOWN", set(), direction_policy=True)
+            t0 = monotonic() if timer is not None else 0.0
+            formal = _recommend_sector(mapping, sid, market, at, [], "UNKNOWN", set(), quote_cache=quote_cache,
+                                       direction_policy=True, weight_cache=weight_cache, index_cache=index_cache,
+                                       win_cache=win_cache, etf_cache=etf_cache)
+            if timer is not None:
+                timer.add_sub("recommendations", "non_sector_members_seconds", monotonic() - t0)
+                timer.add_sub("recommendations", "non_sector_members_calls", 1)
             details["products"].extend(item for item in formal["products"]
                                        if item["etf"] in pairs and item["etf"] not in already)
         _add_explicit_relations(details, mapping, sid, market, at)
         products = {item["etf"]: item for item in details["products"]}
+        te = monotonic() if timer is not None else 0.0
         for code, item in products.items():
-            quote = (market.body.get("quotes", {}) if market else {}).get(code) or {}
-            item.update(_execution_facts(code, mapping["products"][code], quote, at,
-                                        market_body=market.body if market else None))
+            prod = mapping["products"][code]
+            quote = quotes.get(code) or {}
+            einfo = etf_cache.get((code, item.get("index"), id(prod), id(quote), id(market_body), id(iopvs.get(code)), at, True))
+            if einfo is not None:
+                item.update(einfo["exec_facts"])
+            else:
+                item.update(_execution_facts(code, prod, quote, at, market_body=market_body))
+        if timer is not None:
+            timer.add_sub("recommendations", "execution_facts_seconds", monotonic() - te)
         requested = all_choices.get(sid)
         valid_selection = (isinstance(requested, list) and len(requested) <= MAX_ETF_CHOICES
             and all(isinstance(code, str) and code in products for code in requested)

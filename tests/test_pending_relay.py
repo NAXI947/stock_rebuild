@@ -401,6 +401,92 @@ class RelayUnit(Harness):
     def test_parse_line(self):
         self.assertEqual(parse_line("x HSHM REJECT reason=EXPIRED sid=H1"), ("HSHM", "REJECT", dict(reason="EXPIRED", sid="H1")))
 
+    def test_cancel_pending_cross_end_timing_and_tranche_caps(self):
+        from test_live_follow import sim
+
+        cases = (
+            (44, 53, 3000, False, "SERVER_CANCEL", [10000], False),
+            (45, 53, 3000, False, "SERVER_CANCEL", [10000], False),
+            (46, 53, 3000, False, "EXTERNAL_CANCEL", [], True),
+            (54, 53, 3000, False, "EXTERNAL_CANCEL", [], True),
+            (54, 53, 3000, True, "SERVER_CANCEL", [10000], False),
+            (54, 56, 10000, False, None, [10000], False),
+            (54, 54, 0, True, "SERVER_CANCEL", [], False),
+        )
+        for delay, final_status, qty, allow_retry, expected_reason, expected_sizes, expected_lock in cases:
+            with self.subTest(delay=delay, final_status=final_status, qty=qty, allow_retry=allow_retry):
+                b = Harness()
+                b.setUp()
+                try:
+                    b.tick()
+                    sym = "512480.SH"
+                    pos = sim(sym, at(9, 59), 5000, 5000)
+                    b.positions.append(pos)
+                    _, s = b.tick()
+                    pid = s["emitted"][0]
+                    sid = user_order_id(pid)
+                    b.tick()
+                    first = [p for p in b.pub.signals if p["t"] == "ORDER"][0]
+                    self.assertEqual(first["qty"], 10000)
+                    b.qmt("HSHM ORDER px=1.005 qty=10000 rc=0 side=BUY sid=%s sym=512480.SH" % sid)
+                    order = dict(sysid="S1", remark=sid, symbol=sym, side="BUY", status=50,
+                                 volume=10000, traded=0, price="1.005")
+                    b.frame["orders"] = [order]
+                    b.tick()
+                    b.tick(11)
+                    b.tick()
+                    self.assertEqual(len([p for p in b.pub.signals if p["t"] == "CANCEL"]), 1)
+                    if not allow_retry:
+                        order["status"] = 51
+                    pos["book"]["fills"].append(dict(action="BUY", quantity=5000, raw_price="0.985", price="0.985"))
+                    pos["book"]["lots"].append(dict(remaining=5000, sellable_from="2026-12-08"))
+                    pos.update(latest_buy_price="0.985", tranche_count=2)
+
+                    def sizes():
+                        return [row[0] for row in b.ledger.db.execute(
+                            "select shares from parent where side='BUY' and attempt=1")]
+
+                    for step in (1, 20, 20):
+                        b.tick(step)
+                        self.assertEqual(sizes(), [])
+                    order.update(status=final_status, traded=qty)
+                    if qty:
+                        b.frame["deals"] = [dict(id="T1", sysid="S1", remark=sid, symbol=sym, side="BUY",
+                                                 quantity=qty, price="1.000", amount=str(qty),
+                                                 day="20261207", time="100004", fees_cny="5")]
+                    b.tick(delay - 41)
+                    b.tick()
+                    final = [r for r in b.receipts() if r["is_final"]][0]
+                    if expected_reason is not None:
+                        self.assertEqual(final["reason_code"], expected_reason)
+                    self.assertEqual(sizes(), expected_sizes)
+                    self.assertEqual(bool(b.ledger.manual_locks("2026-12-07")), expected_lock)
+                finally:
+                    b.doCleanups()
+
+    def test_d3b_capped_buy_forwards_exact_px_through_relay(self):
+        from test_live_follow import sim
+        b = Harness()
+        b.setUp()
+        try:
+            b.tick()
+            valid_until = (b.now + timedelta(seconds=20)).isoformat()
+            pos = sim("515980.SH", at(9, 59), 5000, 5000, price="0.7460746")
+            pos.update(
+                raw_buy_price="0.746",
+                entry_cap_price="0.746",
+                entry_valid_until=valid_until,
+                entry_auth={"cap_price": "0.746", "valid_until": valid_until, "current_ask1_cny": "0.745"},
+            )
+            b.positions.append(pos)
+            _, s = b.tick()
+            self.assertEqual(len(s["emitted"]), 1, s)
+            b.tick()
+            order = [x for x in b.pub.signals if x["t"] == "ORDER"][0]
+            self.assertEqual((order["sym"], order["side"], order["px"]), ("515980.SH", "BUY", "0.746"))
+        finally:
+            b.doCleanups()
+
 
 if __name__ == "__main__":
     unittest.main()

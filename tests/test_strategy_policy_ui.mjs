@@ -176,3 +176,28 @@ test("a newly scheduled policy invalidates the focused preview",async()=>{
   assert.ok(form.all().some(n=>n.textContent==="重新读取策略"));
   assert.ok(!form.all().some(n=>n.textContent==="确认预约"));
 });
+
+test("entry_guard renders rounded cap preview and three-column caliber labels stay separate",async()=>{
+  const eg={anchor_cap:{mode:"SHADOW",max_anchor_gap_morning:"0.004",max_anchor_gap_intraday:"0.004",tick_size:"0.001",paths:["REPORT_ENTRY"]},
+    wait_recovery:{mode:"SHADOW",wait_seconds:90,recheck_samples:2},high_vwap:{mode:"SHADOW",high_vwap_gap:"0.005"},
+    pulse_support:{mode:"SHADOW",windows_seconds:[30,60,180]}};
+  const p={caps:{},band:{},weak:{late_repair_slots:[]},priority_guard:{enabled:true,hard_block_reasons:[],strict_block_regimes:[],strict_block_slots:[],morning_enabled:true,morning_fill_after:"09:41:15"},
+    staged_entry:{enabled:false,regimes:[],tranche_ratios:["0.5","0.5"]},stop_recovery:{t0_close_unlock:true,close_unlock_require_vwap:true,close_unlock_buffer:"0",overnight_review_mode:"V226",overnight_review_deadline:"09:45:00",overnight_cancel_buffer:"0",overnight_floor_cost_ratio:"0.98",overnight_floor_stop_buffer:"0"},
+    entry_guard:eg,red_overlay:true};
+  const api=async path=>path.endsWith("preview")?{changed:["entry_guard"],existing_positions:[],preview_id:"pv",
+    entry_guard_preview:[{etf:"515980.SH",anchor_price:"0.744",tick_size:"0.001",morning_cap:"0.746",morning_effective_gap:"0.002688",intraday_cap:"0.746",intraday_effective_gap:"0.002688"}]}:
+    {current:p,defaults:p,editable:true,history:[],version:9};
+  const form=center(api,"/policy",{},null,{group:"entry_guard",fields:["anchor_cap","wait_recovery"]});
+  form.open=true;form.listeners.toggle();await new Promise(r=>setImmediate(r));
+  await form.all().find(n=>n.textContent==="预览变更").click();
+  assert.ok(form.all().some(n=>n.textContent==="0.746 (0.269%)"));
+  const panel=dimensions({events:[{...events[0],opportunity_id:"opp-1",benchmark_caliber:"LIVE_ACTUAL_BENCHMARK",live_actual_impact_cny:"12.34"}],
+    algorithm:"test",by_period:{DAY:[]},calendar:["2026-12-31"],
+    three_columns:{mutually_exclusive_do_not_sum:true,live_pnl:{label:"实盘盈亏",caliber:"LIVE_ACTUAL",value_cny:"88.00"},
+      feature_net_contribution:{label:"功能组合净贡献",caliber:"PORTFOLIO_DELTA",value_cny:"50.00"},
+      single_rule_summary:{shadow_live_actual:{net_cny:"12.34"},sim_standard:{net_cny:"10.00"},enforce_counterfactual:{net_cny:"-5.00"}}}},()=>{});
+  assert.ok(panel.all().some(n=>n.textContent?.includes("严禁跨口径相加")));
+  assert.ok(panel.all().some(n=>n.textContent?.includes("实盘真单基准")));
+  assert.ok(panel.all().some(n=>n.textContent?.includes("反事实回算")));
+  assert.ok(csv([{...events[0],opportunity_id:"opp-1",benchmark_caliber:"LIVE_ACTUAL_BENCHMARK",live_actual_impact_cny:"12.34"}]).includes("benchmark_caliber"));
+});

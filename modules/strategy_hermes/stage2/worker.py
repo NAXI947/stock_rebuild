@@ -70,7 +70,9 @@ def rotation_window(ledger, days, day, slot, report_id):
                  planned_at=planned_at(d,s).isoformat()) for d,s in keys]
 
 
-def publish_round(ledger, claim, envelope, days, mapping, market, *, targets=("redis",), prepared=None):
+def publish_round(ledger, claim, envelope, days, mapping, market, *, targets=("redis",), prepared=None, timer=None):
+    from contextlib import nullcontext
+    ctx = timer.span if timer is not None else (lambda _name, **_kw: nullcontext())
     if envelope.get("input_kind") != ledger.origin:
         raise ValueError("round report input kind does not match its environment")
     if envelope.get("purpose") == READ_ONLY_OBSERVATION:
@@ -91,33 +93,39 @@ def publish_round(ledger, claim, envelope, days, mapping, market, *, targets=("r
     pairs = prepared["etf_pair_facts"]
     if not isinstance(pairs, dict):
         raise ValueError("missing frozen ETF pairs")
-    recommendations = evaluate_recommendations(event, mapping, market,
-        core_leaders=octop.get("core_leaders"), event_members=octop.get("event_members"),
-        etf_choices=octop.get("etf_choices"),
-        representation=pairs,
-        selection_audit=octop.get("etf_selection_audit"))
-    event["candidates"] = recommendation_candidates(recommendations)
-    stored_recommendations = compact_recommendations_for_storage(recommendations)
+    with ctx("recommendations"):
+        recommendations = evaluate_recommendations(event, mapping, market,
+            core_leaders=octop.get("core_leaders"), event_members=octop.get("event_members"),
+            etf_choices=octop.get("etf_choices"),
+            representation=pairs,
+            selection_audit=octop.get("etf_selection_audit"),
+            timer=timer)
+        event["candidates"] = recommendation_candidates(recommendations)
+        stored_recommendations = compact_recommendations_for_storage(recommendations)
     # One saved evaluation feeds display, candidate admission, and replay.
-    metadata=dict(etf_recommendations=stored_recommendations,
-                  mapping_version=mapping["version"],
-                  source_observed_at=market.observed_at if market else None,
-                  rotation_window=rotation_window(ledger,days,claim.day,claim.slot,decoded["id"]),
-                  analyst_version=envelope.get("analyst_version"),
-                  stock_watchlist=stock_watchlist(decoded,mapping,market,slot=claim.slot),
-                  market_scope=report_market_scope(market,mapping,decoded))
-    if "octop" in envelope:
-        metadata["octop"] = envelope["octop"]
-    if "manual_recovery" in envelope:
-        metadata["manual_recovery"] = envelope["manual_recovery"]
-    metadata["etf_policy"] = policy
-    quoted = sorted(octop.get("market_evidence", {}))
+    with ctx("publish_metadata"):
+        metadata=dict(etf_recommendations=stored_recommendations,
+                      mapping_version=mapping["version"],
+                      source_observed_at=market.observed_at if market else None,
+                      rotation_window=rotation_window(ledger,days,claim.day,claim.slot,decoded["id"]),
+                      analyst_version=envelope.get("analyst_version"),
+                      stock_watchlist=stock_watchlist(decoded,mapping,market,slot=claim.slot),
+                      market_scope=report_market_scope(market,mapping,decoded))
+        if "octop" in envelope:
+            metadata["octop"] = envelope["octop"]
+        if "manual_recovery" in envelope:
+            metadata["manual_recovery"] = envelope["manual_recovery"]
+        metadata["etf_policy"] = policy
+        quoted = sorted(octop.get("market_evidence", {}))
+        units = instrument_units(mapping, at)
     options = {"etf_projection": dict(policy=policy, pairs=pairs, mapping=mapping, quote_sectors=quoted)}
     if getattr(ledger,"v22_worker",None):
         # market_quotes: the frozen snapshot's ETF quotes, read by the account for the day high (v224).
         options["v22_context"]=dict(request=prepared,mapping=mapping,cutoff=octop["input_cutoff"],
                                     market_quotes=(getattr(market,"body",None) or {}).get("quotes") or {})
-    return ledger.publish(claim,event,days,instrument_units(mapping,at),metadata,targets=targets,**options)
+    if timer is not None:
+        options["timer"] = timer
+    return ledger.publish(claim,event,days,units,metadata,targets=targets,**options)
 
 
 def apply_market(ledger, now, days, mapping, market):

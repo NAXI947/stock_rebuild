@@ -32,7 +32,7 @@ def apply(state, event, calendar, dispatch=None):
             )
         if (
             event["kind"] not in ("report", "feed", "round_status", "cutoff", "premarket", "sys_risk",
-                                  "strategy_revision")
+                                  "strategy_revision", "entry_expiry")
             or at.date() != last.date()
         ):
             raise ValueError("out-of-order event")
@@ -44,6 +44,12 @@ def apply(state, event, calendar, dispatch=None):
     kind = event["kind"]
     if kind != "action" and at.date() not in calendar.days:
         raise ValueError("event outside the trading calendar")
+    if kind == "entry_expiry":
+        engine.expire_entry_waits(state, event)
+        state["last_event_at"] = max(last, at).isoformat() if last else event["at"]
+        return
+    if kind in ("report", "snapshot", "quote", "sys_risk", "cutoff"):
+        engine.expire_entry_waits(state, event)
     if kind == "report":
         if event.get("published") is not True or event["slot"] not in (
             "09:35",

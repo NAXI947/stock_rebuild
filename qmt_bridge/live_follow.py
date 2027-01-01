@@ -118,6 +118,9 @@ create table if not exists manual_lock(cycle_key text primary key, symbol text n
 create table if not exists external_fill(deal_id text primary key, cycle_key text not null,
     symbol text not null, shares integer not null, price text, trade_date text not null,
     traded_at text not null, recorded_at text not null);
+create table if not exists add_intent(cycle_key text primary key, symbol text not null,
+    trade_date text not null, sim_add_shares integer not null, ref_price text not null,
+    state text not null, reason text, first_seen_at text not null, updated_at text not null);
 """
 
 
@@ -162,7 +165,25 @@ def _parse_view(position):
     """Normalised simulated cycle: initial shares (BUY fills), remaining (lots), prices."""
     book = position.get("book") or {}
     fills = [f for f in book.get("fills", []) if isinstance(f, dict)]
-    initial = sum(int(f.get("quantity") or 0) for f in fills if f.get("action") == "BUY")
+    buy_fills = [f for f in fills if f.get("action") == "BUY"]
+    initial = sum(int(f.get("quantity") or 0) for f in buy_fills)
+    raw_tranches = [t for t in (position.get("tranches") or []) if isinstance(t, dict)]
+    tranche1_rows = [t for t in raw_tranches if int(t.get("tranche") or 0) == 1]
+    tranche2_rows = [t for t in raw_tranches if int(t.get("tranche") or 0) >= 2]
+    if tranche1_rows:
+        tranche1_shares = sum(int(t.get("quantity") or 0) for t in tranche1_rows)
+    elif buy_fills:
+        tranche1_shares = int(buy_fills[0].get("quantity") or 0)
+    else:
+        tranche1_shares = 0
+    if tranche2_rows:
+        tranche2_shares = sum(int(t.get("quantity") or 0) for t in tranche2_rows)
+    elif len(buy_fills) >= 2:
+        tranche2_shares = sum(int(f.get("quantity") or 0) for f in buy_fills[1:])
+    else:
+        tranche2_shares = 0
+    tranche_count = int(position.get("tranche_count") or (len(buy_fills) if buy_fills else (1 if initial > 0 else 0)))
+    has_multi_tranche = tranche_count >= 2 or len(buy_fills) >= 2 or tranche2_shares > 0
     lots_in = book.get("lots")
     require(isinstance(lots_in, list), "missing lots")
     require(all(type(row["remaining"]) is int and row["remaining"] >= 0 for row in lots_in), "bad lot")
@@ -177,18 +198,37 @@ def _parse_view(position):
     # lots, never project simulated quantities into the actual ledger.
     dates = [date.fromisoformat(row["sellable_from"]) for row in lots_in if row.get("sellable_from")]
     release = max(dates).isoformat() if dates and len(dates) == len(lots_in) else None
-    buy_px = next((f.get("raw_price") or f.get("price") for f in fills if f.get("action") == "BUY"), None)
-    latest_buy_px = position.get("latest_buy_price") or next(
-        (f.get("raw_price") or f.get("price") for f in reversed(fills) if f.get("action") == "BUY"), buy_px
+    entry_auth = position.get("entry_auth") if isinstance(position.get("entry_auth"), dict) else {}
+    buy_px = (position.get("raw_buy_price") or entry_auth.get("raw_buy_price")
+              or next((f.get("raw_price") or f.get("price") for f in buy_fills), None))
+    latest_buy_px = (
+        position.get("latest_raw_buy_price")
+        or entry_auth.get("latest_raw_buy_price")
+        or (buy_fills[-1].get("raw_price") if buy_fills and buy_fills[-1].get("raw_price") else None)
+        or position.get("latest_buy_price")
+        or next((f.get("raw_price") or f.get("price") for f in reversed(buy_fills)), buy_px)
     )
+    entry_cap_price = position.get("entry_cap_price") or entry_auth.get("cap_price")
+    entry_valid_until = position.get("entry_valid_until") or entry_auth.get("valid_until")
+    entry_anchor_price = position.get("entry_anchor_price") or entry_auth.get("anchor_price")
+    opportunity_id = position.get("opportunity_id") or entry_auth.get("opportunity_id")
+    current_ask1_cny = entry_auth.get("current_ask1_cny") or position.get("current_ask1_cny")
     sell_px = next((f.get("raw_price") or f.get("price") for f in reversed(fills) if f.get("action") != "BUY"), None)
     val = position.get("valuation") or {}
     return dict(valid=True, sellable_from=release, key=position.get("id"), symbol=position.get("etf"),
                 status=status,
                 opened_at=position.get("opened_at"), initial=initial, remaining=remaining,
                 buy_price=buy_px, latest_buy_price=latest_buy_px,
+                opportunity_id=opportunity_id,
+                entry_anchor_price=entry_anchor_price,
+                entry_cap_price=entry_cap_price,
+                entry_valid_until=entry_valid_until,
+                current_ask1_cny=current_ask1_cny,
                 tranches=position.get("tranches"),
-                tranche_count=int(position.get("tranche_count") or (1 if initial > 0 else 0)),
+                tranche_count=tranche_count,
+                tranche1_shares=tranche1_shares,
+                tranche2_shares=tranche2_shares,
+                has_multi_tranche=has_multi_tranche,
                 sell_price=sell_px, last_price=val.get("price_cny"),
                 sys_risk_at_open=position.get("sys_risk_at_open") is True)
 
@@ -244,6 +284,10 @@ class LiveLedger:
 
     def skipped(self):
         return {r[0] for r in self.db.execute("select cycle_key from skipped_cycle")}
+
+    def add_intent(self, cycle_key):
+        row = self.db.execute("select * from add_intent where cycle_key=?", (cycle_key,)).fetchone()
+        return dict(row) if row else None
 
     def manual_locks(self, day):
         return {r["cycle_key"]: dict(r)
@@ -627,12 +671,15 @@ class LiveFollower:
         seed = f"{cycle_key}|{action}|{shares}|{day}|{attempt}".encode()
         return token("lf-" + hashlib.sha256(seed).hexdigest()[:20])
 
-    def _order(self, now, cycle, action, shares, ref_price, attempt, *, urgency="NORMAL", retry_step=0):
+    def _order(self, now, cycle, action, shares, ref_price, attempt, *, urgency="NORMAL", retry_step=0,
+               cap_price=None, valid_until=None, tick_size="0.001"):
         cfg = self.cfg
         day = now.date().isoformat()
         side = "BUY" if action == "OPEN_BUY" else "SELL"
         cutoff = in_session(now, side)
         expire = min(now + timedelta(seconds=int(cfg["validity_seconds"])), cutoff)
+        if valid_until:
+            expire = min(expire, clock(valid_until))
         ref = dec(ref_price).quantize(D("0.001"))
         msg = dict(
             schema_version="qmt_bridge_v2", environment=cfg["environment"], bridge_mode=cfg["bridge_mode"],
@@ -644,7 +691,12 @@ class LiveFollower:
             side=side, target_shares=int(shares), ref_price=str(ref),
         )
         if side == "BUY":
-            max_buy = (ref * dec(cfg["max_buy_ratio"])).quantize(D("0.001"), ROUND_FLOOR)
+            tick = dec(tick_size or "0.001")
+            max_buy = ((ref * dec(cfg["max_buy_ratio"])) / tick).to_integral_value(rounding=ROUND_FLOOR) * tick
+            if cap_price is not None:
+                cap_floor = (dec(cap_price) / tick).to_integral_value(rounding=ROUND_FLOOR) * tick
+                max_buy = min(max_buy, cap_floor)
+            max_buy = max_buy.quantize(tick)
             amount = (max_buy * shares * (1 + dec(cfg["fee_rate"]))).quantize(D(".01"), ROUND_CEILING)
             msg.update(action_type="OPEN_BUY", urgency="NORMAL", sell_ratio=None, min_sell_price=None,
                        limit_price=str(max_buy), max_buy_price=str(max_buy), target_amount_cny=str(amount))
@@ -936,6 +988,9 @@ class LiveFollower:
                 view = views.get(par["cycle_key"])
                 if view is None or view["status"] != "OPEN":
                     reason = "STRATEGY_WITHDRAWN"
+                elif par["submitted_at"] and int(par.get("attempt") or 0) == 0 and view.get("entry_valid_until"):
+                    if now >= clock(view["entry_valid_until"]):
+                        reason = "AUTH_DEADLINE"
             if reason:
                 out.append(self._cancel(now, par, reason)["control_id"])
         return out
@@ -1085,8 +1140,27 @@ class LiveFollower:
             chosen = sim_px if sim_px is not None else live_px
         return str(chosen) if chosen is not None else None
 
+    def _set_add_intent(self, now, cycle_key, symbol, day, sim_add_shares, ref_price, state, reason=None):
+        existing = self.ledger.add_intent(cycle_key)
+        if existing is None:
+            self.ledger.db.execute(
+                "insert into add_intent(cycle_key,symbol,trade_date,sim_add_shares,ref_price,state,reason,"
+                "first_seen_at,updated_at) values(?,?,?,?,?,?,?,?,?)",
+                (cycle_key, symbol, day, int(sim_add_shares), str(ref_price), state, reason,
+                 now.isoformat(), now.isoformat()),
+            )
+            return True
+        changed = (existing["state"], existing["reason"], int(existing["sim_add_shares"])) != (
+            state, reason, int(sim_add_shares))
+        if changed:
+            self.ledger.db.execute(
+                "update add_intent set sim_add_shares=?, ref_price=?, state=?, reason=?, updated_at=? where cycle_key=?",
+                (int(sim_add_shares), str(ref_price), state, reason, now.isoformat(), cycle_key),
+            )
+        return changed
+
     def _adds(self, now, day, views, cycles, busy, basis, snap, report, *, locked_symbols=()):
-        """Follow a simulator tranche-2 staged add (exempt from normal RED; requires valid risk snapshot)."""
+        """Follow a simulator tranche-2 staged add with strict base-fill and independent-cap guards."""
         cfg = self.cfg
         unit = cfg["trade_unit"]
         capital = dec(basis["capital"])
@@ -1098,30 +1172,88 @@ class LiveFollower:
         reserved = sum((dec(p["amount"]) for p in self.ledger.open_parents() if p["side"] == "BUY" and p["amount"]),
                        D(0))
         cash = dec(snap.get("cash_available") or "0") - reserved
+        locks = self.ledger.manual_locks(day)
         for key, cyc in sorted(cycles.items()):
-            if not cyc.get("buy_done") or cyc.get("add_done"):
+            if cyc.get("add_done"):
+                continue
+            sym = cyc["symbol"]
+            parents = self.ledger.parents_for(key)
+            if any(p["side"] == "BUY" and int(p.get("attempt") or 0) >= 1 for p in parents):
                 continue
             view = views.get(key)
-            if not view or view["status"] != "OPEN" or view["initial"] <= int(cyc["sim_initial"]):
+            intent = self.ledger.add_intent(key)
+            if not view:
+                if intent and intent["state"] == "WAIT_BASE_FINAL" and intent["trade_date"] != day:
+                    self._set_add_intent(now, key, sym, intent["trade_date"], intent["sim_add_shares"],
+                                         intent["ref_price"], "EXPIRED", "EXPIRED_DAY")
+                    self.ledger.db.commit()
                 continue
-            if any(p["side"] == "BUY" and int(p.get("attempt") or 0) >= 1 for p in self.ledger.parents_for(key)):
+            if view["status"] != "OPEN" or any(p["side"] == "SELL" and not p["is_final"] for p in parents):
+                if intent and intent["state"] == "WAIT_BASE_FINAL":
+                    self._set_add_intent(now, key, sym, day, intent["sim_add_shares"],
+                                         intent["ref_price"], "CANCELLED", "CYCLE_EXITING")
+                    self.ledger.db.execute("update live_cycle set add_done=1 where cycle_key=?", (key,))
+                    self.ledger.log(now, "SKIP_ADD", cycle=key, reason="CYCLE_EXITING", shares=0)
+                    self.ledger.db.commit()
+                continue
+            sim_add = int(view.get("tranche2_shares") or 0)
+            has_add = bool(view.get("has_multi_tranche") or view["initial"] > int(cyc["sim_initial"])) and sim_add > 0
+            if not has_add:
                 continue
             try:
                 opened = clock(view["opened_at"])
             except (ValueError, TypeError):
                 continue
             if opened.date().isoformat() != day:
+                if intent and intent["state"] == "WAIT_BASE_FINAL":
+                    self._set_add_intent(now, key, sym, day, sim_add, intent["ref_price"], "EXPIRED", "EXPIRED_DAY")
+                    self.ledger.db.commit()
                 continue
-            sym = cyc["symbol"]
-            if sym in locked_symbols:
+            ref_raw = view.get("latest_buy_price") or view.get("buy_price") or ""
+            base_parents = [p for p in parents if p["side"] == "BUY" and int(p.get("attempt") or 0) == 0]
+            base_in_flight = (not cyc.get("buy_done")) or any(not p["is_final"] for p in base_parents)
+            # Case A: tranche-1 is still in-flight or CANCEL_PENDING -> record intent, wait for final receipt.
+            if base_in_flight:
+                cancel_pending = any(not p["is_final"] and p.get("cancel_sent_at") for p in base_parents)
+                reason = "BASE_CANCEL_PENDING" if cancel_pending else "BASE_IN_FLIGHT"
+                changed = self._set_add_intent(now, key, sym, day, sim_add, ref_raw, "WAIT_BASE_FINAL", reason)
+                if changed:
+                    self.ledger.log(now, "HOLD_ADD_WAIT_BASE", cycle=key, symbol=sym,
+                                    reason=reason, sim_add_shares=sim_add)
+                    self.ledger.db.commit()
+                continue
+            # Case B: tranche-1 is final -> manual lock check first, never auto-unlock.
+            if sym in locked_symbols or key in locks:
                 report["blocked"].append(f"{sym}: MANUAL_INTERVENTION")
+                if intent and intent["state"] == "WAIT_BASE_FINAL":
+                    self._set_add_intent(now, key, sym, day, sim_add, ref_raw, "WAIT_BASE_FINAL", "MANUAL_INTERVENTION")
+                    self.ledger.db.commit()
+                continue
+            # Require actual strategy tranche-1 fill (manual/external holdings cannot substitute).
+            base_filled = sum(int(p["filled"] or 0) for p in base_parents if p["is_final"])
+            if base_filled <= 0 or int(cyc["owned"]) <= 0:
+                self._set_add_intent(now, key, sym, day, sim_add, ref_raw, "TERMINATED", "SKIP_NO_BASE_POSITION")
+                self.ledger.db.execute("update live_cycle set add_done=1 where cycle_key=?", (key,))
+                report["blocked"].append(f"{sym}: ADD_SKIP_NO_BASE_POSITION")
+                self.ledger.log(now, "SKIP_ADD", cycle=key, reason="SKIP_NO_BASE_POSITION", shares=0)
+                self.ledger.db.commit()
                 continue
             if not SYMBOL.fullmatch(str(sym)) or sym in busy:
                 continue
-            delta = lots(view["remaining"] * dec(cyc["k"]), unit) - int(cyc["owned"])
+            # Section 4.1: independent tranche-2 cap; tranche-1 shortfall is never carried over.
+            add_committed = sum(int(p["filled"] if p["is_final"] else p["shares"])
+                                for p in parents if p["side"] == "BUY" and int(p.get("attempt") or 0) >= 1)
+            tranche2_auth = max(0, lots(sim_add * dec(cyc["k"]), unit) - add_committed)
+            open_buy_shares = sum(int(p["shares"]) - int(p["filled"] or 0)
+                                  for p in parents if p["side"] == "BUY" and not p["is_final"])
+            cycle_gap = max(0, lots(int(view["remaining"]) * dec(cyc["k"]), unit)
+                            - int(cyc["owned"]) - open_buy_shares)
+            delta = min(tranche2_auth, cycle_gap)
             if delta < unit:
+                self._set_add_intent(now, key, sym, day, sim_add, ref_raw, "TERMINATED", "BELOW_UNIT")
+                self.ledger.db.execute("update live_cycle set add_done=1 where cycle_key=?", (key,))
+                self.ledger.db.commit()
                 continue
-            ref_raw = view.get("latest_buy_price") or view.get("buy_price")
             if not ref_raw:
                 report["blocked"].append(f"{sym}: NO_SIM_FILL")
                 continue
@@ -1143,10 +1275,12 @@ class LiveFollower:
                     delta = fit
             if reason:
                 report["blocked"].append(f"{sym}: ADD_{reason}")
+                self._set_add_intent(now, key, sym, day, sim_add, ref_raw, "BLOCKED", reason)
                 self.ledger.log(now, "SKIP_ADD", cycle=key, reason=reason, shares=delta)
                 self.ledger.db.commit()
                 continue
             msg = self._order(now, cyc, "OPEN_BUY", delta, ref, 1)
+            self._set_add_intent(now, key, sym, day, sim_add, ref_raw, "EMITTED", None)
             self._emit(now, cyc, msg, 1)
             report["emitted"].append(msg["client_order_id"])
             busy.add(sym)
@@ -1191,9 +1325,48 @@ class LiveFollower:
             if view["initial"] <= 0 or not view["buy_price"]:
                 report["blocked"].append(f"{sym}: NO_SIM_FILL")
                 continue
-            shares = lots(view["remaining"] * k, unit)
+            if view.get("has_multi_tranche"):
+                # Scenario 5: never merge tranche-1 and tranche-2 into a single initial buy on late sync.
+                self.ledger.db.execute(
+                    "insert or ignore into skipped_cycle values(?,?,?,?)",
+                    (key, sym, "MULTI_TRANCHE_SYNC_BLOCKED", now.isoformat()),
+                )
+                report["blocked"].append(f"{sym}: MULTI_TRANCHE_SYNC_BLOCKED")
+                self.ledger.log(now, "SKIP_BUY", cycle=key, reason="MULTI_TRANCHE_SYNC_BLOCKED", shares=0)
+                self.ledger.db.commit()
+                continue
+            base_sim = min(int(view.get("tranche1_shares") or view["initial"]), int(view["remaining"]))
+            shares = lots(base_sim * k, unit)
             ref = dec(view["buy_price"])
-            per_share = ref * dec(cfg["max_buy_ratio"]) * (1 + dec(cfg["fee_rate"]))
+            cap_price = view.get("entry_cap_price")
+            valid_until = view.get("entry_valid_until")
+            if cap_price is not None:
+                # D3b: verify remaining authorization validity and current ask1 against frozen cap.
+                if valid_until:
+                    eff_exp = min(now + timedelta(seconds=int(cfg["validity_seconds"])),
+                                  in_session(now, "BUY"), clock(valid_until))
+                    if (eff_exp - now).total_seconds() < MIN_VALIDITY_SECONDS:
+                        self.ledger.db.execute(
+                            "insert or ignore into skipped_cycle values(?,?,?,?)",
+                            (key, sym, "ENTRY_AUTH_EXPIRED", now.isoformat()),
+                        )
+                        report["blocked"].append(f"{sym}: ENTRY_AUTH_EXPIRED")
+                        self.ledger.log(now, "SKIP_BUY", cycle=key, reason="ENTRY_AUTH_EXPIRED", shares=0)
+                        self.ledger.db.commit()
+                        continue
+                cap_dec = dec(cap_price)
+                ask_raw = view.get("current_ask1_cny")
+                if ref > cap_dec or (ask_raw and dec(ask_raw) > cap_dec):
+                    report["blocked"].append(f"{sym}: ASK_ABOVE_ENTRY_CAP")
+                    self.ledger.log(now, "SKIP_BUY", cycle=key, reason="ASK_ABOVE_ENTRY_CAP",
+                                    ref_price=str(ref), cap_price=str(cap_dec),
+                                    ask1_cny=str(ask_raw) if ask_raw else None)
+                    self.ledger.db.commit()
+                    continue
+                eff_max_px = min(ref * dec(cfg["max_buy_ratio"]), cap_dec)
+            else:
+                eff_max_px = ref * dec(cfg["max_buy_ratio"])
+            per_share = eff_max_px * (1 + dec(cfg["fee_rate"]))
             single_cap = capital * dec(cfg["single_cap_ratio"])
             budget = min(single_cap, capital * dec(cfg["daily_buy_ratio"]) - spent, cash)
             fit = lots(int(budget / per_share), unit) if budget > 0 else 0
@@ -1222,7 +1395,8 @@ class LiveFollower:
                 " values(?,?,?,?,?,0,0,?,?)",
                 (key, sym, view["opened_at"], view["initial"], str(k), now.isoformat(), release))
             cyc = dict(cycle_key=key, symbol=sym)
-            msg = self._order(now, cyc, "OPEN_BUY", shares, ref, 0)
+            msg = self._order(now, cyc, "OPEN_BUY", shares, ref, 0,
+                              cap_price=cap_price, valid_until=valid_until)
             self._emit(now, cyc, msg, 0)
             report["emitted"].append(msg["client_order_id"])
             busy.add(sym)

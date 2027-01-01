@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import datetime, time
 import json
 import logging
+import math
 import os
 from pathlib import Path
 from threading import Lock
@@ -208,8 +209,22 @@ def record_live_etf_quotes(rows, issues, fetched_at):
         _LIVE_QUOTE_CACHE["fetched_at"] = fetched_at
 
 
-# The single TickFlow feed owner serializes quote and depth calls; reuse its idle connection.
+# Isolate full CN_ETF snapshot streaming from latency-sensitive 5-level depth requests.
 TICKFLOW_SESSION = ProviderSession()
+TICKFLOW_DEPTH_SESSION = ProviderSession()
+
+
+def _bounded_timeout(env_name, default, low, high):
+    raw = os.environ.get(env_name)
+    if raw is None or not str(raw).strip():
+        return float(default)
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return float(default)
+    if not math.isfinite(value):
+        return float(default)
+    return max(float(low), min(float(high), value))
 
 
 def cached_live_etf_quotes(now, max_age_seconds=10):
@@ -246,7 +261,8 @@ def fetch_live_etf_quotes(config_path, now, *, publish=None):
         },
     )
     from .feed_reuse import observe
-    body = observe(config_path, "ETF", lambda: fetch(request, timeout=10, session=TICKFLOW_SESSION))
+    timeout = _bounded_timeout("HERMES_LIVE_QUOTE_TIMEOUT_SECONDS", 15.0, 5.0, 30.0)
+    body = observe(config_path, "ETF", lambda: fetch(request, timeout=timeout, session=TICKFLOW_SESSION))
     rows, issues = normalize_tickflow(body, None, now)
     result = {}
     for row in rows:
@@ -279,7 +295,8 @@ def fetch_live_etf_depth(config_path, codes, now):
         },
     )
     from .feed_reuse import observe
-    raw = observe(config_path, "DEPTH", lambda: fetch(request, timeout=10, session=TICKFLOW_SESSION))
+    timeout = _bounded_timeout("HERMES_LIVE_DEPTH_TIMEOUT_SECONDS", 10.0, 2.0, 20.0)
+    raw = observe(config_path, "DEPTH", lambda: fetch(request, timeout=timeout, session=TICKFLOW_DEPTH_SESSION))
     books, _ = normalize_tickflow_depth(raw, codes, now)
     return {row["code"]: row for row in books}
 

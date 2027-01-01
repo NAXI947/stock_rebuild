@@ -94,3 +94,15 @@ API 和 worker 读取同一套开关。显式设为 false 可关闭对应入口�
 `module_supervisor.ManagedLaneSupervisor` 持有 Worker 会话锁。即时变更先进入 PENDING_ACK，每个模块同时最多一个。超时 90 秒进入 DRAINING_STUCK，排空后可重试。首次引导在同一事务固化四条 v0 及账户目标修订，后续重启从同库恢复。租约为 120 秒，确认执行权后更换尝试编号。终态回执按版本、尝试、进程去重，迟到结果单独审计。
 
 `PremarketPolicyApplier` 在交易日 09:00 依次处理个股门限、穿透、双账户和新闻。ETF 维护任务确认上述步骤后切换修订，再执行账户盘前事务。新闻首轮启动和盘前应用共用模块锁，五轮复用 round_news_policy，迟到预约顺延，已延期预约可撤销。正式报告的 octop.discovery 保留模式与版本。QQ 停推后仅清理本空间 octop 消息，策略跳过记为 FAILED / SKIPPED_BY_POLICY，未知在途结果记为 DeliveryUncertain，Redis 不受影响。
+
+## `etf-policy-3`、滑点分离核算与买点保护（D2 / D6 · 2026-12-31 开发验证完成，待批准切流）
+
+- **`P0` 滑点与执行成本分离核算（[account_v22.py](../modules/strategy_hermes/account_v22.py)）**：`v226` 及开启 `entry_guard` 的账户在成交记录中分列 `raw_price`、`trade_amount`、`slippage_cny`、`cost_model_version`（同时保留历史非 `v226`/非 `entry_guard` 账户 `finish()` 输出兼容，既有黄金快照零变更）。
+- **`etf-policy-3`（`V3`）与 `entry_guard` 首仓买点保护（[entry_guard.py](../modules/strategy_hermes/entry_guard.py)、[strategy_policy.py](../modules/strategy_hermes/strategy_policy.py)、[0037.sql](../modules/strategy_hermes/stage2/migrations/0037.sql)）**：
+  - 新增 `entry_opportunities` 与 `entry_checks` 表记录每笔机会唯一 ID、模式（`SHADOW`/`ENFORCE`）、锚价、上限价、原由与检查明细。
+  - 早盘与盘中独立参数均默认 `0.40%` 基准上限（向下取整到最小价位，如 `515980.SH` 锚价 `0.744` → `0.746`，拦截 `0.749`）；宽门限仅作对照影子试验。
+  - `ENFORCE` 模式下高于上限时进入 `WAIT_ENTRY_PRICE` / `WAIT_ENTRY_RECOVERY`，需独立 `book_observed_at` 采样回落确认（重复盘口时间戳不计数）；独立 `0.5s` 到期时钟（[v22_monitor.py](../modules/strategy_hermes/stage2/v22_monitor.py) `sweep_expiry`）在行情断流时仍按 `deadline_at` 发送 `entry_expiry` 取消挂单（`ENTRY_WAIT_EXPIRED`），迟到报价禁止复活。
+- **规则追踪双口径与月报联动（D6 · [restriction_impacts.py](../modules/strategy_hermes/restriction_impacts.py)、[rule_configuration.py](../modules/strategy_hermes/rule_configuration.py)、[monthly_book.py](../tools/monthly_book.py)、[strategy-policy.js](../web/strategy-policy.js)、[rule-configuration.js](../web/rule-configuration.js)）**：
+  - ETF 规则目录由 25 项扩展至 **32 项**（新增 `ENTRY_ANCHOR_CAP`、`ENTRY_WAIT_RECOVERY`、`ENTRY_HIGH_VWAP`（诊断）、`ENTRY_PULSE_SUPPORT`（诊断）、`FOLLOW_BASE_POSITION`、`FOLLOW_TRANCHE_LIMIT`、`FOLLOW_CANCEL_PENDING`）。
+  - `restriction_impacts.read()` 在同一 `REPEATABLE READ` 只读事务内读取 `entry_opportunities` 并调用 `evaluate_entry_opportunities()`，按 `opportunity_id` 去重，严格分离 `LIVE_ACTUAL_BENCHMARK` 与 `COUNTERFACTUAL_BOOK` 双口径并输出互斥不可相加的 `three_columns`（`mutually_exclusive_do_not_sum=true`）；月度复盘新增「买点机会与口径」工作表与 `recommend_monthly_action()`。
+  - 工作台 `web/strategy-policy.js` 增补 `entry_guard` 参数编辑、`entry_guard_preview`（兼容 `morning_cap`/`intraday_cap` 与简写）、三列口径表与 CSV 导出字段。

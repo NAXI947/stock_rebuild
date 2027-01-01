@@ -251,6 +251,8 @@ def _report_detail(ledger, report_id):
             raise APIError(404, "REPORT_NOT_FOUND")
         payload, state, *_ = row
         detail = json.loads(payload) | {"qq_brief": qq_brief(row[1:] if state is not None else None)}
+        from .stage2.report_enrichment import merge_detail_enrichment
+        detail = merge_detail_enrichment(conn, ledger.ns, report_id, detail)
         if ledger.origin == "LIVE" and conn.execute("SELECT to_regclass('v22_receipts')").fetchone()[0]:
             account = conn.execute(
                 """SELECT jsonb_build_object('orders',a.body->'orders','positions',a.body->'positions',

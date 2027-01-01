@@ -119,6 +119,26 @@ def collect_books(ledger, budget, config, mapping, market, now):
                 batch=result["batch"], issues=issues, omitted=max(0, len(eligible)-len(codes)))
 
 
+def collect_research_books(codes, fetch_fn, *, chunk_size=100):
+    """Collect preheat/research depth books in <=100 chunks without enlarging order requests."""
+    from .v22_monitor import batch_research_codes
+    merged, issues = {}, {}
+    chunks = batch_research_codes(codes, chunk_size=chunk_size)
+    for chunk in chunks:
+        res = fetch_fn(chunk) or {}
+        if isinstance(res, dict):
+            books = res.get("books") if "books" in res else res
+            if isinstance(books, list):
+                for b in books:
+                    if isinstance(b, dict) and b.get("code"):
+                        merged[b["code"]] = b
+            elif isinstance(books, dict):
+                merged.update(books)
+            if isinstance(res.get("issues"), dict):
+                issues.update(res["issues"])
+    return {"batches": len(chunks), "requested": sum(len(c) for c in chunks), "books": merged, "issues": issues}
+
+
 def refresh(ledger, cache, key, due, previous, config, captures, *, stock_mapping=None, findesk=None):
     # Separate from request-budget locks. One collector assembles the whole slot.
     with ledger._connect() as conn:

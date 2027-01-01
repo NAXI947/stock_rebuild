@@ -3,12 +3,14 @@
 The API methods only enqueue validated data or read stored results. Collection,
 MX and publication run in ``native_tick``; no model/HTTP call runs in submit.
 """
+from copy import deepcopy
 from datetime import datetime
 from decimal import Decimal
 import json
 import logging
 import os
 import re
+from threading import Lock
 from uuid import UUID, uuid4
 
 import psycopg
@@ -22,6 +24,7 @@ from .reference_runtime import runtime_calendar
 from .maintenance_store import live_mapping
 from .octop_analyst import Laps, OctopAnalyst, research_sector_ids
 from .octop_decision import PHASES
+from .publish_timing import PublishTimer
 from .compact_research import compact_sector, freeze_compact_request
 from .research_contract import BOARD_FACTS, BUY_PRIORITY_CONTRACT, CONTRACT, SKILL_PATH, compact_instructions
 from .postgres import BoundConnection, RoundClaim
@@ -61,6 +64,55 @@ def _instructions(prompt_version):
     if prompt_version == CONTRACT:
         return SKILL_PATH.with_name("scoped-facts-v2.txt").read_bytes().decode("utf-8")
     return _PROMPT_INSTRUCTIONS.get(prompt_version, _PROMPT_INSTRUCTIONS["scoped-facts-v1"])
+
+
+_CONTEXT_CACHE_LOCK = Lock()
+_CONTEXT_CACHE = {}
+_CONTEXT_CACHE_LIMIT = 2
+
+
+def _context_stamp(cutoff, mapping_ver, snapshot_id):
+    return f"{cutoff or ''}:{mapping_ver or ''}:{snapshot_id or ''}"
+
+
+def _cache_put_context(ns, run_id, stamp, ctx):
+    if not stamp:
+        return
+    raw_json = ctx if isinstance(ctx, str) else encode(ctx)
+    entry = (raw_json, len(raw_json.encode("utf-8")))
+    key = (ns, str(run_id), stamp)
+    with _CONTEXT_CACHE_LOCK:
+        _CONTEXT_CACHE.pop(key, None)
+        while len(_CONTEXT_CACHE) >= _CONTEXT_CACHE_LIMIT:
+            _CONTEXT_CACHE.pop(next(iter(_CONTEXT_CACHE)))
+        _CONTEXT_CACHE[key] = entry
+
+
+def _cache_get_entry(ns, run_id, stamp):
+    if not stamp:
+        return None
+    with _CONTEXT_CACHE_LOCK:
+        hit = _CONTEXT_CACHE.get((ns, str(run_id), stamp))
+    if hit is None:
+        return None
+    raw_json, byte_len = hit
+    return json.loads(raw_json), byte_len
+
+
+def _cache_get_context(ns, run_id, stamp):
+    entry = _cache_get_entry(ns, run_id, stamp)
+    return entry[0] if entry is not None else None
+
+
+def _has_cached_context(ns, run_id):
+    rid = str(run_id)
+    with _CONTEXT_CACHE_LOCK:
+        return any(k[0] == ns and k[1] == rid for k in _CONTEXT_CACHE)
+
+
+def clear_context_cache():
+    with _CONTEXT_CACHE_LOCK:
+        _CONTEXT_CACHE.clear()
 
 
 def _decode(raw):
@@ -418,6 +470,14 @@ class NativeRounds:
                               report_status=report.get('status'),
                               qq=dict(state=delivery[0],attempts=delivery[1],error=delivery[2],
                                       receipt=_decode(delivery[3]) if delivery[3] else None) if delivery else dict(state='NOT_QUEUED'))
+                from .report_enrichment import read_enrichment
+                enrich = read_enrichment(conn, self.ledger.ns, report_id)
+                if enrich is not None:
+                    result['detail_status'] = enrich['detail_status']
+                    if enrich['detail_banner']:
+                        result['detail_banner'] = enrich['detail_banner']
+                elif (report.get('input_meta') or {}).get('detail_status'):
+                    result['detail_status'] = report['input_meta']['detail_status']
                 recovery = report.get('input_meta',{}).get('manual_recovery')
                 if recovery:
                     result['manual_recovery'] = recovery
@@ -456,26 +516,67 @@ class NativeRounds:
             return result
 
     def submit(self, run_id, decisions):
+        from time import monotonic, process_time
         run_id = _run_id(run_id)
         if self.paused():
             return dict(run_id=run_id,state='PAUSED',error='RELEASE_PAUSED')
+        t0, c0 = monotonic(), process_time()
+        submit_mode = 'repair'
         with self.ledger._connect() as conn, conn.transaction():
             table = _job_table(conn,self.ledger.ns,run_id)
-            row = conn.execute(f'''SELECT state,context,decision_hash,expires_at>clock_timestamp()
+            t_dec = monotonic()
+            row = conn.execute(f'''SELECT trade_date,slot,state,context IS NOT NULL,
+                context->'request'->>'numeric_contract',
+                ARRAY(SELECT jsonb_object_keys(COALESCE(context->'request'->'evidence', '{{}}'::jsonb))),
+                decision_hash,expires_at>clock_timestamp()
                 FROM {table} WHERE ns=%s AND run_id=%s FOR UPDATE''', (self.ledger.ns,run_id)).fetchone()
+            decode_sec = monotonic() - t_dec
             if row is None:
                 raise ValueError('native run not found')
-            state,context,previous,valid = row
-            if context is None or state in ('QUEUED','PREPARING'):
+            day,slot,state,has_context,num_contract,evidence_keys,previous,valid = row
+            if not has_context or state in ('QUEUED','PREPARING'):
                 raise ValueError('native inputs are not ready')
-            _validate_decisions(decisions,_decode(context)['request'])
+            min_request = dict(numeric_contract=num_contract,
+                               evidence=dict.fromkeys(evidence_keys or (), {}))
+            t_val = monotonic()
+            _validate_decisions(decisions, min_request)
+            validate_sec = monotonic() - t_val
             digest = fingerprint(decisions)
             if previous and previous != digest:
                 raise ValueError('native decisions already submitted with different content')
             if state == 'READY' and valid:
+                submit_mode = 'first'
                 conn.execute(f'''UPDATE {table} SET decisions=%s,decision_hash=%s,
                     state='SUBMITTED',updated_at=clock_timestamp() WHERE ns=%s AND run_id=%s''',
                     (encode(decisions),digest,self.ledger.ns,run_id))
+                submit_sec = monotonic() - t0
+                submit_cpu = process_time() - c0
+                metrics = dict(
+                    schema='publish-seconds-v1',
+                    submit_mode=submit_mode,
+                    stages=dict(submit_validate=dict(
+                        parent=None, total=round(submit_sec, 4), self=round(submit_sec, 4),
+                        cpu=round(submit_cpu, 4), calls=1)),
+                    sub=dict(submit_validate=dict(
+                        context_decode_seconds=round(decode_sec, 4),
+                        validate_seconds=round(validate_sec, 4))),
+                    counts=dict(decisions_bytes=len(encode(decisions).encode('utf-8'))),
+                )
+                try:
+                    with conn.transaction():
+                        conn.execute('''INSERT INTO native_round_publish_metrics
+                            (ns,run_id,trade_date,slot,submit_mode,submitted_at,result_state,publish_seconds,updated_at)
+                            VALUES(%s,%s,%s,%s,%s,clock_timestamp(),'SUBMITTED',%s,clock_timestamp())
+                            ON CONFLICT (ns,run_id) DO UPDATE SET
+                                submit_mode=EXCLUDED.submit_mode,
+                                submitted_at=COALESCE(native_round_publish_metrics.submitted_at, EXCLUDED.submitted_at),
+                                publish_seconds=EXCLUDED.publish_seconds,
+                                updated_at=clock_timestamp()''',
+                            (self.ledger.ns,run_id,day,slot,submit_mode,encode(metrics)))
+                except psycopg.Error as exc:
+                    logging.getLogger(__name__).warning('publish metrics submit save skipped: %s', type(exc).__name__)
+            elif previous == digest:
+                submit_mode = 'duplicate'
         return self.status(run_id)
 
     def expire(self):
@@ -497,18 +598,31 @@ class NativeRounds:
                         AND state='RUNNING' AND lease_token=%s''',(self.ledger.ns,day,slot,token))
 
     def _start(self, run_id):
+        from time import monotonic
         from ..module_policies import managed,lock,freeze_news
+        t_start = monotonic()
         with self.ledger._connect() as conn, conn.transaction():
             if managed(self.ledger):
                 lock(conn,self.ledger.ns)
             table = _job_table(conn,self.ledger.ns,run_id)
             parent = 'retry_of' if table == 'native_round_recovery_jobs' else 'NULL::uuid'
-            row = conn.execute(f'''SELECT trade_date,slot,state,lease_token,expires_at,context,decisions,{parent}
-                FROM {table} WHERE ns=%s AND run_id=%s AND expires_at>clock_timestamp() FOR UPDATE''',
-                (self.ledger.ns,run_id)).fetchone()
+            has_cached = _has_cached_context(self.ledger.ns, run_id)
+            t_q = monotonic()
+            if has_cached:
+                row = conn.execute(f'''SELECT trade_date,slot,state,lease_token,expires_at,
+                    context->>'cutoff',context->'mapping'->>'version',
+                    context->'request'->>'market_snapshot_id',decisions,{parent}
+                    FROM {table} WHERE ns=%s AND run_id=%s AND expires_at>clock_timestamp() FOR UPDATE''',
+                    (self.ledger.ns,run_id)).fetchone()
+            else:
+                row = conn.execute(f'''SELECT trade_date,slot,state,lease_token,expires_at,
+                    NULL::text,NULL::text,NULL::text,decisions,{parent}
+                    FROM {table} WHERE ns=%s AND run_id=%s AND expires_at>clock_timestamp() FOR UPDATE''',
+                    (self.ledger.ns,run_id)).fetchone()
+            row_lock_sec = monotonic() - t_q
             if row is None:
                 return None
-            day,slot,state,token,expires,context,decisions,retry_of = row
+            day,slot,state,token,expires,ctx_cutoff,ctx_map_ver,ctx_snap_id,decisions,retry_of = row
             if state not in ('QUEUED','PREPARING','SUBMITTED','PUBLISHING'):
                 return None
             news = freeze_news(conn,self.ledger.ns,day) if managed(self.ledger) else None
@@ -528,9 +642,59 @@ class NativeRounds:
             next_state = 'PREPARING' if state in ('QUEUED','PREPARING') else 'PUBLISHING'
             conn.execute(f'''UPDATE {table} SET state=%s,lease_token=%s,updated_at=clock_timestamp()
                 WHERE ns=%s AND run_id=%s''',(next_state,token,self.ledger.ns,run_id))
+            queue_wait_sec = None
+            queue_busy_count = 0
+            submit_seed = None
+            if next_state == 'PUBLISHING':
+                try:
+                    with conn.transaction():
+                        mrow = conn.execute('''UPDATE native_round_publish_metrics
+                            SET publish_claimed_at=COALESCE(publish_claimed_at, clock_timestamp()),
+                                updated_at=clock_timestamp()
+                            WHERE ns=%s AND run_id=%s
+                            RETURNING EXTRACT(EPOCH FROM (publish_claimed_at - submitted_at)),
+                                      queue_busy_count, publish_seconds''',
+                            (self.ledger.ns, run_id)).fetchone()
+                        if mrow:
+                            queue_wait_sec = float(mrow[0]) if mrow[0] is not None else None
+                            queue_busy_count = int(mrow[1] or 0)
+                            submit_seed = _decode(mrow[2]) if mrow[2] else None
+                except psycopg.Error as exc:
+                    logging.getLogger(__name__).warning('publish metrics claim skipped: %s', type(exc).__name__)
+            t_dec = monotonic()
+            cached_hit = False
+            context_bytes = 0
+            decoded_ctx = None
+            if next_state == 'PUBLISHING':
+                if has_cached:
+                    ctx_stamp = _context_stamp(ctx_cutoff, ctx_map_ver, ctx_snap_id)
+                    hit = _cache_get_entry(self.ledger.ns, run_id, ctx_stamp)
+                    if hit is not None:
+                        decoded_ctx, context_bytes = hit
+                        cached_hit = True
+                if not cached_hit:
+                    raw_ctx = conn.execute(f'SELECT context::text FROM {table} WHERE ns=%s AND run_id=%s',
+                                           (self.ledger.ns, run_id)).fetchone()
+                    if raw_ctx and raw_ctx[0] is not None:
+                        context_bytes = len(raw_ctx[0].encode('utf-8'))
+                        decoded_ctx = json.loads(raw_ctx[0])
+            decoded_dec = _decode(decisions)
+            decode_sec = monotonic() - t_dec
+            decisions_bytes = len(decisions.encode('utf-8')) if isinstance(decisions, str) else len(encode(decisions).encode('utf-8')) if decisions is not None else 0
+            load_timing = dict(
+                total=monotonic() - t_start,
+                row_lock_seconds=round(row_lock_sec, 4),
+                decode_seconds=round(decode_sec, 4),
+                context_cache_hit=cached_hit,
+                queue_wait_seconds=queue_wait_sec,
+                queue_busy_count=queue_busy_count,
+                context_bytes=context_bytes,
+                decisions_bytes=decisions_bytes,
+                submit_seed=submit_seed,
+            )
             return dict(run_id=run_id,state=next_state,claim=RoundClaim(day.isoformat(),slot,str(token)),
-                        context=_decode(context),decisions=_decode(decisions),table=table,news_policy=news,
-                        retry_of=str(retry_of) if retry_of else None)
+                        context=decoded_ctx,decisions=decoded_dec,table=table,news_policy=news,
+                        retry_of=str(retry_of) if retry_of else None,load_timing=load_timing)
 
 
 class NativeAnalyst(OctopAnalyst):
@@ -680,6 +844,14 @@ def native_tick(queue, cache, args, client, now=None):
         acquired, = lock.execute('SELECT pg_try_advisory_lock(hashtextextended(%s,0))',
                                  (ledger.ns+':native-round-worker',)).fetchone()
         if not acquired:
+            try:
+                lock.execute('''UPDATE native_round_publish_metrics m
+                    SET queue_busy_count=m.queue_busy_count+1, updated_at=clock_timestamp()
+                    FROM native_round_attempts a
+                    WHERE (a.ns,a.run_id)=(m.ns,m.run_id) AND a.ns=%s AND a.state='SUBMITTED' ''',
+                    (ledger.ns,))
+            except psycopg.Error:
+                pass
             return dict(state='BUSY')
         queue.expire()
         row = lock.execute('''SELECT run_id FROM native_round_attempts WHERE ns=%s
@@ -693,15 +865,46 @@ def native_tick(queue, cache, args, client, now=None):
         if job is None:
             return queue.status(run_id)
         laps = job['laps'] = Laps()
+        pub_timer = None
+        if job['state'] == 'PUBLISHING':
+            lt = job.get('load_timing') or {}
+            pub_timer = PublishTimer(ns=ledger.ns, run_id=run_id,
+                                     trade_date=job['claim'].day, slot=job['claim'].slot,
+                                     attempt=2 if job.get('retry_of') else 1)
+            seed = lt.get('submit_seed') if isinstance(lt.get('submit_seed'), dict) else {}
+            seed_sv = (seed.get('stages') or {}).get('submit_validate')
+            if isinstance(seed_sv, dict):
+                pub_timer.record_stage('submit_validate', seed_sv.get('total') or 0.0,
+                                       cpu=seed_sv.get('cpu'), calls=seed_sv.get('calls') or 1)
+            for k, v in ((seed.get('sub') or {}).get('submit_validate') or {}).items():
+                pub_timer.add_sub('submit_validate', k, v)
+            if lt.get('queue_wait_seconds') is not None:
+                pub_timer.record_stage('queue_wait', lt['queue_wait_seconds'])
+            pub_timer.record_stage('job_load', lt.get('total') or 0.0)
+            pub_timer.add_sub('job_load', 'row_lock_seconds', lt.get('row_lock_seconds') or 0.0)
+            pub_timer.add_sub('job_load', 'decode_seconds', lt.get('decode_seconds') or 0.0)
+            pub_timer.add_sub('job_load', 'context_cache_hit', 1 if lt.get('context_cache_hit') else 0)
+            pub_timer.count('queue_busy_count', lt.get('queue_busy_count') or 0)
+            pub_timer.count('context_bytes', lt.get('context_bytes') or 0)
+            pub_timer.count('decisions_bytes', lt.get('decisions_bytes') or 0)
+        publish_error = None
         try:
             if job['state'] == 'PREPARING':
                 context = _prepare_context(queue,cache,args,client,job,now)
                 if context is None:
                     return dict(run_id=run_id,state='PREPARING')
+                encoded_ctx = encode(context)
                 with ledger._connect() as conn:
-                    ready = conn.execute('''UPDATE native_round_jobs SET state='READY',context=%s,updated_at=clock_timestamp()
-                        WHERE ns=%s AND run_id=%s AND state='PREPARING' AND expires_at>clock_timestamp()''',
-                        (encode(context),ledger.ns,run_id)).rowcount
+                    saved_ctx = conn.execute('''UPDATE native_round_jobs SET state='READY',context=%s,updated_at=clock_timestamp()
+                        WHERE ns=%s AND run_id=%s AND state='PREPARING' AND expires_at>clock_timestamp()
+                        RETURNING 1''',
+                        (encoded_ctx,ledger.ns,run_id)).fetchone()
+                ready = 1 if saved_ctx else 0
+                if ready:
+                    stamp = _context_stamp(context.get('cutoff'),
+                                           (context.get('mapping') or {}).get('version'),
+                                           (context.get('request') or {}).get('market_snapshot_id'))
+                    _cache_put_context(ledger.ns, run_id, stamp, encoded_ctx)
                 laps.mark('save')
                 # The limit only applies where _prepare_context bounds the input.
                 if ready and qq_on(ledger,args.qq):
@@ -711,23 +914,27 @@ def native_tick(queue, cache, args, client, now=None):
                         logging.getLogger(__name__).warning('analysis size alert could not be queued: %s',type(exc).__name__)
             else:
                 context = job['context']
-                market = SharedMarket.read(context['market']) if context['market'] else None
-                generated = queue.clock(now)
-                from .native_recovery import metadata
-                recovery = metadata(queue,job,generated)
-                analyst = NativeAnalyst(ledger,context['mapping'],market,moment(context['cutoff']),
-                                        job['decisions'],generated,run_id,recovery)
-                report = analyst(context['request'],None)
-                report['analyst_version'] = 'octop-native-cron-v1'
-                if recovery:
-                    report['manual_recovery'] = recovery
+                with pub_timer.span('materialize'):
+                    market = SharedMarket.read(context['market']) if context['market'] else None
+                    generated = queue.clock(now)
+                    from .native_recovery import metadata
+                    recovery = metadata(queue,job,generated)
+                    analyst = NativeAnalyst(ledger,context['mapping'],market,moment(context['cutoff']),
+                                            job['decisions'],generated,run_id,recovery)
+                    report = analyst(context['request'],None)
+                    report['analyst_version'] = 'octop-native-cron-v1'
+                    if recovery:
+                        report['manual_recovery'] = recovery
+                pub_timer.count('sector_count', len(((context.get('request') or {}).get('evidence')) or ()))
                 saved = publish_round(ledger,job['claim'],report,context['calendar'],context['mapping'],market,
                                       targets=('redis','octop') if qq_on(ledger,args.qq) else ('redis',),
-                                      prepared=context['request'])
-                with ledger._connect() as conn:
-                    conn.execute(f'''UPDATE {job['table']} SET state='PUBLISHED',report_id=%s,
-                        updated_at=clock_timestamp() WHERE ns=%s AND run_id=%s''',(saved['id'],ledger.ns,run_id))
+                                      prepared=context['request'], timer=pub_timer)
+                with pub_timer.span('publish_ack'):
+                    with ledger._connect() as conn:
+                        conn.execute(f'''UPDATE {job['table']} SET state='PUBLISHED',report_id=%s,
+                            updated_at=clock_timestamp() WHERE ns=%s AND run_id=%s''',(saved['id'],ledger.ns,run_id))
         except Exception as exc:
+            publish_error = type(exc).__name__
             # Preserve the report if publishing committed before an after-commit failure.
             current = queue.status(run_id)
             if current['state'] != 'PUBLISHED':
@@ -742,4 +949,48 @@ def native_tick(queue, cache, args, client, now=None):
         if job['state'] == 'PREPARING' and laps.steps:
             # Worker log only; the MCP status that the expert reads does not carry it.
             result['prepare_seconds'] = laps.steps
+        if pub_timer is not None:
+            submit_to_pub = None
+            mapping_ver = ((job.get('context') or {}).get('mapping') or {}).get('version')
+            summary = pub_timer.summary(
+                submit_to_published_seconds=submit_to_pub,
+                report_id=result.get('report_id'),
+                state=result.get('state'),
+                error_type=publish_error,
+                code_version=os.environ.get('APP_REVISION') or os.environ.get('STOCK_CODE_VERSION'),
+                mapping_version=mapping_ver,
+            )
+            try:
+                with ledger._connect() as conn, conn.transaction():
+                    row = conn.execute('''INSERT INTO native_round_publish_metrics
+                        (ns,run_id,trade_date,slot,attempt,published_at,report_id,result_state,error_code,publish_seconds,updated_at)
+                        VALUES(%s,%s,%s,%s,%s,CASE WHEN %s='PUBLISHED' THEN clock_timestamp() ELSE NULL END,
+                               %s,%s,%s,%s,clock_timestamp())
+                        ON CONFLICT (ns,run_id) DO UPDATE SET
+                            published_at=CASE WHEN EXCLUDED.result_state='PUBLISHED' THEN clock_timestamp()
+                                              ELSE native_round_publish_metrics.published_at END,
+                            report_id=COALESCE(EXCLUDED.report_id, native_round_publish_metrics.report_id),
+                            result_state=EXCLUDED.result_state,
+                            error_code=EXCLUDED.error_code,
+                            publish_seconds=EXCLUDED.publish_seconds,
+                            updated_at=clock_timestamp()
+                        RETURNING EXTRACT(EPOCH FROM (published_at - submitted_at))''',
+                        (ledger.ns,run_id,job['claim'].day,job['claim'].slot,
+                         2 if job.get('retry_of') else 1, result.get('state'),
+                         result.get('report_id'), result.get('state'), result.get('error'),
+                         encode(summary))).fetchone()
+                    if row and row[0] is not None:
+                        summary = pub_timer.summary(
+                            submit_to_published_seconds=float(row[0]),
+                            report_id=result.get('report_id'),
+                            state=result.get('state'),
+                            error_type=publish_error,
+                            code_version=os.environ.get('APP_REVISION') or os.environ.get('STOCK_CODE_VERSION'),
+                            mapping_version=mapping_ver,
+                        )
+                        conn.execute('''UPDATE native_round_publish_metrics SET publish_seconds=%s, updated_at=clock_timestamp()
+                            WHERE ns=%s AND run_id=%s''', (encode(summary), ledger.ns, run_id))
+            except psycopg.Error as exc:
+                logging.getLogger(__name__).warning('publish metrics final save skipped: %s', type(exc).__name__)
+            result['publish_seconds'] = summary
         return result

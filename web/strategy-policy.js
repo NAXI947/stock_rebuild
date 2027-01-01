@@ -1,8 +1,9 @@
 "use strict";
 (() => {
   const regimes = {BEAR_DEFENSE:"熊市防守", RANGE_ROTATION:"震荡轮动", BULL_OFFENSE:"牛市进攻", UNKNOWN:"未知"};
-  const title = {priority_guard:"顺位与早盘门控",staged_entry:"分批建仓",stop_recovery:"止损恢复",caps:"仓位",band:"偏离带",cooldown:"止损冷却",range_ma20:"震荡 MA20",
+  const title = {priority_guard:"顺位与早盘门控",staged_entry:"分批建仓",stop_recovery:"止损恢复",entry_guard:"首仓买点保护",caps:"仓位",band:"偏离带",cooldown:"止损冷却",range_ma20:"震荡 MA20",
     red_overlay:"红灯叠加卖出",weak:"转弱与修复",chase_guard:"禁追高"};
+  const caliberLabels = {LIVE_ACTUAL_BENCHMARK:"实盘真单基准",COUNTERFACTUAL_BOOK:"反事实回算",SIM_STANDARD_BENCHMARK:"模拟标准基准"};
   const labels = {PENDING_ACK:"等待回执",ACK_FAILED:"应用失败",QUEUED:"排队中",RUNNING:"计算中",CANCEL_REQUESTED:"取消中",CANCELLED:"已取消",
     FAILED:"失败",SUCCEEDED:"已完成",APPLIED:"已应用",SUPERSEDED:"已替换",SCHEDULED:"待生效"};
   function el(tag, text, cls) {
@@ -107,7 +108,7 @@
     const keys=["trade_date","at","rule_id","etf","symbol","board_group","market_regime_at_decision","execution_regime",
       "entry_regime","market_source","market_cutoff","sub_reason","evidence_quality","epoch","lifecycle_state",
       "week","run_id_market","research_mode","research_version","verdict","rule_impact_cny","dedup_primary",
-      "global_primary","event_key","rule_cny","global_cny","pending_reason","pending_note"];
+      "global_primary","event_key","rule_cny","global_cny","opportunity_id","benchmark_caliber","live_actual_impact_cny","pending_reason","pending_note"];
     const cell=v=>{
       let s=String(v??"");
       if(/^[=+@\-\t\r]/.test(s)&&!/^[-+]?\d+(\.\d+)?$/.test(s)) s="'"+s;
@@ -164,6 +165,20 @@
     let rows=[];
     bar.append(btn("导出筛选明细",()=>download(csv(rows),"规则贡献_"+data.calendar[0]+"_"+data.calendar.at(-1)+".csv")));
     wrap.append(el("h2","规则贡献与覆盖"),ranges(data,load),bar,out,details);
+    if(data.three_columns){
+      const tc=data.three_columns;
+      const box=el("div",null,"policy-table");
+      box.setAttribute("data-testid","three-columns-summary");
+      const s=tc.single_rule_summary||{};
+      box.append(el("p","三栏口径独立，严禁跨口径相加","muted"),
+        table(["栏目","口径","净值/金额（元）","说明"],[
+          [tc.live_pnl?.label||"实盘盈亏",tc.live_pnl?.caliber||"LIVE_ACTUAL",tc.live_pnl?.value_cny??"待同步",tc.live_pnl?.note||""],
+          [tc.feature_net_contribution?.label||"功能组合净贡献",tc.feature_net_contribution?.caliber||"PORTFOLIO_DELTA",tc.feature_net_contribution?.value_cny??"待重放",tc.feature_net_contribution?.note||""],
+          ["单规则 · "+caliberLabels.LIVE_ACTUAL_BENCHMARK,"LIVE_ACTUAL_BENCHMARK",s.shadow_live_actual?.net_cny??"0.00","影子期实盘真单基准"],
+          ["单规则 · "+caliberLabels.SIM_STANDARD_BENCHMARK,"SIM_STANDARD_BENCHMARK",s.sim_standard?.net_cny??"0.00","全组合同资金模拟基准"],
+          ["单规则 · "+caliberLabels.COUNTERFACTUAL_BOOK,"COUNTERFACTUAL_BOOK",s.enforce_counterfactual?.net_cny??"0.00","启用期拦截/等待反事实回算"]]));
+      wrap.append(box);
+    }
     if (dual) {
       wrap.append(el("p","个股退出覆盖 "+(data.exit_samples||0)+" 条"+(data.exit_samples?"":" · 待评估")+
         "　双账户 "+(dual.experiment||"—")+"　配对轮次 "+(dual.frame_count||0)+(dual.frame_count?"":" · 待评估"),"muted"));
@@ -523,6 +538,22 @@
             field("保护线上移缓冲 %",number(t,"overnight_floor_stop_buffer",0,9.9999)));
           mark("stop_recovery","overnight_review_mode");
         }
+        if(draft.entry_guard) {
+          const eg=draft.entry_guard;
+          editor.append(el("h3","首仓买点保护（etf-policy-3）","policy-group"));
+          const egMode=menu([["OFF","关闭"],["SHADOW","观察（SHADOW）"],["ENFORCE","执行（ENFORCE）"]],"首仓保护模式");
+          egMode.value=eg.anchor_cap.mode;
+          egMode.addEventListener("change",()=>{
+            eg.anchor_cap.mode=egMode.value;eg.wait_recovery.mode=egMode.value;update();
+          });
+          editor.append(field("首仓保护模式",egMode),
+            field("早盘封顶 %",number(eg.anchor_cap,"max_anchor_gap_morning",0.05,5)),
+            field("盘中封顶 %",number(eg.anchor_cap,"max_anchor_gap_intraday",0.05,5)),
+            field("等待秒数",number(eg.wait_recovery,"wait_seconds",10,300,1)),
+            field("独立确认帧数",number(eg.wait_recovery,"recheck_samples",1,5,1)),
+            el("p","高位偏离均价（"+eg.high_vwap.mode+"）与量价脉冲（"+eg.pulse_support.mode+"）首期仅允许观察，禁止服务端开启执行模式。","policy-hint"));
+          mark("entry_guard");
+        }
         const dates=info.available_journal_range;
         const period=el("div",null,"actions policy-period");
         if(dates){
@@ -539,7 +570,7 @@
         const bar=el("div",null,"actions");
         async function simulate(mode){
           if(mode==="PORTFOLIO"&&(!range?.start||!range.end||range.start>range.end))throw Error("请先选择可用的日志日期");
-          if(mode==="LOCAL"&&["priority_guard","staged_entry","stop_recovery"].some(k=>JSON.stringify(draft[k])!==JSON.stringify(info.current[k])))throw Error("顺位、早盘、分批或止损恢复变更请使用组合重放");
+          if(mode==="LOCAL"&&["priority_guard","staged_entry","stop_recovery","entry_guard"].some(k=>JSON.stringify(draft[k])!==JSON.stringify(info.current[k])))throw Error("顺位、早盘、分批、止损恢复或首仓买点保护变更请使用组合重放");
           update();
           if (mode==="LOCAL") {
             const stamp=serial;
@@ -572,6 +603,13 @@
             preview.replaceChildren(el("p","预计 "+p.effective_date+" 09:00 生效 · "+(p.changed.map(k=>title[k]).join("、")||"与当前相同")+
               (p.replacing?" · 将替换 P"+p.replacing:"")+(p.deferred?" · 在途买单完成后应用":"")),
               el("p","现有持仓 "+(p.existing_positions.join("、")||"无")+"。仓位下调后等待自然退出。转弱和叠加卖出依原持仓版本能力执行，已有卖单保留。","muted"));
+            if(p.entry_guard_preview?.length) preview.append(el("p","最小价位向下取整后有效偏离预览","muted"),
+              table(["标的","锚价（元）","早盘上限 / 有效偏离 %","盘中上限 / 有效偏离 %"], p.entry_guard_preview.map(item=>{
+                const fmt=(cap,gap)=>cap!=null?cap+(gap!=null?" ("+(Number(gap)*100).toFixed(3)+"%)":""):"—";
+                if(item.morning_cap!=null||item.intraday_cap!=null)
+                  return [item.etf||"—",item.anchor_price,fmt(item.morning_cap,item.morning_effective_gap),fmt(item.intraday_cap,item.intraday_effective_gap)];
+                return [item.etf||"—",item.anchor_price,fmt(item.cap_price,item.effective_gap),"—"];
+              })));
             if(p.allocation) preview.append(el("p","已占用 "+p.allocation.used+" 元 · 预占 "+p.allocation.pending+" 元"),
               table(["档位","剩余席位","剩余额度","下一笔预算"], Object.entries(p.allocation.regimes)
                 .map(([r,v])=>[regimes[r],v.slots_remaining,v.room,v.next_budget])));

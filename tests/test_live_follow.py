@@ -78,7 +78,7 @@ class Base(unittest.TestCase):
         path = self.root / "snapshot" / ("close/%s.json" % close_day if close_day else "latest.json")
         path.write_text(json.dumps(doc), encoding="utf-8")
 
-    def receipt(self, parent_id, status, filled=0, rev=None, price="1.000", when=None):
+    def receipt(self, parent_id, status, filled=0, rev=None, price="1.000", when=None, reason_code=None):
         par = self.ledger.db.execute("select * from parent where id=?", (parent_id,)).fetchone()
         rev = rev or (par["last_rev"] + 1)
         final = status in ("FILLED", "PARTIAL_CANCELLED", "CANCELLED", "EXPIRED", "REJECTED")
@@ -91,7 +91,7 @@ class Base(unittest.TestCase):
         amount = sum(float(f["amount_cny"]) for f in fills)
         msg = dict(SCOPE, schema_version="qmt_bridge_v2", client_order_id=parent_id, trade_date=par["trade_date"],
                    symbol=par["symbol"], side=par["side"], event_type="ORDER_STATE", revision=rev, is_final=final,
-                   status=status, reason_code=None, requested_shares=par["shares"], filled_shares=filled,
+                   status=status, reason_code=reason_code, requested_shares=par["shares"], filled_shares=filled,
                    filled_amount_cny="%.2f" % amount, filled_avg_price=("%.9f" % (amount / filled)) if filled else None,
                    fee_cny="0.00", fee_source="ESTIMATED",
                    children=[dict(attempt_id="a1", submitted_shares=par["shares"], state=child_state)],
@@ -812,4 +812,294 @@ class StagedAddTests(Base):
         self.go()
         cyc = self.ledger.cycles()["v22:512480.SH:2026-12-07"]
         self.assertEqual((cyc["owned"], cyc["buy_done"], cyc["add_done"]), (20000, 1, 1))
+
+    def _add_tranche2(self, pos, qty=5000, price="0.985"):
+        pos["book"]["fills"].append(dict(action="BUY", quantity=qty, raw_price=price, price=price))
+        pos["book"]["lots"].append(dict(remaining=qty, sellable_from="2026-12-08"))
+        pos.update(latest_buy_price=price, tranche_count=2)
+
+    def _add_shares(self):
+        return [r[0] for r in self.ledger.db.execute(
+            "select shares from parent where side='BUY' and attempt=1 order by emitted_at")]
+
+    def _reset_state(self):
+        self.positions.clear()
+        for tbl in ("parent", "live_cycle", "add_intent", "skipped_cycle", "manual_lock", "receipt", "cancel_outbox"):
+            self.ledger.db.execute(f"delete from {tbl}")
+        self.ledger.db.commit()
+        for q in ("pending", "pending_archive", "control", "receipts", "receipts_archive"):
+            for f in (self.root / q).glob("*.json"):
+                f.unlink()
+
+    def test_zero_base_rejected_or_expired_blocks_orphan_add(self):
+        for status in ("REJECTED", "EXPIRED"):
+            with self.subTest(status=status):
+                self._reset_state()
+                self.positions.append(sim("512480.SH", at(9, 41), 5000, 5000))
+                self.heartbeat(); self.snap()
+                self.go()
+                pid0 = self.pending()[0]["client_order_id"]
+                self.receipt(pid0, status, filled=0)
+                self.go()
+                self._add_tranche2(self.positions[0])
+                self.now += timedelta(minutes=35)
+                self.heartbeat(); self.snap()
+                r = self.go()
+                self.assertEqual(self._add_shares(), [], status)
+                self.assertIn("512480.SH: ADD_SKIP_NO_BASE_POSITION", r["blocked"])
+                cyc = self.ledger.cycles()["v22:512480.SH:2026-12-07"]
+                self.assertEqual((cyc["owned"], cyc["buy_done"], cyc["add_done"]), (0, 1, 1))
+                self.assertEqual(self.ledger.add_intent("v22:512480.SH:2026-12-07")["reason"],
+                                 "SKIP_NO_BASE_POSITION")
+
+    def test_partial_base_fill_caps_add_at_independent_authorization(self):
+        self.positions.append(sim("512480.SH", at(9, 41), 5000, 5000))
+        self.heartbeat(); self.snap()
+        self.go()
+        pid0 = self.pending()[0]["client_order_id"]
+        self.receipt(pid0, "SUBMITTED")
+        self.go()
+        self.now += timedelta(seconds=11)
+        self.heartbeat(); self.snap()
+        self.go()
+        self.receipt(pid0, "PARTIAL_CANCELLED", filled=3000)
+        self.go()
+        self._add_tranche2(self.positions[0])
+        self.now += timedelta(minutes=35)
+        self.heartbeat(); self.snap()
+        r = self.go()
+        self.assertEqual(self._add_shares(), [10000], r)
+        self.assertEqual(self.ledger.add_intent("v22:512480.SH:2026-12-07")["state"], "EMITTED")
+
+    def test_late_initial_sync_with_two_tranches_blocks_merged_buy(self):
+        pos = sim("512480.SH", at(9, 41), 5000, 5000)
+        self._add_tranche2(pos)
+        self.positions.append(pos)
+        self.heartbeat(); self.snap()
+        r = self.go()
+        self.assertEqual(self.pending(), [])
+        self.assertIn("512480.SH: MULTI_TRANCHE_SYNC_BLOCKED", r["blocked"])
+        self.assertIn("v22:512480.SH:2026-12-07", self.ledger.skipped())
+
+    def test_cancel_pending_waits_for_final_receipt_and_rechecks_once(self):
+        self.positions.append(sim("512480.SH", at(9, 41), 5000, 5000))
+        self.heartbeat(); self.snap()
+        self.go()
+        pid0 = self.pending()[0]["client_order_id"]
+        self.receipt(pid0, "SUBMITTED")
+        self.go()
+        self.now += timedelta(seconds=11)
+        self.heartbeat(); self.snap()
+        self.go()
+        self._add_tranche2(self.positions[0])
+        for step in (1, 24, 28):
+            self.now += timedelta(seconds=step)
+            self.heartbeat(); self.snap()
+            self.go()
+            self.assertEqual(self._add_shares(), [])
+        intent = self.ledger.add_intent("v22:512480.SH:2026-12-07")
+        self.assertEqual((intent["state"], intent["reason"]), ("WAIT_BASE_FINAL", "BASE_CANCEL_PENDING"))
+        # Simulate restart before final receipt arrives.
+        self.f = LiveFollower(self.cfg, self.store, self.ledger, now_fn=lambda: self.now)
+        self.now += timedelta(seconds=1)
+        self.receipt(pid0, "FILLED", filled=10000, rev=3)
+        self.heartbeat(); self.snap()
+        self.go()
+        self.assertEqual(self._add_shares(), [10000])
+        # Duplicate final receipt must not emit a second add.
+        self.receipt(pid0, "FILLED", filled=10000, rev=3)
+        self.go()
+        self.assertEqual(self._add_shares(), [10000])
+
+    def test_cancel_pending_explicit_server_cancel_partial_and_zero(self):
+        for filled, expected in ((3000, [10000]), (0, [])):
+            with self.subTest(filled=filled):
+                self._reset_state()
+                self.positions.append(sim("512480.SH", at(9, 41), 5000, 5000))
+                self.heartbeat(); self.snap()
+                self.go()
+                pid0 = self.pending()[0]["client_order_id"]
+                self.receipt(pid0, "SUBMITTED")
+                self.go()
+                self.now += timedelta(seconds=11)
+                self.heartbeat(); self.snap()
+                self.go()
+                self._add_tranche2(self.positions[0])
+                self.heartbeat(); self.snap()
+                self.go()
+                self.assertEqual(self._add_shares(), [])
+                status = "PARTIAL_CANCELLED" if filled else "CANCELLED"
+                self.receipt(pid0, status, filled=filled, rev=3, reason_code="SERVER_CANCEL")
+                self.heartbeat(); self.snap()
+                self.go()
+                self.assertEqual(self._add_shares(), expected)
+
+    def test_cancel_pending_aborted_when_cycle_exits(self):
+        self.positions.append(sim("512480.SH", at(9, 41), 5000, 5000))
+        self.heartbeat(); self.snap()
+        self.go()
+        pid0 = self.pending()[0]["client_order_id"]
+        self.receipt(pid0, "SUBMITTED")
+        self.go()
+        self.now += timedelta(seconds=11)
+        self.heartbeat(); self.snap()
+        self.go()
+        self._add_tranche2(self.positions[0])
+        self.heartbeat(); self.snap()
+        self.go()
+        self.assertEqual(self.ledger.add_intent("v22:512480.SH:2026-12-07")["state"], "WAIT_BASE_FINAL")
+        self.positions[0]["status"] = "WAIT_EXIT"
+        self.heartbeat(); self.snap()
+        self.go()
+        self.receipt(pid0, "FILLED", filled=10000, rev=3)
+        self.heartbeat(); self.snap()
+        self.go()
+        self.assertEqual(self._add_shares(), [])
+        self.assertEqual(self.ledger.add_intent("v22:512480.SH:2026-12-07")["reason"], "CYCLE_EXITING")
+
+    def test_single_cap_headroom_caps_add_below_tranche2_auth(self):
+        # Single cap = 50,000 * 0.255 = 12,750 CNY. With k=1, base filled=3,000 and add auth=10,000 exceeds single_cap.
+        self.positions.append(sim("512480.SH", at(9, 41), 5000, 5000))
+        self.heartbeat(); self.snap(total="50000", cash="50000")
+        self.go()
+        pid0 = self.pending()[0]["client_order_id"]
+        self.receipt(pid0, "SUBMITTED")
+        self.go()
+        self.now += timedelta(seconds=11)
+        self.heartbeat(); self.snap(total="50000", cash="50000")
+        self.go()
+        self.receipt(pid0, "PARTIAL_CANCELLED", filled=3000, reason_code="SERVER_CANCEL")
+        self.go()
+        self._add_tranche2(self.positions[0], qty=10000, price="0.995")
+        self.now += timedelta(minutes=35)
+        self.heartbeat(); self.snap(total="50000", cash="50000")
+        r = self.go()
+        self.assertEqual(self._add_shares(), [])
+        self.assertIn("512480.SH: ADD_FUSE_SINGLE_CAP", r["blocked"])
+
+    def test_manual_lock_blocks_add_without_auto_unlock(self):
+        self.positions.append(sim("512480.SH", at(9, 41), 5000, 5000))
+        self.heartbeat(); self.snap()
+        self.go()
+        pid0 = self.pending()[0]["client_order_id"]
+        self.receipt(pid0, "PARTIAL_CANCELLED", filled=3000, reason_code="EXTERNAL_CANCEL")
+        self.go()
+        self._add_tranche2(self.positions[0])
+        self.now += timedelta(minutes=35)
+        self.heartbeat(); self.snap()
+        r = self.go()
+        self.assertEqual(self._add_shares(), [])
+        self.assertIn("512480.SH: MANUAL_INTERVENTION", r["blocked"])
+        self.assertIn("v22:512480.SH:2026-12-07", self.ledger.manual_locks("2026-12-07"))
+
+    def test_d3b_projection_uses_raw_price_and_caps_limit_price(self):
+        pos = sim("515980.SH", at(9, 41, 15), 5000, 5000, price="0.7460746")
+        valid_until = (self.now + timedelta(seconds=18)).isoformat()
+        pos.update(
+            raw_buy_price="0.746",
+            latest_raw_buy_price="0.746",
+            opportunity_id="opp-515980-01",
+            entry_anchor_price="0.744",
+            entry_cap_price="0.746",
+            entry_valid_until=valid_until,
+            entry_auth={
+                "opportunity_id": "opp-515980-01",
+                "raw_buy_price": "0.746",
+                "anchor_price": "0.744",
+                "cap_price": "0.746",
+                "valid_until": valid_until,
+                "current_ask1_cny": "0.745",
+            },
+        )
+        self.positions.append(pos)
+        self.heartbeat(); self.snap()
+        r = self.go()
+        self.assertEqual(len(self.pending()), 1, r)
+        order = self.pending()[0]
+        self.assertEqual(order["ref_price"], "0.746")
+        self.assertEqual(order["limit_price"], "0.746")
+        self.assertEqual(order["max_buy_price"], "0.746")
+        self.assertLessEqual(datetime.fromisoformat(order["expire_at"]), datetime.fromisoformat(valid_until))
+
+    def test_d3b_ask_above_entry_cap_blocks_buy(self):
+        pos = sim("515980.SH", at(9, 41, 15), 5000, 5000, price="0.745")
+        valid_until = (self.now + timedelta(seconds=25)).isoformat()
+        pos.update(
+            raw_buy_price="0.745",
+            entry_cap_price="0.746",
+            entry_valid_until=valid_until,
+            entry_auth={"cap_price": "0.746", "valid_until": valid_until, "current_ask1_cny": "0.749"},
+        )
+        self.positions.append(pos)
+        self.heartbeat(); self.snap()
+        r = self.go()
+        self.assertEqual(self.pending(), [])
+        self.assertIn("515980.SH: ASK_ABOVE_ENTRY_CAP", r["blocked"])
+
+    def test_d3b_entry_auth_expired_blocks_buy(self):
+        pos = sim("515980.SH", at(9, 41, 15), 5000, 5000, price="0.745")
+        valid_until = (self.now + timedelta(seconds=4)).isoformat()
+        pos.update(
+            raw_buy_price="0.745",
+            entry_cap_price="0.746",
+            entry_valid_until=valid_until,
+            entry_auth={"cap_price": "0.746", "valid_until": valid_until, "current_ask1_cny": "0.745"},
+        )
+        self.positions.append(pos)
+        self.heartbeat(); self.snap()
+        r = self.go()
+        self.assertEqual(self.pending(), [])
+        self.assertIn("515980.SH: ENTRY_AUTH_EXPIRED", r["blocked"])
+        self.assertIn("v22:515980.SH:2026-12-07", self.ledger.skipped())
+
+    def test_d3b_submitted_base_past_auth_deadline_emits_cancel(self):
+        pos = sim("515980.SH", at(9, 41, 15), 5000, 5000, price="0.745")
+        valid_until = (self.now + timedelta(seconds=8)).isoformat()
+        pos.update(
+            raw_buy_price="0.745",
+            entry_cap_price="0.746",
+            entry_valid_until=valid_until,
+            entry_auth={"cap_price": "0.746", "valid_until": valid_until, "current_ask1_cny": "0.745"},
+        )
+        self.positions.append(pos)
+        self.heartbeat(); self.snap()
+        self.go()
+        pid0 = self.pending()[0]["client_order_id"]
+        self.receipt(pid0, "SUBMITTED")
+        self.go()
+        self.now += timedelta(seconds=9)
+        self.heartbeat(); self.snap()
+        r = self.go()
+        self.assertEqual(len(r["cancels"]), 1, r)
+        ctl = self.controls()[0]
+        self.assertEqual(ctl["reason_code"], "AUTH_DEADLINE")
+
+    def test_d3b_add_tranche2_keeps_independent_pricing_and_validity(self):
+        pos = sim("515980.SH", at(9, 41, 15), 5000, 5000, price="0.745")
+        base_valid_until = (self.now + timedelta(seconds=25)).isoformat()
+        pos.update(
+            raw_buy_price="0.745",
+            entry_cap_price="0.746",
+            entry_valid_until=base_valid_until,
+            entry_auth={"cap_price": "0.746", "valid_until": base_valid_until, "current_ask1_cny": "0.745"},
+        )
+        self.positions.append(pos)
+        self.heartbeat(); self.snap()
+        self.go()
+        pid0 = self.pending()[0]["client_order_id"]
+        self.receipt(pid0, "FILLED", filled=self.pending()[0]["target_shares"], price="0.745")
+        self.go()
+        # Move well past tranche-1 valid_until and add tranche-2 at 0.750 (above tranche-1 cap 0.746).
+        self.now += timedelta(minutes=35)
+        self._add_tranche2(pos, qty=5000, price="0.750")
+        pos["latest_raw_buy_price"] = "0.750"
+        self.heartbeat(); self.snap()
+        r = self.go()
+        self.assertEqual(len(self.pending()), 1, r)
+        add_order = self.pending()[0]
+        self.assertEqual(add_order["ref_price"], "0.750")
+        self.assertGreater(datetime.fromisoformat(add_order["expire_at"]),
+                           datetime.fromisoformat(base_valid_until))
+        self.assertGreater(float(add_order["limit_price"]), 0.746)
+
 

@@ -211,12 +211,18 @@ def buy(book, rules, quantity, price, day, next_day, *, previous_amount=0, previ
     with localcontext(PRECISION):
         quantity = integer(quantity)
         if actual is None:
-            p = rules.execution_price(price, sell=False)
+            raw_px = decimal(price)
+            p = rules.execution_price(raw_px, sell=False)
+            trade_amount = money(quantity * raw_px)
             amount = money(quantity * p)
+            slippage_cny = abs(amount - trade_amount)
             fee = rules.fee(previous_amount + amount) - previous_fee
         else:
-            p = decimal(price)
+            raw_px = decimal(price)
+            p = raw_px
             amount, fee = actual
+            trade_amount = amount
+            slippage_cny = Decimal("0.00")
         if fee < 0:
             raise ValueError("inconsistent cumulative order fee")
         cash = decimal(book["cash"]) - amount - fee
@@ -226,7 +232,16 @@ def buy(book, rules, quantity, price, day, next_day, *, previous_amount=0, previ
             sellable_from=next_day.isoformat() if next_day else None, remaining=quantity,
             basis=str(amount + fee)))
         book["cash"] = str(cash)
-        return dict(quantity=quantity, price=str(p), amount=str(amount), fee=str(fee))
+        return dict(
+            quantity=quantity,
+            price=str(p),
+            amount=str(amount),
+            fee=str(fee),
+            raw_price=str(raw_px),
+            trade_amount=str(trade_amount),
+            slippage_cny=str(slippage_cny),
+            cost_model_version="slippage-separated-v1",
+        )
 
 
 def affordable(cash, rules, raw, unit, *, previous_amount=0, previous_fee=0):

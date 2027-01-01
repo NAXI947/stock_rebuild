@@ -3,6 +3,7 @@ from contextlib import closing
 import http.client
 import math
 import re
+import select
 from threading import Lock
 from time import monotonic
 from urllib.parse import urlsplit, urlunsplit
@@ -22,12 +23,24 @@ class ProviderHTTPError(ProviderFailure):
     pass
 
 
+def _socket_stale(sock):
+    """Detect peer-closed (FIN/EOF) or unexpected leftover bytes on an idle keep-alive socket."""
+    if sock is None:
+        return True
+    try:
+        readable, _, _ = select.select([sock], [], [], 0)
+        return bool(readable)
+    except (OSError, ValueError):
+        return True
+
+
 class ProviderSession:
     """Keep one idle connection for a single serialized feed owner.
 
     Every call still sends exactly one physical request. A failed exchange discards
     the connection and is reported without a hidden retry; a connection idle for
-    longer than ``idle_seconds`` is replaced before the request is sent.
+    longer than ``idle_seconds`` or showing readable EOF/noise is replaced before
+    the request is sent.
     """
 
     def __init__(self, idle_seconds=SESSION_IDLE_SECONDS):
@@ -35,6 +48,8 @@ class ProviderSession:
             raise ValueError("invalid session idle bound")
         self.idle_seconds = idle_seconds
         self.opened = 0
+        self.stale_discarded = 0
+        self.last_diagnostics = None
         self._lock = Lock()
         self._origin = None
         self._connection = None
@@ -56,12 +71,16 @@ class ProviderSession:
     def _acquire(self, origin, factory):
         connection = self._connection
         if (connection is not None and self._origin == origin and connection.sock is not None
-                and monotonic() - self._last_used <= self.idle_seconds):
-            return connection, False
+                and self._last_used is not None):
+            idle_sec = monotonic() - self._last_used
+            if idle_sec <= self.idle_seconds and not _socket_stale(connection.sock):
+                return connection, False, round(idle_sec * 1000, 1)
+            if idle_sec <= self.idle_seconds:
+                self.stale_discarded += 1
         self._discard()
         self._connection, self._origin = factory(), origin
         self.opened += 1
-        return self._connection, True
+        return self._connection, True, None
 
 
 def post_json(url, payload, *, headers=(), timeout=12, protocols="=https", session=None):
@@ -102,7 +121,21 @@ def _request_json(method, url, payload, *, headers, timeout, protocols, session=
         request_headers[name] = value
     data = encode(payload).encode("utf-8") if method == "POST" else None
     target = urlunsplit(("", "", address.path or "/", address.query, ""))
-    deadline = monotonic() + timeout
+    started = monotonic()
+    deadline = started + timeout
+    diag = {
+        "phase": "lock_wait",
+        "fresh_connection": None,
+        "reused_idle_ms": None,
+        "lock_wait_ms": 0.0,
+        "connect_ms": None,
+        "send_ms": None,
+        "ttfb_ms": None,
+        "read_ms": None,
+        "decode_ms": None,
+        "wire_bytes": 0,
+        "stale_discarded": session.stale_discarded if session is not None else 0,
+    }
 
     def remaining():
         left = deadline - monotonic()
@@ -117,14 +150,24 @@ def _request_json(method, url, payload, *, headers, timeout, protocols, session=
 
     try:
         if session is None:
+            diag["fresh_connection"] = True
             with closing(open_connection()) as connection:
-                raw, encoding, _ = _exchange(connection, True, method, target, data, request_headers, remaining)
+                raw, encoding, _ = _exchange(connection, True, method, target, data, request_headers, remaining, diag)
         else:
-            with session._lock:
-                connection, fresh = session._acquire((address.scheme, address.hostname, port), open_connection)
+            t_lock = monotonic()
+            acquired = session._lock.acquire(timeout=remaining())
+            diag["lock_wait_ms"] = round((monotonic() - t_lock) * 1000, 1)
+            if not acquired:
+                raise TimeoutError()
+            try:
+                connection, fresh, idle_ms = session._acquire(
+                    (address.scheme, address.hostname, port), open_connection)
+                diag["fresh_connection"] = fresh
+                diag["reused_idle_ms"] = idle_ms
+                diag["stale_discarded"] = session.stale_discarded
                 try:
-                    raw, encoding, reusable = _exchange(connection, fresh, method, target, data, request_headers,
-                                                        remaining)
+                    raw, encoding, reusable = _exchange(
+                        connection, fresh, method, target, data, request_headers, remaining, diag)
                 except BaseException:
                     session._discard()
                     raise
@@ -132,24 +175,69 @@ def _request_json(method, url, payload, *, headers, timeout, protocols, session=
                     session._last_used = monotonic()
                 else:
                     session._discard()
-    except (OSError, http.client.HTTPException):
-        raise ProviderHTTPError("provider connection or timeout", kind='CONNECTION_FAILED') from None
+            finally:
+                session._lock.release()
+    except ProviderHTTPError as exc:
+        diag["elapsed_ms"] = round((monotonic() - started) * 1000, 1)
+        diag["error_class"] = type(exc).__name__
+        if session is not None:
+            session.last_diagnostics = dict(diag)
+        if exc.kind == "CONNECTION_FAILED":
+            details = dict(exc.details) if isinstance(exc.details, dict) else {}
+            details["diagnostics"] = dict(diag)
+            raise ProviderHTTPError(str(exc), kind=exc.kind, details=details) from None
+        raise
+    except (OSError, http.client.HTTPException) as exc:
+        diag["elapsed_ms"] = round((monotonic() - started) * 1000, 1)
+        diag["error_class"] = type(exc).__name__
+        if session is not None:
+            session.last_diagnostics = dict(diag)
+        raise ProviderHTTPError(
+            f"provider connection or timeout ({diag['phase']})",
+            kind='CONNECTION_FAILED',
+            details={"diagnostics": dict(diag)},
+        ) from None
+    diag["phase"] = "decode"
+    t_dec = monotonic()
     body = _decode(raw, encoding)
+    diag["decode_ms"] = round((monotonic() - t_dec) * 1000, 1)
+    diag["elapsed_ms"] = round((monotonic() - started) * 1000, 1)
+    diag["phase"] = "ok"
+    if session is not None:
+        session.last_diagnostics = dict(diag)
     try:
         return document(body)
     except (ValueError, UnicodeError):
-        raise ProviderHTTPError("provider response was not JSON", kind='INVALID_JSON') from None
+        raise ProviderHTTPError(
+            "provider response was not JSON",
+            kind='INVALID_JSON',
+            details={"diagnostics": dict(diag)},
+        ) from None
 
 
-def _exchange(connection, fresh, method, target, data, headers, remaining):
+def _exchange(connection, fresh, method, target, data, headers, remaining, diag=None):
     if fresh:
+        if diag is not None:
+            diag["phase"] = "connect"
+        t0 = monotonic()
         connection.connect()
+        if diag is not None:
+            diag["connect_ms"] = round((monotonic() - t0) * 1000, 1)
     transport = connection.sock
+    if diag is not None:
+        diag["phase"] = "send"
+    t0 = monotonic()
     transport.settimeout(remaining())
     connection.request(method, target, body=data, headers=headers)
+    if diag is not None:
+        diag["send_ms"] = round((monotonic() - t0) * 1000, 1)
+        diag["phase"] = "ttfb"
+    t0 = monotonic()
     transport.settimeout(remaining())
     # http.client does not redirect or retry; one call is one physical request.
     with connection.getresponse() as response:
+        if diag is not None:
+            diag["ttfb_ms"] = round((monotonic() - t0) * 1000, 1)
         if response.status != 200:
             details = {'http_status': response.status}
             if response.status == 429:
@@ -168,6 +256,9 @@ def _exchange(connection, fresh, method, target, data, headers, remaining):
                 raise ProviderHTTPError("invalid provider content length", kind='FIELD_MISMATCH') from None
             if length > MAX_BYTES:
                 raise ProviderHTTPError("provider response exceeded size bound", kind='RESPONSE_TOO_LARGE')
+        if diag is not None:
+            diag["phase"] = "read"
+        t_read = monotonic()
         body = bytearray()
         while not response.isclosed():
             transport.settimeout(remaining())
@@ -177,6 +268,9 @@ def _exchange(connection, fresh, method, target, data, headers, remaining):
             body.extend(chunk)
             if len(body) > MAX_BYTES:
                 raise ProviderHTTPError("provider response exceeded size bound", kind='RESPONSE_TOO_LARGE')
+        if diag is not None:
+            diag["read_ms"] = round((monotonic() - t_read) * 1000, 1)
+            diag["wire_bytes"] = len(body)
         if length is not None and not response.chunked and len(body) != length:
             raise ProviderHTTPError("provider response was incomplete", kind='INCOMPLETE_RESPONSE')
         reusable = not response.will_close

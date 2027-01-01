@@ -5,6 +5,7 @@ from decimal import Decimal
 import os
 import re
 
+from . import entry_guard
 from . import ratchet_v22 as exits
 from .exit_thresholds import _account, _json, effective_date, ThresholdError as Error, CUTOFF
 from .ledger import encode, fingerprint
@@ -14,6 +15,7 @@ MODES = ("LEGACY_CONDITIONAL_EXEMPT", "STRICT_SAME_DAY", "EXEMPT_NEW_STRENGTHEN"
 LIMITS = {"BEAR_DEFENSE": (2, "0.40"), "RANGE_ROTATION": (3, "0.70"), "BULL_OFFENSE": (5, "0.90")}
 VALIDATOR = "etf-policy-1"
 V2 = "etf-policy-2"
+V3 = "etf-policy-3"
 
 
 def enabled(feature):
@@ -34,12 +36,16 @@ def defaults(revision=None):
 
 
 def validator(raw):
+    if isinstance(raw, dict) and "entry_guard" in raw:
+        return V3
     return V2 if isinstance(raw,dict) and "stop_recovery" in raw else VALIDATOR
 
 
 def normalize_policy(raw_policy, validator, frozen_revision):
     """Resolve revision defaults on a copy. Never expand persisted P0 / v1 events."""
     raw = deepcopy(raw_policy or defaults(frozen_revision))
+    if validator == V3:
+        return validate(raw, V3)
     if validator == V2:
         return validate(raw, V2)
     revision = frozen_revision or {}
@@ -72,7 +78,17 @@ def validate(raw, schema=None):
         return Decimal(x)
 
     schema = schema or validator(raw)
-    require(schema in (VALIDATOR,V2) and schema == validator(raw))
+    require(schema in (VALIDATOR,V2,V3) and schema == validator(raw))
+    if schema == V3:
+        require(isinstance(raw, dict) and "entry_guard" in raw)
+        try:
+            entry_guard.validate_entry_guard(raw["entry_guard"])
+        except (ValueError, TypeError, ArithmeticError):
+            raise Error("INVALID_ENTRY_GUARD") from None
+        v2_part = {k: v for k, v in raw.items() if k != "entry_guard"}
+        validated = validate(v2_part, V2)
+        validated["entry_guard"] = deepcopy(raw["entry_guard"])
+        return validated
     if schema == V2:
         check(raw,normalize_policy(None,VALIDATOR,None))
         priority,staged,stop = (raw[k].copy() for k in ("priority_guard","staged_entry","stop_recovery"))
@@ -112,8 +128,8 @@ def validate(raw, schema=None):
 def apply_policy(state, change, at):
     v = change["version"]
     policy = validate(change["policy"],change.get("validator"))
-    if validator(policy)==V2 and not exits.is_v226(state.get("strategy_revision")):
-        raise ValueError("v2 requires v226")
+    if validator(policy) in (V2, V3) and not exits.is_v226(state.get("strategy_revision")):
+        raise ValueError("v2/v3 requires v226")
     if (type(v) is not int or v <= state.get("policy_version",0) or
             fingerprint(policy) != change["sha256"] or not exits.is_v225(state.get("strategy_revision"))):
         raise ValueError("incompatible strategy policy")
@@ -218,7 +234,7 @@ def handle(ledger, action, body, now=None):
         else:
             policy = validate(body["policy"])
             schema = validator(policy)
-            if schema==V2 and not exits.is_v226(revision):
+            if schema in (V2, V3) and not exits.is_v226(revision):
                 raise Error("REQUIRES_V226",409)
             digest = fingerprint(policy)
             if action=="schedule":
@@ -243,10 +259,21 @@ def handle(ledger, action, body, now=None):
         top = history[0]["version"] if history else 0
         token = fingerprint([ns,schema,revision,digest,version,top,(pending or {}).get("version"),day])
         if action=="preview":
-            return dict(preview_id=token,allocation=allocation(state,policy),effective_date=day,replacing=(pending or {}).get("version"),
-                        changed=[k for k in policy if (normalize_policy(active,validator(active),revision) if schema==V2 else active).get(k)!=policy[k]],current_version=version,
+            preview_resp = dict(preview_id=token,allocation=allocation(state,policy),effective_date=day,replacing=(pending or {}).get("version"),
+                        changed=[k for k in policy if (normalize_policy(active,validator(active),revision) if schema in (V2, V3) else active).get(k)!=policy[k]],current_version=version,
                         deferred="PENDING_BUY" if pending_buy(state) else None,
                         existing_positions=sorted(state.get("positions",{})),policy=policy)
+            if schema == V3:
+                anchors = [
+                    dict(etf=o["etf"], anchor_price=(o.get("candidate") or {}).get("reference_price"))
+                    for o in state.get("orders", [])
+                    if o.get("action") == "BUY" and o.get("state") == "PENDING"
+                    and (o.get("candidate") or {}).get("reference_price")
+                ]
+                if not anchors:
+                    anchors = [dict(etf="EXAMPLE", anchor_price="0.744")]
+                preview_resp["entry_guard_preview"] = entry_guard.entry_guard_preview_items(anchors, policy["entry_guard"])
+            return preview_resp
         if action!="schedule" or body["preview_id"]!=token:
             raise Error("PREVIEW_EXPIRED",409)
         reason = body["reason"]
@@ -270,7 +297,7 @@ def due(conn, ns, day, state):
     current = state.get("strategy_revision") or {}
     # A later v225 may switch just before this premarket. Its fixed risk/fallback settings
     # stay authoritative, while the pending complete policy owns its editable fields.
-    compatible = exits.is_v225(current) and current["id"]>=revision and (schema!=V2 or exits.is_v226(current))
+    compatible = exits.is_v225(current) and current["id"]>=revision and (schema not in (V2, V3) or exits.is_v226(current))
     issue = "PENDING_BUY" if pending_buy(state) else None if compatible else "REVISION_REQUIRED"
     if issue:
         conn.execute("UPDATE strategy_policies SET deferred=%s WHERE ns=%s AND version=%s",(issue,ns,version))

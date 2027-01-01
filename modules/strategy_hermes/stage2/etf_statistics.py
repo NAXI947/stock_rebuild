@@ -9,6 +9,7 @@ from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from pathlib import Path
+from threading import Lock
 from time import sleep
 from urllib.parse import urlencode
 
@@ -541,19 +542,80 @@ def stored_rows(ledger, codes, at):
     return daily, factors
 
 
+_OVERLAY_CACHE_LOCK = Lock()
+_OVERLAY_CACHE = {}
+_OVERLAY_CACHE_LIMIT = 4
+
+
+def clear_overlay_cache():
+    with _OVERLAY_CACHE_LOCK:
+        _OVERLAY_CACHE.clear()
+
+
+def _overlay_watermarks(ledger, at, calendar):
+    obs_days = history_window(calendar, at, size=OBSERVED_SESSIONS)
+    obs_start = datetime.combine(obs_days[0], time(0), CHINA) if obs_days else at
+    with ledger._connect() as conn, conn.transaction():
+        conn.execute("SET TRANSACTION READ ONLY")
+        wm_daily = conn.execute(
+            """SELECT count(*), max(collected_at), max(batch_id) FROM supplier_market_batches
+               WHERE provider=%s AND endpoint=ANY(%s) AND collected_at<=%s AND collected_at>=%s""",
+            (PROVIDER, [DAILY, ADJUSTMENT], at, at - HISTORY_LOOKBACK),
+        ).fetchone()
+        wm_quotes = conn.execute(
+            """SELECT count(*), max(collected_at), max(batch_id) FROM supplier_market_batches
+               WHERE provider=%s AND endpoint='quotes' AND collected_at<=%s AND collected_at>=%s""",
+            (PROVIDER, at, obs_start),
+        ).fetchone()
+    return (
+        (wm_daily[0], wm_daily[1].isoformat() if wm_daily[1] else None, wm_daily[2]),
+        (wm_quotes[0], wm_quotes[1].isoformat() if wm_quotes[1] else None, wm_quotes[2]),
+    )
+
+
 def overlay_mapping(ledger, mapping, calendar, at):
-    """Read stored history only, without changing persisted mapping or trading rules."""
+    """Read stored history only with point-in-time watermark caching; shallow-copy unchanged weights/sectors."""
     codes = sorted(mapping["products"])
     if not codes:
         return mapping
-    daily, factors = stored_rows(ledger, codes, at)
-    turnover = observed_turnover(ledger, codes, calendar, at)
-    result = deepcopy(mapping)
-    for code, product in result["products"].items():
-        if not CODE.fullmatch(code):
-            continue
-        product["recommendation_stats"] = derive(code,daily.get(code, ()),factors.get(code, ()),calendar,at)
-        product["observed_turnover"] = turnover.get(code, [])
+    cache_key = None
+    if hasattr(ledger, "_connect"):
+        try:
+            wms = _overlay_watermarks(ledger, at, calendar)
+            win = tuple(d.isoformat() for d in history_window(calendar, at))
+            obs_win = tuple(d.isoformat() for d in history_window(calendar, at, size=OBSERVED_SESSIONS))
+            cache_key = (getattr(ledger, "ns", ""), tuple(codes), at.astimezone(CHINA).date().isoformat(), win, obs_win, wms)
+        except Exception:
+            cache_key = None
+    cached = None
+    if cache_key is not None:
+        with _OVERLAY_CACHE_LOCK:
+            cached = _OVERLAY_CACHE.get(cache_key)
+    if cached is not None:
+        derived_by_code, turnover_by_code = cached
+    else:
+        daily, factors = stored_rows(ledger, codes, at)
+        turnover_by_code = observed_turnover(ledger, codes, calendar, at)
+        derived_by_code = {
+            code: derive(code, daily.get(code, ()), factors.get(code, ()), calendar, at)
+            for code in codes if CODE.fullmatch(code)
+        }
+        if cache_key is not None:
+            with _OVERLAY_CACHE_LOCK:
+                while len(_OVERLAY_CACHE) >= _OVERLAY_CACHE_LIMIT:
+                    _OVERLAY_CACHE.pop(next(iter(_OVERLAY_CACHE)))
+                _OVERLAY_CACHE[cache_key] = (derived_by_code, turnover_by_code)
+    result = dict(mapping)
+    products = {}
+    for code, product in mapping["products"].items():
+        if CODE.fullmatch(code):
+            copy_p = dict(product)
+            copy_p["recommendation_stats"] = deepcopy(derived_by_code[code])
+            copy_p["observed_turnover"] = deepcopy(turnover_by_code.get(code, []))
+            products[code] = copy_p
+        else:
+            products[code] = product
+    result["products"] = products
     return result
 
 

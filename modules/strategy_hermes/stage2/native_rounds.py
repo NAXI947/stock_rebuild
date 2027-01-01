@@ -721,6 +721,54 @@ class NativeAnalyst(OctopAnalyst):
 
 
 RETENTION_ENV = 'HERMES_DIRECTION_RETENTION'
+LIGHT_ENV = 'HERMES_LIGHT_ROUNDS'
+
+
+def light_rounds_enabled():
+    """on: expose inter-round light observations as read-only preheat context in formal rounds."""
+    return os.environ.get(LIGHT_ENV, 'off').strip().lower() in ('1', 'true', 'on', 'yes')
+
+
+def _read_inter_round_watch(ledger, day, cutoff):
+    """Read-only summary of latest RECORDED light observation (excluding 14:50 exit watch) and minute scan."""
+    if not light_rounds_enabled() or not hasattr(ledger, '_connect'):
+        return None
+    try:
+        from .opportunity_scan import latest_scan
+
+        with ledger._connect() as conn:
+            light_row = None
+            if (conn.execute("SELECT to_regclass('native_light_round_jobs')").fetchone() or [None])[0]:
+                light_row = conn.execute(
+                    """SELECT run_id::text, slot, scan_id, observations
+                       FROM native_light_round_jobs
+                       WHERE ns=%s AND trade_date=%s AND state='RECORDED'
+                         AND slot <> '14:50' AND updated_at <= %s
+                       ORDER BY slot DESC, updated_at DESC LIMIT 1""",
+                    (ledger.ns, day, cutoff),
+                ).fetchone()
+            scan = None
+            if (conn.execute("SELECT to_regclass('opportunity_scans')").fetchone() or [None])[0]:
+                found = latest_scan(conn, ledger.ns, day)
+                if found and moment(found['source_at']) <= cutoff:
+                    scan = found
+        if light_row is None and scan is None:
+            return None
+        obs = _decode(light_row[3]) if light_row else []
+        obs_list = obs if isinstance(obs, list) else []
+        return {
+            'trade_authorized': False,
+            'usage_note': '轮间轻观察与分钟扫描仅作升温/风险预热参考，不产生买卖授权；本轮 fact_refs 须严格取自本轮 fact_catalog。',
+            'light_slot': light_row[1] if light_row else None,
+            'light_run_id': light_row[0] if light_row else None,
+            'scan_id': (light_row[2] if light_row and light_row[2] else (scan['scan_id'] if scan else None)),
+            'scan_minute': scan['source_minute'] if scan else None,
+            'diff_summary': (scan.get('diff_summary') or {}) if scan else {},
+            'observations': obs_list[:20],
+        }
+    except Exception as exc:
+        logging.getLogger(__name__).warning('inter-round watch unavailable: %s', type(exc).__name__)
+        return None
 
 
 def direction_retention_enabled():
@@ -828,6 +876,10 @@ def _prepare_context(queue, cache, args, client, job, now):
                     numeric_contract=request.get('numeric_contract'),
                     etf_selection_contract=request.get('etf_selection_contract'),
                     research_sector_ids=research_sector_ids(sectors))
+    watch = _read_inter_round_watch(ledger, claim.day, cutoff)
+    if watch is not None:
+        request['inter_round_watch'] = watch
+        analysis['inter_round_watch'] = watch
     analysis = _bounded_native_analysis(analysis)
     laps.mark('model_view')
     return dict(calendar=days,mapping=mapping,market=market.body if market else None,

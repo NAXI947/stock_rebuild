@@ -54,6 +54,10 @@ ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE
 | `STK_PEN_ENABLED`、`STK_PEN_SAMPLING`、`STK_PEN_FIXED`、`STK_PEN_EXIT_REPLAY` | 个股穿透验证研究模块（`v1.4`）四阶段开关，默认全部 `false`（同步注入 `stock-backend` 与 `stock-worker`）。仅研究用途，不影响实盘交易与模拟账户；状态源放行门仅要求日级 Tushare `stock_st` 与 `suspend_d` 完整（盘中临停覆盖门禁已忽略，显式事件仍生效）。 |
 | `STK_DUAL_MODE` | 默认 `off`。启用依赖实时采集、`STK_PEN_ENABLED=true`、`STK_PEN_SAMPLING=true` 及交易日历。先用 `observe` 记录重排与取数，完成时效和请求核对后使用 `paper`。退出时先用 `drain` 撤剩余买单并继续管理持仓，清仓且无在途后切回 `off`。 |
 | `STK_DUAL_EXPERIMENT` | 默认 `baseline`，1–40 个英文、数字、下划线、点或短横线。后端和 worker 使用相同设置，每个新版本使用新实验名。账本和退出参数跨重启保留。 |
+| `STOCK_LIGHT_ROUNDS` | `on` 开启 `D5` 轮间轻观察（后端 MCP 挂载 `stock_hermes_light_*` 三工具、worker `inter_round_watch` 注入正式轮只读参考）；默认 `off`。须配合 `tools/configure_octop_light.py --apply --enable-cron` 在 OCTOP 注册 `10:05/11:05/13:35/14:50` 定时任务。 |
+| `STOCK_OPPORTUNITY_SCAN` | `on` 在 `IntradayBreadth` 每次提交 `018`/`041` 分钟批次后运行 `run_minute_opportunity_scan` 写入 `opportunity_scans`；默认 `off`。 |
+| `STOCK_FAST_DEPTH` | `on` 启用 `QuoteMonitor` 早盘预热/超价等待期 `1–2s` 快速五档（遇 429 或连超时自动退回 `>=5s`）；默认 `off`。 |
+| `STOCK_ASYNC_REPORT_ENRICHMENT` | `on` 启用 `D4` 异步报告补全（`report_enrichments`）；默认 `off`。 |
 
 通过 [发布流程](README.md) 带上设置文件后，核对工作台「运行状态」中的 worker 开关、行情源时间和投递状态。在 OCTOP 中核对专用专家、模型及五个任务。数据库的报告回执、Redis 投递和 QQ 投递分别记录。
 

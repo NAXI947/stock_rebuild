@@ -395,10 +395,21 @@ class IntradayBreadth:
             event = account_event(result)
             store.process(event)
         alert = self._stale_alert(result)
-        return dict(state=result["state"], trigger=result["trigger"], lit_at=result["lit_at"],
-                    evaluated_at=result["evaluated_at"], samples=result["metrics"]["samples"],
-                    stale_reasons=result["stale_reasons"], account_event=event and event["id"],
-                    stale_alert=alert, requests=self.requests)
+        scan_info = None
+        from .opportunity_scan import opportunity_scan_enabled, run_minute_opportunity_scan
+        if opportunity_scan_enabled():
+            try:
+                scan_info = run_minute_opportunity_scan(self.ledger, now.date().isoformat(), now)
+            except Exception as exc:
+                LOG.warning("opportunity scan failed: %s", type(exc).__name__)
+                scan_info = {"state": "UNAVAILABLE", "error": type(exc).__name__}
+        out = dict(state=result["state"], trigger=result["trigger"], lit_at=result["lit_at"],
+                   evaluated_at=result["evaluated_at"], samples=result["metrics"]["samples"],
+                   stale_reasons=result["stale_reasons"], account_event=event and event["id"],
+                   stale_alert=alert, requests=self.requests)
+        if scan_info is not None:
+            out["opportunity_scan"] = scan_info
+        return out
 
     def _stale_alert(self, result):
         params = SYS_RISK_DEFAULTS

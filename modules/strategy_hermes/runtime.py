@@ -130,10 +130,15 @@ def _api(ledger):
     from .etf_maintenance import MaintenanceQueue
     from .stage2.news_rounds import NewsWindows
     native_token = read_token(_file("APP_OCTOP_NATIVE_TOKEN_FILE", "/app/data/octop-native.token"))
+    light_queue = None
+    if os.environ.get("HERMES_LIGHT_ROUNDS", "off").strip().lower() in ("1", "true", "on", "yes"):
+        from .stage2.light_rounds import LightRounds
+        light_queue = LightRounds(ledger, calendar, paused=_paused())
     native = listener(NativeRounds(ledger, calendar, paused=_paused()), native_token,
                       int(os.environ.get("APP_OCTOP_MCP_PORT", "8001")),
                       maintenance=MaintenanceQueue(ledger,calendar,paused=_paused()),
-                      news=NewsWindows(ledger, calendar, paused=_paused()))
+                      news=NewsWindows(ledger, calendar, paused=_paused()),
+                      light=light_queue)
     cleanup = (periodic("workspace-cleanup", lambda _: maintenance.tick(), interval=30, drain_seconds=25)
                if maintenance else nullcontext())
     with _shutdown_event() as stop, native, make_workspace_server("0.0.0.0", port, app) as server, cleanup:

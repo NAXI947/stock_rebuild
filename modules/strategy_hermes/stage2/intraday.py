@@ -76,6 +76,63 @@ def assemble(store, day, previous, tick, pages):
                                 kaipanla=[page["batch"] for page in pages]))
 
 
+def _preheat_priority_codes(ledger, mapping, now):
+    """Prioritize held, pending, scanned watch and light-observed ETFs within the 100-code book cap."""
+    if not hasattr(ledger, "_connect") or getattr(ledger, "origin", None) != "LIVE":
+        return set()
+    priority = set()
+    day = now.date().isoformat()
+    try:
+        import json
+        from .opportunity_scan import latest_scan
+
+        sectors = set()
+        with ledger._connect() as conn:
+            if (conn.execute("SELECT to_regclass('v22_accounts')").fetchone() or [None])[0]:
+                acct = conn.execute("SELECT body FROM v22_accounts WHERE ns=%s", (ledger.ns,)).fetchone()
+                if acct and acct[0]:
+                    st = json.loads(acct[0]) if isinstance(acct[0], (str, bytes)) else acct[0]
+                    priority.update((st.get("positions") or {}).keys())
+                    for order in (st.get("orders") or ()):
+                        if order.get("state") == "PENDING" and order.get("etf"):
+                            priority.add(order["etf"])
+            if (conn.execute("SELECT to_regclass('opportunity_scans')").fetchone() or [None])[0]:
+                scan = latest_scan(conn, ledger.ns, day)
+                if scan and moment(scan["source_at"]) <= now:
+                    for item in (scan.get("items") or ()):
+                        if item.get("category") in ("MUST_KEEP", "FORMAL_DISCOVERY", "SLOPE_WATCH"):
+                            sectors.add(item["sector_id"])
+            if (conn.execute("SELECT to_regclass('native_light_round_jobs')").fetchone() or [None])[0]:
+                rows = conn.execute(
+                    """SELECT observations FROM native_light_round_jobs
+                       WHERE ns=%s AND trade_date=%s AND state='RECORDED' AND updated_at<=%s
+                       ORDER BY updated_at DESC LIMIT 4""",
+                    (ledger.ns, day, now),
+                ).fetchall()
+                for (raw_obs,) in rows:
+                    obs = json.loads(raw_obs) if isinstance(raw_obs, (str, bytes)) else (raw_obs or [])
+                    for row in obs:
+                        if isinstance(row, dict) and row.get("watch_etf"):
+                            priority.add(row["watch_etf"])
+        if sectors and isinstance(mapping, dict):
+            idx_to_codes = {}
+            for code, prod in (mapping.get("products") or {}).items():
+                if isinstance(prod, dict) and prod.get("index_code"):
+                    idx_to_codes.setdefault(prod["index_code"], set()).add(code)
+            for row in ((mapping.get("etf_taxonomy") or {}).get("rows") or ()):
+                if row.get("sector_id") in sectors and row.get("index_code") in idx_to_codes:
+                    priority.update(idx_to_codes[row["index_code"]])
+            for sid, rels in (mapping.get("explicit_relations") or {}).items():
+                if sid in sectors and isinstance(rels, (list, tuple)):
+                    for item in rels:
+                        code = item.get("etf") if isinstance(item, dict) else item
+                        if isinstance(code, str):
+                            priority.add(code)
+    except Exception:
+        return set()
+    return priority
+
+
 def collect_books(ledger, budget, config, mapping, market, now):
     """Optional depth evidence; a missing book never removes a usable quote."""
     from .market_bootstrap import depth_batch
@@ -83,7 +140,8 @@ def collect_books(ledger, budget, config, mapping, market, now):
     from .momentum import MAX_SKEW_SECONDS
 
     eligible = set(instrument_units(mapping, now)) & market.get("quotes", {}).keys()
-    codes = sorted(eligible)[:100]
+    priority = _preheat_priority_codes(ledger, mapping, now)
+    codes = sorted(eligible, key=lambda c: (c not in priority, c))[:100]
     if not codes:
         return dict(status="EMPTY_SCOPE", requested=0, valid=0)
     # Clear any previous round's independently timed books for this requested scope.

@@ -284,3 +284,69 @@ class BatchingTests(IsolatedAsyncioTestCase):
             return request.model_settings.get("reasoning_effort") if request.model_settings else "none"
         req = self.request().override(model=self.model.model_copy(update={"model_name": "custom/new-web-model"}))
         self.assertEqual(await self.guard.awrap_model_call(req, ordinary), "none")
+
+    async def test_light_rounds_tool_boundary_completion_and_quota_fuse(self):
+        import os
+        from types import SimpleNamespace
+
+        p1005 = "执行轮间机会观察 10:05，北京时间10:05。调用 stock_hermes_light_prepare(slot='10:05')。"
+        p1450 = "执行轮间退出信号观察 14:50，北京时间14:50。调用 stock_hermes_light_prepare(slot='14:50')。"
+        self.assertEqual(guard.expected_slot({"messages": [HumanMessage(content=p1005)]}), "light:10:05")
+        self.assertEqual(guard.expected_slot({"messages": [HumanMessage(content=p1450)]}), "light:14:50")
+        self.assertEqual(guard.allowed_tools("light:10:05"), guard.LIGHT_TOOLS)
+        self.assertIsNone(guard.analysis_timeout({"messages": [HumanMessage(content=p1005)]}, "light:10:05"))
+
+        # Tool filter keeps strictly LIGHT_TOOLS and skips formal skill injection.
+        light_prep = f"{guard.SERVER}_stock_hermes_light_prepare"
+        light_sub = f"{guard.SERVER}_stock_hermes_light_submit"
+        req = ModelRequest(
+            model=self.model,
+            system_message=SystemMessage(content=guard.SKILL_MARKER),
+            messages=[HumanMessage(content=p1005)],
+            state={"messages": [HumanMessage(content=p1005)]},
+            tools=[
+                dict(type="function", function=dict(name=guard.SUBMIT_TOOL, parameters={})),
+                dict(type="function", function=dict(name=light_prep, parameters={})),
+                dict(type="function", function=dict(name=light_sub, parameters={})),
+            ],
+        )
+        filtered = self.guard._filter(req)
+        self.assertEqual({guard.name_of(t) for t in filtered.tools}, {light_prep, light_sub})
+        self.assertIn(guard.SKILL_MARKER, filtered.system_message.content)
+
+        # Slot mismatch rejected on prepare; formal submit rejected.
+        bad_slot = SimpleNamespace(
+            state={"messages": [HumanMessage(content=p1005)]},
+            tool_call={"name": light_prep, "args": {"slot": "11:05"}},
+        )
+        with self.assertRaisesRegex(RuntimeError, "STOCK_NATIVE_SLOT_MISMATCH"):
+            self.guard._check_tool(bad_slot)
+        bad_tool = SimpleNamespace(
+            state={"messages": [HumanMessage(content=p1005)]},
+            tool_call={"name": guard.SUBMIT_TOOL, "args": {}},
+        )
+        with self.assertRaisesRegex(RuntimeError, "STOCK_NATIVE_TOOL_NOT_ALLOWED"):
+            self.guard._check_tool(bad_tool)
+
+        # after_agent accepts RECORDED / SKIPPED and rejects uncommitted / FAILED.
+        ok_rec = {"messages": [
+            HumanMessage(content=p1005),
+            ToolMessage(content=json.dumps({"state": "RECORDED", "slot": "10:05", "run_id": "r1"}), name=light_sub, tool_call_id="t1"),
+        ]}
+        self.assertIsNone(self.guard.after_agent(ok_rec, None))
+        ok_skip = {"messages": [
+            HumanMessage(content=p1450),
+            ToolMessage(content=json.dumps({"state": "SKIPPED", "slot": "14:50", "reason": "NON_TRADING_DAY"}), name=light_prep, tool_call_id="t1"),
+        ]}
+        self.assertIsNone(self.guard.after_agent(ok_skip, None))
+        bad_fail = {"messages": [
+            HumanMessage(content=p1005),
+            ToolMessage(content=json.dumps({"state": "FAILED", "slot": "10:05", "run_id": "r1"}), name=light_prep, tool_call_id="t1"),
+        ]}
+        with self.assertRaisesRegex(RuntimeError, "STOCK_NATIVE_LIGHT_FAILED"):
+            self.guard.after_agent(bad_fail, None)
+
+        # Quota fuse skips light:10:05 when rolling 5h ratio >= 0.45.
+        with patch.dict(os.environ, {"STOCK_NATIVE_QUOTA_RATIO": "0.50"}):
+            with self.assertRaisesRegex(RuntimeError, "STOCK_NATIVE_QUOTA_FUSE_SKIP"):
+                guard._check_quota_fuse("light:10:05", guard.guard_options())

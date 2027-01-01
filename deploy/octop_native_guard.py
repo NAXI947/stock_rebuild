@@ -19,10 +19,12 @@ SERVER = "stock-v4-rounds"
 TOOLS = frozenset(f"{SERVER}_stock_hermes_{operation}" for operation in ("prepare", "submit", "status"))
 MAINTENANCE_TOOLS = frozenset(f"{SERVER}_stock_etf_maintenance_{op}" for op in ('prepare','status'))
 NEWS_TOOLS = frozenset(f"{SERVER}_stock_news_{operation}" for operation in ("prepare", "submit", "status"))
+LIGHT_TOOLS = frozenset(f"{SERVER}_stock_hermes_light_{operation}" for operation in ("prepare", "submit", "status"))
 MAX_MODEL_CALLS = 60
 MAX_BATCH_ATTEMPTS = 3
 TRANSIENT_MODEL_STATUS = frozenset((408, 425, 429, 500, 502, 503, 504))
 NEWS_MODEL_CALLS = 8
+LIGHT_MODEL_CALLS = 12
 MODEL_TIMEOUT_SECONDS = 240
 ANALYSIS_TIMEOUT_SECONDS = 360
 PUBLICATION_RESERVE_SECONDS = 170
@@ -156,6 +158,7 @@ SUBMIT_TOOL = f"{SERVER}_stock_hermes_submit"
 SLOT_PATTERN = re.compile(r"执行北京时间\s+(09:35|10:35|13:05|14:05|14:30)\s+板块轮动")
 MAINTENANCE_PATTERN = re.compile(r"执行ETF资料维护\s+(market|retry|verify|materials|close|review|preopen)\b")
 NEWS_PATTERN = re.compile(r"执行热点新闻研判\s+(N[0-5])\b")
+LIGHT_PATTERN = re.compile(r"执行轮间(?:机会|退出信号)观察\s+(10:05|11:05|13:35|14:50)\b")
 # The research rules are the workspace skill edited in OCTOP (expert -> skill list -> a-share-hotspot-scout).
 # The stored system prompt carries only this marker; every research model call receives the current file.
 SKILL_MARKER = "<<STOCK_NATIVE_RESEARCH_SKILL>>"
@@ -291,6 +294,9 @@ def expected_slot(state):
             news = NEWS_PATTERN.search(content) if isinstance(content, str) else None
             if news:
                 return 'news:' + news.group(1)
+            light = LIGHT_PATTERN.search(content) if isinstance(content, str) else None
+            if light:
+                return 'light:' + light.group(1)
             break
     raise RuntimeError("STOCK_NATIVE_SLOT_INSTRUCTION_MISSING")
 
@@ -312,7 +318,7 @@ def receipts(content, depth=0, *, include_progress=False):
     if include_progress and not is_error and content.get("state") in (
             "QUEUED", "PREPARING", "READY", "SUBMITTED", "PUBLISHING", "PAUSED"):
         return [content]
-    if content.get("state") in ("PUBLISHED", "SKIPPED", "FAILED", "SUCCEEDED", "PARTIAL", "CANCELLED"):
+    if content.get("state") in ("PUBLISHED", "RECORDED", "SKIPPED", "FAILED", "SUCCEEDED", "PARTIAL", "CANCELLED"):
         return [content] if not is_error or content["state"] == "FAILED" else []
     for key in ("content", "text", "result", "structuredContent"):
         if key in content:
@@ -324,7 +330,7 @@ def receipts(content, depth=0, *, include_progress=False):
 
 def analysis_timeout(state, slot, *, now=None):
     """Return the remaining READY budget, or None outside the analysis phase."""
-    if slot.startswith(("maintenance:", "news:")):
+    if slot.startswith(("maintenance:", "news:", "light:")):
         return None
     for message in reversed(current_messages(state)):
         if kind_of(message) != "tool" or name_of(message) not in TOOLS:
@@ -709,7 +715,20 @@ def etf_format_feedback(request):
 def allowed_tools(slot):
     if slot.startswith('news:'):
         return NEWS_TOOLS
+    if slot.startswith('light:'):
+        return LIGHT_TOOLS
     return MAINTENANCE_TOOLS if slot.startswith('maintenance:') else TOOLS
+
+
+def light_completed(observed, slot_time):
+    """A light observation completes only with its own RECORDED or server SKIPPED receipt."""
+    last = observed[-1]
+    if last.get("slot") == slot_time and last.get("state") == "FAILED":
+        raise RuntimeError("STOCK_NATIVE_LIGHT_FAILED")
+    if not (last.get("slot") == slot_time and (
+            (last.get("state") == "RECORDED" and isinstance(last.get("run_id"), str) and last["run_id"])
+            or (last.get("state") == "SKIPPED" and last.get("reason") in ("NON_TRADING_DAY", "OUTSIDE_LIGHT_WINDOW")))):
+        raise RuntimeError("STOCK_NATIVE_LIGHT_NOT_COMMITTED")
 
 
 def news_completed(observed, window):
@@ -729,12 +748,12 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
     def _filter(self, request):
         slot = expected_slot(request.state)
         maintenance = slot.startswith('maintenance:')
-        limit = NEWS_MODEL_CALLS if slot.startswith('news:') else 24 if maintenance else MAX_MODEL_CALLS
+        limit = NEWS_MODEL_CALLS if slot.startswith('news:') else LIGHT_MODEL_CALLS if slot.startswith('light:') else 24 if maintenance else MAX_MODEL_CALLS
         if current_ai_calls(request.state) >= limit:
             raise RuntimeError("STOCK_NATIVE_MODEL_CALL_BUDGET_EXHAUSTED")
         allowed = allowed_tools(slot)
         request = request.override(tools=[tool for tool in request.tools or [] if name_of(tool) in allowed])
-        if not slot.startswith(('maintenance:', 'news:')):
+        if not slot.startswith(('maintenance:', 'news:', 'light:')):
             request = _with_research_skill(request, slot)
         return request
 
@@ -811,6 +830,11 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
                     and request.tool_call.get("args", {}).get("window") != slot.split(':', 1)[1]):
                 raise RuntimeError("STOCK_NATIVE_SLOT_MISMATCH")
             return
+        if slot.startswith('light:'):
+            if (request.tool_call["name"].endswith("_prepare")
+                    and request.tool_call.get("args", {}).get("slot") != slot.split(':', 1)[1]):
+                raise RuntimeError("STOCK_NATIVE_SLOT_MISMATCH")
+            return
         if (request.tool_call["name"].endswith("_prepare")
                 and request.tool_call.get("args", {}).get('mode' if maintenance else 'slot') != (slot.split(':',1)[1] if maintenance else slot)):
             raise RuntimeError("STOCK_NATIVE_SLOT_MISMATCH")
@@ -838,6 +862,9 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
         last = observed[-1]
         if slot.startswith('news:'):
             news_completed(observed, slot.split(':', 1)[1])
+            return None
+        if slot.startswith('light:'):
+            light_completed(observed, slot.split(':', 1)[1])
             return None
         if maintenance:
             expected=slot.split(':',1)[1]

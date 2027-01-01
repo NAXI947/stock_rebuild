@@ -76,7 +76,8 @@ node --check web/data-updates.js
 2. **双会话隔离与超时对齐（[v22_worker.py](../modules/strategy_hermes/stage2/v22_worker.py)）**：新增独立 `TICKFLOW_DEPTH_SESSION` 供 `fetch_live_etf_depth` 使用，慢 `CN_ETF` 流式下载不再占用五档盘口锁。全市场快照 `fetch_live_etf_quotes` 默认超时从 `10s` 对齐至 `15.0s`（与 `bulk_collect.py`、`stock_research.py` 一致），支持环境变量 `HERMES_LIVE_QUOTE_TIMEOUT_SECONDS`（钳制 `[5.0, 30.0]`）；盘口 `fetch_live_etf_depth` 保持默认 `10.0s`，支持 `HERMES_LIVE_DEPTH_TIMEOUT_SECONDS`（钳制 `[2.0, 20.0]`）。
 3. **执行机只读并发实测（2026-12-31）**：探针复现旧 10s 上限下 `CN_ETF` 在 `ttfb_ms=3217.4` 后于 `phase='read'` 满 `10001.6ms` 被截断；调整为 15s + 双会话隔离后，10/10 次 `CN_ETF` 快照全部成功（`883.1~5960.0ms`），4/4 次与慢快照并行的 `DEPTH` 请求全部成功且 `lock_wait_ms=0.0`（复用连接 `422.6ms`，新建连接 `744.1/893.2ms`，单次 TCP 握手抖动 `4867.8ms`）。
 
-## 自适应快速五档与研究盘口分批（D5 · 2026-12-31 开发验证完成，默认关闭待批准启用）
+## 自适应快速五档与研究盘口分批（D5 · 2027-01-01 已全链路接线并启用）
 
-- [v22_monitor.py](../modules/strategy_hermes/stage2/v22_monitor.py) `QuoteMonitor` 新增 `fast_depth_enabled`（默认 `False`）与 `fast_depth_seconds`（钳制 `[1.0, 5.0]`，默认 `2.0`）：仅在早盘预热窗 `09:40:55–09:41:30` 或存在带 `entry_wait.deadline_at` 的待买单时临时提频；遇 HTTP `429`、`RATE_LIMITED`/`LOCAL_RATE_LIMIT` 或连续 2 次超时即置位 `fast_depth_degraded=True`，立即走既有失败退避（`>= 5s`），并在恢复后维持 `5s` 基准间隔不再提频。
+- [v22_monitor.py](../modules/strategy_hermes/stage2/v22_monitor.py) `QuoteMonitor` 通过 `v22_worker.py` 读取 `HERMES_FAST_DEPTH_ENABLED`（`automation.env` 对应 `STOCK_FAST_DEPTH=on|off`，默认 `off`）与 `HERMES_FAST_DEPTH_SECONDS`（钳制 `[1.0, 5.0]`，默认 `2.0`）：仅在早盘预热窗 `09:40:55–09:41:30` 或存在带 `entry_wait.deadline_at` 的待买单时临时提频；遇 HTTP `429`、`RATE_LIMITED`/`LOCAL_RATE_LIMIT` 或连续 2 次超时即置位 `fast_depth_degraded=True`，立即走既有失败退避（`>= 5s`），并在恢复后维持 `5s` 基准间隔不再提频。
+- `IntradayBreadth.evaluate_and_publish` 在 `HERMES_OPPORTUNITY_SCAN=on`（`automation.env` 对应 `STOCK_OPPORTUNITY_SCAN=on|off`）时于分钟 `018`/`041` 落库后自动执行 `run_minute_opportunity_scan`；[intraday.py](../modules/strategy_hermes/stage2/intraday.py) `collect_books` 优先预热持仓、待单、分钟扫描焦点及轻轮观察 ETF。
 - 新增 `batch_research_codes()` 与 [intraday.py](../modules/strategy_hermes/stage2/intraday.py) `collect_research_books()`，研究盘口按每批最多 `100` 只分块请求（如 230 只切为 `100/100/30` 三批），保持进程内采集与既有 `supplier_market_batches` / `v22_quotes` 存储边界，不引入 Redis 行情广播总线。

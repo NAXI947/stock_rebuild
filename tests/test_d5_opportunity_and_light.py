@@ -230,6 +230,57 @@ class LightRoundsIntegrationTests(unittest.TestCase):
             for tbl in ("round_tasks", "events", "rotation", "cycles"):
                 self.assertEqual(conn.execute(f"SELECT count(*) FROM {tbl} WHERE ns=%s", (self.ns,)).fetchone()[0], 0)
 
+        # Formal round inter_round_watch reads latest non-14:50 RECORDED light observation + scan.
+        from unittest.mock import patch
+        from modules.strategy_hermes.stage2.native_rounds import _read_inter_round_watch
+        with self.store._connect() as conn, conn.transaction():
+            conn.execute(
+                "UPDATE native_light_round_jobs SET updated_at=%s WHERE ns=%s AND run_id=%s",
+                (f"{DAY}T10:05:20+08:00", self.ns, q["run_id"]),
+            )
+        with patch.dict(os.environ, {"HERMES_LIGHT_ROUNDS": "on"}):
+            watch = _read_inter_round_watch(self.store, DAY, moment(f"{DAY}T10:35:00+08:00"))
+        self.assertIsNotNone(watch)
+        self.assertFalse(watch["trade_authorized"])
+        self.assertEqual(watch["light_slot"], "10:05")
+        self.assertEqual(watch["observations"][0]["sector_id"], "kaipanla:801001")
+
+        # 14:50 exit watch is excluded from formal inter_round_watch.
+        bid = f"d5-041-{uuid4().hex[:8]}"
+        self.addCleanup(self._drop_batch, bid)
+        with self.store._connect() as conn, conn.transaction():
+            conn.execute(
+                """INSERT INTO supplier_market_batches(batch_id, provider, endpoint, scope, body, row_count, collected_at)
+                   VALUES(%s, 'kaipanla', '041', %s, %s, 1, %s) ON CONFLICT DO NOTHING""",
+                (
+                    bid,
+                    json.dumps({"purpose": "intraday-boards", "trade_date": DAY, "minute": "10:05"}),
+                    json.dumps({"rows": [["801001", "AI", "10", "0.02"]]}),
+                    f"{DAY}T10:05:00+08:00",
+                ),
+            )
+        from modules.strategy_hermes.stage2.opportunity_scan import run_minute_opportunity_scan
+        scan_res = run_minute_opportunity_scan(self.store, DAY, f"{DAY}T10:05:30+08:00")
+        self.assertIn(scan_res["state"], ("SAVED", "DUPLICATE"))
+        self.assertEqual(scan_res["must_keep_omitted"], 0)
+
+        # Confirm configure_octop_light prompts match the exact LIGHT_PATTERN declared in octop_native_guard.py.
+        import re
+        from pathlib import Path as _P
+        guard_src = _P(__file__).resolve().parents[1].joinpath("deploy", "octop_native_guard.py").read_text(encoding="utf-8")
+        m_pat = re.search(r'LIGHT_PATTERN\s*=\s*re\.compile\(r"([^"]+)"\)', guard_src)
+        self.assertIsNotNone(m_pat)
+        pat = re.compile(m_pat.group(1))
+        bundle = build_bundle(model_ref="magpie_tel/group/never-stuck")
+        for task in bundle["tasks"]:
+            m = pat.search(task["prompt"])
+            self.assertIsNotNone(m, task["prompt"])
+            self.assertEqual(m.group(1), task["slot"])
+
+    def _drop_batch(self, bid):
+        with self.store._connect() as conn, conn.transaction():
+            conn.execute("DELETE FROM supplier_market_batches WHERE batch_id=%s", (bid,))
+
 
 if __name__ == "__main__":
     unittest.main()

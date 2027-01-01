@@ -609,6 +609,8 @@ def monitor_worker(ledger, cache, args, paused):
                 fetch_enabled=provider_enabled,
                 alerts=worker.deliver_alerts if worker.qq_enabled or getattr(ledger,"modules",None) else None,
                 independent_feed=True,
+                fast_depth_enabled=os.environ.get("HERMES_FAST_DEPTH_ENABLED", "off").strip().lower() in ("1", "true", "on", "yes"),
+                fast_depth_seconds=_bounded_timeout("HERMES_FAST_DEPTH_SECONDS", 2.0, 1.0, 5.0),
             )
             worker.quote_monitor = monitor
             try:

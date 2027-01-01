@@ -1,5 +1,16 @@
 # 策略与架构变更记录
 
+## 2027-01-01 · D5 全链路接线与启用（分钟扫描、盘口预热、轻轮只读注入、MCP 与 OCTOP 守卫/定时任务、快速盘口开关）
+
+- **改动范围**。补齐 `D5` 剩余 5 处运行时接线并保留全部正式五轮授权硬边界：
+  1. [opportunity_scan.py](../modules/strategy_hermes/stage2/opportunity_scan.py) 新增 `HERMES_OPPORTUNITY_SCAN` 开关与 `run_minute_opportunity_scan()`（修复从 `rotation.body` 读取 `member` 字段）；[intraday_breadth.py](../modules/strategy_hermes/stage2/intraday_breadth.py) 在 `018`/`041` 提交后自动执行分钟扫描写入 `opportunity_scans`。
+  2. [intraday.py](../modules/strategy_hermes/stage2/intraday.py) 新增 `_preheat_priority_codes()` 优先将持仓、待单、分钟扫描焦点及已记录 `watch_etf` 排入 100 只盘口预算前排；[native_rounds.py](../modules/strategy_hermes/stage2/native_rounds.py) 新增 `HERMES_LIGHT_ROUNDS` 与 `_read_inter_round_watch()`，在正式轮输入附带只读字段 `inter_round_watch`（`trade_authorized=false`，排除 `14:50` 退出观察）。
+  3. [runtime.py](../modules/strategy_hermes/runtime.py) 在 `HERMES_LIGHT_ROUNDS=on` 时挂载 `stock_hermes_light_*` 三工具；[v22_worker.py](../modules/strategy_hermes/stage2/v22_worker.py) 从 `HERMES_FAST_DEPTH_ENABLED`/`HERMES_FAST_DEPTH_SECONDS` 注入自适应快速五档；[release.sh](../deploy/release.sh) 与 [docker-compose.automation.yml](../deploy/docker-compose.automation.yml) 新增 `STOCK_LIGHT_ROUNDS`、`STOCK_OPPORTUNITY_SCAN`、`STOCK_FAST_DEPTH`、`STOCK_ASYNC_REPORT_ENRICHMENT` 透传（默认 `off`）。
+  4. [octop_native_guard.py](../deploy/octop_native_guard.py) 新增 `LIGHT_PATTERN`、`LIGHT_TOOLS`、`LIGHT_MODEL_CALLS=12`、`RECORDED` 终态、`light_completed()` 与 `_check_tool`/`after_agent` 隔离校验，跳过正式五轮技能注入与批处理，保留 `light:*` `45%` 配额熔断。
+  5. [configure_octop_light.py](../tools/configure_octop_light.py) 扩展 `--apply` / `--enable-cron`，支持通过 OCTOP API 创建「轮间机会与退出观察」专家与 `10:05/11:05/13:35/14:50` 定时任务。
+- **验证**。调测机 `test_d5_opportunity_and_light` **6/6 OK**，`octop:1.0.3` `test_native_guard` + `test_native_batches` **42/42 OK**，`ci.sh dev-d5`：`migration OK`、`suite 1591 tests in 400.756s OK (skipped=11)`、`acceptance OK`、`web 135/135 pass`。
+- **入口文档**。[OCTOP 原生研判](octop-native-automation.md)、[数据更新与补采](data-updates.md)、[自动化部署](../deploy/AUTOMATION.md)。
+
 ## 2026-12-31 · OCTOP-ETF-3.5.1 第一波第二阶段与第二波完成（D1b + D2 + D3b + D4~D7 · 开发与全量验证完成，待批准切流）
 
 - **阶段与边界**。在 `main @ c5cd301af0961d03a19c6ae5e4b84dd2bc99c2e2` 之上完成 `OCTOP-ETF-3.5.1` 全部剩余工作包（`D1b`、`D2`、`D3b`、`D4`、`D5`、`D6`、`D7`），所有验证均在本地与调测隔离环境 `106.53.186.201:/opt/workspace/stock-v4-dev-351` 执行。**未推送 `origin/main`，未覆盖或重启任何运行中生产服务/容器**（`stock-v4-worker`/`backend`/`monthly-review` 镜像 `483b278df0df`、`stock-v4-web` `06a91c41d085`、`1Panel-octop-6ivR` `octop:1.0.3`、`/opt/hermes-signal-bridge/qmt_bridge/live_follow.py` 摘要 `66e0714701b5...` 均保持原状）。

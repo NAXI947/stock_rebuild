@@ -77,6 +77,10 @@ read_automation() {
                 [[ "$value" == on || "$value" == off ]] ||
                     fail 'Direction retention requires on or off'
                 ;;
+            STOCK_LIGHT_ROUNDS|STOCK_OPPORTUNITY_SCAN|STOCK_FAST_DEPTH|STOCK_ASYNC_REPORT_ENRICHMENT)
+                [[ "$value" == on || "$value" == off ]] ||
+                    fail '3.5.1 runtime switches require on or off'
+                ;;
             STOCK_AUTOMATION_SNAPSHOT_KEY)
                 [[ "$value" =~ ^stock-v4:prod:[A-Za-z0-9_.:-]{1,100}$ ]] || fail 'Invalid production snapshot key'
                 ;;
@@ -136,6 +140,10 @@ compose() {
         STOCK_LEFT_RIGHT_EOD_CODES=${automation[STOCK_LEFT_RIGHT_EOD_CODES]:-} \
         STOCK_NEWS_DISCOVERY=${automation[STOCK_NEWS_DISCOVERY]:-shadow} \
         STOCK_DIRECTION_RETENTION=${automation[STOCK_DIRECTION_RETENTION]:-on} \
+        STOCK_LIGHT_ROUNDS=${automation[STOCK_LIGHT_ROUNDS]:-off} \
+        STOCK_OPPORTUNITY_SCAN=${automation[STOCK_OPPORTUNITY_SCAN]:-off} \
+        STOCK_FAST_DEPTH=${automation[STOCK_FAST_DEPTH]:-off} \
+        STOCK_ASYNC_REPORT_ENRICHMENT=${automation[STOCK_ASYNC_REPORT_ENRICHMENT]:-off} \
         STK_DUAL_MODE=${automation[STK_DUAL_MODE]:-off} \
         STK_DUAL_EXPERIMENT=${automation[STK_DUAL_EXPERIMENT]:-baseline} \
         STK_PEN_ENABLED=${automation[STK_PEN_ENABLED]:-false} \

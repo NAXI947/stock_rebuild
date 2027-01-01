@@ -9,6 +9,7 @@ Pure read/research output: never allocates capital or creates trading orders.
 from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 import json
+import os
 
 from ..ledger import encode, fingerprint
 from ..ratchet_v22 import trading_seconds
@@ -16,10 +17,16 @@ from ..simulator import CHINA, moment
 from .discovery import etf_mapped_sectors, select_directions
 
 WINDOW_MINUTES = (1, 3, 5)
+SCAN_ENV = "HERMES_OPPORTUNITY_SCAN"
 STATUS_NOT_COLLECTED = "NOT_COLLECTED"
 STATUS_NOT_DETAILED = "NOT_DETAILED"
 STATUS_WEAKENING = "WEAKENING"
 STATUS_PENDING_EVIDENCE = "PENDING_EVIDENCE"
+
+
+def opportunity_scan_enabled():
+    """Feature flag: defaults off so legacy tests and mocks never run unexpected SQL."""
+    return os.environ.get(SCAN_ENV, "off").strip().lower() in ("1", "true", "on", "yes")
 
 
 def _dec(val):
@@ -422,3 +429,79 @@ def read_committed_minute_boards(conn, trade_date, *, max_minutes=10):
             }
     minutes = sorted(by_min)[-max_minutes:]
     return [by_min[m] for m in minutes]
+
+
+def run_minute_opportunity_scan(ledger, trade_date, now):
+    """Build and save one minute opportunity scan from committed 041 batches."""
+    if not hasattr(ledger, "_connect"):
+        return None
+    cutoff = moment(now) if isinstance(now, str) else now.astimezone(CHINA)
+    with ledger._connect() as conn:
+        exists = conn.execute("SELECT to_regclass('opportunity_scans')").fetchone()
+        if not exists or not exists[0]:
+            return {"state": "UNAVAILABLE"}
+        frames = read_committed_minute_boards(conn, trade_date, max_minutes=10)
+        if not frames:
+            return {"state": "NO_BOARDS"}
+        current, history = frames[-1], frames[:-1]
+        prior = latest_scan(conn, ledger.ns, trade_date)
+        active = []
+        if (conn.execute("SELECT to_regclass('rotation')").fetchone() or [None])[0]:
+            for sid, body_raw in conn.execute(
+                "SELECT sector_id, body FROM rotation WHERE ns=%s ORDER BY sector_id",
+                (ledger.ns,),
+            ).fetchall():
+                body = json.loads(body_raw) if isinstance(body_raw, (str, bytes)) else (body_raw or {})
+                if isinstance(body, dict) and body.get("member"):
+                    active.append(sid)
+        tracked, must_keep = set(), set(active)
+        if (conn.execute("SELECT to_regclass('v22_accounts')").fetchone() or [None])[0]:
+            acct_row = conn.execute("SELECT body FROM v22_accounts WHERE ns=%s", (ledger.ns,)).fetchone()
+            if acct_row and acct_row[0]:
+                state = json.loads(acct_row[0]) if isinstance(acct_row[0], (str, bytes)) else acct_row[0]
+                for pos in (state.get("positions") or {}).values():
+                    sid = pos.get("sector")
+                    if isinstance(sid, str) and sid:
+                        tracked.add(sid)
+                        must_keep.add(sid)
+                for order in (state.get("orders") or ()):
+                    if order.get("state") != "PENDING":
+                        continue
+                    sid = (order.get("candidate") or {}).get("sector")
+                    if not sid and order.get("etf") in (state.get("positions") or {}):
+                        sid = state["positions"][order["etf"]].get("sector")
+                    if isinstance(sid, str) and sid:
+                        tracked.add(sid)
+                        must_keep.add(sid)
+        mapping = None
+        if (conn.execute("SELECT to_regclass('maintained_mappings')").fetchone() or [None])[0]:
+            mm_row = conn.execute(
+                """SELECT body FROM maintained_mappings
+                   WHERE ns=%s AND available_at <= %s
+                   ORDER BY available_at DESC, version DESC LIMIT 1""",
+                (ledger.ns, cutoff),
+            ).fetchone()
+            if mm_row and mm_row[0]:
+                mapping = json.loads(mm_row[0]) if isinstance(mm_row[0], (str, bytes)) else mm_row[0]
+        scan = compute_scan(
+            ns=ledger.ns,
+            trade_date=trade_date,
+            source_minute=current["minute"],
+            source_at=current["source_at"],
+            boards=current["boards"],
+            history_frames=history,
+            must_keep=sorted(must_keep),
+            active=active,
+            tracked=sorted(tracked),
+            mapping=mapping,
+            prior_scan=prior,
+        )
+        with conn.transaction():
+            saved = save_scan(conn, scan)
+    return {
+        "state": "SAVED" if saved["inserted"] else "DUPLICATE",
+        "scan_id": saved["scan_id"],
+        "source_minute": current["minute"],
+        "slope_watch_count": scan["coverage"]["slope_watch_count"],
+        "must_keep_omitted": scan["coverage"]["must_keep_omitted"],
+    }

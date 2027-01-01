@@ -320,7 +320,14 @@ class LightRoundsIntegrationTests(unittest.TestCase):
             for tbl in ("round_tasks", "events", "rotation", "cycles"):
                 self.assertEqual(conn.execute(f"SELECT count(*) FROM {tbl} WHERE ns=%s", (self.ns,)).fetchone()[0], 0)
 
-        # Formal round inter_round_watch reads latest non-14:50 RECORDED light observation + scan.
+        # Formal round inter_round_watch reads latest non-14:50 RECORDED light observation + scan <= cutoff
+        # even when a newer post-cutoff scan (e.g. 15:00) already exists in opportunity_scans.
+        scan_late = compute_scan(
+            ns=self.ns, trade_date=DAY, source_minute="15:00", source_at=f"{DAY}T15:00:00+08:00",
+            boards={"kaipanla:801001": {"observed_at": f"{DAY}T15:00:00+08:00", "return_ratio": "0.04"}},
+        )
+        with self.store._connect() as conn, conn.transaction():
+            save_scan(conn, scan_late)
         from unittest.mock import patch
         from modules.strategy_hermes.stage2.native_rounds import _read_inter_round_watch
         with self.store._connect() as conn, conn.transaction():
@@ -333,6 +340,7 @@ class LightRoundsIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(watch)
         self.assertFalse(watch["trade_authorized"])
         self.assertEqual(watch["light_slot"], "10:05")
+        self.assertEqual(watch["scan_minute"], "10:05")
         self.assertEqual(watch["observations"][0]["sector_id"], "kaipanla:801001")
 
         # 14:50 exit watch is excluded from formal inter_round_watch.

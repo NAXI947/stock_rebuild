@@ -1,5 +1,10 @@
 # 策略与架构变更记录
 
+## 2027-01-01 · 复核补充修复：正式轮 `as_of` 截点传递与 Magpie 配额 `source_read_at` / `last_served_at` 新鲜度校验
+
+- **正式轮截点（[native_rounds.py](../modules/strategy_hermes/stage2/native_rounds.py)）**：`_read_inter_round_watch()` 改为调用 `latest_scan(conn, ledger.ns, day, as_of=cutoff)`，消除准备期间落库新扫描（`source_at > cutoff`）时遮蔽截点前有效扫描的问题；[test_d5_opportunity_and_light.py](../tests/test_d5_opportunity_and_light.py) 在隔离 PostgreSQL 同时插入 `10:05` 与 `15:00` 扫描进行回归。
+- **配额原始采样新鲜度（[export_magpie_quota.py](../tools/export_magpie_quota.py)、[octop_native_guard.py](../deploy/octop_native_guard.py)）**：导出器优先选取未发生 `served_at > read_at + 120s` 滞后的活跃 key，并一并输出 `source_read_at` 与 `last_served_at`；守卫对 `stock-native-quota-v1` 增加 `exported_at <= 300s`、原始采样必填、`last_served_at - source_read_at <= 120s`（无 `last_served_at` 时 `<= 1800s`）、静默硬上限 `18000s` 以及跨 `resets_at` 自动归 `0.0`，兼容 Magpie `--no-open` 事件驱动刷新与轮间/午休无调用静默期。
+
 ## 2027-01-01 · 审核复核修复（F1~F3 与 B1~B5）：041 单位、SLOPE_WATCH 强度资金口径、cutoff 有界查询、轻轮通知与 Magpie 5h 配额熔断
 
 - **修复范围**（基于 `main @ 9315e3f`）：

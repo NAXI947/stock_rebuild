@@ -37,9 +37,32 @@ class MagpieQuotaExportTests(unittest.TestCase):
         self.assertEqual(snap["used_percent"], 0.0319)
         self.assertEqual(snap["max_used_percent"], 1.5)
         self.assertEqual(snap["active_keys_count"], 2)
+        self.assertEqual(snap["source_read_at"], "2027-01-01T06:30:01+00:00")
+        self.assertEqual(snap["last_served_at"], "2027-01-01T06:30:06+00:00")
         blob = json.dumps(snap, ensure_ascii=False)
         for leak in ("act1", "act2", "old1", "secret-user", "api key"):
             self.assertNotIn(leak, blob)
+
+    def test_prefers_non_lagging_active_key_and_exposes_its_timestamps(self):
+        now = datetime(2027, 1, 1, 7, 0, tzinfo=timezone.utc)
+        quotas = {
+            "commandcode-plan/api key …lag": {
+                "at": "2027-01-01T06:00:00Z",
+                "quota": {"windows": [{"name": "5 hours", "used": 1.0, "resetsAt": "2027-01-01T10:00:00Z"}], "readAt": "2027-01-01T06:00:00Z"},
+            },
+            "commandcode-plan/api key …ok": {
+                "at": "2027-01-01T06:58:00Z",
+                "quota": {"windows": [{"name": "5 hours", "used": 12.0, "resetsAt": "2027-01-01T10:00:00Z"}], "readAt": "2027-01-01T06:58:00Z"},
+            },
+        }
+        served = {
+            "commandcode-plan@api key …lag": "2027-01-01T06:50:00Z",
+            "commandcode-plan@api key …ok": "2027-01-01T06:58:05Z",
+        }
+        snap = build_quota_snapshot(quotas, served, now=now)
+        self.assertEqual(snap["rolling_5h_ratio"], 0.12)
+        self.assertEqual(snap["source_read_at"], "2027-01-01T06:58:00+00:00")
+        self.assertEqual(snap["last_served_at"], "2027-01-01T06:58:05+00:00")
 
     def test_missing_provider_window_raises(self):
         with self.assertRaises(ValueError):

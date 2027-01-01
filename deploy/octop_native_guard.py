@@ -36,6 +36,10 @@ DEFAULT_BATCH_MAX_GROUPS = 3
 DEFAULT_QUOTA_WARN_RATIO = 0.45
 DEFAULT_QUOTA_FILE = Path("/data/.octop/stock-native-quota.json")
 QUOTA_MAX_AGE_SECONDS = 1800
+QUOTA_SYNC_MAX_AGE_SECONDS = 300
+QUOTA_SOURCE_MAX_AGE_SECONDS = 1800
+QUOTA_SERVED_LAG_SECONDS = 120
+QUOTA_IDLE_HARD_MAX_AGE_SECONDS = 18000
 
 
 def _parse_bool_env(name, default):
@@ -128,6 +132,13 @@ def _is_reasoning_effort_error(exc):
     return False
 
 
+def _parse_iso_utc(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    ts = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    return ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts.astimezone(timezone.utc)
+
+
 def _quota_ratio():
     """Read optional rolling 5h quota usage ratio (0..1) from env or fresh status file."""
     raw = os.environ.get("STOCK_NATIVE_QUOTA_RATIO")
@@ -143,12 +154,36 @@ def _quota_ratio():
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        stamp = data.get("exported_at") or data.get("updated_at")
-        if isinstance(stamp, str) and stamp.strip():
-            ts = datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
-            age = (datetime.now(timezone.utc) - ts.astimezone(timezone.utc)).total_seconds()
+        now = datetime.now(timezone.utc)
+        exported = _parse_iso_utc(data.get("exported_at") or data.get("updated_at"))
+        is_v1 = ("source_read_at" in data) or (data.get("schema_version") == "stock-native-quota-v1")
+        if is_v1:
+            if exported is None or (now - exported).total_seconds() > QUOTA_SYNC_MAX_AGE_SECONDS:
+                age = (now - exported).total_seconds() if exported is not None else -1
+                LOG.warning("STOCK_NATIVE_QUOTA_SYNC_STALE age_s=%.0f max_s=%d", age, QUOTA_SYNC_MAX_AGE_SECONDS)
+                return None
+            source_read = _parse_iso_utc(data.get("source_read_at"))
+            if source_read is None:
+                LOG.warning("STOCK_NATIVE_QUOTA_SOURCE_MISSING")
+                return None
+            resets_at = _parse_iso_utc(data.get("resets_at"))
+            if resets_at is not None and source_read < resets_at <= now:
+                return 0.0
+            last_served = _parse_iso_utc(data.get("last_served_at"))
+            source_age = (now - source_read).total_seconds()
+            if last_served is not None:
+                lag = (last_served - source_read).total_seconds()
+                if lag > QUOTA_SERVED_LAG_SECONDS:
+                    LOG.warning("STOCK_NATIVE_QUOTA_SOURCE_LAGGING lag_s=%.0f max_s=%d", lag, QUOTA_SERVED_LAG_SECONDS)
+                    return None
+                if source_age > QUOTA_IDLE_HARD_MAX_AGE_SECONDS:
+                    LOG.warning("STOCK_NATIVE_QUOTA_SOURCE_STALE age_s=%.0f max_s=%d", source_age, QUOTA_IDLE_HARD_MAX_AGE_SECONDS)
+                    return None
+            elif source_age > QUOTA_SOURCE_MAX_AGE_SECONDS:
+                LOG.warning("STOCK_NATIVE_QUOTA_SOURCE_STALE age_s=%.0f max_s=%d", source_age, QUOTA_SOURCE_MAX_AGE_SECONDS)
+                return None
+        elif exported is not None:
+            age = (now - exported).total_seconds()
             if age > QUOTA_MAX_AGE_SECONDS:
                 LOG.warning("STOCK_NATIVE_QUOTA_FILE_STALE age_s=%.0f max_s=%d", age, QUOTA_MAX_AGE_SECONDS)
                 return None

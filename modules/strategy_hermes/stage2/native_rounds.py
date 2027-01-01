@@ -749,9 +749,7 @@ def _read_inter_round_watch(ledger, day, cutoff):
                 ).fetchone()
             scan = None
             if (conn.execute("SELECT to_regclass('opportunity_scans')").fetchone() or [None])[0]:
-                found = latest_scan(conn, ledger.ns, day)
-                if found and moment(found['source_at']) <= cutoff:
-                    scan = found
+                scan = latest_scan(conn, ledger.ns, day, as_of=cutoff)
         if light_row is None and scan is None:
             return None
         obs = _decode(light_row[3]) if light_row else []

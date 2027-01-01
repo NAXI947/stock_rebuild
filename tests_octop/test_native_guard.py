@@ -394,3 +394,55 @@ class QuotaFuseTests(unittest.TestCase):
                 stale = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
                 p.write_text(json.dumps({"rolling_5h_ratio": 0.99, "exported_at": stale}), encoding="utf-8")
                 self.assertIsNone(self.guard._quota_ratio())
+
+                # v1 schema: sync older than 300s is rejected even if source_read_at is recent.
+                now = datetime.now(timezone.utc)
+                p.write_text(json.dumps({
+                    "schema_version": "stock-native-quota-v1",
+                    "rolling_5h_ratio": 0.55,
+                    "exported_at": (now - timedelta(seconds=360)).isoformat(),
+                    "source_read_at": (now - timedelta(seconds=60)).isoformat(),
+                    "last_served_at": (now - timedelta(seconds=60)).isoformat(),
+                }), encoding="utf-8")
+                self.assertIsNone(self.guard._quota_ratio())
+
+                # v1 schema: missing source_read_at or served lagging behind source_read_at > 120s is rejected.
+                p.write_text(json.dumps({
+                    "schema_version": "stock-native-quota-v1",
+                    "rolling_5h_ratio": 0.55,
+                    "exported_at": now.isoformat(),
+                    "source_read_at": (now - timedelta(seconds=2400)).isoformat(),
+                    "last_served_at": (now - timedelta(seconds=1800)).isoformat(),
+                }), encoding="utf-8")
+                self.assertIsNone(self.guard._quota_ratio())
+
+                # v1 schema: without last_served_at, source_read_at older than 1800s is rejected.
+                p.write_text(json.dumps({
+                    "schema_version": "stock-native-quota-v1",
+                    "rolling_5h_ratio": 0.55,
+                    "exported_at": now.isoformat(),
+                    "source_read_at": (now - timedelta(seconds=1977)).isoformat(),
+                }), encoding="utf-8")
+                self.assertIsNone(self.guard._quota_ratio())
+
+                # v1 schema: idle period with no new served calls preserves exact reading (e.g. lunch break).
+                p.write_text(json.dumps({
+                    "schema_version": "stock-native-quota-v1",
+                    "rolling_5h_ratio": 0.52,
+                    "exported_at": now.isoformat(),
+                    "source_read_at": (now - timedelta(seconds=2400)).isoformat(),
+                    "last_served_at": (now - timedelta(seconds=2395)).isoformat(),
+                    "resets_at": (now + timedelta(hours=2)).isoformat(),
+                }), encoding="utf-8")
+                self.assertAlmostEqual(self.guard._quota_ratio(), 0.52)
+
+                # v1 schema: crossing resets_at resets rolling usage to 0.0.
+                p.write_text(json.dumps({
+                    "schema_version": "stock-native-quota-v1",
+                    "rolling_5h_ratio": 0.90,
+                    "exported_at": now.isoformat(),
+                    "source_read_at": (now - timedelta(seconds=2400)).isoformat(),
+                    "last_served_at": (now - timedelta(seconds=2395)).isoformat(),
+                    "resets_at": (now - timedelta(seconds=60)).isoformat(),
+                }), encoding="utf-8")
+                self.assertEqual(self.guard._quota_ratio(), 0.0)

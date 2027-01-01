@@ -98,11 +98,18 @@ def build_quota_snapshot(
         else:
             pool = [max(candidates, key=lambda c: c["read_at"] or datetime.min.replace(tzinfo=timezone.utc))]
 
-    # Effective headroom reflects the lowest-used active key in the serving pool.
-    chosen = min(pool, key=lambda c: c["used_pct"])
+    # Prefer active keys whose quota readAt did not lag behind their last served call.
+    lag_threshold = timedelta(seconds=120)
+    fresh_pool = [
+        c for c in pool
+        if c["read_at"] is not None
+        and (c["served_at"] is None or c["served_at"] <= c["read_at"] + lag_threshold)
+    ]
+    select_pool = fresh_pool or pool
+    chosen = min(select_pool, key=lambda c: c["used_pct"])
     max_used_pct = max(c["used_pct"] for c in pool)
-    read_times = [c["read_at"] for c in pool if c["read_at"] is not None]
-    source_read_at = max(read_times).isoformat() if read_times else None
+    source_read_at = chosen["read_at"].isoformat() if chosen["read_at"] is not None else None
+    last_served_at = chosen["served_at"].isoformat() if chosen["served_at"] is not None else None
 
     return {
         "schema_version": "stock-native-quota-v1",
@@ -114,6 +121,7 @@ def build_quota_snapshot(
         "active_keys_count": len(pool),
         "resets_at": chosen["resets_at"],
         "source_read_at": source_read_at,
+        "last_served_at": last_served_at,
         "exported_at": clock.isoformat(),
     }
 

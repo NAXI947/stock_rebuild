@@ -85,6 +85,8 @@ class Attribution(TestCase):
         self.assertEqual(primary, "BEFORE_RANK")
 
     def test_business_reasons_stay_gray(self):
+        self.assertTrue({"STOCK_PARENT_GAIN","STOCK_PARENT_HIGH"} <= mc.BUSINESS_REASONS)
+        self.assertNotIn("PARENT_FACTS_MISSING",mc.BUSINESS_REASONS)
         q = obs(source=-1, received=-1, available=-1)
         b = obs(source=-1, received=-1, available=-1)
         codes, primary, _, _ = mc.classify({"E": "80", "reason": "LOW_E"}, q, b, T, RANKED, None, None, {})

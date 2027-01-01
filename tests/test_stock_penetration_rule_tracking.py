@@ -90,8 +90,8 @@ class RuleTrackingPureTest(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported.add(node.module)
         self.assertFalse(imported & FORBIDDEN_IMPORTS, f"forbidden imports: {imported & FORBIDDEN_IMPORTS}")
-        self.assertEqual(len(rt.CATALOG), 18)
-        self.assertTrue(rt.RULES["STK_SIGNAL_PHASE_OR_REUSE"]["diagnostic"])
+        self.assertEqual(len(rt.CATALOG), 15)
+        self.assertNotIn("STK_SIGNAL_PHASE_OR_REUSE",rt.RULES)
 
     def test_parse_query_supports_start_end_mode(self):
         start, end, mode, sv = rt._parse_query("start=2026-12-01&end=2026-12-25&mode=REPLAY", date(2026, 12, 25))
@@ -166,7 +166,7 @@ class RuleTrackingPostgresTest(unittest.TestCase):
             conn.execute("DELETE FROM supplier_batches WHERE batch_id=%s", (self.batch_id,))
             conn.execute("DELETE FROM exit_parameter_sets WHERE ns=%s", (self.ns,))
 
-    def test_four_tracks_18_rules_dedup_and_export(self):
+    def test_stock_rules_dedup_and_export(self):
         days = ["2026-12-24", "2026-12-25", "2026-12-28"]
         with self.ledger._connect() as conn, conn.transaction():
             # Daily stock bars for T+1 session.
@@ -292,11 +292,9 @@ class RuleTrackingPostgresTest(unittest.TestCase):
 
         now = datetime.fromisoformat("2026-12-29T10:00:00+08:00")
         query = "start=2026-12-25&end=2026-12-25&mode=ALL"
-        with patch.object(rt, "_parameters_at", wraps=rt._parameters_at) as lookup:
+        with patch.object(rt, "_evaluate", wraps=rt._evaluate) as lookup:
             res = rt.read_rule_tracking(self.ledger, days, query, now=now)
-            cutoffs = [call.args[2] for call in lookup.call_args_list]
-            self.assertGreater(len(cutoffs), 1)
-            self.assertEqual(len(cutoffs), len(set(cutoffs)))
+            lookup.assert_called_once()
             lookup.reset_mock()
             exp = rt.export_rule_tracking(self.ledger, days, query, now=now)
             lookup.assert_not_called()  # Export shares the page's simulation.
@@ -304,8 +302,8 @@ class RuleTrackingPostgresTest(unittest.TestCase):
             again = rt.export_rule_tracking(self.ledger, days, query, now=now)
             self.assertNotEqual(again["rounds"][0]["slot"], "edited")
             earlier = rt.read_rule_tracking(self.ledger, days, query, now=now.replace(hour=8))
-            self.assertEqual(earlier["thresholds"]["active_version"], 1)
-            self.assertEqual(res["thresholds"]["active_version"], 2)
+            self.assertNotIn("thresholds", earlier)
+            self.assertNotIn("thresholds", res)
             lookup.assert_not_called()
             # A correction to an existing row must invalidate even with the same run IDs.
             with self.ledger._connect() as conn, conn.transaction():
@@ -335,7 +333,9 @@ class RuleTrackingPostgresTest(unittest.TestCase):
         self.assertIsNone(by_rule["STK_EXIT_LIMIT_DOWN_BLOCK"]["rule_impact_cny"])
 
         self.assertEqual(len(exp["rounds"]), 1)
-        self.assertEqual(len(exp["picks"]), 4)
+        self.assertEqual(len(exp["picks"]), 3)
+        self.assertNotIn("ETF",res["tracks"])
+        self.assertTrue(all(e["asset_type"]=="STOCK" and e["symbol"]!=e["etf"] for e in events))
 
         # Frozen entry with a tighter stock stop. A later version cannot change this exit.
         from modules.stock_penetration import exit_thresholds as stock, exit_replay

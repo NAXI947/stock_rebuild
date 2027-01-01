@@ -13,7 +13,7 @@
 
 **个股研究门限与 ETF 独立存储。** 工作台两个入口分别使用 `stk_pen_exit_parameter_sets` 和 `exit_parameter_sets`。个股配置按运行空间、板别和档位管理。前向 worker 在交易日 09:00 后检查预约，实际应用时间决定新入场版本。个股按决策时可见的上一交易日指数序列计算档位。门限与分钟退出变更写入同事务 Outbox。个股页面消费共享广播，没有独立行情连接。见[个股研究门限](stock-exit-thresholds.md)和[采集约束](data-updates.md#个股行情复用)。
 
-**个股交易规则追踪的读取路径**。API 在数据库读取结束后按运行空间、查询条件和实际输入摘要复用四轨模拟与归因结果。同一进程中相同输入的并发请求共用一次计算。进程内最多保存 8 份结果，单份序列化后超过 4 MiB 时仅返回给当次请求及并发等待者。失败后允许重试。页面和导出共享结果，当前参数和观察时间逐次生成。实现见 [rule_tracking.py](../modules/stock_penetration/rule_tracking.py)，更新条件见[刷新方式](candidate-validation.md#个股交易规则追踪的刷新方式)。
+**个股交易规则追踪的读取路径**。工作台按日期读取 PURE、FUSED 个股模拟成交，按卖出日累加含费已实现净额。无成交或只有买入时显示状态。规则诊断仅以股票为事件主体。API 在数据库读取结束后按运行空间、查询条件和实际输入摘要复用个股研究归因结果。同一进程中相同输入的并发请求共用一次计算。进程内最多保存 8 份结果，单份序列化后超过 4 MiB 时仅返回给当次请求及并发等待者。失败后允许重试。页面和导出共享结果，当前参数和观察时间逐次生成。实现见 [rule_tracking.py](../modules/stock_penetration/rule_tracking.py)，更新条件见[刷新方式](candidate-validation.md#个股交易规则追踪的刷新方式)。
 
 **独立研究模块（不参与实盘交易）**：`modules/stock_penetration/` 实现 ETF 穿透个股与 T+1 选股验证系统（`strategy_version='v1.4'`，数据库迁移 `0031.sql`、`0032.sql`，物理表前缀 `stk_pen_`）。研究模块严格只读主链路已提交数据，零直接供应商请求；通过公共采集层（`stage2/penetration_collect.py`、`market_bootstrap.normalize_tickflow_depth_five`）按需求合并采集五档盘口与日级/盘中状态源，经独立 `stk_pen_outbox` 向 `<ns>:market:stream` 投递 `topic=datasets / dataset=stock-penetration` 更新通知，并由只读接口 `/api/v2/workspace/stock-penetration/*`（含 `/rule-tracking` 与 `/rule-tracking/export`）与工作台「个股穿透验证」「个股交易规则追踪」页展示。`consumer.py` 在 `STK_PEN_FIXED=true` 时每轮自动回放补齐近 30 日未处理历史报告（`mode='REPLAY'`），仅使用截点前已可用的 ST 与停复牌资料。四项阶段开关 `STK_PEN_ENABLED`、`STK_PEN_SAMPLING`、`STK_PEN_FIXED`、`STK_PEN_EXIT_REPLAY` 默认全部 `false`。工作台研究导航按「市场与板块」「基础信息」「大盘-板块-ETF穿透-个股穿透」三组归类，原「研判对比」「实盘记账」更名为「ETF交易规则追踪」「ETF穿透实盘记账」。原 ETF 模拟账户、实盘跟单、QMT 桥接和 `v225-20261225` 策略规则保持不变。
 
@@ -609,7 +609,7 @@ python -B -m modules.strategy_hermes.stage2.v22_replay --env-file "$PRIVATE_TEST
 
 ## 个股双账户前向模拟（dual-v1.1，默认关闭）
 
-[完整方案和运行口径](stock-dual-paper.md)。原 v1.4 锁榜后合并成分，按主权重、相对强度和量价计算 PURE。牛、震荡、熊分别取 25/45/30、35/35/30、45/20/35。FUSED 取 70% PURE 单帧分和 30% 固定 RIGHT。首见起最多 30 秒，五秒重排、连续两帧确认。每户五万元独立占款、成交和退出。同一 worker 处理，迁移 0033 新增独立账本、帧、事件与日结，沿用数据库 Outbox 和 Redis 广播。原四轨和 QMT 交易通道保持隔离。
+[完整方案和运行口径](stock-dual-paper.md)。原 v1.4 锁榜后合并成分，按主权重、相对强度和量价计算 PURE。牛、震荡、熊分别取 25/45/30、35/35/30、45/20/35。FUSED 取 70% PURE 单帧分和 30% 固定 RIGHT。首见起最多 30 秒，五秒重排、连续两帧确认。每户五万元独立占款、成交和退出。同一 worker 处理，迁移 0033 新增独立账本、帧、事件与日结，沿用数据库 Outbox 和 Redis 广播。熊市准入 `stock-entry-v2` 单独检查母基报告涨幅、冻结最高涨幅和实时涨幅，主组 2.5%，观察组 2.75% / 3.0%。盘口和证券资料并行采集，决策前复核共享报价。观察组独立记账，随主组事务持久化。四轨研究与 QMT 交易通道保持隔离。
 
 ### 个股穿透验证工作台 v2.1
 

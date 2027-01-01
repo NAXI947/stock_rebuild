@@ -81,6 +81,33 @@ def metrics(stock, quote, parent):
                 J=(20 if p*shares >= amount else 0) if valid else 10)
 
 
+ENTRY_VERSION = "stock-entry-v2"
+MAIN_CAP = "2.5"
+OBSERVERS = ("2.75", "3.0")
+
+
+def entry_policy():
+    return dict(version=ENTRY_VERSION, main=MAIN_CAP, observers=list(OBSERVERS),
+                regime=BEAR, max_age=10, max_skew=5, confirmations=2)
+
+
+def parent_gate(stock, regime, cap):
+    gate = stock.get("gate")
+    if regime != BEAR or gate not in (None, "SKIP_CHASE_DAY_GAIN", "SKIP_CHASE_DAY_HIGH"):
+        return gate
+    # No retroactive change for locks produced before the new quote field existed.
+    if "report_high" not in stock:
+        return gate
+    prior, price, high = (number(stock.get(k)) for k in ("report_prev", "b0", "report_high"))
+    if min(prior, price, high) <= 0:
+        return "PARENT_FACTS_MISSING"
+    if (price-prior)*100 >= prior*number(cap):
+        return "STOCK_PARENT_GAIN"
+    if (max(price, high)-prior)*100 >= prior*number(cap):
+        return "STOCK_PARENT_HIGH"
+    return None
+
+
 def eligible(s, m, regime, blocked):
     if blocked:
         return blocked
@@ -91,7 +118,7 @@ def eligible(s, m, regime, blocked):
     if regime == RANGE and max(m["parent_gain"], m["parent_high"]) >= 2:
         return "ETF_CHASE"
     if regime == BEAR:
-        if m["parent_gain"] >= D("2.5"):
+        if m["parent_gain"] >= number(s.get("entry_cap", MAIN_CAP)):
             return "ETF_CHASE"
         if m["parent_gain"] <= 0 or m["J"] != 20:
             return "DEFENSIVE_GATE"
@@ -107,7 +134,7 @@ def order(rows, track):
                                         -number(r["weight"]), r["code"]))
 
 
-def rank(stocks, quotes, now, report, regime, fallback, previous, blocked):
+def rank(stocks, quotes, now, report, regime, fallback, previous, blocked, *, cap=MAIN_CAP):
     """Both accounts always see the same sample base, independent of seats and book coverage."""
     age = (now-moment(report["cutoff"])).total_seconds()
     policy = POLICY[regime]
@@ -115,7 +142,8 @@ def rank(stocks, quotes, now, report, regime, fallback, previous, blocked):
     valid, result = {}, {}
     for code, stock in stocks.items():
         q, b = quotes.get(code), quotes.get(stock["etf"])
-        row = result[code] = dict(stock, reason="QUOTE_STALE", floor=floor)
+        row = result[code] = dict(stock, reason="QUOTE_STALE", floor=floor, entry_version=ENTRY_VERSION,
+                                  entry_cap=cap if regime == BEAR else None, gate=parent_gate(stock, regime, cap))
         if not (fresh(q, now, report["ranked"]) and fresh(b, now, report["ranked"])):
             continue
         if abs(moment(q["source"])-moment(b["source"])) > timedelta(seconds=5):

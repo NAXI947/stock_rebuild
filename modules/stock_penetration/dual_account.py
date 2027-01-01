@@ -150,6 +150,7 @@ def match(a, o, now, book, rule):
             p = a["positions"][code] = dict(code=code, sector=o["sector"], board=o["board"], qty=0,
                 day=a["day"], opened=now.isoformat(), next_day=o["next_day"], params=o["params"],
                 version=o["version"], regime=o["regime"], invested="0", basis="0", tier=0,
+                entry_version=o.get("entry_version"), entry_cap=o.get("entry_cap"),
                 entry_order=o["id"], entry_frame=o.get("entry_frame"), etf=o["etf"], delay=o["delay"], report=o["report"], replacement=o.get("replacement"))
         p["qty"] += qty
         avg = (number(p["basis"])+value)/p["qty"]
@@ -173,6 +174,7 @@ def match(a, o, now, book, rule):
         o["reserve"] = str(max(D(0),min(reserve(o["left"], number(o["limit"])),number(o["reserve"])-value-cost)))
     return dict(kind="FILL" if not o["left"] else "PARTIAL", side=side, code=code, order=o["id"],
                 etf=o.get("etf") or p.get("etf"), entry_frame=p.get("entry_frame"),
+                entry_version=p.get("entry_version"), entry_cap=p.get("entry_cap"),
                 quantity=qty, price=str(px), fee=str(cost), pnl=str(pnl) if pnl is not None else None,
                 reason=o["reason"], book=book["batch"], source=book["source"], limit=o.get("limit"),
                 regime=o["regime"], version=o["version"], entry_order=p["entry_order"], cost=p["cost"],
@@ -216,6 +218,7 @@ def settle(a, frame):
         o = dict(side="SELL", etf=p.get("etf"), entry_frame=p.get("entry_frame"), code=code, board=p["board"], sector=p["sector"], sent=now.isoformat(),
                  expires=min(now+timedelta(seconds=15), now.replace(hour=14, minute=56, second=30, microsecond=0)).isoformat(),
                  left=p["qty"], reserve="0", reason=p["exit"], report=p["report"], delay=p["delay"],
+                 entry_version=p.get("entry_version"), entry_cap=p.get("entry_cap"),
                  stop=p["stop"], cost=p["cost"], entry_order=p["entry_order"],
                  regime=p["regime"], version=p["version"], id=fingerprint([p["entry_order"], now.isoformat()])[:24])
         a["orders"][code] = o
@@ -252,6 +255,7 @@ def place(a, r, frame, track):
     if qty <= 0:
         return "BUDGET"
     o = dict(side="BUY", id=fingerprint([frame["experiment"], track, key])[:24],
+             entry_version=r.get("entry_version"),entry_cap=r.get("entry_cap"),
              entry_frame=frame.get("key"), report=report["id"], reason=track, code=code, board=r["board"], etf=r["etf"],
              sector=r["sector"], limit=str(px), left=qty, reserve=str(reserve(qty, px)),
              sent=now.isoformat(), expires=min(now+timedelta(seconds=10), frame["deadline"]).isoformat(),

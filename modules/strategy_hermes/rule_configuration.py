@@ -51,9 +51,6 @@ ETF = {
     "FOLLOW_CANCEL_PENDING": target("fixed", note="由实盘跟单版本控制，撤单在途持久化挂起并等待终态回执重审。"),
 }
 STOCK = {
-    "STK_SIGNAL_PHASE_OR_REUSE": target(),
-    "STK_PARENT_ETF_UNREADY": target(note="母 ETF 准入和权重由已发布的产品与配对资料决定。"),
-    "STK_UPSTREAM_RED_OR_LIMIT": target(note="上游 ETF 门禁诊断，跳转 ETF 规则目录调整相应规则。"),
     "STK_OUT_OF_SCOPE": target(),
     "STK_ST_OR_HALTED": target(),
     "STK_STATUS_OR_PRICE_LIMIT_GAP": target(),
@@ -79,6 +76,8 @@ def catalog(scope):
         mapping = ETF
     elif scope == "stock":
         from modules.stock_penetration.rule_tracking import CATALOG
+        from modules.stock_penetration.dual_rank import entry_policy
+        entry = entry_policy()
         mapping = STOCK
     else:
         raise ValueError("INVALID_RULE_SCOPE")
@@ -101,10 +100,12 @@ def catalog(scope):
          ("ETF_FULL_POLICY", "全部 ETF 交易参数", "联合调整", "跨规则编辑与组合重放，可同时调整多组指标。", target("policy")),
          ("NEWS_DISCOVERY", "新闻驱动方向发现", "运行模块", "控制新闻方向发现关闭、影子或纳入方向池。", target("module", "news_discovery"))]
         if scope == "etf" else
-        [("STK_TRACK_ETF", "母 ETF 对照", "四轨研究策略", "母 ETF 对照沿用 ETF 止盈止损门限。", target("etf-exit")),
-         ("STK_TRACK_TOP_WEIGHT", "第一权重股", "四轨研究策略", "取母 ETF 第一权重股作研究对照。", target(fields=("top_n",))),
-         ("STK_TRACK_PURE", "纯穿透首选", "四轨研究策略", "按穿透分 E 选股，动态退出使用个股门限。", target(fields=("weights", "top_n"))),
-         ("STK_TRACK_FUSED", "融合榜首选", "四轨研究策略", "按融合分 F 选股，动态退出使用个股门限。", target(fields=("weights", "top_n"))),
+        [("STK_ENTRY_THRESHOLDS", "个股准入门限", "个股交易规则",
+          f"熊市防守档独立检查母基截点涨幅、截至截点最高涨幅、决策实时涨幅。任一达到 {entry['main']}% 即拦截，"
+          f"{' 和 '.join(cap+'%' for cap in entry['observers'])} 仅作模拟对照。无需母基成交。",
+          target(note=f"准入版本 {entry['version']} 随代码发布。对照账户独立记账，不修改 ETF 参数。")),
+         ("STK_TRACK_PURE", "纯穿透首选", "个股交易规则", "按连续两帧较低的 E 排序，动态退出使用个股门限。", target(fields=("weights", "top_n"))),
+         ("STK_TRACK_FUSED", "融合榜首选", "个股交易规则", "E 同样须达标，按连续两帧较低的 70% E + 30% RIGHT 排序。", target(fields=("weights", "top_n"))),
          ("STK_PIPELINE", "个股穿透流水线", "运行模块", "P1 候选门禁、P2 盘口采样、P3 固定评估及退出回放。", target("module", "stock_penetration")),
          ("STK_DUAL", "双账户实验", "运行模块", "实验批次、观察、模拟交易与清退；保留持仓和在途约束。", target("module", "stock_dual"))]
     )

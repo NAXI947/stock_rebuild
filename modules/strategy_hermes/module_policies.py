@@ -99,8 +99,17 @@ def exposures(c, ns, exp):
         result["tracks"][track] = counts = {k:len(body[k]) for k in ("orders","positions")}
         for k,n in counts.items():
             result[k]+=n
+        observers = body.get("observers", {})
+        if not isinstance(observers, dict):
+            raise Error("DUAL_LEDGER_CORRUPTED",500)
+        for observer in observers.values():
+            if not isinstance(observer,dict) or not all(isinstance(observer.get(k),dict) for k in ("positions","orders")):
+                raise Error("DUAL_LEDGER_CORRUPTED",500)
+            for k in ("positions", "orders"):
+                result.setdefault("observer_"+k, 0)
+                result["observer_"+k] += len(observer[k])
         result["frozen_version"] = (body.get("setup") or {}).get("version")
-    return dict(result,state="EXPOSED" if result["orders"] or result["positions"] else "FLAT")
+    return dict(result,state="EXPOSED" if any(result.get(k) for k in ("orders","positions","observer_orders","observer_positions")) else "FLAT")
 
 
 def snapshot(c,ns):

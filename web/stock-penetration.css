@@ -483,3 +483,10 @@ body.page-stock-rule-tracking .sp-restriction-body .tech-fold td:first-child { c
   .wb-board .wb-tabs button { font-size: 14px; padding: 6px }
   .wb-board>section:not(.wb-trend) { padding: 10px }
 }
+
+body.page-stock-rule-tracking .srt-tabs {display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 16px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+body.page-stock-rule-tracking .srt-body {display:grid;gap:14px;min-width:0;grid-template-columns:minmax(0,1fr)}
+body.page-stock-rule-tracking .srt-empty {text-align:center;padding:32px 12px;color:var(--muted);border-block:1px dashed var(--line)}
+body.page-stock-rule-tracking .srt-body .wb-line {display:flex;flex-wrap:wrap;align-items:center;gap:14px}
+body.page-stock-rule-tracking .srt-body .wb-plot {overflow-x:auto}
+body.page-stock-rule-tracking .srt-body .wb-plot svg {width:100%;display:block}

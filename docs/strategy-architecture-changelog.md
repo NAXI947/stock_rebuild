@@ -1,5 +1,21 @@
 # 策略与架构变更记录
 
+## 2027-01-01 · 熊市个股准入独立核算与交易规则追踪
+
+- [母基冻结](../modules/stock_penetration/sources.py)记录报告报价对应的日内最高价。[个股准入](../modules/stock_penetration/dual_rank.py)以 `stock-entry-v2` 核算报告涨幅、报告最高涨幅和实时涨幅，主组 2.5%，观察组 2.75% 和 3.0%。ETF 成交与否不作为个股条件。保留风险、席位、涨幅与 T+1 约束。
+- [调度与记账](../modules/stock_penetration/dual_service.py)复用同批行情，独立模拟观察组。[采集](../modules/strategy_hermes/stage2/dual_collect.py)合并缺失报价，并行取五档与证券资料，决策前复核共享报价。观察组持仓和委托纳入清退保护。无需数据库迁移，回退前按[双账户文档](stock-dual-paper.md)清退。
+- [个股交易规则追踪](../web/stock-penetration.js)按模拟交易、规则追踪和个股门限分栏。[查询](../modules/stock_penetration/dual_view.py)从主组卖出成交汇总已实现盈亏，无成交时曲线为空。规则诊断仅含股票。四轨研究保留在验证页。`/stock-penetration/rule-tracking/export` 返回个股模拟流水、已实现序列和门限对照，历史研究轮次与首选股可从验证页查询。[月度账本](../tools/monthly_book.py)增加个股准入版本、门限与分组结果。
+- 调测机隔离环境验证 189 项通过，前端 158 项通过。含部分成交、跨日退出、事务回滚、只在 3.0% 组发生买卖且主组收益为空、观察组清退保护。12 月 30 日真实样本有 37 只候选，接口返回 6 条个股规则事件，成交导出和收益序列均为空。Chrome 用该响应核对三标签、空态和配置链接。
+- 12 月 31 日历史读数在调测环境按原报价回放。36 份冻结母基报价均成功匹配日内最高价。27 帧共 1,737 股次，其中 1,274 股次报价缺失或过期，309 股次窗口结束。三组均无连续两帧达标且留有报单时间的候选。新采集耗时、真实供应商请求回执和新增前向成交留待发布后交易时段核对。
+- 以下命令在调测机隔离源码目录与本地仓库分别执行。调测脚本需已有的测试数据库与缓存。
+
+```sh
+export SRC="$PWD"
+/opt/workspace/ci-rig/t.sh -c "import sys,unittest;sys.path.insert(0,\"tests\"); unittest.main(module=None)" test_stock_penetration_sources test_stock_penetration_dual test_stock_penetration_store test_stock_penetration_board test_stock_penetration_rule_tracking test_module_policies test_rule_configuration test_stock_penetration_sampling test_stock_penetration_outcomes test_stock_penetration_exit test_stock_penetration_scoring test_monthly_book test_market_collection test_quote_concurrency test_delivery_isolation test_delivery_failure_receipt test_market_stream test_v224_chase_high test_v223_chase_guard test_v225_unified_red test_workspace_web -q
+node --test --test-reporter=spec tests/*.mjs
+git -c core.safecrlf=false diff --check
+```
+
 ## 2027-01-01 · 复核补充修复：正式轮 `as_of` 截点传递与 Magpie 配额 `source_read_at` / `last_served_at` 新鲜度校验
 
 - **正式轮截点（[native_rounds.py](../modules/strategy_hermes/stage2/native_rounds.py)）**：`_read_inter_round_watch()` 改为调用 `latest_scan(conn, ledger.ns, day, as_of=cutoff)`，消除准备期间落库新扫描（`source_at > cutoff`）时遮蔽截点前有效扫描的问题；[test_d5_opportunity_and_light.py](../tests/test_d5_opportunity_and_light.py) 在隔离 PostgreSQL 同时插入 `10:05` 与 `15:00` 扫描进行回归。

@@ -41,7 +41,8 @@ SELECT j.ns,
        j.context#>'{request,etf_pair_facts}' AS ctx_pair_facts,
        j.context#>'{request,evidence}' AS ctx_evidence,
        j.context#>'{analysis,sectors}' AS ctx_analysis_sectors,
-       j.context#>'{market,stock_research}' AS ctx_stock_research
+       j.context#>'{market,stock_research}' AS ctx_stock_research,
+       j.context#>'{market,quotes}' AS ctx_parent_quotes
 FROM native_round_attempts j
 JOIN events e
   ON e.ns = j.ns AND e.kind = 'report' AND e.id = j.report_id
@@ -158,7 +159,7 @@ def fetch_report_bundle(conn, ns, report_id):
         "ctx_mapping_sectors", "ctx_market_snapshot_id", "ctx_contract",
         "ctx_request_trade_date", "ctx_request_slot", "ctx_planned_at",
         "ctx_pair_facts", "ctx_evidence", "ctx_analysis_sectors",
-        "ctx_stock_research",
+        "ctx_stock_research", "ctx_parent_quotes",
     ]
     data = dict(zip(columns, row, strict=True))
     trade_date_str = data["trade_date"].isoformat() if isinstance(data["trade_date"], date) else str(data["trade_date"])
@@ -192,6 +193,7 @@ def fetch_report_bundle(conn, ns, report_id):
         "evidence": _decode(data["ctx_evidence"]) or {},
         "analysis_sectors": _decode(data["ctx_analysis_sectors"]) or [],
         "stock_research": _decode(data["ctx_stock_research"]) or {},
+        "parent_quotes": _decode(data["ctx_parent_quotes"]) or {},
     }
 
 
@@ -374,6 +376,11 @@ def extract_signals_and_runs(bundle):
         product_meta = mapping_products.get(etf) or {}
         index_code = (chosen_opt or {}).get("index") or product_meta.get("index_code")
         etf_quote = (chosen_opt or {}).get("quote") if chosen_opt else None
+        if etf_quote and "parent_quotes" in bundle:
+            # Only the high from the exact option snapshot is admissible.
+            from modules.strategy_hermes.stage2.v22_inputs import _day_high
+            high = _day_high(bundle["parent_quotes"].get(etf), etf_quote, cutoff)
+            etf_quote = dict(etf_quote, stock_day_high=high)
         for s in sigs:
             s.pop("_option", None)
             s.pop("_signature", None)

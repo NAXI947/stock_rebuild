@@ -164,7 +164,7 @@
     bar.prepend(view);
     let rows=[];
     bar.append(btn("导出筛选明细",()=>download(csv(rows),"规则贡献_"+data.calendar[0]+"_"+data.calendar.at(-1)+".csv")));
-    wrap.append(el("h2","规则贡献与覆盖"),ranges(data,load),bar,out,details);
+    wrap.append(el("h2",dual?"个股规则研究估算与覆盖":"规则贡献与覆盖"),ranges(data,load),bar,out,details);
     if(data.three_columns){
       const tc=data.three_columns;
       const box=el("div",null,"policy-table");
@@ -200,7 +200,7 @@
     if(shadows.length) fold.append(pageTable(["时间","ETF","规则","对照版本","旧判定","新判定","覆盖"],
       shadows.map(s=>[s.at,s.etf,s.rule_id,"P"+s.old_policy_version+" → P"+s.new_policy_version,s.old_decision,s.new_decision,s.evaluation_status])));
     else fold.append(el("p","当前区间没有可用的影子对照。","muted"));
-    wrap.append(fold);
+    if(!dual)wrap.append(fold);
     function drill(group) {
       details.replaceChildren(pageTable(["日期","标的","规则","子原因","证据","总账主项","贡献元 / 待评估原因"],group.map(r=>
         [r.trade_date,r.symbol||r.etf,ruleLink(r.rule_id),r.sub_reason,r.evidence_quality,r.global_primary?"是":"否",r.pending_note||r.rule_impact_cny])));
@@ -716,7 +716,7 @@
       try{data=await api(base);}catch(e){host.replaceChildren(el("p",e.message),btn("重试",load));return;}
       if(ticket!==id)return;
       const m=data.modules,b=data.book,dual=m.stock_dual,pen=m.stock_penetration;
-      const exposed=b.positions+b.orders>0;
+      const exposed=b.state==="EXPOSED"||b.positions+b.orders>0;
       const nodes=[];
       if(area==="status"){
         const modulePages={news_discovery:["etf","NEWS_DISCOVERY"],stock_penetration:["stock","STK_PIPELINE"],stock_dual:["stock","STK_DUAL"]};
@@ -740,7 +740,8 @@
       }
       if(area==="stock"){
         nodes.push(metrics([["个股门限",thresholdLabel(data.threshold_version)],["实验冻结门限",b.frozen_version==null?"未建账":thresholdLabel(b.frozen_version)],
-          ["两轨持仓",b.positions+" 笔"],["未结委托",b.orders+" 笔"]]));
+          ["两轨持仓",b.positions+" 笔"],["未结委托",b.orders+" 笔"],
+          ["观察组持仓",(b.observer_positions||0)+" 笔"],["观察组未结委托",(b.observer_orders||0)+" 笔"]]));
       }
       for(const key of keys){
         const mod=m[key],cfg={...mod.current};

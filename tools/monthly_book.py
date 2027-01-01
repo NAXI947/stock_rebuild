@@ -1551,9 +1551,13 @@ def stock_dual_sheets(pg, ns, first, stop):
         WHERE ns=%s AND day>=%s AND day<%s ORDER BY day,experiment,track""",(ns,first,stop)).fetchall()
     if not days:
         return []
-    daily = []
+    daily, trials = [], []
     for day,experiment,track,data in days:
         a = obj(data)
+        for cap, counts in a.get("trials", {}).items():
+            trials.append([day,experiment,track,a.get("entry_version"),D(cap)/100,counts["submitted"],
+                           counts["filled"],counts["sells"],D(counts["fees"]),
+                           D(counts["pnl"]) if counts["sells"] else None])
         daily.append([day,experiment,track,a["regime"],"收盘" if a["closed"] else "盘中",
                       *[D(a[k]) for k in ("nav","cash","locked","free","gross","realized","fees")],
                       D(a["nav"])/D(50000)-1,a["positions"],a["orders"],",".join(a["stale"])])
@@ -1570,12 +1574,16 @@ def stock_dual_sheets(pg, ns, first, stop):
                        e["code"],e["side"],e["kind"],e["reason"],e.get("regime"),e.get("delay"),
                        e.get("quantity",e.get("left")),e.get("remaining"),
                        *[D(e[k]) if e.get(k) is not None else None for k in numeric],
-                       e.get("version"),e.get("book"),e.get("entry_order")])
-    return [("个股双账户净值",["交易日","实验","账户","市场","估值时点","净值","现金","预占","可用","持仓市值",
+                       e.get("version"),e.get("book"),e.get("entry_order"),e.get("entry_version"),e.get("entry_cap")])
+    sheets = [("个股双账户净值",["交易日","实验","账户","市场","估值时点","净值","现金","预占","可用","持仓市值",
                 "累计已实现","累计费用","累计净收益率","持股数","在途数","估值待复核"],daily,{12}),
             ("个股双账户流水",["北京时间","实验","账户","决策帧","订单","递补原订单","报告","股票","方向","事件",
                 "原因","市场","延迟秒","股数","成交后余量","限价","成交价","持仓成本","保护线","费用","已实现",
-                "委托预占","撤余释放","现金","总预占","可用","参数版本","盘口批次","入场订单"],events,set())]
+                "委托预占","撤余释放","现金","总预占","可用","参数版本","盘口批次","入场订单","准入版本","熊市门限百分比"],events,set())]
+    if trials:
+        sheets.append(("个股门限对照",["交易日","实验","账户","准入版本","熊市门限","买单","有成交买单",
+                         "卖出成交笔数","费用","已实现净额"],trials,{4}))
+    return sheets
 
 
 def stock_exit_sheet(pg, ns, first, stop):
@@ -1629,7 +1637,7 @@ def policy_sheets(pg, namespace, first, stop, now=None):
     query = f"start={first}&end={stop-timedelta(days=1)}"
     rows,events = [],[]
     for label,fn in [("ETF",restriction_impacts.read),("个股",rule_tracking.read_rule_tracking)]:
-        result = fn(ledger,cal,query,now=now)
+        result = fn(ledger,cal,query+("&mode=FORWARD" if label=="个股" else ""),now=now)
         data = result.get("impacts",result)
         if not data.get("algorithm"):
             continue

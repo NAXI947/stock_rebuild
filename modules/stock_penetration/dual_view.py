@@ -6,7 +6,7 @@ from random import Random
 from urllib.parse import parse_qs
 
 from modules.strategy_hermes.simulator import CHINA
-from .dual_rank import TRACKS, POLICY, number
+from .dual_rank import TRACKS, POLICY, number, entry_policy, MAIN_CAP, OBSERVERS, ENTRY_VERSION
 from .dual_account import balances, CAPITAL
 from .dual_service import config
 from .dual_review import paired_replay
@@ -60,11 +60,39 @@ def compare(daily, disagreements):
     return result
 
 
-def read(ledger, query="", *, tracking=False):
+def trial_totals(daily):
+    totals = []
+    for cap in (MAIN_CAP, *OBSERVERS):
+        for track in TRACKS:
+            samples = [d[track]["trials"][cap] for d in daily.values()
+                       if d.get(track,{}).get("entry_version")==ENTRY_VERSION
+                       and cap in d[track].get("trials",{})]
+            if not samples:
+                continue
+            sums = {key:sum(row[key] for row in samples) for key in ("submitted","filled","sells")}
+            totals.append(dict(cap=cap,track=track,**sums,
+                fees=str(sum(number(row["fees"]) for row in samples)),
+                pnl=str(sum(number(row["pnl"]) for row in samples)) if sums["sells"] else None))
+    return totals
+
+
+def realized_series(conn, ns, exp, start, end):
+    rows = conn.execute("""SELECT (occurred_at AT TIME ZONE 'Asia/Shanghai')::date, track,
+        count(*), count(*) FILTER (WHERE body->>'side'='SELL'),
+        sum((body->>'pnl')::numeric) FILTER (WHERE body->>'side'='SELL')
+        FROM stk_dual_events WHERE ns=%s AND experiment=%s AND occurred_at>=%s AND occurred_at<%s
+        AND body->>'kind' IN ('FILL','PARTIAL') AND track IN ('PURE','FUSED')
+        GROUP BY 1,2 ORDER BY 1,2""",(ns,exp,datetime.combine(start,datetime.min.time(),CHINA),
+              datetime.combine(end+timedelta(days=1),datetime.min.time(),CHINA))).fetchall()
+    return [dict(day=str(d),track=t,fills=n,sells=s,pnl=str(p) if p is not None else None)
+            for d,t,n,s,p in rows]
+
+
+def read(ledger, query="", *, tracking=False, replay=True):
     q = parse_qs(query, max_num_fields=16)
     from modules.strategy_hermes import module_policies as mp
     mode, exp = mp.dual_settings(mp.read_config(ledger,mp.DUAL)) if mp.managed(ledger) else config()
-    result = dict(mode=mode, experiment=exp, policy=POLICY, frames=[], accounts={}, events=[])
+    result = dict(mode=mode, experiment=exp, policy=POLICY, entry_policy=entry_policy(), frames=[], accounts={}, events=[])
     if q.get("mode")==["REPLAY"]:
         return dict(result, mode="replay")
     ns = ledger.ns
@@ -83,7 +111,9 @@ def read(ledger, query="", *, tracking=False):
         for track,body,at in conn.execute("""SELECT track,body,updated_at FROM stk_dual_accounts
             WHERE ns=%s AND experiment=%s""",(ns,exp)):
             body = _json(body)
-            result["accounts"][track] = dict({k:v for k,v in body.items() if k not in ("setup","tried","released")},
+            if body.get("setup"):
+                result["exit_policy"] = body["setup"]
+            result["accounts"][track] = dict({k:v for k,v in body.items() if k not in ("setup","tried","released","observers","trial")},
                                               **balances(body),updated_at=at.astimezone(CHINA).isoformat())
         args = (ns,exp,start,end)
         frames = conn.execute("""SELECT frame_key,decision_at,summary FROM stk_dual_frames
@@ -91,6 +121,7 @@ def read(ledger, query="", *, tracking=False):
             ORDER BY decision_at DESC LIMIT 30""",args).fetchall()
         for key,at,info in frames:
             meta = _json(info)
+            meta.pop("variants", None)
             if tracking or key!=q.get("frame",[frames[0][0]])[0]:
                 meta.pop("data",None)
             result["frames"].append(dict(key=key,at=at.astimezone(CHINA).isoformat(),**meta))
@@ -105,7 +136,8 @@ def read(ledger, query="", *, tracking=False):
             result["frame_count"] = conn.execute("""SELECT count(DISTINCT report_fk) FROM stk_dual_frames
                 WHERE ns=%s AND experiment=%s AND day BETWEEN %s AND %s
                   AND summary->'reference' ?& ARRAY['PURE','FUSED']""",args).fetchone()[0]
-            result["replay"] = paired_replay(conn,args)
+            if replay:
+                result["replay"] = paired_replay(conn,args)
             daily = defaultdict(dict)
             for t,d,body in conn.execute("""SELECT track,day,body FROM stk_dual_daily
                 WHERE ns=%s AND experiment=%s AND day<=%s ORDER BY day""",(ns,exp,end)):
@@ -166,13 +198,17 @@ def read(ledger, query="", *, tracking=False):
                                         slippage=str(slip or 0),replacement=rep,replacement_pnl=str(pnl_by_track.get(t,0))) for t,n,f,p,c,slip,rep in quality]
             result["groups"] = [dict(track=t,regime=r,delay=k,buys=b,exits=e,pnl=str(p),fees=str(f))
                                 for t,r,k,b,e,p,f in groups]
-            counts = conn.execute("""SELECT account.key, reason.key, sum(reason.value::int)
+            counts = conn.execute("""SELECT account.key, reason.key, sum(reason.value::int),
+                       sum(reason.value::int) FILTER (WHERE f.summary->>'mode'='paper')
                 FROM stk_dual_frames f, LATERAL jsonb_each(f.summary->'reasons') account,
                      LATERAL jsonb_each_text(account.value) reason
                 WHERE ns=%s AND experiment=%s AND day BETWEEN %s AND %s AND report_fk IS NOT NULL
                 GROUP BY 1,2 ORDER BY 3 DESC""",args).fetchall()
             result["reasons"] = {}
-            for t,k,n in counts:
+            result["paper_reasons"] = {}
+            for t,k,n,paper in counts:
+                if paper:
+                    result["paper_reasons"].setdefault(k,{})[t]=int(paper)
                 result["reasons"].setdefault(k,{})[t] = int(n)
             result["comparison"] = compare(daily,diffs)
             recent = conn.execute("""SELECT r.report_id,r.slot,r.status,r.first_seen_at,r.job_updated_at,
@@ -195,4 +231,9 @@ def read(ledger, query="", *, tracking=False):
             if samples:
                 result["latency_p95"] = samples[(len(samples)*95-1)//100]
             result["daily"] = {d:v for d,v in daily.items() if str(start)<=d<=str(end)}
+            result["trials"] = trial_totals(result["daily"])
+            result["realized_series"] = realized_series(conn,ns,exp,start,end)
+            if not result.get("exit_policy"):
+                from .exit_thresholds import template
+                result["exit_policy"] = dict(version="未建账 · 默认模板",parameters=template())
     return result

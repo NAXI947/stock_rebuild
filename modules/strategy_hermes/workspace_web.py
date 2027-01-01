@@ -448,9 +448,15 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
                 return 200, dict(sp_queries.read_coverage(ledger, qs), dual=read(ledger, qs))
             if path == API+"/stock-penetration/rule-tracking":
                 from modules.stock_penetration.dual_view import read
-                return 200, dict(sp_tracking.read_rule_tracking(ledger, calendar, qs), dual=read(ledger, qs, tracking=True))
+                data = sp_tracking.read_rule_tracking(ledger, calendar, qs)
+                return 200, dict(status=data["status"],range=data["range"],impacts=data.get("impacts",{}),
+                                 dual=read(ledger,qs,tracking=True,replay=False),direct_supplier_requests=0)
             if path == API+"/stock-penetration/rule-tracking/export":
-                return 200, sp_tracking.export_rule_tracking(ledger, calendar, qs)
+                from modules.stock_penetration.dual_view import read
+                data = read(ledger,qs,tracking=True,replay=False)
+                return 200, dict(status="OK",range=dict(start=data.get("start"),end=data.get("end")),
+                                 events=data["events"],realized_series=data.get("realized_series",[]),
+                                 trials=data.get("trials",[]))
             return 200, sp_queries.read_metrics(ledger, qs)
         except ValueError:
             raise APIError(400, "INVALID_STOCK_PEN_QUERY") from None

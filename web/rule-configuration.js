@@ -41,7 +41,7 @@
     const row=el("nav",null,"rule-strategy-links");row.setAttribute("aria-label","策略规则入口");
     row.append(el("span","策略规则","muted"));
     const items=scope==="etf"?[["ETF_AI_RESEARCH","旧规则 · AI"],["ETF_RULE_RESEARCH","新规则 · 打分"],["ETF_EXIT_THRESHOLDS","止盈止损"],["ETF_FULL_POLICY","全部交易参数"]]:
-      [["STK_TRACK_ETF","母 ETF"],["STK_TRACK_TOP_WEIGHT","第一权重股"],["STK_TRACK_PURE","纯穿透"],["STK_TRACK_FUSED","融合榜"],["STK_EXIT_STOP_AND_TRAIL","个股退出门限"]];
+      [["STK_ENTRY_THRESHOLDS","个股门限"],["STK_TRACK_PURE","纯穿透"],["STK_TRACK_FUSED","融合榜"],["STK_EXIT_STOP_AND_TRAIL","个股退出门限"]];
     for(const [id,name] of items)row.append(link(scope,id,name));return row;
   }
   const percent=value=>Number((Number(value)*100).toFixed(4))+"%";
@@ -264,8 +264,7 @@
           }
           const related=el("div",null,"rule-strategy-links");
           if(scope==="stock")related.append(link("stock","STK_PIPELINE","管理研究流水线"),link("stock","STK_EXIT_STOP_AND_TRAIL","修改个股退出门限"));
-          if(id==="STK_UPSTREAM_RED_OR_LIMIT")related.append(button("ETF 规则目录",()=>navigate("strategy-policy")));
-          if(["PRE_ADMISSION_UNREADY","STK_PARENT_ETF_UNREADY"].includes(id))related.append(button("ETF 映射与白名单",()=>navigate("etf-mapping")));
+          if(id==="PRE_ADMISSION_UNREADY")related.append(button("ETF 映射与白名单",()=>navigate("etf-mapping")));
           if(id==="PRIORITY_DEMOTION_UNFILLED")related.append(link("etf","PRIORITY_DEMOTION_BLOCK","现行顺位硬拦截"));
           if(id==="ETF_AI_RESEARCH")related.append(link("etf","ETF_FULL_POLICY","调整交易参数"),link("etf","ETF_EXIT_THRESHOLDS","修改退出门限"));
           editor.append(related);

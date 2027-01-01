@@ -241,6 +241,16 @@ class Modules(TestCase):
                 self.assertRaises(OSError,self.worker.applier.tick,Event())
                 self.assertTrue(self.worker.degraded)
 
+    def test_observer_only_exposure_blocks_stop(self):
+        with self.ledger._connect() as c:
+            for track in ("PURE","FUSED"):
+                c.execute("""INSERT INTO stk_dual_accounts VALUES(%s,%s,%s,0,
+                    '{"positions":{},"orders":{},"observers":{"3.0":{"positions":{"x":{}},"orders":{}}}}',now())""",
+                          (self.ns,mp.VERSION+":baseline",track))
+        book=self.call()["book"]
+        self.assertEqual((book["positions"],book["observer_positions"],book["state"]),(0,2,"EXPOSED"))
+        self.assertRaisesRegex(mp.Error,"DUAL_DRAIN_REQUIRED",self.change,mp.DUAL,dict(mode="off",experiment="new"))
+
     def test_nonempty_ledger_blocks_stop(self):
         with self.ledger._connect() as c:
             for track in ("PURE","FUSED"):

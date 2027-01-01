@@ -9,7 +9,7 @@ from modules.strategy_hermes.simulator import CHINA, moment
 from . import MODES, TRACKS
 from . import board_ledger as book, board_research as research, board_export
 from .dual_account import balances, money
-from .dual_rank import TRACKS as ACCOUNTS
+from .dual_rank import TRACKS as ACCOUNTS, entry_policy
 from .dual_service import config
 from .sampling import _json
 
@@ -214,6 +214,8 @@ def build(c, ledger, calendar, query, download):
                 experiments=experiments, versions=versions, watermark=water, alerts=alerts, gaps=gaps, accounts=states,
                 account_kpis=kpis, daily_timeline=series, positions=positions, pending=list(a.get("orders", {}).values()),
                 opportunities=opportunities, trades=trades, validation=research.validation(runs, picks, f))
+    if active and f["experiment"] == default:
+        data["entry_policy"] = entry_policy()
     tables = board_export.tables(data, candidates)
     revisions = dict(ledger=[kpis, positions, data["pending"]], summary=[series, items], candidates=None)
     water["versions"] = {k: fingerprint([ns, f, k, v, revisions[k]]) for k, v in tables.items()}

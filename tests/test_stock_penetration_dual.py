@@ -56,6 +56,91 @@ def row(code=A):
 
 
 class Ranking(TestCase):
+    def test_stock_thresholds_and_shared_observers(self):
+        from modules.stock_penetration.dual_rank import parent_gate, OBSERVERS
+        from modules.stock_penetration.dual_service import observe_caps, observer_accounts, daily_trial
+        stock=dict(row(),report_prev="1",b0="1.021",report_high="1.023",gate="SKIP_CHASE_DAY_GAIN",W="100")
+        self.assertIsNone(parent_gate(stock,BEAR,"2.5"))
+        self.assertEqual(parent_gate(stock,RANGE,"2.5"),"SKIP_CHASE_DAY_GAIN")
+        self.assertEqual(parent_gate(dict(stock,report_high="1.025"),BEAR,"2.5"),"STOCK_PARENT_HIGH")
+        self.assertEqual(parent_gate(dict(stock,b0="1.025"),BEAR,"2.5"),"STOCK_PARENT_GAIN")
+        self.assertEqual(parent_gate(dict(stock,report_high=None),BEAR,"2.5"),"PARENT_FACTS_MISSING")
+        self.assertEqual(parent_gate(dict(stock,gate="SKIP_ENTRY_FACTS"),BEAR,"3"),"SKIP_ENTRY_FACTS")
+        main={t:account() for t in ("PURE","FUSED")}
+        observers=observer_accounts(main,"paper")
+        self.assertFalse(observer_accounts(main,"observe"))
+        stock.update(b0="1.028",report_high="1.028")
+        for sec in (0,5,10):
+            f=frame(sec)
+            f.update(regime=BEAR,policy=POLICY[BEAR],blocked={},quotes={
+                A:obs(sec,price_cny="8.94",pre_close_cny="8.60",high_cny="8.94",low_cny="8",
+                      volume_shares="100",amount_cny="870"),
+                "e":obs(sec,price_cny="1.028",pre_close_cny="1")})
+            outputs=observe_caps(observers,f,{A:stock},False,{cap:{A} for cap in OBSERVERS})
+            self.assertEqual(outputs["2.75"]["PURE"]["events"],[])
+            trial=observers["3.0"]["PURE"]
+            stats=daily_trial(trial,DAY,"3.0",outputs["3.0"]["PURE"]["events"])
+        self.assertEqual((stats["submitted"],stats["filled"]),(1,1))
+        self.assertIn(A,trial["positions"])
+        self.assertFalse(main["PURE"]["positions"])
+        self.assertEqual(main["PURE"]["cash"],"50000")
+        self.assertEqual(trial["positions"][A]["entry_cap"],"3.0")
+
+    def test_partial_and_cross_day_exit_per_entry_cap(self):
+        from modules.stock_penetration.dual_service import daily_trial
+        from modules.stock_penetration.dual_rank import ENTRY_VERSION
+        a=account()
+        buy=dict(order="buy1",side="BUY",entry_cap="2.75",entry_version=ENTRY_VERSION,fee="1")
+        first=daily_trial(a,DAY,"2.75",[dict(buy,kind=k) for k in ("SUBMIT","PARTIAL","FILL")])
+        self.assertEqual(first,dict(submitted=1,filled=1,sells=0,pnl="0",fees="2"))
+        sell=dict(buy,side="SELL",order="sell1",kind="PARTIAL",pnl="-3")
+        second=daily_trial(a,"2026-12-28","2.75",[sell,dict(sell,kind="FILL",pnl="5"),dict(sell,entry_cap="3.0")])
+        self.assertEqual(second,dict(submitted=0,filled=0,sells=2,pnl="2",fees="2"))
+
+    def test_parallel_depth_rules_and_quote_refresh(self):
+        from threading import Barrier
+        from unittest.mock import MagicMock
+        collector=MagicMock()
+        collector.ledger.ns="parallel"
+        batch=FrameBatch(collector,T,"frame",T+timedelta(seconds=10),lambda:False,clock=lambda:T)
+        rendezvous=Barrier(2,timeout=5)
+        def fetch(lane,dataset,symbols,starts):
+            self.assertIs(lane.log,batch.log)
+            rendezvous.wait()
+            lane.stats.setdefault("bounds",{})[dataset]={}
+            lane.diag_required[dataset]=sorted(symbols)
+            return {dataset:symbols}
+        with patch.object(FrameBatch,"fetch",fetch):
+            self.assertEqual(batch.books_and_rules({A},{B},{}),({"DEPTH":{A}},{"INSTRUMENT":{A,B}}))
+        self.assertEqual(set(batch.diag_required),{"DEPTH","INSTRUMENT"})
+        batch.stats["bounds"]["QUOTE"]=dict(starts={A:stamp(-20),B:stamp(-20)})
+        with patch.object(batch,"_share",return_value=[]) as share, patch.object(batch,"read",return_value={
+                "QUOTE":{A:obs(-1),B:obs(-8)}}):
+            result=batch.refresh_quotes({A:obs(-11),B:obs(-2)})
+            share.assert_called_once_with("QUOTE",[A],wait=0)
+        self.assertEqual((result[A]["source"],result[B]["source"]),(stamp(-1),stamp(-2)))
+        self.assertEqual(batch.stats["refreshed"],1)
+        collector._fetch_quotes.assert_not_called()
+
+    def test_parent_uses_existing_stock_request_only(self):
+        from unittest.mock import MagicMock
+        from modules.strategy_hermes.stage2 import dual_collect
+        collector=MagicMock()
+        collector.ledger.ns="piggyback"
+        etf="512480.SH"
+        with patch.object(dual_collect,"uses_live_etf_feed",return_value=True), patch.object(
+                dual_collect,"in_flight",return_value=False):
+            for stocks,expected in ((set(),set()),({A},{A,etf}),({str(i) for i in range(100)},{str(i) for i in range(100)})):
+                batch=FrameBatch(collector,T,"frame",T+timedelta(seconds=10),lambda:False,clock=lambda:T)
+                batch.read=MagicMock(return_value={"QUOTE":{}})
+                batch._share=MagicMock(return_value=[])
+                batch.log=MagicMock()
+                wanted=stocks|{etf}
+                batch.fetch("QUOTE",wanted,{s:T-timedelta(seconds=10) for s in wanted},{etf})
+                self.assertEqual(batch.log.call.call_count,int(bool(expected)))
+                if expected:
+                    self.assertEqual(set(batch.log.call.call_args.args[1]["codes"]),expected)
+
     def test_weight_primary_tie_and_missing_right(self):
         a=row()
         stocks=pool([dict(a,priority=5,etf="z"),dict(a,priority=1,etf="e"),
@@ -389,6 +474,12 @@ class Batch(TestCase):
 
 
     def test_forward_frame_repeat_atomic_failure_and_t1(self):
+        self._forward(False)
+
+    def test_only_highest_cap_fills_and_exits_without_main_pnl(self):
+        self._forward(True)
+
+    def _forward(self, watch_only):
         """Synthetic two-stock report using real PostgreSQL and the actual consumer service."""
         from modules.stock_penetration.dual_service import tick
         from modules.strategy_hermes.workspace_web import API, _route
@@ -402,7 +493,7 @@ class Batch(TestCase):
         def cleanup():
             with ledger._connect() as c,c.transaction():
                 for table in ("stk_dual_events","stk_dual_daily","stk_dual_accounts","stk_dual_frames",
-                              "stk_pen_outbox","stk_pen_candidates","stk_pen_signals","stk_pen_runs",
+                              "stk_pen_outbox","stk_pen_candidates","stk_pen_signals","stk_pen_gates","stk_pen_runs",
                               "stk_pen_reports","stk_pen_observations","stk_pen_status_observations","snapshot_state"):
                     c.execute("DELETE FROM "+table+" WHERE ns=%s",(ns,))
                 c.execute("DELETE FROM collection_requests WHERE run_key=ANY(%s)",(sorted(keys),))
@@ -417,6 +508,12 @@ class Batch(TestCase):
                 trade_date,slot,account_revision,parameters,input_hash,is_primary,sample_quality,status,etf_frozen_quote)
                 VALUES(%s,%s,'r',%s,'v1.4','FORWARD',%s,'09:35','v225-20261225','{}','h',true,'COMPLETE',
                     'RANKED','{"price_cny":"1"}') RETURNING id""",(ns,fk,etf,DAY)).fetchone()[0]
+            if watch_only:
+                c.execute("""UPDATE stk_pen_runs SET etf_frozen_quote=
+                    '{"price_cny":"1","prev_close":"0.98","stock_day_high":"1.008"}' WHERE ns=%s AND id=%s""",(ns,run))
+                c.execute("""INSERT INTO stk_pen_gates(ns,run_id,scope_key,layer,evidence_key,account_revision,
+                    stage_status,raw_code,reason_group,observed_at) VALUES(%s,%s,'x','SIM_ACCOUNT','x','v225-20261225',
+                    'BLOCKED','SKIP_CHASE_DAY_GAIN','CHASE',%s)""",(ns,run,T))
             c.execute("""INSERT INTO stk_pen_signals(ns,run_id,sector_id,priority,selected,is_primary)
                 VALUES(%s,%s,'1',1,true,true)""",(ns,run))
             for i,code in enumerate((A,B),1):
@@ -439,8 +536,8 @@ class Batch(TestCase):
                 ref=dataset+now.isoformat()
                 result=[]
                 for s in codes:
-                    q=dict(price_cny="1",pre_close_cny="1") if s==etf else dict(
-                        price_cny="8.93" if s==A else "8.91",pre_close_cny="8.83",
+                    q=dict(price_cny="1",pre_close_cny="0.98" if watch_only else "1") if s==etf else dict(
+                        price_cny="8.93" if s==A else "8.91",pre_close_cny="8.65" if watch_only else "8.83",
                         low_cny="8.81",high_cny="8.93",amount_cny="892000" if s==A else "88000",
                         volume_shares="100000" if s==A else "10000")
                     pay={"QUOTE":q,"DEPTH":book(0)["payload"],"INSTRUMENT":frame()["rules"][A]}[dataset]
@@ -460,9 +557,10 @@ class Batch(TestCase):
             keys.add(FrameBatch(cl,now,key,now,lambda:False).log.run_key)
             return tick(ledger,cl,days,[],lambda:False,clock=lambda:now)
         with patch.dict(os.environ,STK_DUAL_MODE="paper"),patch(
-                "modules.strategy_hermes.stage2.market_regime.classify",return_value=dict(market_regime=RANGE,flags=[])):
+                "modules.strategy_hermes.stage2.market_regime.classify",return_value=dict(market_regime=BEAR if watch_only else RANGE,flags=[])):
             step()
-            self.assertEqual(calls,[("QUOTE",sorted((A,B,etf))),("DEPTH",[A]),("INSTRUMENT",[A])])
+            self.assertEqual(calls[0],("QUOTE",sorted((A,B,etf))))
+            self.assertCountEqual(calls[1:],[("DEPTH",[A]),("INSTRUMENT",[A])])
             step()
             self.assertEqual(len(calls),3)
             now+=timedelta(seconds=5)
@@ -474,6 +572,28 @@ class Batch(TestCase):
             step()
             self.assertEqual(before,len(calls))
             selected=read(ledger)
+            if watch_only:
+                self.assertEqual(selected["ranks"][A]["reason"],"STOCK_PARENT_HIGH")
+                now+=timedelta(seconds=5)
+                step()
+                now=datetime.fromisoformat("2026-12-28T14:50:01+08:00")
+                step()
+                now+=timedelta(seconds=5)
+                step()
+                data=read(ledger,"start=2026-12-25&end=2026-12-28",tracking=True)
+                self.assertFalse(data["events"])
+                self.assertFalse(data["realized_series"])
+                self.assertEqual(len(data["trials"]),6)
+                for item in data["trials"]:
+                    if item["cap"]=="3.0":
+                        self.assertEqual((item["submitted"],item["filled"],item["sells"]),(1,1,1))
+                        self.assertLess(D(item["pnl"]),0)
+                    else:
+                        self.assertEqual((item["submitted"],item["filled"],item["pnl"]),(0,0,None))
+                with ledger._connect() as conn:
+                    sheets=stock_dual_sheets(conn,ns,"2026-12-01","2027-01-01")
+                    self.assertEqual(sum(r[-1] is not None for r in sheets[-1][2]),2)
+                return
             self.assertEqual(selected["frames"][0]["leaders"],dict(PURE=A,FUSED=A))
             self.assertEqual(D(selected["ranks"][A]["L"]),50)
             self.assertEqual(D(selected["accounts"]["PURE"]["locked"]),5369)
@@ -513,4 +633,10 @@ class Batch(TestCase):
                 self.assertEqual(view["trades"]["stats"]["paired"],0)
             with ledger._connect() as conn:
                 sheets=stock_dual_sheets(conn,ns,"2026-12-01","2027-01-01")
-                self.assertEqual([len(s[2]) for s in sheets],[4,8])
+                self.assertEqual([len(s[2]) for s in sheets],[4,8,12])
+                self.assertTrue(all(r[-1] is None for r in sheets[-1][2]))
+                self.assertEqual(len(data["realized_series"]),4)
+                self.assertEqual(sum(r["sells"] for r in data["realized_series"]),2)
+                self.assertNotIn("observers",data["accounts"]["PURE"])
+                self.assertFalse(any("variants" in f for f in data["frames"]))
+                self.assertEqual(view["entry_policy"]["main"],"2.5")

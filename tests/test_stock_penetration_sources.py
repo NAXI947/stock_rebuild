@@ -162,7 +162,12 @@ class StockPenetrationSourcesTest(unittest.TestCase):
             entry_admission={"512480.SH": {"status": "REJECTED", "reason": "TRADE_UNIT_CHANGED"}},
         )
         self.assertEqual(validate_report_bundle(bundle), ("OK", None))
+        bundle["parent_quotes"] = {"512480.SH": dict(observed_at=_opt("512480.SH")["quote"]["observed_at"], high_cny="1.021")}
         runs = {r["etf"]: r for r in extract_signals_and_runs(bundle)}
+        self.assertEqual(runs["512480.SH"]["etf_frozen_quote"]["stock_day_high"], "1.021")
+        bundle["parent_quotes"]["512480.SH"]["observed_at"] = "2026-12-25T10:35:06+08:00"
+        other = {r["etf"]: r for r in extract_signals_and_runs(bundle)}
+        self.assertIsNone(other["512480.SH"]["etf_frozen_quote"]["stock_day_high"])
         # Downstream publication rejection must NOT exclude 512480.SH primary run.
         self.assertTrue(runs["512480.SH"]["is_primary"])
         self.assertEqual(runs["512480.SH"]["status"], "PENDING")

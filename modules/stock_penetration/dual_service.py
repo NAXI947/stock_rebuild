@@ -10,7 +10,7 @@ from modules.strategy_hermes.simulator import CHINA, moment
 from modules.strategy_hermes.stage2 import market_regime
 from modules.strategy_hermes.stage2.market_snapshots import read_snapshot
 from .dual_account import account, balances, decide
-from .dual_rank import fresh, number, VERSION, TRACKS, POLICY, BEAR, pool, rank, shortlist, window
+from .dual_rank import fresh, number, VERSION, TRACKS, POLICY, BEAR, pool, rank, shortlist, window, entry_policy, OBSERVERS, ENTRY_VERSION, MAIN_CAP
 from .exit_thresholds import template
 from .dual_review import visible_books
 from .sampling import _emit_outbox, _json
@@ -38,17 +38,21 @@ def latest(conn, ns, day):
 def candidates(conn, ns, fk):
     rows = conn.execute("""SELECT c.stock_code,r.etf,s.sector_id,s.priority,c.weight,c.weight_rank,c.board_type,
                    c.adv5,c.frozen_quote->>'price_cny',r.etf_frozen_quote->>'price_cny',p.status,p.raw_score,c.pure_rank,c.fused_rank,
-                   (SELECT min(g.raw_code) FROM stk_pen_gates g WHERE g.ns=r.ns AND g.run_id=r.id
+                   r.etf_frozen_quote ? 'stock_day_high', r.etf_frozen_quote->>'stock_day_high',
+                   coalesce(r.etf_frozen_quote->>'prev_close',r.etf_frozen_quote->>'pre_close_cny'),
+                   (SELECT g.raw_code FROM stk_pen_gates g WHERE g.ns=r.ns AND g.run_id=r.id
                     AND g.layer='SIM_ACCOUNT' AND g.raw_code IN ('SKIP_NON_BULLISH_DAILY_IN_RANGE',
-                    'SKIP_ENTRY_FACTS','SKIP_CHASE_DAY_HIGH','SKIP_CHASE_DAY_GAIN'))
+                    'SKIP_ENTRY_FACTS','SKIP_CHASE_DAY_HIGH','SKIP_CHASE_DAY_GAIN')
+                    ORDER BY (g.raw_code LIKE 'SKIP_CHASE%%'),g.raw_code LIMIT 1)
                FROM stk_pen_runs r JOIN stk_pen_candidates c ON c.ns=r.ns AND c.run_id=r.id AND c.eligible
                JOIN stk_pen_signals s ON s.ns=r.ns AND s.run_id=r.id AND s.is_primary
                LEFT JOIN stk_pen_priors p ON p.ns=c.ns AND p.id=c.prior_ref AND p.family='RIGHT'
                     AND p.published_at <= p.cutoff_at AND p.trade_date=r.trade_date AND p.stock_code=c.stock_code
                WHERE r.ns=%s AND r.report_fk=%s AND r.status='RANKED' AND r.is_primary""",(ns,fk)).fetchall()
     return pool(dict(code=c,etf=e,sector=s,priority=pr,weight=str(w),source_rank=i,board=bt,adv5=str(a),
-                     p0=p0,b0=b0,original_pure=op,original_fused=of,right_status=status or "MISSING",right=str(right or 50),gate=gate)
-                for c,e,s,pr,w,i,bt,a,p0,b0,status,right,op,of,gate in rows if p0 and b0)
+                     p0=p0,b0=b0,original_pure=op,original_fused=of,right_status=status or "MISSING",right=str(right or 50),gate=gate,
+                     **(dict(report_high=high, report_prev=prior) if frozen else {}))
+                for c,e,s,pr,w,i,bt,a,p0,b0,status,right,op,of,frozen,high,prior,gate in rows if p0 and b0)
 
 
 def risk_reason(data, now):
@@ -67,6 +71,45 @@ def load_holdings(conn, ns, exp):
         WHERE ns=%s AND experiment=%s""",(ns,exp)):
         accounts[t], revisions[t] = _json(body), rev
     return {t:accounts.get(t) or account() for t in TRACKS}, revisions
+
+
+def observer_accounts(accounts, mode):
+    """Keep comparison cash and lots inside the same revision, outside main balances."""
+    if mode not in ("paper", "drain"):
+        return {}
+    return {cap: {t: a.setdefault("observers", {}).setdefault(cap, account())
+                  for t, a in accounts.items()} for cap in OBSERVERS}
+
+
+def observe_caps(observers, frame, stocks, expired, selected):
+    result = {}
+    for cap, books in observers.items():
+        memory = books["PURE"]
+        report = frame["report"] if frame["regime"] == BEAR else None
+        before = memory.pop("previous", {})
+        rows = {}
+        if report:
+            prev = before["rows"] if before.get("id") == report["id"] else {}
+            rows = rank(stocks, frame["quotes"], frame["now"], report, BEAR, frame["fallback"],
+                        prev, frame["blocked"], cap=cap)
+            if expired:
+                for row in rows.values():
+                    row.update(reason="WINDOW_END", base_ok=False)
+        subframe = dict(frame, report=report, experiment=frame["experiment"]+":watch:"+cap,
+                        selected=selected.get(cap, set()))
+        events = decide(books, rows, subframe)
+        if report and not expired:
+            memory["previous"] = dict(id=report["id"], rows={
+                code: {k:row[k] for k in ("base_ok","at","q_at","b_at","E","F")}
+                for code,row in rows.items() if row.get("base_ok")})
+        result[cap] = {t:dict(events=events[t], nav=balances(a)["nav"], realized=a["realized"],
+                              positions=len(a["positions"]), orders=len(a["orders"]),
+                              ready=sum(x.get(t+"_reason")=="SUBMIT" for x in rows.values()),
+                              stale=any(not pos.get("last_at") or
+                                (frame["now"]-moment(pos["last_at"])).total_seconds()>60
+                                for pos in a["positions"].values()))
+                       for t,a in books.items()}
+    return result
 
 
 def parent_symbols(accounts):
@@ -129,6 +172,27 @@ def explain_fills(conn, ns, frame, accounts, events, summary):
                    + sum(not e.get("etf") for _,e in fills))
 
 
+def daily_trial(book, day, cap, events):
+    counter = book.get("trial")
+    if not counter or counter["day"] != day:
+        counter = book["trial"] = dict(day=day, submitted=0, fills=[], sells=0, pnl="0", fees="0")
+    for e in events:
+        if e.get("entry_cap") != cap or e.get("entry_version") != ENTRY_VERSION:
+            continue
+        if e["kind"]=="SUBMIT" and e["side"]=="BUY":
+            counter["submitted"] += 1
+        if e["kind"] in ("PARTIAL","FILL"):
+            counter["fees"] = str(number(counter["fees"])+number(e["fee"]))
+            if e["side"]=="BUY":
+                if e["order"] not in counter["fills"]:
+                    counter["fills"].append(e["order"])
+            else:
+                counter["sells"] += 1
+                counter["pnl"] = str(number(counter["pnl"])+number(e["pnl"]))
+    return dict(submitted=counter["submitted"], filled=len(counter["fills"]),
+                sells=counter["sells"], pnl=counter["pnl"], fees=counter["fees"])
+
+
 def checkpoint(conn, ns, frame, accounts, versions, rows, events, summary):
     key, exp, now = frame["key"], frame["experiment"], frame["now"]
     day = now.date().isoformat()
@@ -144,15 +208,20 @@ def checkpoint(conn, ns, frame, accounts, versions, rows, events, summary):
     for t, a in accounts.items():
         if frame["mode"] == "observe" and t not in versions:
             continue
+        trials = {}
+        if frame["mode"] in ("paper","drain"):
+            trials[MAIN_CAP] = daily_trial(a, day, MAIN_CAP, events[t])
+            for cap, variant in summary.get("variants",{}).items():
+                trials[cap] = daily_trial(a["observers"][cap],day,cap,variant[t]["events"])
         conn.execute("""INSERT INTO stk_dual_accounts VALUES (%s,%s,%s,%s,%s::jsonb,%s)
             ON CONFLICT(ns,experiment,track) DO UPDATE SET revision=excluded.revision,
                 body=excluded.body,updated_at=excluded.updated_at""",(ns,exp,t,versions.get(t,0)+1,encode(a),now))
         for i, event in enumerate(events[t]):
             conn.execute("INSERT INTO stk_dual_events VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb)",
                          (ns,exp,t,key,i,now,encode(event)))
-        daily = dict(balances(a), closed=now.time()>=time(15), mode=frame["mode"],
+        daily = dict(balances(a), trials=trials, closed=now.time()>=time(15), mode=frame["mode"],
                      orders=len(a["orders"]),cash=a["cash"],fees=a["fees"],buys=a["buys"],realized=a["realized"],
-                     positions=len(a["positions"]),regime=frame["regime"],fallback=frame["fallback"],
+                     entry_version=ENTRY_VERSION,positions=len(a["positions"]),regime=frame["regime"],fallback=frame["fallback"],
                      stale=[s for s,p in a["positions"].items() if not p.get("last_at")
                             or (now-moment(p["last_at"])).total_seconds()>60 or s in frame["halt"]])
         conn.execute("""INSERT INTO stk_dual_daily VALUES (%s,%s,%s,%s,%s,%s::jsonb)
@@ -178,7 +247,9 @@ def tick(ledger, collector, days, ids, paused, *, clock=None, settings=None, mod
         deadline = window(report) if report else None
         active = (mode!="drain" and deadline and moment(report["ranked"]) <= start < deadline)
         accounts, versions = load_holdings(conn,ns,exp)
-        held = {s for a in accounts.values() for s in (*a["orders"],*a["positions"])}
+        observers = observer_accounts(accounts, mode)
+        all_books = list(accounts.values()) + [a for group in observers.values() for a in group.values()]
+        held = {s for a in all_books for s in (*a["orders"],*a["positions"])}
         # The one-second scheduler normally needs only a watermark. Avoid loading
         # an entire sealed ranking on every idle tick between reports.
         last = conn.execute("""SELECT decision_at,report_fk,frame_key,regime,summary->>'fallback' FROM stk_dual_frames
@@ -244,15 +315,26 @@ def tick(ledger, collector, days, ids, paused, *, clock=None, settings=None, mod
     queue = shortlist(rows,accounts,POLICY[BEAR if fallback else regime][4],previous,
                       alternate=bool(active and report["fk"]%2), report_id=report["id"] if active else None)
     selected = set(queue)
+    watch_selected = {}
+    if active and regime == BEAR:
+        for cap, group in observers.items():
+            trial = rank(stocks,quotes,now,report,regime,fallback,{},blocked,cap=cap)
+            picks = shortlist(trial,group,POLICY[BEAR][4],alternate=bool(report["fk"]%2),report_id=report["id"])
+            watch_selected[cap] = set(picks)
+            queue.extend(code for code in picks if code not in queue)
     batch.order = {s:i for i,s in enumerate(queue)}
     # Positions need live quotes. Only open orders and the short list need depth.
-    pending = {s for a in accounts.values() for s in a["orders"]}
-    extra = selected | pending
-    for a in accounts.values():
+    pending = {s for a in all_books for s in a["orders"]}
+    extra = set(queue) | pending
+    for a in all_books:
         for code,o in a["orders"].items():
             starts[code] = max(starts.get(code,lower),moment(o["sent"]))
-    books = batch.fetch("DEPTH",extra,starts)
-    rules = batch.fetch("INSTRUMENT",extra|held,starts)
+    books, rules = batch.books_and_rules(extra, held, starts)
+    if active and not paused():
+        quotes = batch.refresh_quotes(quotes)
+        for code,q in quotes.items():
+            if q["payload"].get("trading_status") in ("HALTED","SUSPENDED","DELISTED","CLOSED"):
+                halt[code] = blocked[code] = "HALTED"
     if paused():
         return True
     with ledger._connect() as conn, conn.transaction():
@@ -265,9 +347,11 @@ def tick(ledger, collector, days, ids, paused, *, clock=None, settings=None, mod
                 return True
         now = clock()
         risk = read_snapshot(conn,ns,"intraday-risk")
+        expired = False
         if active:
             rows = rank(stocks,quotes,now,report,regime,fallback,previous,blocked)
             if latest(conn,ns,day) != report or now >= deadline:
+                expired = True
                 for r in rows.values():
                     r.update(reason="WINDOW_END",base_ok=False)
         frame = dict(now=now,key=key,mode=mode,experiment=exp,regime=regime,fallback=fallback,
@@ -277,6 +361,7 @@ def tick(ledger, collector, days, ids, paused, *, clock=None, settings=None, mod
                      parameters=frozen["parameters"],version=frozen["version"],
                      next_day=min((d for d in days if d>day),default=None))
         events = decide(accounts,rows,frame)
+        variants = observe_caps(observers, frame, stocks, expired, watch_selected)
         for code,r in rows.items():
             if code in selected and (not r.get("book") or not rules.get(code)):
                 r["misses"] = previous.get(code,{}).get("misses",0)+1
@@ -285,7 +370,7 @@ def tick(ledger, collector, days, ids, paused, *, clock=None, settings=None, mod
                 if src:
                     r.setdefault("evidence",{})[name] = {k:v for k,v in src.items() if k!="payload"}
         batch.receipts(conn)
-        summary = dict(mode=mode,config_versions={k:m["version"] for k,m in (modules or {}).items()},
+        summary = dict(mode=mode,entry_policy=entry_policy(),variants=variants,config_versions={k:m["version"] for k,m in (modules or {}).items()},
                        regime=regime,fallback=fallback,report=report,risk=frame["risk"],
                        risk_state=(risk or {}).get("state"),version=frame["version"],
                        count=len(rows),valid=sum("E" in r for r in rows.values()),depth=queue,

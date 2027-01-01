@@ -1,12 +1,4 @@
-"""Read-only stock penetration rule tracking: 4-track comparison and 18-rule impact attribution.
-
-Strictly read-only with zero external provider HTTP/SDK calls. Mirrors
-``modules.strategy_hermes.restriction_impacts`` conventions:
-- ``rule_impact_cny > 0`` means the rule brought a gain (avoided loss / preserved profit).
-- ``rule_impact_cny < 0`` means the rule had a cost (missed profit / larger drawdown).
-- ETF comparisons use the simulated ETF account. Stock returns come from entry-linked
-  minute exits with a stock version, independent of ETF threshold revisions.
-"""
+"""Stock-only research diagnostics. Execution returns come from dual_view, never this projection."""
 from collections import Counter, defaultdict
 from modules.strategy_hermes import rule_dimensions as dims
 from datetime import date, datetime, time, timedelta
@@ -17,17 +9,12 @@ import json
 from urllib.parse import parse_qs
 
 from modules.strategy_hermes import ratchet_v22 as exits
-from modules.strategy_hermes.account_v22 import CAPS, execution_rules
+from .dual_rank import POLICY
 from modules.strategy_hermes.restriction_impacts import (
     ATR_EXEMPT_DAYS,
     ATR_LAG_DAYS,
     _compact_lines,
     _holding_day_schedule,
-    _parameters_at,
-    _revision_at,
-    _standard_budget,
-    _threshold_snapshot,
-    _valid_param_table,
 )
 from modules.strategy_hermes.simulator import (
     CHINA,
@@ -44,11 +31,12 @@ from modules.strategy_hermes.simulator import (
 )
 from modules.strategy_hermes.stage2 import candidate_outcomes as co
 from modules.strategy_hermes.stage2 import market_regime
-from modules.strategy_hermes.v22_views import read_live_account
 
-from . import TRACKS
 
-EVAL_VERSION = "stk-pen-rule-tracking-v4"
+TRACKS = ("PURE", "FUSED", "TOP_WEIGHT")
+CAPS = {regime: values[4] for regime,values in POLICY.items()}
+
+EVAL_VERSION = "stk-pen-rule-tracking-v5"
 STANDARD_CAPITAL = Decimal("50000.00")
 # 30 bps round-trip cost for A-share stocks (7.5 bps fee + 7.5 bps slippage per side).
 STOCK_RULES = ExecutionRules(
@@ -62,7 +50,6 @@ TOUCH_STOP = Decimal("0.020")
 TOUCH_SESSIONS = 3
 
 CATEGORIES = (
-    ("SIGNAL_UPSTREAM", "母基信号与上游门禁"),
     ("UNIVERSE_BOARD_STATUS", "范围、状态与流动性"),
     ("CHASE_QUOTE_SCORING", "盘中禁追高与报价时效"),
     ("BOOK_SAMPLING_R2", "五档盘口与 R2 回退"),
@@ -95,15 +82,6 @@ def _rule(rule_id, category, name, condition, mechanism, diagnostic=False):
 
 
 CATALOG = (
-    _rule("STK_SIGNAL_PHASE_OR_REUSE", "SIGNAL_UPSTREAM", "非入场阶段或重复证据跳过",
-          "母 ETF 信号处于非入场阶段（PHASE_MAINTAIN / PHASE_WEAKEN / PHASE_UNKNOWN）或重复证据（REUSED）未进入主榜（上游阶段诊断，按当档席位上限封顶，不计入个股风控总账）",
-          "ENTRY_BLOCK", True),
-    _rule("STK_PARENT_ETF_UNREADY", "SIGNAL_UPSTREAM", "母 ETF 准入、配对或权重未就绪",
-          "MAPPING_GAP、ETF_QUOTE_*、PRODUCT_*、PAIR_NOT_ALLOWED 或 ELIGIBILITY_* 导致母 ETF 未进入锁榜",
-          "ENTRY_BLOCK"),
-    _rule("STK_UPSTREAM_RED_OR_LIMIT", "SIGNAL_UPSTREAM", "上游模拟/实盘红灯与档位门禁对照",
-          "主榜运行对应 stk_pen_gates 存在 BLOCKED_RED_LIGHT / BLOCKED_CAPACITY / BLOCKED_CHASE / BLOCKED_DAILY_TREND（诊断对照，评估 FUSED 首选）",
-          "ENTRY_BLOCK", True),
     _rule("STK_OUT_OF_SCOPE", "UNIVERSE_BOARD_STATUS", "非沪深普通 A 股范围剔除",
           "成分股不属于沪深主板、创业板或科创板（OUT_OF_SCOPE）",
           "ENTRY_BLOCK"),
@@ -141,7 +119,7 @@ CATALOG = (
           "P2 采样判定 LATE / STALE / DATA_MISSING",
           "ENTRY_BLOCK"),
     _rule("STK_R2_FALLBACK_SWITCH", "BOOK_SAMPLING_R2", "首选受阻触发独立 R2 备选切换",
-          "PURE / FUSED 首选触发市场拒绝白名单后激活 R2 窗口，评估 R2 个股相对母 ETF 对照收益",
+          "PURE / FUSED 首选触发市场拒绝白名单后激活 R2 窗口，对比 R2 个股退出与空仓",
           "FALLBACK_SWITCH"),
     _rule("STK_EXIT_STOP_AND_TRAIL", "STOCK_DYNAMIC_EXIT", "个股分板止损、阶梯移动止盈与炸板退出",
           "P3-B 动态退出（非 14:50 TIME_EXIT），对比 14:50 时间退出对照收益",
@@ -305,7 +283,7 @@ def _measured_atr20(symbol, day, days, bars):
 
 
 def _touch_outcome(ref, day, symbol, days, bars):
-    """Fixed 3-session touch (+2.2% / -2.0%) for 4-track comparison parity with ETF tracking."""
+    """Fixed 3-session touch (+2.2% / -2.0%) for stock research comparison parity with ETF tracking."""
     ref = _dec(ref)
     if ref is None or ref <= 0:
         return dict(touch=None, t1=None, m3_max=None, m3_min=None)
@@ -625,7 +603,6 @@ def _compute(ledger, calendar, query_string="", *, now=None):
         if not _has(conn, "stk_pen_runs"):
             return dict(status="NOT_ENABLED", range=dict(start=start, end=end), mode=mode, label_version=EVAL_VERSION)
 
-        state = _tracking_state(read_live_account(conn, ledger.ns))
         days = set(day_set)
         if _has(conn, "supplier_trade_calendar"):
             days |= {d.isoformat() for (d,) in conn.execute(
@@ -635,17 +612,6 @@ def _compute(ledger, calendar, query_string="", *, now=None):
         first = conn.execute("SELECT min(trade_date)::text FROM stk_pen_runs WHERE ns=%s",(ledger.ns,)).fetchone()[0]
         markets, market_runs = dims.market_days(conn, days, start, end, now, ledger.ns)
         series = market_regime.stored_series(conn, at=now) if _has(conn, "supplier_market_batches") else {}
-
-        param_sets = []
-        if _has(conn, "exit_parameter_sets"):
-            for version, status, params, eff_day, applied_at in conn.execute(
-                """SELECT version, status, parameters, effective_date::text, applied_at
-                   FROM exit_parameter_sets WHERE ns=%s AND status IN ('APPLIED', 'SUPERSEDED')
-                   ORDER BY version ASC""",
-                (ledger.ns,),
-            ).fetchall():
-                param_sets.append(dict(version=int(version), status=status, parameters=_json(params),
-                                       effective_date=eff_day, applied_at=applied_at))
 
         where = ["r.ns=%s", "r.trade_date BETWEEN %s::date AND %s::date"]
         args = [ledger.ns, start, end]
@@ -677,7 +643,6 @@ def _compute(ledger, calendar, query_string="", *, now=None):
         cands_by_run = defaultdict(list)
         picks_by_run = defaultdict(dict)
         entries_by_run = defaultdict(list)
-        gates_by_run = defaultdict(list)
         fallbacks_by_run = defaultdict(list)
         exits_by_run = defaultdict(list)
 
@@ -697,7 +662,7 @@ def _compute(ledger, calendar, query_string="", *, now=None):
                 ))
 
             for rid, trk, sym, rank, r2_sym, eid, emp_rsn in conn.execute(
-                "SELECT run_id, track, symbol, rank, r2_symbol, entry_id, empty_reason FROM stk_pen_picks WHERE ns=%s AND run_id=ANY(%s)",
+                "SELECT run_id, track, symbol, rank, r2_symbol, entry_id, empty_reason FROM stk_pen_picks WHERE ns=%s AND run_id=ANY(%s) AND track<>'ETF'",
                 (ledger.ns, run_ids),
             ).fetchall():
                 picks_by_run[rid][trk] = dict(track=trk, symbol=sym, rank=rank, r2_symbol=r2_sym, entry_id=eid, empty_reason=emp_rsn)
@@ -705,7 +670,7 @@ def _compute(ledger, calendar, query_string="", *, now=None):
             for row in conn.execute(
                 """SELECT id, run_id, window_id, symbol, purpose, asset_type, status, reason,
                           ask1, entry_price, frozen_last, decision_at, quote_source_at, book_source_at
-                   FROM stk_pen_entries WHERE ns=%s AND run_id=ANY(%s) AND decision_at<=%s ORDER BY id""",
+                   FROM stk_pen_entries WHERE ns=%s AND run_id=ANY(%s) AND asset_type='STOCK' AND decision_at<=%s ORDER BY id""",
                 (ledger.ns, run_ids, now),
             ).fetchall():
                 entries_by_run[row[1]].append(dict(
@@ -715,12 +680,6 @@ def _compute(ledger, calendar, query_string="", *, now=None):
                     decision_at=row[11].astimezone(CHINA) if row[11] else None,
                     quote_source_at=row[12], book_source_at=row[13],
                 ))
-
-            for rid, layer, rg, raw_code in conn.execute(
-                "SELECT run_id, layer, reason_group, raw_code FROM stk_pen_gates WHERE ns=%s AND run_id=ANY(%s)",
-                (ledger.ns, run_ids),
-            ).fetchall():
-                gates_by_run[rid].append(dict(layer=layer, reason_group=rg, raw_code=raw_code))
 
             for row in conn.execute(
                 """SELECT run_id, track, trigger_reason, activated_at, r2_symbol, etf_symbol,
@@ -742,7 +701,7 @@ def _compute(ledger, calendar, query_string="", *, now=None):
                           s.flags, s.exit_ret_net, s.time_exit_control, s.last_mark_ret_net, s.stock_version, s.stock_regime
                    FROM stk_pen_sim_exits s
                    JOIN stk_pen_entries e ON e.ns=s.ns AND e.id=s.entry_id
-                   WHERE s.ns=%s AND s.run_id=ANY(%s) AND s.available_at<=%s
+                   WHERE s.ns=%s AND s.run_id=ANY(%s) AND e.asset_type='STOCK' AND s.available_at<=%s
                    ORDER BY s.entry_id, (s.stock_version IS NOT NULL) DESC, s.available_at DESC, s.revision DESC, s.id DESC""",
                 (ledger.ns, run_ids, now),
             ).fetchall():
@@ -794,16 +753,9 @@ def _compute(ledger, calendar, query_string="", *, now=None):
                     pl = _json(raw) or {}
                     stock_obs_limits[sym][d_val.isoformat()] = {"limit_up": pl.get("limit_up"), "limit_down": pl.get("limit_down")}
 
-        # Load daily bars for all referenced stocks & parent ETFs.
+        # Stock outcomes use the next three trading sessions.
         closed = set(co.closed_days(days, now))
-        param_tables = [exits.PARAMETERS]
-        for row in param_sets:
-            if _valid_param_table(row.get("parameters")):
-                param_tables.append(exits.normalize_parameters(row["parameters"]))
-        if _valid_param_table(state.get("parameters")):
-            param_tables.append(exits.normalize_parameters(state["parameters"]))
-        sched_horizon = max(7, max(int(p[reg][7]) for p in param_tables for reg in exits.PARAMETERS))
-        max_horizon = sched_horizon + ATR_EXEMPT_DAYS
+        max_horizon = 3
 
         needed_set = set()
         session_windows = {}
@@ -820,38 +772,36 @@ def _compute(ledger, calendar, query_string="", *, now=None):
         needed = sorted(needed_set)
 
         stock_codes = {c["stock_code"] for cl in cands_by_run.values() for c in cl}
-        etf_codes = {r["etf"] for r in runs}
         stock_bars = _load_stock_bars(conn, needed, stock_codes, now) if needed and stock_codes else {}
-        etf_bars = co.load_bars(ledger, needed, etf_codes, as_of=now) if needed and etf_codes else {}
 
     # Fingerprint the actual inputs rather than just the latest run: backfills,
     # revised exits and corrected bars can all change a previously read date.
     inputs = dict(
-        markets=markets, market_runs=market_runs, state=state, param_sets=param_sets,
+        markets=markets, market_runs=market_runs,
         stock_param_sets=stock_param_sets, stock_obs_bars=dict(stock_obs_bars), stock_obs_limits=dict(stock_obs_limits),
         days=days, series=series, runs=runs,
         cands_by_run=cands_by_run, picks_by_run=picks_by_run, entries_by_run=entries_by_run,
-        gates_by_run=gates_by_run, fallbacks_by_run=fallbacks_by_run, exits_by_run=exits_by_run,
-        stock_bars=stock_bars, etf_bars=etf_bars, session_windows=session_windows, sched_horizon=sched_horizon,
+        fallbacks_by_run=fallbacks_by_run, exits_by_run=exits_by_run,
+        stock_bars=stock_bars, session_windows=session_windows,
     )
     digest = sha256(json.dumps(inputs, sort_keys=True, default=str, ensure_ascii=False,
                                separators=(",", ":")).encode()).digest()
     key = (ledger.ns, start, end, mode, strategy_version, EVAL_VERSION, dims.enabled("RULE_DIMENSIONS"), now.date(), digest)
     data = _results.get(key, lambda: _evaluate(**inputs))
-    # Current parameters can take effect between requests without a DB write.
-    data["thresholds"] = _threshold_snapshot(state, param_sets, data.pop("versions_used"), now)
     data["impacts"].update(available_days=[d for d in days if d<=now.date().isoformat()][-401:],
                            earliest=max(first or start,(now.date()-timedelta(days=400)).isoformat()))
     data.update(observed_at=now.isoformat(), range=dict(start=start, end=end), mode=mode)
     return data
 
 
-def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_run, entries_by_run,
-              gates_by_run, fallbacks_by_run, exits_by_run, stock_bars, etf_bars, session_windows, sched_horizon,
+def _standard_budget(capital, regime):
+    return money(capital * POLICY[regime][6] / 100)
+
+
+def _evaluate(*, days, series, runs, cands_by_run, picks_by_run, entries_by_run,
+              fallbacks_by_run, exits_by_run, stock_bars, session_windows,
               markets=None, market_runs=None, stock_param_sets=(), stock_obs_bars=None, stock_obs_limits=None):
-    capital = decimal(state["capital"]) if state.get("capital") else STANDARD_CAPITAL
-    etf_exec = execution_rules(state) if state else ExecutionRules("etf_default")
-    # Helpers for causal market regime & threshold schedules.
+    capital = STANDARD_CAPITAL
     regime_cache = {}
 
     def regimes_of(day_s):
@@ -863,51 +813,10 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             )
         return regime_cache[day_s]
 
-    # All lookups are scoped to this snapshot. Intraday revisions and parameter
-    # changes must be resolved at the exact cutoff, not just the trading date.
-    @lru_cache(maxsize=1024)
-    def parameters_at(at):
-        return _parameters_at(state, param_sets, at)
-
-    @lru_cache(maxsize=1024)
-    def revision_at(at):
-        rev = _revision_at(state, at)
-        return rev if isinstance(rev, dict) and "fallback_atr" in rev else None
-
-    @lru_cache(maxsize=4096)
-    def measured_atr(symbol, day_s, asset_type):
-        bars = etf_bars if asset_type == "ETF" else stock_bars
-        return _measured_atr20(symbol, day_s, session_windows[day_s], bars)
-
-    sched_cache = {}
-    versions_used = set()
-
     def resolve_thresholds(symbol, day_s, at_dt, asset_type, board_type):
-        if asset_type == "STOCK":
-            # Stock exits must be read from the entry-linked minute ledger only.
-            return None, None, None, None, None, None, stock_bars
-        regime = regimes_of(day_s)
-        if regime not in exits.PARAMETERS:
-            regime = "RANGE_ROTATION"
-        ver, params, _ = parameters_at(at_dt)
-        versions_used.add(ver)
-        lim = "0.10" if asset_type == "ETF" else _board_spec(board_type)[0]
-        bars = etf_bars if asset_type == "ETF" else stock_bars
-        atr_raw = measured_atr(symbol, day_s, asset_type)
-        rev = revision_at(at_dt)
-        # Lines and schedules depend on volatility, not the symbol. Revision
-        # objects belong to the account snapshot and stay alive for this read.
-        sk = (day_s, ver, lim, atr_raw, id(rev))
-        if sk not in sched_cache:
-            lines = exits.levels(regime, str(atr_raw) if atr_raw is not None else None, lim, params, revision=rev)
-            schedule = _holding_day_schedule(
-                day_s, regime, atr_raw, lim, ver, params, rev, state, param_sets, session_windows[day_s],
-                regimes_of, sched_horizon,
-                parameters_at=parameters_at,
-            )
-            sched_cache[sk] = lines, schedule
-        lines, schedule = sched_cache[sk]
-        return ver, regime, atr_raw, lines, lim, schedule, bars
+        if asset_type != "STOCK":
+            raise ValueError("stock rules require a stock")
+        return None, regimes_of(day_s), None, None, None, None, stock_bars
 
     def stock_params_at(at_dt):
         chosen = None
@@ -957,7 +866,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
         )
 
     @lru_cache(maxsize=4096)
-    def eval_stock_or_etf(symbol, ref, day_s, at_dt, asset_type, board_type, budget):
+    def eval_stock(symbol, ref, day_s, at_dt, asset_type, board_type, budget):
         ver, regime, atr_raw, lines, lim, sched, bars = resolve_thresholds(symbol, day_s, at_dt, asset_type, board_type)
         if asset_type == "STOCK":
             touch = _touch_outcome(ref, day_s, symbol, session_windows[day_s], bars)
@@ -970,19 +879,11 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             pending = dict(t1=touch["t1"], eval_return=None, impact=None, touch_first=None,
                            verdict="PENDING", amount=budget)
             return ver, regime, atr_raw, lines, pending, touch
-        rules = etf_exec
-        sim = _stock_entry_outcome(
-            ref, day_s, symbol, session_windows[day_s], bars, budget=budget,
-            asset_type=asset_type, board_type=board_type, exec_rules=rules,
-            lines=lines, limit_ratio=lim, day_schedule=sched, measured_atr=atr_raw,
-        )
-        touch = _touch_outcome(ref, day_s, symbol, session_windows[day_s], bars)
-        return ver, regime, atr_raw, lines, sim, touch
 
     entry_by_id = {e["id"]: e for el in entries_by_run.values() for e in el}
     cand_map_by_run = {rid: {c["stock_code"]: c for c in cl} for rid, cl in cands_by_run.items()}
 
-    # === Part 1: 4-track comparison ===
+    # === Part 1: stock research comparison ===
     track_all = {t: [] for t in TRACKS}
     track_fillable = {t: [] for t in TRACKS}
     bucket_rows = defaultdict(list)
@@ -1021,30 +922,23 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
 
         for t in TRACKS:
             pk = picks.get(t)
-            if not pk or not pk["symbol"]:
+            if not pk or not pk["symbol"] or pk["symbol"] == r["etf"]:
                 continue
             sym = pk["symbol"]
-            is_etf = (t == "ETF" or sym == r["etf"])
-            atype = "ETF" if is_etf else "STOCK"
             c_info = cmap.get(sym)
-            btype = "MAINBOARD" if is_etf else (c_info["board_type"] if c_info else "MAINBOARD")
+            btype = c_info["board_type"] if c_info else "MAINBOARD"
             ent = entry_by_id.get(pk["entry_id"]) if pk["entry_id"] else None
             is_fillable = bool(ent and ent["status"] == "FILLABLE")
             if is_fillable and ent["entry_price"]:
                 ref = ent["entry_price"]
-            elif is_etf:
-                ref = _dec(r["etf_frozen_quote"].get("price_cny"))
             else:
                 ref = _dec((c_info["frozen_quote"] if c_info else {}).get("price_cny"))
-            ver, regime, atr_raw, lines, sim, touch = eval_stock_or_etf(sym, ref, day_s, at_dt, atype, btype, budget)
-            if not is_etf:
-                result = next((x for x in exits_by_run.get(rid, ()) if ent and x["entry_id"] == ent["id"]), None)
-                ver = result["stock_version"] if result else None
-                regime = result["stock_regime"] if result else None
-                realized = result["exit_ret_net"] if (is_fillable and ver is not None and result["exit_status"] == "EXITED_SIM") else None
-                sim = dict(sim, eval_return=realized)
-            elif ent is not None and not is_fillable:
-                sim = dict(sim, eval_return=None)
+            _, _, _, _, _, touch = eval_stock(sym, ref, day_s, at_dt, "STOCK", btype, budget)
+            result = next((x for x in exits_by_run.get(rid, ()) if ent and x["entry_id"] == ent["id"]), None)
+            ver = result["stock_version"] if result else None
+            regime = result["stock_regime"] if result else None
+            realized = result["exit_ret_net"] if (is_fillable and ver is not None and result["exit_status"] == "EXITED_SIM") else None
+            sim = dict(eval_return=realized)
             item = dict(
                 touch=touch["touch"], t1=touch["t1"], eval_return=sim["eval_return"],
                 m3_max=touch["m3_max"], m3_min=touch["m3_min"],
@@ -1087,7 +981,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             ref = _dec(c["frozen_quote"].get("price_cny"))
             if ref is None or ref <= 0:
                 continue
-            ver, regime, atr_raw, lines, sim, touch = eval_stock_or_etf(
+            ver, regime, atr_raw, lines, sim, touch = eval_stock(
                 c["stock_code"], ref, day_s, at_dt, "STOCK", c["board_type"], budget
             )
             bucket_rows[bkt].append(dict(
@@ -1113,13 +1007,15 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
         )
     by_bucket_out = {b: _summarize_track(bucket_rows[b]) for b in ("LOW", "MID", "HIGH", "UNKNOWN") if bucket_rows[b]}
 
-    # === Part 2: 18-rule stock penetration restriction tracking ===
+    # === Part 2: stock penetration restriction tracking ===
     events = []
 
     def add_event(rule_id, r, symbol, *, asset_type="STOCK", board_type="MAINBOARD",
                   stage, reason, detail, ref=None, unfillable=False,
                   fixed_eval=None, fixed_t1=None, fixed_impact=None, fixed_touch=None,
                   compare_price=None, budget_override=None, stock_exit=None):
+        if asset_type != "STOCK" or not symbol or symbol == r["etf"]:
+            return
         rule = RULES[rule_id]
         day_s = r["trade_date"]
         at_dt = r["cutoff"] or r["reported_at"] or moment(f"{day_s}T{r['slot']}:00+08:00")
@@ -1152,7 +1048,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             amt = budget
         else:
             use_ref = _dec(ref)
-            ver, regime, atr_raw, lines, sim, touch = eval_stock_or_etf(
+            ver, regime, atr_raw, lines, sim, touch = eval_stock(
                 symbol, use_ref, day_s, at_dt, asset_type, board_type, budget
             )
             t1_val = sim["t1"]
@@ -1184,44 +1080,12 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
     for r in runs:
         rid = r["id"]
         day_s = r["trade_date"]
-        etf_ref = _dec(r["etf_frozen_quote"].get("price_cny"))
         cmap = cand_map_by_run.get(rid, {})
         picks = picks_by_run.get(rid, {})
         budget = _standard_budget(capital, regimes_of(day_s))
 
-        # 1. SIGNAL_UPSTREAM
-        if not r["is_primary"]:
-            rsn = r["error_code"] or "NOT_READY"
-            if rsn.startswith("PHASE_") or rsn == "REUSED":
-                add_event("STK_SIGNAL_PHASE_OR_REUSE", r, r["etf"], asset_type="ETF",
-                          stage="母基信号筛选", reason=rsn,
-                          detail=REASON_TEXT.get(rsn, rsn), ref=etf_ref)
-            else:
-                add_event("STK_PARENT_ETF_UNREADY", r, r["etf"], asset_type="ETF",
-                          stage="母基准入筛选", reason=rsn,
-                          detail=REASON_TEXT.get(rsn, rsn), ref=etf_ref)
+        if not r["is_primary"] or r["status"] != "RANKED":
             continue
-
-        if r["status"] in ("MAPPING_GAP", "ETF_QUOTE_INVALID", "ISOLATED"):
-            rsn = r["error_code"] or r["status"]
-            add_event("STK_PARENT_ETF_UNREADY", r, r["etf"], asset_type="ETF",
-                      stage="母基权重/报价", reason=rsn,
-                      detail=REASON_TEXT.get(rsn, rsn), ref=etf_ref)
-
-        # Diagnostic comparison: upstream ETF gates on primary runs (FUSED #1 pick).
-        fused_pk = picks.get("FUSED")
-        upstream_groups = {
-            g["reason_group"] for g in gates_by_run.get(rid, ())
-            if g["reason_group"] in ("BLOCKED_RED_LIGHT", "BLOCKED_CAPACITY", "BLOCKED_CHASE", "BLOCKED_DAILY_TREND")
-        }
-        if upstream_groups and fused_pk and fused_pk["symbol"]:
-            fsym = fused_pk["symbol"]
-            c_f = cmap.get(fsym)
-            add_event("STK_UPSTREAM_RED_OR_LIMIT", r, fsym,
-                      board_type=c_f["board_type"] if c_f else "MAINBOARD",
-                      stage="上游门禁对照", reason=sorted(upstream_groups)[0],
-                      detail="上游母 ETF 门禁：" + " / ".join(sorted(upstream_groups)),
-                      ref=_dec((c_f["frozen_quote"] if c_f else {}).get("price_cny")))
 
         # 2 & 3. Candidate-level filters (UNIVERSE_BOARD_STATUS & CHASE_QUOTE_SCORING).
         for c in cands_by_run.get(rid, ()):
@@ -1299,28 +1163,18 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
             if fb["status"] != "SETTLED" or not fb["r2_entry_id"]:
                 continue
             r2_e = entry_by_id.get(fb["r2_entry_id"])
-            etf_e = entry_by_id.get(fb["paired_etf_entry_id"]) if fb["paired_etf_entry_id"] else None
-            if not r2_e or not r2_e["symbol"]:
+            if not r2_e or r2_e["asset_type"] != "STOCK":
                 continue
-            c_r2 = cmap.get(r2_e["symbol"])
-            btype = c_r2["board_type"] if c_r2 else "MAINBOARD"
-            at_dt = r["cutoff"] or moment(f"{day_s}T{r['slot']}:00+08:00")
+            btype = (cmap.get(r2_e["symbol"]) or {}).get("board_type","MAINBOARD")
             r2_ref = r2_e["entry_price"] if r2_e["status"] == "FILLABLE" else None
-            from .entry import pair_source_skew_ok
             result = next((x for x in exits_by_run.get(rid, ()) if x["entry_id"] == r2_e["id"]), None)
-            r2_return = (result["exit_ret_net"] if result and result["stock_version"] is not None
-                         and result["exit_status"] == "EXITED_SIM" and r2_ref and pair_source_skew_ok(r2_e, etf_e)
-                         else None)
-            etf_ref_px = (etf_e["entry_price"] if etf_e and etf_e["status"] == "FILLABLE" else None)
-            _, _, _, _, etf_sim, _ = eval_stock_or_etf(r["etf"], etf_ref_px, day_s, at_dt, "ETF", "MAINBOARD", budget)
-            diff_ret = None
-            diff_imp = None
-            if r2_return is not None and etf_sim["eval_return"] is not None:
-                diff_ret = r2_return - etf_sim["eval_return"]
-                diff_imp = money(budget * diff_ret)
+            # Compare switching with no position when the primary was rejected.
+            diff_ret = (result["exit_ret_net"] if result and result["stock_version"] is not None
+                        and result["exit_status"] == "EXITED_SIM" and r2_ref else None)
+            diff_imp = money(budget * diff_ret) if diff_ret is not None else None
             add_event("STK_R2_FALLBACK_SWITCH", r, r2_e["symbol"], board_type=btype,
                       stage="R2 备选切换", reason=fb["trigger_reason"],
-                      detail=f"{fb['track']} 首选 {fb['trigger_reason']} 切换 R2 {r2_e['symbol']} vs 母基 {r['etf']}",
+                      detail=f"{fb['track']} 首选 {fb['trigger_reason']} 切换 R2 {r2_e['symbol']} 与空仓对照",
                       ref=r2_ref, fixed_eval=diff_ret, stock_exit=result, fixed_impact=diff_imp,
                       fixed_touch="R2_SWITCH" if diff_ret is not None else None, budget_override=budget)
 
@@ -1358,13 +1212,13 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
     seen_entry = set()
     parent_daily = Counter()
     entry_slot_daily = Counter()
-    max_slots = CAPS["BULL_OFFENSE"][0]
     for ev in events:
+        max_slots = CAPS[regimes_of(ev["trade_date"])]
         key = (ev["rule_id"], ev["trade_date"], ev["symbol"])
         is_primary = key not in seen_rule
         seen_rule.add(key)
         if ev["mechanism"] == "ENTRY_BLOCK" and is_primary and ev.get("touch_first") != "UNFILLABLE":
-            day_cap = (CAPS.get(ev["regime"]) or CAPS["RANGE_ROTATION"])[0]
+            day_cap = CAPS.get(ev["regime"], max_slots)
             if parent_daily[(ev["rule_id"], ev["trade_date"])] >= day_cap:
                 is_primary = False
                 if "超出当档席位上限" not in (ev.get("detail") or ""):
@@ -1476,7 +1330,7 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
                 if e.get("touch_first") == "UNFILLABLE":
                     cat_primary.append(e)
                 else:
-                    day_cap = (CAPS.get(e["regime"]) or CAPS["RANGE_ROTATION"])[0]
+                    day_cap = CAPS.get(e["regime"], CAPS[regimes_of(e["trade_date"])])
                     if cat_day_slots[e["trade_date"]] < day_cap:
                         cat_day_slots[e["trade_date"]] += 1
                         cat_primary.append(e)
@@ -1530,14 +1384,13 @@ def _evaluate(*, state, param_sets, days, series, runs, cands_by_run, picks_by_r
         total_net_impact_cny=str(total_net),
     )
 
-    dimensions = dims.enrich(events, state, RULES, markets or {}, market_runs or {}, stock=True)
+    dimensions = dims.enrich(events, {}, RULES, markets or {}, market_runs or {}, stock=True)
     for ev in events:
         for k in ("_impact", "_t1", "_eval", "_entry_primary"):
             ev.pop(k, None)
     events.sort(key=lambda e: e["at"], reverse=True)
     return dict(
         status="OK",
-        versions_used=sorted(versions_used),
         label_version=EVAL_VERSION,
         touch_rule=dict(target=str(TOUCH_TARGET), stop=str(TOUCH_STOP), sessions=TOUCH_SESSIONS),
         sim_capital=str(capital),

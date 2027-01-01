@@ -1,4 +1,5 @@
 """One bounded acquisition plan for the legacy windows and both stock simulations."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 from datetime import datetime, timedelta
@@ -9,7 +10,7 @@ from .bulk_collect import RequestLog
 from .feed_reuse import recent, in_flight
 from .market_bootstrap import normalize_tickflow, normalize_tickflow_depth_five, ProbeError
 from .market_snapshots import read_snapshot, LIVE_ETFS, uses_live_etf_feed
-from .penetration_collect import BATCH_SIZE, _save_observation, _emit_dataset_outbox
+from .penetration_collect import BATCH_SIZE, QUOTE_SYMBOL_LIMIT, _save_observation, _emit_dataset_outbox
 
 LOG = logging.getLogger(__name__)
 
@@ -90,7 +91,7 @@ class FrameBatch:
                     if select_first_valid_pair(q,b,start,now)[2]:
                         self.old[sym] = max(start, self.old.get(sym,start))
 
-    def _share(self, dataset, codes):
+    def _share(self, dataset, codes, *, wait=0.4):
         if not codes or dataset == "INSTRUMENT":
             return []
         now = self.clock()
@@ -123,7 +124,7 @@ class FrameBatch:
         for feed in (("ETF","STOCK") if dataset == "QUOTE" else ("DEPTH",)):
             if not codes:
                 break
-            recv, raw = recent(self.collector.tickflow_config_path,feed,now)
+            recv, raw = recent(self.collector.tickflow_config_path,feed,now,wait=wait)
             if not raw:
                 continue
             try:
@@ -184,8 +185,14 @@ class FrameBatch:
         if dataset == "QUOTE":
             self.live_etf_feed = uses_live_etf_feed(self.ledger)
             if self.live_etf_feed:
-                # The existing 5s monitor owns the live ETF universe. Never race it.
-                needs = [s for s in needs if s not in etfs]
+                # Never start a second ETF feed. Piggyback missing parents on a
+                # stock request only if the request stays in the same price tier.
+                stocks = [s for s in needs if s not in etfs]
+                parents = [s for s in needs if s in etfs]
+                if not stocks or len(stocks) <= QUOTE_SYMBOL_LIMIT < len(needs):
+                    needs = stocks
+                elif parents:
+                    self.stats["parent_piggyback"] = parents
         # A timed-out wait defers missing symbols, without racing an unfinished producer.
         config = self.collector.tickflow_config_path
         for feed in (("ETF","STOCK") if dataset=="QUOTE" else ("DEPTH",) if dataset=="DEPTH" else ()):
@@ -198,6 +205,8 @@ class FrameBatch:
                     self.stats["errors"].append(feed+":IN_FLIGHT")
         if dataset!="QUOTE":
             needs.sort(key=lambda x: (x not in self.priority,x not in self.old,self.order.get(x,9999),x))
+        if dataset=="QUOTE" and self.live_etf_feed and not any(s not in etfs for s in needs):
+            needs = []
         fn = {"QUOTE": self.collector._fetch_quotes, "DEPTH":self.collector._fetch_depth,
               "INSTRUMENT":self.collector._fetch_instruments}[dataset]
         size = BATCH_SIZE.get(dataset,len(needs) or 1)
@@ -243,6 +252,47 @@ class FrameBatch:
         self.diag_data[dataset] = data
         return data
 
+    def books_and_rules(self, extra, held, starts):
+        # Each lane owns its bounds and diagnostics. One durable per-frame
+        # RequestLog budget covers retries regardless of thread scheduling.
+        if not (extra or self.old) or not (extra or held or self.instruments):
+            return self.fetch("DEPTH", extra, starts), self.fetch("INSTRUMENT", extra | held, starts)
+        other = FrameBatch(self.collector, self.clock(), self.key, self.end, self.paused, clock=self.clock)
+        other.day, other.log = self.day, self.log
+        other.instruments, other.priority = self.instruments, self.priority
+        other.order, other.old = self.order, self.old
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="dual-rules") as pool:
+            pending = pool.submit(other.fetch, "INSTRUMENT", extra | held, starts)
+            books = self.fetch("DEPTH", extra, starts)
+            rules = pending.result()
+        for field in ("bounds", "cached", "shared"):
+            self.stats[field].update(other.stats[field])
+        for field in ("errors", "deferred"):
+            if other.stats.get(field):
+                self.stats.setdefault(field, []).extend(other.stats[field])
+        for field in ("diag_required", "diag_data", "diag_deferred"):
+            getattr(self,field).update(getattr(other,field))
+        return books, rules
+
+    def refresh_quotes(self, quotes):
+        """Recheck shared results after book latency without another supplier call."""
+        bounds = self.stats["bounds"]["QUOTE"]["starts"]
+        if not bounds or self.paused() or self.clock() >= self.end:
+            return quotes
+        self.starts = {s:moment(t) for s,t in bounds.items()}
+        wanted = missing(bounds, quotes, self.starts, self.clock())
+        if not wanted:
+            return quotes
+        self._save(self._share("QUOTE", wanted, wait=0))
+        latest = self.read(set(bounds))["QUOTE"]
+        merged = dict(quotes)
+        for code, q in latest.items():
+            if q["quality"] == "VALID" and (code not in quotes or moment(q["source"]) > moment(quotes[code]["source"])):
+                merged[code] = q
+        self.stats["refreshed"] = sum(merged[s] is not quotes.get(s) for s in merged)
+        self.diag_data["QUOTE"] = merged
+        return merged
+
     def _usable(self, obs, start, now, static):
         """与 read_data/missing 同口径：决策时点该证券的输入是否可用。"""
         if not obs or obs.get("quality") != "VALID":
@@ -270,7 +320,7 @@ class FrameBatch:
         return "QUALITY_INVALID"
 
     def _fetch_status(self, dataset, s, etfs, request, o):
-        if dataset == "QUOTE" and self.live_etf_feed and s in etfs:
+        if dataset == "QUOTE" and self.live_etf_feed and s in etfs and not request and not self.diag_deferred.get(dataset, {}).get(s):
             return "SKIPPED_LIVE_ETF_FEED"
         deferred = self.diag_deferred.get(dataset, {}).get(s)
         if deferred == "IN_FLIGHT":

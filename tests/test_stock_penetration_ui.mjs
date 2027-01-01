@@ -172,7 +172,7 @@ function findAll(node, pred, out = []) {
   return out;
 }
 
-test("renderStockRuleTracking renders 4-track table, causal thresholds, 18-rule card, and category filtering", async () => {
+test("renderStockRuleTracking keeps only stock diagnostics and filters categories", async () => {
   const {screen, context} = loadPage();
   await context.window.renderStockRuleTracking({
     screen,
@@ -217,12 +217,9 @@ test("renderStockRuleTracking renders 4-track table, causal thresholds, 18-rule 
       },
     }),
   });
-  const text = screen.textContent;
-  assert.ok(text.includes("ETF 日线诊断门限 · 门限 v1 · 策略 v225-20261225"));
-  assert.ok(text.includes("融合右侧榜"));
-  assert.ok(text.includes("锁榜前盘中涨幅超限硬剔除"));
-  assert.ok(text.includes("+120.50"));
-  assert.ok(text.includes("按当日涨幅分桶"));
+  clickText(screen,"规则追踪");
+  assert.doesNotMatch(screen.textContent,/ETF 日线诊断|按当日涨幅分桶|四轨|512800.SH/);
+  assert.match(screen.textContent,/锁榜前盘中涨幅超限硬剔除/);
 
   // Click category card with 0 triggers and verify non-matching rule is filtered out.
   const r2Card = findAll(screen, (n) => n.className && n.className.includes("sp-cat-card") && n.textContent.includes("五档盘口与 R2 回退"))[0];
@@ -258,6 +255,7 @@ test("srt dual-sided avoided risk, missed profit, and T+1 pending counts render 
       },
     }),
   });
+  clickText(screen,"规则追踪");
   const text = screen.textContent;
   assert.ok(text.includes("+300.00") && text.includes("-120.00"));
   assert.ok(text.includes("T+1 避跌 1 / 踏空 1"));
@@ -385,6 +383,7 @@ test("个股逐笔按筛选结果分页，翻页不重复请求", async () => {
   let calls = 0;
   await context.window.renderStockRuleTracking({screen,apiRoot:"/api/v2/workspace",isCurrent:()=>true,
     api:async()=>{calls++;return data;}});
+  clickText(screen,"规则追踪");
   const pager = () => findAll(screen,n=>n.className.includes("rule-event-pager"))[0];
   const table = () => byTestId(screen,"srt-event-table").textContent;
   const click = label => findAll(pager(),n=>n.textContent===label)[0].events.click[0]();
@@ -402,39 +401,42 @@ test("个股逐笔按筛选结果分页，翻页不重复请求", async () => {
 async function openSrt() {
   const {screen, context} = loadPage();
   await context.window.renderStockRuleTracking({screen, apiRoot: "/api/v2/workspace", isCurrent: () => true, api: async () => srtFixture()});
+  clickText(screen,"规则追踪");
   return {screen, context};
 }
 const srtCols = (screen, id) => byTestId(screen, id).children[0].children[0].children[0].children.length;
 
-test("srt paper header: ≤30-char conclusion + badge + four KPIs; long intro and threshold basis sink into folds", async () => {
-  const {screen} = await openSrt();
-  const concl = byTestId(screen, "srt-conclusion");
-  assert.ok(concl.textContent.length <= 30, concl.textContent);
-  assert.equal(concl.textContent, "两榜同股 1/2 · 净贡献 +120.50");
-  const badge = byTestId(screen, "srt-badge");
-  assert.equal(badge.textContent, "就绪");
-  assert.ok(!badge.className.includes("badge-abnormal"));
-  assert.equal(byTestId(screen, "srt-kpis").children.length, 4);
-  assert.equal(byTestId(screen, "srt-impacts-kpis").children.length, 4);
-  const caliber = byTestId(screen, "srt-caliber");
-  assert.equal(caliber.tagName, "details");
-  assert.ok(!caliber.open);
-  assert.ok(caliber.textContent.includes("参照「ETF交易规则追踪」口径"));
-  assert.ok(caliber.textContent.includes("双边 30bp"));
-  const impactsCaliber = byTestId(screen, "srt-impacts-caliber");
-  assert.equal(impactsCaliber.tagName, "details");
-  assert.ok(impactsCaliber.textContent.includes("ETF 日线诊断门限 · 门限 v1 · 策略 v225-20261225"));
-  const restriction = byTestId(screen, "srt-restriction-fold");
-  assert.equal(restriction.tagName, "details");
-  assert.ok(!restriction.open);
-  assert.ok(restriction.textContent.includes("+120.50"));
+test("zero executions suppress research curves and show separate entry caps",async()=>{
+  const {screen,context}=loadPage();
+  const dual={...dualFixture(),events:[],realized_series:[],entry_policy:{version:"stock-entry-v2",main:"2.5",observers:["2.75","3.0"],max_age:10,max_skew:5,confirmations:2}};
+  let calls=0;
+  await context.window.renderStockRuleTracking({screen,apiRoot:"",isCurrent:()=>true,
+    api:async()=>{calls++;return {...srtFixture(),dual};}});
+  assert.match(screen.textContent,/暂无个股模拟成交/);
+  assert.doesNotMatch(screen.textContent,/四轨|第一权重股|120.50|ETF 日线/);
+  assert.equal(findAll(screen,n=>n.tagName==="svg").length,0);
+  clickText(screen,"个股门限");
+  for(const cap of ["2.5%","2.75%","3.0%"])assert.ok(screen.textContent.includes(cap));
+  clickText(screen,"模拟交易");
+  assert.equal(calls,1);
 });
 
-test("srt keeps every table within seven columns (four-track diff stays three)", async () => {
-  const {screen} = await openSrt();
-  assert.equal(srtCols(screen, "srt-diff-table"), 3);
-  assert.equal(srtCols(screen, "srt-track-table"), 7);
-  assert.equal(srtCols(screen, "srt-bucket-table"), 7);
+test("realized curve starts only with sell fills and preserves zero and negative results",async()=>{
+  const {screen,context}=loadPage();
+  const dual={...dualFixture(),realized_series:[{track:"PURE",day:"2026-12-25",fills:1,sells:0,pnl:null}]};
+  await context.window.renderStockRuleTracking({screen,apiRoot:"",isCurrent:()=>true,api:async()=>({dual})});
+  assert.match(screen.textContent,/等待卖出结算/);
+  dual.realized_series.push({track:"PURE",day:"2026-12-28",fills:2,sells:2,pnl:"-12.50"},
+    {track:"FUSED",day:"2026-12-28",fills:1,sells:1,pnl:"0.00"});
+  await context.window.stockRuleTrackingReload();
+  const chart=byTestId(screen,"stock-realized");
+  assert.match(chart.textContent,/-12.50 元/);
+  assert.match(chart.textContent,/0.00 元/);
+  assert.equal(findAll(chart,n=>n.tagName==="circle").length,2);
+});
+
+test("srt keeps stock diagnostic tables within seven columns",async()=>{
+  const {screen}=await openSrt();
   assert.equal(srtCols(screen, "srt-rule-table"), 7);
   assert.equal(srtCols(screen, "srt-event-table"), 7);
 });
@@ -448,8 +450,6 @@ test("srt colors: risk verdict independent plum, numbers red-up/green-down, dedu
   assert.ok(up, "正值正红");
   const down = findAll(screen, (n) => n.className && n.className.includes("sp-down") && n.textContent === "-30.00")[0];
   assert.ok(down, "负值负绿");
-  const kpiMetric = findAll(byTestId(screen, "srt-kpis"), (n) => n.tagName === "strong" && n.textContent === "+120.50")[0];
-  assert.ok(kpiMetric.className.includes("sp-up"), "置顶净贡献用涨跌色");
   assert.ok(screen.textContent.includes("同日重复·未累加"));
   assert.ok(screen.textContent.includes("600036.SH"));
 });
@@ -468,6 +468,7 @@ test("srt impacts show dual-sided avoided risk, missed profit, and pending T+1 c
   data.impacts.rules[0].t1_avoided_count = 1;
   data.impacts.rules[0].t1_missed_count = 1;
   await context.window.renderStockRuleTracking({screen, apiRoot: "/api/v2/workspace", isCurrent: () => true, api: async () => data});
+  clickText(screen,"规则追踪");
   const text = screen.textContent;
   assert.ok(text.includes("+300.00") && text.includes("-120.00"));
   assert.ok(text.includes("T+1 避跌 1 / 踏空 1"));

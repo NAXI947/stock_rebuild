@@ -359,3 +359,38 @@ class ResearchSkillBlockContent(ResearchSkillInjectionTests):
         result = StockNativeRoundsMiddleware()._filter(request)
         self.assertIn("# 规则 C", result.system_message.content[0]["text"])
         self.assertEqual(result.system_message.content[1]["text"], "其他")
+
+
+class QuotaFuseTests(unittest.TestCase):
+    def setUp(self):
+        import importlib
+        self.guard = importlib.import_module("deploy.octop_native_guard")
+
+    def test_quota_ratio_fresh_vs_stale_and_no_mid_round_interrupt(self):
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp) / "quota.json"
+            fresh = datetime.now(timezone.utc).isoformat()
+            p.write_text(json.dumps({"rolling_5h_ratio": 0.52, "exported_at": fresh}), encoding="utf-8")
+            with patch.dict(os.environ, {"STOCK_NATIVE_QUOTA_FILE": str(p)}, clear=False):
+                os.environ.pop("STOCK_NATIVE_QUOTA_RATIO", None)
+                self.assertAlmostEqual(self.guard._quota_ratio(), 0.52)
+                opts = self.guard.guard_options()
+                # Before any tool call or model call -> fuse triggers.
+                with self.assertRaisesRegex(RuntimeError, "STOCK_NATIVE_QUOTA_FUSE_SKIP"):
+                    self.guard._check_quota_fuse("light:10:05", opts, {"messages": [message("human", "执行轮间机会观察 10:05。")]})
+                # Formal rounds are never fused.
+                self.guard._check_quota_fuse("09:35", opts, {"messages": [message("human")]})
+                # Already-started light round (ai message present) is allowed to finish cleanly.
+                self.guard._check_quota_fuse("light:10:05", opts, {
+                    "messages": [
+                        message("human", "执行轮间机会观察 10:05。"),
+                        message("ai", ""),
+                    ]
+                })
+                # Stale quota file returns None so it cannot false-fuse.
+                stale = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+                p.write_text(json.dumps({"rolling_5h_ratio": 0.99, "exported_at": stale}), encoding="utf-8")
+                self.assertIsNone(self.guard._quota_ratio())

@@ -34,6 +34,8 @@ DEFAULT_BATCH_ROUTES = frozenset((COMMANDCODE_FLASH, NEVER_STUCK_ROUTE))
 DEFAULT_REASONING_EFFORT_MODELS = frozenset((COMMANDCODE_FLASH,))
 DEFAULT_BATCH_MAX_GROUPS = 3
 DEFAULT_QUOTA_WARN_RATIO = 0.45
+DEFAULT_QUOTA_FILE = Path("/data/.octop/stock-native-quota.json")
+QUOTA_MAX_AGE_SECONDS = 1800
 
 
 def _parse_bool_env(name, default):
@@ -127,28 +129,50 @@ def _is_reasoning_effort_error(exc):
 
 
 def _quota_ratio():
-    """Read optional rolling 5h quota usage ratio (0..1) from env or status file."""
+    """Read optional rolling 5h quota usage ratio (0..1) from env or fresh status file."""
     raw = os.environ.get("STOCK_NATIVE_QUOTA_RATIO")
     if raw is not None and raw.strip():
         try:
-            return float(raw.strip())
+            val = float(raw.strip())
+            return max(0.0, min(1.0, val))
         except ValueError:
             return None
-    path = os.environ.get("STOCK_NATIVE_QUOTA_FILE")
-    if path:
-        try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
-            val = data.get("rolling_5h_ratio")
-            return float(val) if val is not None else None
-        except (OSError, ValueError, TypeError):
+    configured = os.environ.get("STOCK_NATIVE_QUOTA_FILE")
+    path = Path(configured) if configured else DEFAULT_QUOTA_FILE
+    if not configured and not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        stamp = data.get("exported_at") or data.get("updated_at")
+        if isinstance(stamp, str) and stamp.strip():
+            ts = datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - ts.astimezone(timezone.utc)).total_seconds()
+            if age > QUOTA_MAX_AGE_SECONDS:
+                LOG.warning("STOCK_NATIVE_QUOTA_FILE_STALE age_s=%.0f max_s=%d", age, QUOTA_MAX_AGE_SECONDS)
+                return None
+        val = data.get("rolling_5h_ratio")
+        if val is None:
             return None
-    return None
+        return max(0.0, min(1.0, float(val)))
+    except (OSError, ValueError, TypeError):
+        return None
 
 
-def _check_quota_fuse(slot, opts):
-    """Tiered fuse: 正式五轮 > 持仓转弱复核 > 轮间轻轮 > 影子反证."""
+def _check_quota_fuse(slot, opts, state=None):
+    """Tiered fuse: 正式五轮 > 持仓转弱复核 > 轮间轻轮 > 影子反证.
+
+    Never interrupts an already-started round (after prepare or first model call)
+    so no READY job is left dangling until deadline expiry.
+    """
     if not slot.startswith(("light:", "counter:")):
         return
+    if state is not None:
+        if current_ai_calls(state) > 0:
+            return
+        if any(kind_of(m) == "tool" for m in current_messages(state)):
+            return
     used = _quota_ratio()
     if used is not None and used >= opts["quota_warn_ratio"]:
         LOG.warning("STOCK_NATIVE_QUOTA_FUSE_SKIP slot=%s used=%.3f warn=%.3f",
@@ -773,7 +797,7 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
         filtered = self._filter(request)
         slot = expected_slot(request.state)
         opts = guard_options()
-        _check_quota_fuse(slot, opts)
+        _check_quota_fuse(slot, opts, request.state)
         budget = analysis_timeout(request.state, slot)
         timeout = MODEL_TIMEOUT_SECONDS if budget is None else budget
         model = getattr(filtered, "model", None)

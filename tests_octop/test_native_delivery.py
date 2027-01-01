@@ -88,6 +88,17 @@ class NativeDeliveryTests(unittest.TestCase):
                 self.run_delivery()
         notice.assert_not_called()
 
+    def test_quota_fuse_skip_finishes_gracefully_without_failure_notice(self):
+        self.command.agent_id, self.command.cron_id = "XQKW2S", "cS9ZA4J"
+        self.stream(exception=RuntimeError("STOCK_NATIVE_QUOTA_FUSE_SKIP"))
+        with patch("deploy.octop_native_delivery._post_native_notice") as notice:
+            with patch("octop.infra.cron.delivery.record_turn_usage") as record:
+                self.run_delivery()
+        notice.assert_not_called()
+        record.assert_called_once()
+        self.harness.aappend_messages.assert_awaited_once()
+        self.assertIn("配额保护跳过", self.service._gateway.push_session_text.call_args.args[1])
+
 
 if __name__ == "__main__":
     unittest.main()

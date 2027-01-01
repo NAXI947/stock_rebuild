@@ -92,6 +92,24 @@ async def deliver_native_round(service, command, session):
         if not outbound:
             raise RuntimeError("STOCK_NATIVE_EMPTY_RESPONSE")
     except Exception as exc:
+        if str(exc) == "STOCK_NATIVE_QUOTA_FUSE_SKIP":
+            notice = (
+                f"【{command.cron_name}｜配额保护跳过】\n"
+                "5小时滚动配额已达警戒阈值，本轮非正式观察已按分层策略自动让路，不影响正式五轮研判。"
+            )
+            try:
+                if tracker is not None:
+                    service._project_best_effort(session.thread_id, tracker.inputs)
+                service._remember_thread_title(session, command)
+                harness = service._agent_manager.get_agent(command.agent_id)
+                appended = await harness.aappend_messages(session.thread_id, [
+                    AIMessage(content=notice, id=f"cron:{new_ulid()}:quota-skip")])
+                service._project_best_effort(session.thread_id, message_inputs(appended, dedupe_missing_ids=True))
+                await service._gateway.push_session_text(session, notice, title_source=command.prompt)
+                await service._notify_best_effort(session, command.agent_id, notice)
+            except Exception:
+                logging.getLogger(__name__).exception("Stock native quota-skip notice could not be projected")
+            return
         tag = str(exc)
         if not re.fullmatch(r"STOCK_NATIVE_[A-Z_]+(?::[A-Za-z][A-Za-z0-9_]{0,63})?", tag):
             tag = type(exc).__name__

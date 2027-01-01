@@ -1,5 +1,18 @@
 # 策略与架构变更记录
 
+## 2027-01-01 · 审核复核修复（F1~F3 与 B1~B5）：041 单位、SLOPE_WATCH 强度资金口径、cutoff 有界查询、轻轮通知与 Magpie 5h 配额熔断
+
+- **修复范围**（基于 `main @ 9315e3f`）：
+  1. **F1（`041` 涨跌幅单位）**：[opportunity_scan.py](../modules/strategy_hermes/stage2/opportunity_scan.py) 移除 `abs(ret_raw) > 0.5` 分支，将 `041` `row[3]`（涨跌幅）与 `row[4]`（涨速）统一按百分点除以 `100` 转为小数比例。
+  2. **F3（`SLOPE_WATCH` 判定闭合）**：[opportunity_scan.py](../modules/strategy_hermes/stage2/opportunity_scan.py) 读取 `041` 已有的 `strength`（`row[2]`）、`turnover_cny`（`row[5]`）、主力净流入 `net_inflow_cny`（`row[6]`）；优先保留成分 `up_ratio` 口径（`BREADTH_3M`），无成分涨跌家数时改用 3 分钟强度增量叠加主力资金不背离（`STRENGTH_FLOW_3M`），并记录 `slope_basis` 与 `slope_basis_counts`。
+  3. **B1（`cutoff` 时点隔离与有界查询）**：`read_committed_minute_boards(..., cutoff=...)` 与 `latest_scan(..., as_of=...)` 增加时间上界并改用 `ORDER BY collected_at DESC, batch_id DESC LIMIT` 有界读取（单次 `max(80, max_minutes*8)` 行）；同步接入 `run_minute_opportunity_scan`、[intraday.py](../modules/strategy_hermes/stage2/intraday.py) 与 [light_rounds.py](../modules/strategy_hermes/stage2/light_rounds.py)。
+  4. **B2（轻轮 QQ 状态告警误报）**：[native_mcp.py](../modules/strategy_hermes/native_mcp.py) 与 [qq_task_notices.py](../modules/strategy_hermes/qq_task_notices.py) 新增独立 `kind='light'`（「轮间机会观察 `<slot>`」），非交易日/窗口外 `SKIPPED` 静默，仅 `FAILED`/`PAUSED`/`CANCELLED` 推送。
+  5. **F2 + B3（Magpie 5h 配额真实输入与优雅熔断）**：新增 [export_magpie_quota.py](../tools/export_magpie_quota.py)（脱敏导出 Magpie `5 hours` 窗口 `0..1` 比例）；[octop_native_guard.py](../deploy/octop_native_guard.py) 支持默认 `/data/.octop/stock-native-quota.json` 与 `1800s` 新鲜度校验，且仅在首轮模型/工具调用前熔断防止 `READY` 悬停；[octop_native_delivery.py](../deploy/octop_native_delivery.py) 将 `STOCK_NATIVE_QUOTA_FUSE_SKIP` 转为优雅「配额保护跳过」回执而不按任务崩溃报错。
+  6. **B4（方式 A 早盘预热窗与四轮统一禁买字段校验）**：[v22_monitor.py](../modules/strategy_hermes/stage2/v22_monitor.py) 新增 `MORNING_EARLY_PREHEAT = (09:36:45, 09:38:15)` 覆盖方式 A 早盘发布窗口；[light_rounds.py](../modules/strategy_hermes/stage2/light_rounds.py) 四轮统一拒绝 `FORBIDDEN_AUTH_KEYS`。
+  7. **B5（分支归并）**：清理临时分支 `fix/351-acceptance-20270101` 与调测机临时 worktree，统一归并回 `main`。
+- **正式策略边界**：不重写历史扫描/报告/成交，正式五轮选股、实盘数量保护与 `strategy_policies v1`（`2027-01-04` 方式 A）保持不变。
+- **验证**：`test_d5_opportunity_and_light`、`test_qq_task_notices`、`test_magpie_quota_export`、`tests_octop/test_native_guard`、`tests_octop/test_native_delivery` 及 GitHub Actions 全量流水线。
+
 ## 2027-01-01 · D5 全链路接线与启用（分钟扫描、盘口预热、轻轮只读注入、MCP 与 OCTOP 守卫/定时任务、快速盘口开关）
 
 - **改动范围**。补齐 `D5` 剩余 5 处运行时接线并保留全部正式五轮授权硬边界：

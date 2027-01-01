@@ -72,10 +72,13 @@ def _validate_observations(mode, observations):
     for idx, row in enumerate(observations):
         if not isinstance(row, dict):
             raise ValueError(f"INVALID_LIGHT_ROW:{idx}")
-        if mode == "EXIT_SIGNAL_WATCH":
-            bad = FORBIDDEN_AUTH_KEYS.intersection(row.keys())
-            if bad:
-                raise ValueError("LIGHT_EXIT_WATCH_CANNOT_AUTHORIZE_BUY")
+        bad = FORBIDDEN_AUTH_KEYS.intersection(row.keys())
+        if bad:
+            raise ValueError(
+                "LIGHT_EXIT_WATCH_CANNOT_AUTHORIZE_BUY"
+                if mode == "EXIT_SIGNAL_WATCH"
+                else "LIGHT_WATCH_CANNOT_AUTHORIZE_BUY"
+            )
         sid = row.get("sector_id")
         if not isinstance(sid, str) or not sid.strip():
             raise ValueError(f"INVALID_LIGHT_SECTOR:{idx}")
@@ -233,7 +236,12 @@ def light_tick(light_queue):
         if row is None:
             return {"state": "IDLE"}
         run_id, day, slot, mode = row
-        scan = latest_scan(conn, ledger.ns, day.isoformat())
+        as_of = (
+            datetime.now(CHINA)
+            if ledger.origin == "LIVE"
+            else planned_light_at(day.isoformat(), slot) + timedelta(minutes=LIGHT_GRACE_MINUTES)
+        )
+        scan = latest_scan(conn, ledger.ns, day.isoformat(), as_of=as_of)
         lead = lead_minutes_to_next_formal(day.isoformat(), slot)
         items = (scan or {}).get("items") or []
         focus = [

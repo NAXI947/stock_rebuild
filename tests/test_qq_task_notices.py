@@ -141,6 +141,40 @@ class NoticeBoundary(unittest.TestCase):
         self.assertEqual(saved['status_notification'],dict(state='UNAVAILABLE',error='OSError'))
         self.assertNotIn('private failure',' '.join(logs.output))
 
+    def test_light_round_skipped_is_silent_and_failure_uses_light_kind_and_slot(self):
+        light=Mock()
+        light.prepare.return_value=dict(state='SKIPPED',slot='10:05',mode='INTER_ROUND_WATCH',reason='NON_TRADING_DAY')
+        request=dict(jsonrpc='2.0',id=1,method='tools/call',params=dict(
+            name='stock_hermes_light_prepare',arguments={'slot':'10:05'}))
+        raw=json.dumps(request).encode()
+        env=dict(REQUEST_METHOD='POST',PATH_INFO='/mcp',CONTENT_TYPE='application/json',
+                 CONTENT_LENGTH=str(len(raw)),HTTP_AUTHORIZATION='Bearer '+'x'*48,
+                 **{'wsgi.input':BytesIO(raw)})
+        with patch.dict(os.environ,ENABLE_QQ_TASK_NOTICES='true'), \
+             patch('modules.strategy_hermes.qq_task_notices.enqueue_status') as enqueue:
+            status=[]
+            body=b''.join(application(self.queue,'x'*48,wait_seconds=0,light=light)(env,lambda s,h:status.append(s)))
+        self.assertEqual(int(status[0].split()[0]),200)
+        saved=json.loads(json.loads(body)['result']['content'][0]['text'])
+        self.assertEqual(saved['state'],'SKIPPED')
+        enqueue.assert_not_called()
+
+        # FAILED light round queues kind='light' with slot='10:05' (not 'research' / INTER_ROUND_WATCH).
+        connection=self.notice_store('light-failed')
+        connection.execute.side_effect=[Mock(fetchone=Mock(return_value=None)),Mock(),
+                                        Mock(fetchone=Mock(return_value=('PENDING',)))]
+        light.status.return_value=dict(state='FAILED',run_id='light-failed',slot='10:05',mode='INTER_ROUND_WATCH',error='LIGHT_ROUND_DEADLINE')
+        req2=dict(jsonrpc='2.0',id=2,method='tools/call',params=dict(
+            name='stock_hermes_light_status',arguments={'run_id':'light-failed'}))
+        raw2=json.dumps(req2).encode()
+        env2=dict(REQUEST_METHOD='POST',PATH_INFO='/mcp',CONTENT_TYPE='application/json',
+                  CONTENT_LENGTH=str(len(raw2)),HTTP_AUTHORIZATION='Bearer '+'x'*48,
+                  **{'wsgi.input':BytesIO(raw2)})
+        with patch.dict(os.environ,ENABLE_QQ_TASK_NOTICES='true'):
+            status2=[]
+            b''.join(application(self.queue,'x'*48,wait_seconds=0,light=light)(env2,lambda s,h:status2.append(s)))
+        self.assertEqual(self.inserted_sections(connection)['task_name'],'轮间机会观察 10:05')
+
 
 @unittest.skipUnless(os.environ.get('STAGE2_TEST_ENV_FILE'),'requires isolated PostgreSQL/Redis')
 class NoticePersistence(unittest.TestCase):

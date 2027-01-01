@@ -258,6 +258,14 @@ def application(queue, token, *, stop=None, wait_seconds=50, maintenance=None, n
                         identity=str(result.get('trade_date')) + ':' + problem)
                 except (OSError, ValueError, psycopg.Error) as exc:
                     result['status_notification'] = dict(state='UNAVAILABLE', error=type(exc).__name__)
+        elif name.startswith('stock_hermes_light_'):
+            if result.get('state') in ('FAILED', 'PAUSED', 'CANCELLED') and notices_enabled(queue.ledger):
+                try:
+                    result['status_notification'] = enqueue_status(
+                        queue.ledger, result, 'light', result.get('slot') or args.get('slot', ''))
+                except (OSError, ValueError, psycopg.Error) as exc:
+                    result['status_notification'] = dict(state='UNAVAILABLE', error=type(exc).__name__)
+                    logging.getLogger(__name__).warning('QQ light status could not be queued: %s', type(exc).__name__)
         elif result.get('state') in ('FAILED','SKIPPED','PAUSED','CANCELLED') and notices_enabled(queue.ledger):
             kind='maintenance' if name.startswith('stock_etf_') else 'research'
             try:

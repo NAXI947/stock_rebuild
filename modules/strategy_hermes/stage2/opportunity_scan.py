@@ -74,6 +74,8 @@ def _board_snapshot_from_rows(boards):
             "observed_at": row.get("observed_at"),
             "return_ratio": ret,
             "strength": _dec(row.get("strength")),
+            "speed_ratio": _dec(row.get("speed_ratio")),
+            "turnover_cny": _dec(row.get("turnover_cny")),
             "up_ratio": breadth,
             "member_count": row.get("member_count"),
             "net_inflow_cny": _dec(row.get("net_inflow_cny")),
@@ -202,6 +204,8 @@ def compute_scan(
         excess = (b["return_ratio"] - median) if median is not None else None
         deltas = {}
         breadth_delta_3m = None
+        strength_delta_3m = None
+        inflow_delta_3m = None
         for w in WINDOW_MINUTES:
             if w not in frames_by_win or excess is None:
                 continue
@@ -218,10 +222,28 @@ def compute_scan(
                     and (b.get("member_count") is None or fb.get("member_count") is None or b["member_count"] == fb["member_count"])
                 ):
                     breadth_delta_3m = b["up_ratio"] - fb["up_ratio"]
+                if b["strength"] is not None and fb["strength"] is not None:
+                    strength_delta_3m = b["strength"] - fb["strength"]
+                if b["net_inflow_cny"] is not None and fb["net_inflow_cny"] is not None:
+                    inflow_delta_3m = b["net_inflow_cny"] - fb["net_inflow_cny"]
 
         d3 = _dec(deltas.get("3m"))
-        slope_hit = d3 is not None and d3 > 0 and breadth_delta_3m is not None and breadth_delta_3m > 0
-        pending_evidence = d3 is None or breadth_delta_3m is None
+        if breadth_delta_3m is not None:
+            slope_basis = "BREADTH_3M"
+            diffusion_ok = breadth_delta_3m > 0
+        elif strength_delta_3m is not None:
+            slope_basis = "STRENGTH_FLOW_3M"
+            inflow_ok = (
+                inflow_delta_3m is None
+                or inflow_delta_3m >= 0
+                or (b["net_inflow_cny"] is not None and b["net_inflow_cny"] > 0)
+            )
+            diffusion_ok = strength_delta_3m > 0 and inflow_ok
+        else:
+            slope_basis = None
+            diffusion_ok = False
+        slope_hit = d3 is not None and d3 > 0 and diffusion_ok
+        pending_evidence = d3 is None or slope_basis is None
         data_state = (
             STATUS_WEAKENING
             if (d3 is not None and d3 < 0)
@@ -230,7 +252,7 @@ def compute_scan(
             else STATUS_NOT_DETAILED
         )
         if slope_hit and not is_must and not is_formal:
-            slope_candidates.append((sid, d3, breadth_delta_3m))
+            slope_candidates.append((sid, d3, breadth_delta_3m if breadth_delta_3m is not None else strength_delta_3m))
             reasons.append("SLOPE_WATCH")
         elif is_must:
             data_state = "TRACKED" if d3 is None or d3 >= 0 else STATUS_WEAKENING
@@ -247,6 +269,9 @@ def compute_scan(
             "deltas": deltas,
             "up_ratio": str(b["up_ratio"]) if b["up_ratio"] is not None else None,
             "breadth_delta_3m": str(breadth_delta_3m) if breadth_delta_3m is not None else None,
+            "strength_delta_3m": str(strength_delta_3m) if strength_delta_3m is not None else None,
+            "inflow_delta_3m": str(inflow_delta_3m) if inflow_delta_3m is not None else None,
+            "slope_basis": slope_basis,
             "fund_flow_status": b["fund_flow_status"],
             "net_inflow_cny": str(b["net_inflow_cny"]) if b["net_inflow_cny"] is not None else None,
             "rank": b.get("rank"),
@@ -296,12 +321,17 @@ def compute_scan(
             "mapping_version": mapping_version,
             "median": str(median) if median is not None else None,
             "items": [
-                (i["sector_id"], i["category"], i["data_state"], i["return_ratio"], i["deltas"], i["fund_flow_status"])
+                (i["sector_id"], i["category"], i["data_state"], i["return_ratio"], i["deltas"], i.get("slope_basis"), i["fund_flow_status"])
                 for i in items
             ],
         }
     )
     scan_id = f"scan-{trade_date}-{source_minute.replace(':', '')}-{content_digest[:12]}"
+    slope_basis_counts = {}
+    for i in items:
+        basis = i.get("slope_basis")
+        if basis:
+            slope_basis_counts[basis] = slope_basis_counts.get(basis, 0) + 1
     coverage = {
         "boards_total": len(norm_boards),
         "boards_with_return": len(valid_returns),
@@ -309,6 +339,7 @@ def compute_scan(
         "must_keep_omitted": 0,
         "must_keep_missing_quotes": sorted(must_keep_missing_quotes),
         "slope_watch_count": sum(1 for i in items if i["category"] == "SLOPE_WATCH"),
+        "slope_basis_counts": slope_basis_counts,
         "not_collected_count": sum(1 for i in items if i["data_state"] == STATUS_NOT_COLLECTED),
         "not_detailed_count": sum(1 for i in items if i["data_state"] == STATUS_NOT_DETAILED),
         "weakening_count": sum(1 for i in items if i["data_state"] == STATUS_WEAKENING),
@@ -366,16 +397,28 @@ def save_scan(conn, scan):
     return {"scan_id": scan["scan_id"], "inserted": True}
 
 
-def latest_scan(conn, ns, trade_date):
-    row = conn.execute(
-        """SELECT scan_id, trade_date::text, source_minute, source_at, content_digest,
-                  mapping_version, market_median_return, coverage, items, diff_summary
-           FROM opportunity_scans
-           WHERE ns=%s AND trade_date=%s
-           ORDER BY source_minute DESC, created_at DESC
-           LIMIT 1""",
-        (ns, trade_date),
-    ).fetchone()
+def latest_scan(conn, ns, trade_date, *, as_of=None):
+    if as_of is not None:
+        cutoff = moment(as_of) if isinstance(as_of, str) else as_of.astimezone(CHINA)
+        row = conn.execute(
+            """SELECT scan_id, trade_date::text, source_minute, source_at, content_digest,
+                      mapping_version, market_median_return, coverage, items, diff_summary
+               FROM opportunity_scans
+               WHERE ns=%s AND trade_date=%s AND source_at <= %s
+               ORDER BY source_minute DESC, source_at DESC, created_at DESC
+               LIMIT 1""",
+            (ns, trade_date, cutoff),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            """SELECT scan_id, trade_date::text, source_minute, source_at, content_digest,
+                      mapping_version, market_median_return, coverage, items, diff_summary
+               FROM opportunity_scans
+               WHERE ns=%s AND trade_date=%s
+               ORDER BY source_minute DESC, source_at DESC, created_at DESC
+               LIMIT 1""",
+            (ns, trade_date),
+        ).fetchone()
     if row is None:
         return None
     dec = lambda v: json.loads(v) if isinstance(v, (str, bytes)) else v
@@ -393,39 +436,69 @@ def latest_scan(conn, ns, trade_date):
     }
 
 
-def read_committed_minute_boards(conn, trade_date, *, max_minutes=10):
-    """Extract minute board frames strictly from committed 041 supplier_market_batches."""
+def read_committed_minute_boards(conn, trade_date, *, max_minutes=10, cutoff=None):
+    """Extract bounded minute board frames strictly from committed 041 batches up to cutoff."""
     start = datetime.fromisoformat(trade_date + "T00:00:00+08:00")
-    rows = conn.execute(
-        """SELECT batch_id, scope, body, collected_at
-           FROM supplier_market_batches
-           WHERE provider='kaipanla' AND endpoint='041'
-             AND collected_at >= %s AND collected_at < %s
-             AND scope->>'purpose' = 'intraday-boards'
-             AND scope->>'trade_date' = %s
-           ORDER BY collected_at, batch_id""",
-        (start, start + timedelta(days=1), trade_date),
-    ).fetchall()
+    day_end = start + timedelta(days=1)
+    max_rows = max(80, int(max_minutes) * 8)
+    cutoff_dt = None
+    cutoff_minute = None
+    if cutoff is not None:
+        cutoff_dt = moment(cutoff) if isinstance(cutoff, str) else cutoff.astimezone(CHINA)
+        upper = min(day_end, cutoff_dt + timedelta(microseconds=1))
+        cutoff_minute = cutoff_dt.strftime("%H:%M")
+        rows = conn.execute(
+            """SELECT batch_id, scope, body, collected_at
+               FROM supplier_market_batches
+               WHERE provider='kaipanla' AND endpoint='041'
+                 AND collected_at >= %s AND collected_at < %s
+                 AND scope->>'purpose' = 'intraday-boards'
+                 AND scope->>'trade_date' = %s
+                 AND scope->>'minute' <= %s
+               ORDER BY collected_at DESC, batch_id DESC
+               LIMIT %s""",
+            (start, upper, trade_date, cutoff_minute, max_rows),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT batch_id, scope, body, collected_at
+               FROM supplier_market_batches
+               WHERE provider='kaipanla' AND endpoint='041'
+                 AND collected_at >= %s AND collected_at < %s
+                 AND scope->>'purpose' = 'intraday-boards'
+                 AND scope->>'trade_date' = %s
+               ORDER BY collected_at DESC, batch_id DESC
+               LIMIT %s""",
+            (start, day_end, trade_date, max_rows),
+        ).fetchall()
     by_min = {}
-    for _batch, scope_raw, body_raw, collected in rows:
+    for _batch, scope_raw, body_raw, collected in reversed(rows):
+        collected_cn = collected.astimezone(CHINA)
+        if cutoff_dt is not None and collected_cn > cutoff_dt:
+            continue
         scope = json.loads(scope_raw) if isinstance(scope_raw, str) else scope_raw
         body = json.loads(body_raw) if isinstance(body_raw, str) else body_raw
         minute = scope.get("minute")
-        if not minute:
+        if not minute or (cutoff_minute is not None and minute > cutoff_minute):
             continue
-        frame = by_min.setdefault(minute, {"minute": minute, "source_at": collected.astimezone(CHINA), "boards": {}})
-        frame["source_at"] = max(frame["source_at"], collected.astimezone(CHINA))
+        frame = by_min.setdefault(minute, {"minute": minute, "source_at": collected_cn, "boards": {}})
+        frame["source_at"] = max(frame["source_at"], collected_cn)
         for row in (body.get("rows") or ()):
             if not isinstance(row, list) or len(row) < 4:
                 continue
             sid = "kaipanla:" + str(row[0])
             ret_raw = _dec(row[3])
+            speed_raw = _dec(row[4]) if len(row) > 4 else None
             frame["boards"][sid] = {
                 "sector_id": sid,
                 "sector_name": row[1] if len(row) > 1 else None,
                 "observed_at": frame["source_at"].isoformat(),
-                "return_ratio": ret_raw / Decimal(100) if ret_raw is not None and abs(ret_raw) > Decimal("0.5") else ret_raw,
-                "strength": row[2] if len(row) > 2 else None,
+                # 041 always reports percentage points, including moves within +/-0.5%.
+                "return_ratio": ret_raw / Decimal(100) if ret_raw is not None else None,
+                "strength": _dec(row[2]) if len(row) > 2 else None,
+                "speed_ratio": speed_raw / Decimal(100) if speed_raw is not None else None,
+                "turnover_cny": _dec(row[5]) if len(row) > 5 else None,
+                "net_inflow_cny": _dec(row[6]) if len(row) > 6 else None,
             }
     minutes = sorted(by_min)[-max_minutes:]
     return [by_min[m] for m in minutes]
@@ -440,11 +513,11 @@ def run_minute_opportunity_scan(ledger, trade_date, now):
         exists = conn.execute("SELECT to_regclass('opportunity_scans')").fetchone()
         if not exists or not exists[0]:
             return {"state": "UNAVAILABLE"}
-        frames = read_committed_minute_boards(conn, trade_date, max_minutes=10)
+        frames = read_committed_minute_boards(conn, trade_date, max_minutes=10, cutoff=cutoff)
         if not frames:
             return {"state": "NO_BOARDS"}
         current, history = frames[-1], frames[:-1]
-        prior = latest_scan(conn, ledger.ns, trade_date)
+        prior = latest_scan(conn, ledger.ns, trade_date, as_of=cutoff)
         active = []
         if (conn.execute("SELECT to_regclass('rotation')").fetchone() or [None])[0]:
             for sid, body_raw in conn.execute(

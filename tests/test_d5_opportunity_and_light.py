@@ -28,13 +28,15 @@ from modules.strategy_hermes.stage2.opportunity_scan import (
     STATUS_NOT_DETAILED,
     STATUS_WEAKENING,
     compute_scan,
+    latest_scan,
+    read_committed_minute_boards,
     save_scan,
     trading_minutes_between,
 )
 from modules.strategy_hermes.stage2.postgres import PostgresLedger
 from modules.strategy_hermes.stage2.provider_errors import ProviderFailure
 from modules.strategy_hermes.stage2.settings import Settings
-from modules.strategy_hermes.stage2.v22_monitor import QuoteMonitor, SAMPLE_SECONDS, batch_research_codes
+from modules.strategy_hermes.stage2.v22_monitor import QuoteMonitor, SAMPLE_SECONDS, _needs_fast_depth, batch_research_codes
 from tools.configure_octop_light import build_bundle, validate_bundle
 
 ENV = os.environ.get("STAGE2_TEST_ENV_FILE")
@@ -42,6 +44,88 @@ DAY = "2026-12-31"
 
 
 class OpportunityScanPureTests(unittest.TestCase):
+    def test_committed_041_small_moves_are_percentage_points(self):
+        # First three values are stored 2026-12-31 14:51 production 041 inputs.
+        # Cover both sides of the former 0.5 threshold and missing values.
+        values = ("0.489", "0.163", "-0.045", "0.5", "-0.5", "0.501", "-0.501", "0", None, "invalid")
+        expected = ("0.00489", "0.00163", "-0.00045", "0.005", "-0.005", "0.00501", "-0.00501", "0", None, None)
+        rows = [[str(801000+i), "sector", "10", value] for i, value in enumerate(values)]
+        conn = Mock()
+        conn.execute.return_value.fetchall.return_value = [
+            ("stored-041", json.dumps({"minute": "14:51"}), json.dumps({"rows": rows}), moment(f"{DAY}T14:51:02+08:00"))
+        ]
+        frame, = read_committed_minute_boards(conn, DAY)
+        actual = [frame["boards"][f"kaipanla:{801000+i}"]["return_ratio"] for i in range(len(values))]
+        self.assertEqual(actual, [Decimal(v) if v is not None else None for v in expected])
+
+    def test_041_19col_enables_strength_flow_slope_watch_and_cutoff_bounds(self):
+        # 19-column real Kaipanla 041 layout: [id, name, strength, pct, speed, turnover, net_inflow, ...]
+        def _row(sid, name, strength, pct, speed, turnover, net_inflow):
+            return [sid, name, strength, pct, speed, turnover, net_inflow, 0, 0, "1", 0, "1", 0, 0, 0, "1", "1", strength, pct]
+
+        rows_1002 = [
+            _row("801001", "S1", 100, "0.200", "0.10", 100000000, -5000000),
+            _row("801002", "S2", 200, "0.100", "0.00", 100000000, 1000000),
+            _row("801003", "S3", 50, "0.000", "0.00", 100000000, 0),
+        ]
+        # Build 11 sectors so the rising sector isn't swallowed into FORMAL_DISCOVERY (max 8 new directions).
+        for idx in range(4, 13):
+            rows_1002.append(_row(f"8010{idx:02d}", f"H{idx}", 500 + idx, f"{0.5 + idx * 0.1:.3f}", "0.2", 200000000, 1000000))
+        rows_1005 = [
+            _row("801001", "S1", 160, "0.450", "0.25", 130000000, 8000000),
+            _row("801002", "S2", 180, "-0.100", "-0.10", 110000000, -2000000),
+            _row("801003", "S3", 50, "0.000", "0.00", 100000000, 0),
+        ]
+        for idx in range(4, 13):
+            rows_1005.append(_row(f"8010{idx:02d}", f"H{idx}", 500 + idx, f"{0.5 + idx * 0.1:.3f}", "0.2", 200000000, 1000000))
+        rows_1010 = [_row("801001", "S1", 999, "5.000", "1.0", 900000000, 90000000)]
+
+        # SQL returns rows DESC; future 10:10 row must be excluded by cutoff=10:05:10.
+        conn = Mock()
+        conn.execute.return_value.fetchall.return_value = [
+            ("b-1010", json.dumps({"minute": "10:10"}), json.dumps({"rows": rows_1010}), moment(f"{DAY}T10:10:02+08:00")),
+            ("b-1005", json.dumps({"minute": "10:05"}), json.dumps({"rows": rows_1005}), moment(f"{DAY}T10:05:02+08:00")),
+            ("b-1002", json.dumps({"minute": "10:02"}), json.dumps({"rows": rows_1002}), moment(f"{DAY}T10:02:02+08:00")),
+        ]
+        frames = read_committed_minute_boards(conn, DAY, cutoff=f"{DAY}T10:05:10+08:00")
+        sql_text, sql_params = conn.execute.call_args.args
+        self.assertIn("ORDER BY collected_at DESC, batch_id DESC", sql_text)
+        self.assertIn("LIMIT %s", sql_text)
+        self.assertIn("scope->>'minute' <= %s", sql_text)
+        self.assertEqual(sql_params[3], "10:05")
+        self.assertEqual([f["minute"] for f in frames], ["10:02", "10:05"])
+
+        scan = compute_scan(
+            ns="ns-d5",
+            trade_date=DAY,
+            source_minute="10:05",
+            source_at=frames[-1]["source_at"],
+            boards=frames[-1]["boards"],
+            history_frames=frames[:-1],
+            research_capacity=12,
+        )
+        by_sid = {item["sector_id"]: item for item in scan["items"]}
+        self.assertEqual(by_sid["kaipanla:801001"]["fund_flow_status"], "KNOWN")
+        self.assertEqual(by_sid["kaipanla:801001"]["slope_basis"], "STRENGTH_FLOW_3M")
+        self.assertEqual(by_sid["kaipanla:801001"]["category"], "SLOPE_WATCH")
+        self.assertEqual(by_sid["kaipanla:801001"]["data_state"], STATUS_NOT_DETAILED)
+        self.assertEqual(scan["coverage"]["slope_watch_count"], 1)
+        self.assertEqual(scan["coverage"]["slope_basis_counts"]["STRENGTH_FLOW_3M"], 12)
+        self.assertEqual(by_sid["kaipanla:801002"]["data_state"], STATUS_WEAKENING)
+
+        # latest_scan enforces source_at <= as_of when provided.
+        conn2 = Mock()
+        conn2.execute.return_value.fetchone.return_value = None
+        self.assertIsNone(latest_scan(conn2, "ns-d5", DAY, as_of=f"{DAY}T10:05:10+08:00"))
+        self.assertIn("source_at <= %s", conn2.execute.call_args.args[0])
+
+    def test_early_morning_preheat_window_covers_method_a_fill(self):
+        empty_state = engine.account("100000.00")
+        self.assertTrue(_needs_fast_depth(empty_state, moment(f"{DAY}T09:37:05+08:00")))
+        self.assertTrue(_needs_fast_depth(empty_state, moment(f"{DAY}T09:41:05+08:00")))
+        self.assertFalse(_needs_fast_depth(empty_state, moment(f"{DAY}T09:39:00+08:00")))
+        self.assertFalse(_needs_fast_depth(empty_state, moment(f"{DAY}T10:15:00+08:00")))
+
     def test_lunch_break_excluded_1105_to_1305_is_30_trading_minutes(self):
         self.assertEqual(trading_minutes_between(f"{DAY}T11:05:00+08:00", f"{DAY}T13:05:00+08:00"), Decimal("30"))
         self.assertEqual(lead_minutes_to_next_formal(DAY, "11:05"), 30.0)
@@ -218,6 +302,12 @@ class LightRoundsIntegrationTests(unittest.TestCase):
         rec = self.light.submit(q["run_id"], [{"sector_id": "kaipanla:801001", "signal_note": "升温观察", "has_tradeable_etf": True}])
         self.assertEqual(rec["state"], "RECORDED")
         self.assertFalse(rec["trade_authorized"])
+
+        # All light modes strictly forbid buy authorization keys.
+        q1105 = self.light.prepare("11:05", now=f"{DAY}T11:05:10+08:00")
+        light_tick(self.light)
+        with self.assertRaisesRegex(ValueError, "LIGHT_WATCH_CANNOT_AUTHORIZE_BUY"):
+            self.light.submit(q1105["run_id"], [{"sector_id": "kaipanla:801001", "buy_priority": 1}])
 
         # 14:50 strictly forbids buy authorization keys.
         q1450 = self.light.prepare("14:50", now=f"{DAY}T14:50:10+08:00")

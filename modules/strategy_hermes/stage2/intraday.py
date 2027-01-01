@@ -97,7 +97,7 @@ def _preheat_priority_codes(ledger, mapping, now):
                         if order.get("state") == "PENDING" and order.get("etf"):
                             priority.add(order["etf"])
             if (conn.execute("SELECT to_regclass('opportunity_scans')").fetchone() or [None])[0]:
-                scan = latest_scan(conn, ledger.ns, day)
+                scan = latest_scan(conn, ledger.ns, day, as_of=now)
                 if scan and moment(scan["source_at"]) <= now:
                     for item in (scan.get("items") or ()):
                         if item.get("category") in ("MUST_KEEP", "FORMAL_DISCOVERY", "SLOPE_WATCH"):

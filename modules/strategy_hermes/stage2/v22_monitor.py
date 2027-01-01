@@ -77,6 +77,7 @@ def due_entry_expiries(state, now):
 
 SAMPLE_SECONDS = 5
 FAST_DEPTH_SECONDS = 2.0
+MORNING_EARLY_PREHEAT = (time(9, 36, 45), time(9, 38, 15))
 PREHEAT_START = time(9, 40, 55)
 PREHEAT_END = time(9, 41, 30)
 EXPIRY_POLL_SECONDS = 0.5
@@ -96,6 +97,8 @@ def _needs_fast_depth(state, now):
     if now is None:
         return False
     clk = now.time()
+    if MORNING_EARLY_PREHEAT[0] <= clk <= MORNING_EARLY_PREHEAT[1]:
+        return True
     if PREHEAT_START <= clk <= PREHEAT_END:
         return True
     for o in (state or {}).get("orders", []):

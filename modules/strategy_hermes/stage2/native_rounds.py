@@ -178,6 +178,10 @@ def _validate_decisions(decisions, request):
         allowed = {'sector_id','phase','evidence_refs','core_stock_codes','core_leader_codes','research','fact_refs','etf_choices'}
         if request.get('numeric_contract') == CONTRACT:
             allowed.add('buy_priority')
+        if request.get('forecast_version') == 'v1':
+            from .forecast_contract import trading_decision
+            allowed.add('forecast')
+            trading_decision(item, request)
         if set(item) - allowed:
             raise ValueError('unsupported decision field')
         if not isinstance(item['sector_id'], str) or not isinstance(item['phase'], str) or item['phase'] not in PHASES:
@@ -528,15 +532,15 @@ class NativeRounds:
             row = conn.execute(f'''SELECT trade_date,slot,state,context IS NOT NULL,
                 context->'request'->>'numeric_contract',
                 ARRAY(SELECT jsonb_object_keys(COALESCE(context->'request'->'evidence', '{{}}'::jsonb))),
-                decision_hash,expires_at>clock_timestamp()
+                decision_hash,expires_at>clock_timestamp(), context->'request'->>'forecast_version'
                 FROM {table} WHERE ns=%s AND run_id=%s FOR UPDATE''', (self.ledger.ns,run_id)).fetchone()
             decode_sec = monotonic() - t_dec
             if row is None:
                 raise ValueError('native run not found')
-            day,slot,state,has_context,num_contract,evidence_keys,previous,valid = row
+            day,slot,state,has_context,num_contract,evidence_keys,previous,valid,forecast_version = row
             if not has_context or state in ('QUEUED','PREPARING'):
                 raise ValueError('native inputs are not ready')
-            min_request = dict(numeric_contract=num_contract,
+            min_request = dict(numeric_contract=num_contract,forecast_version=forecast_version,
                                evidence=dict.fromkeys(evidence_keys or (), {}))
             t_val = monotonic()
             _validate_decisions(decisions, min_request)
@@ -708,7 +712,8 @@ class NativeAnalyst(OctopAnalyst):
         _validate_decisions(self.decisions,request)
         receipt = dict(status='READY',generated_at=self.generated_at.isoformat(),
                        source='octop-native-cron',native_run_id=self.run_id,
-                       output=encode(dict(decisions=self.decisions)),
+                       output=encode(dict(decisions=[{k:v for k,v in row.items() if k != "forecast"}
+                                                     for row in self.decisions])),
                        completion_evidence='VALIDATED_TOOL_SUBMISSION',usage_source='octop:usage_log')
         expert = os.environ.get('OCTOP_NATIVE_EXPERT_ID')
         if expert:
@@ -740,16 +745,16 @@ def _read_inter_round_watch(ledger, day, cutoff):
             light_row = None
             if (conn.execute("SELECT to_regclass('native_light_round_jobs')").fetchone() or [None])[0]:
                 light_row = conn.execute(
-                    """SELECT run_id::text, slot, scan_id, observations
+                    """SELECT run_id::text, slot, scan_id, observations, context->>'scan_minute'
                        FROM native_light_round_jobs
                        WHERE ns=%s AND trade_date=%s AND state='RECORDED'
-                         AND slot <> '14:50' AND updated_at <= %s
+                         AND slot IN ('10:05','11:05','13:35') AND updated_at <= %s
                        ORDER BY slot DESC, updated_at DESC LIMIT 1""",
                     (ledger.ns, day, cutoff),
                 ).fetchone()
             scan = None
             if (conn.execute("SELECT to_regclass('opportunity_scans')").fetchone() or [None])[0]:
-                scan = latest_scan(conn, ledger.ns, day, as_of=cutoff)
+                scan = latest_scan(conn, ledger.ns, day, as_of=cutoff, committed=ledger.origin == 'LIVE')
         if light_row is None and scan is None:
             return None
         obs = _decode(light_row[3]) if light_row else []
@@ -759,10 +764,14 @@ def _read_inter_round_watch(ledger, day, cutoff):
             'usage_note': '轮间轻观察与分钟扫描仅作升温/风险预热参考，不产生买卖授权；本轮 fact_refs 须严格取自本轮 fact_catalog。',
             'light_slot': light_row[1] if light_row else None,
             'light_run_id': light_row[0] if light_row else None,
-            'scan_id': (light_row[2] if light_row and light_row[2] else (scan['scan_id'] if scan else None)),
-            'scan_minute': scan['source_minute'] if scan else None,
+            'light_scan_id': light_row[2] if light_row else None,
+            'light_scan_minute': light_row[4] if light_row else None,
+            'current_scan_id': scan['scan_id'] if scan else None,
+            'scan_minute': scan['source_minute'] if scan else None,  # legacy current minute
+            'current_scan_minute': scan['source_minute'] if scan else None,
             'diff_summary': (scan.get('diff_summary') or {}) if scan else {},
             'observations': obs_list[:20],
+            'omitted_count': max(0,len(obs_list)-20),
         }
     except Exception as exc:
         logging.getLogger(__name__).warning('inter-round watch unavailable: %s', type(exc).__name__)
@@ -863,6 +872,9 @@ def _prepare_context(queue, cache, args, client, job, now):
     analyst = OctopAnalyst(ledger,mapping,market,client,cutoff)
     analyst.laps = laps
     analyst.news_policy = job.get("news_policy")
+    watch = _read_inter_round_watch(ledger, claim.day, cutoff)
+    analyst.review_mode = os.getenv('HERMES_INTER_ROUND_REVIEW', 'off')
+    analyst.review_items = (watch or {}).get('observations', [])
     request = analyst.prepare(request,RequestBudget(ledger,claim,seconds=25),
                               require_candidate_pool=True,retain=direction_retention_enabled())
     freeze_compact_request(ledger, request, mapping, market.body if market else None, cutoff)
@@ -874,15 +886,19 @@ def _prepare_context(queue, cache, args, client, job, now):
                     numeric_contract=request.get('numeric_contract'),
                     etf_selection_contract=request.get('etf_selection_contract'),
                     research_sector_ids=research_sector_ids(sectors))
-    watch = _read_inter_round_watch(ledger, claim.day, cutoff)
     if watch is not None:
         request['inter_round_watch'] = watch
         analysis['inter_round_watch'] = watch
+    forecast = os.getenv('HERMES_FORMAL_FORECAST') == 'on'
+    if forecast:
+        request['forecast_version'] = analysis['forecast_version'] = 'v1'
     analysis = _bounded_native_analysis(analysis)
     laps.mark('model_view')
-    return dict(calendar=days,mapping=mapping,market=market.body if market else None,
+    from .research_validation import risk_at
+    return dict(risk_state=risk_at(ledger,cutoff),review=getattr(analyst, 'review_audit', None),calendar=days,mapping=mapping,market=market.body if market else None,
                 cutoff=cutoff.isoformat(),request=request,analysis=analysis,
-                instructions=_instructions(request['etf_policy']['prompt_version']))
+                instructions=_instructions(request['etf_policy']['prompt_version']) +
+                (' 可额外提交独立研究字段 forecast={direction:STRENGTHENING/RANGE/WEAKENING/UNKNOWN,expected_horizon:M5/M15/M30/M60/CLOSE/NEXT_OPEN/NEXT_0935/NEXT_CLOSE/D3_CLOSE,confidence:HIGH/MEDIUM/LOW/UNKNOWN}。预测板块相对市场强弱。UNKNOWN 行省略，不参与交易和顺位。' if forecast else ''))
 
 
 def native_tick(queue, cache, args, client, now=None):

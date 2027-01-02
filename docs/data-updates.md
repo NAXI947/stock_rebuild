@@ -82,3 +82,7 @@ node --check web/data-updates.js
 - [v22_monitor.py](../modules/strategy_hermes/stage2/v22_monitor.py) `QuoteMonitor` 通过 `v22_worker.py` 读取 `HERMES_FAST_DEPTH_ENABLED`（`automation.env` 对应 `STOCK_FAST_DEPTH=on|off`，默认 `off`）与 `HERMES_FAST_DEPTH_SECONDS`（钳制 `[1.0, 5.0]`，默认 `2.0`）：除原 `09:40:55–09:41:30` 与待买单 `entry_wait` 窗口外，新增覆盖方式 A 早盘放行窗 `09:36:45–09:38:15`；遇 HTTP `429`、`RATE_LIMITED`/`LOCAL_RATE_LIMIT` 或连续 2 次超时即置位 `fast_depth_degraded=True`，立即走既有失败退避（`>= 5s`），并在恢复后维持 `5s` 基准间隔不再提频。
 - `IntradayBreadth.evaluate_and_publish` 在 `HERMES_OPPORTUNITY_SCAN=on`（`automation.env` 对应 `STOCK_OPPORTUNITY_SCAN=on|off`）时于分钟 `018`/`041` 落库后自动执行 `run_minute_opportunity_scan`；[intraday.py](../modules/strategy_hermes/stage2/intraday.py) `collect_books` 优先预热持仓、待单、分钟扫描焦点及轻轮观察 ETF。
 - 新增 `batch_research_codes()` 与 [intraday.py](../modules/strategy_hermes/stage2/intraday.py) `collect_research_books()`，研究盘口按每批最多 `100` 只分块请求（如 230 只切为 `100/100/30` 三批），保持进程内采集与既有 `supplier_market_batches` / `v22_quotes` 存储边界，不引入 Redis 行情广播总线。
+
+## KLINE_1M 公共需求与验证
+
+[研判验证 v1.2](research-validation-v1.2.md) 按日合并共享分钟线需求，复用 `stk_pen_observations` 和 `stk_pen_outbox`，旧个股需求保留。TickFlow 最新交易日 ETF 集中缺口优先 CN_ETF 全池，同日只占一个整池请求键。历史及剩余缺口以目标日北京时间 09:15 至 15:01 的毫秒参数分批，每批最多 100 只。验证维护每 30 秒至多发起一次请求。消费、刷新和回放均不回源。重启恢复未完成需求，投递失败重发已保存事件。板块复用开盘啦 041 和 042，日价和复权因子沿用 ETF 日统计。验证状态与调测权限见专项说明。

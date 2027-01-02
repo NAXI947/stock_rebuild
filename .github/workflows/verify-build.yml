@@ -79,6 +79,7 @@ jobs:
       - name: Check the frontend
         run: |
           node --check web/app.js
+          node --check web/research-validation.js
           node --check web/strategy-policy.js
           node --check web/rule-configuration.js
           node --check web/data-updates.js
@@ -100,6 +101,7 @@ jobs:
           node --test tests/test_backtest_trades_ui.mjs
           node --test tests/test_stock_penetration_ui.mjs
           node --test tests/test_validation_ui.mjs
+          node --test tests/test_research_validation_ui.mjs
           node --test tests/test_strategy_policy_ui.mjs
           node --test tests/test_rule_configuration_ui.mjs
           node --test tests/test_policy_pages_ui.mjs

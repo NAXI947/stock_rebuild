@@ -429,6 +429,10 @@ async function navigate(page, {reuseView = false, ruleId = null, fromRule = fals
     await renderValidation();
     if(state.navigationId===navigationId)window.RuleConfiguration?.restore("etf",$("screen"));
   }
+  else if (page==="research-validation") {
+    await window.renderResearchValidation({screen:$("screen"),api,apiRoot,
+      isCurrent:()=>state.navigationId===navigationId && state.token===loginToken});
+  }
   else if (page==="stock-penetration") {
     const token=state.token;
     const boardRoot=elt("div");

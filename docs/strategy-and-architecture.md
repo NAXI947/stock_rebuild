@@ -634,3 +634,7 @@ python -B -m modules.strategy_hermes.stage2.v22_replay --env-file "$PRIVATE_TEST
 
 
 系统管理的 ETF 交易规则与风控页接入版本预览、预约、撤销和试算。ETF 与个股以独立总账复用规则明细、覆盖和分段汇总。market_stream.WorkspaceHandler 经独立鉴权后，使用 tracking_broadcast.TrackingBroadcast 合并相同路径和查询串的并发追踪读取，单次查询的响应只发给该组连接。既有 Redis Outbox 与共享 WebSocket 继续分发数据变更通知。账户事务持久化政策、影子和决策日志。后台 worker 监督独立重放进程，HTTP 服务仅受理及读取任务。详见[策略与口径](strategy-policy.md)。
+
+## 轮间证据、复核与研判验证
+
+[研判验证 v1.2](research-validation-v1.2.md) 通过四个独立开关分阶段启用。轻轮只读公共行情及正式映射。正式轮可在候选筛选前加入同日机会，经原筛选和容量保护复核。后台从已记录轻轮和已发布正式轮建立研究样本、公共分钟需求及可修订的结果。交易引擎不读验证表。迁移为 `stage2/migrations/0040.sql`。

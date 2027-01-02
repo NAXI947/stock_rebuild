@@ -1,5 +1,12 @@
 # 策略与架构变更记录
 
+## 2027-01-02 · 轮间轻研判与 ETF 穿透 v1.2（调测，未发布）
+
+- 在 54b6e31 上增加 [v1.2 证据、复核与研判验证](research-validation-v1.2.md)。轻轮 v2 在前 30 个焦点上共享穿透证据，正式复核读取截止前的前 20 条机会，比较原池和扩展池并保护原活动方向。14:50 限风险范围。新任务租约 10 分钟，启动窗口不变。
+- 迁移 0040 为分钟线和研究结果增加独立表，按数据日共用公共观测与 Outbox。四个版本及发布开关由 release.sh 和 Compose 双容器映射。可选正式 forecast 在渲染、排名及报告前隔离。开盘退出、止盈止损、预算、份额、费用、实盘桥和历史账本沿用既有版本。
+- 代码入口包括 stage2/light_etf_evidence.py、forecast_contract.py、octop_analyst.py、shared_minutes.py、research_validation.py、research_queries.py、web/research-validation.js 及 deploy/octop_native_guard.py。同步采集、模型、ETF、交易链路、部署与架构说明。
+- 调测完成后端全量 1,620 项（跳过 11 项）、旧库迁移、OCTOP 86 项、ETF 专项 38 项及真实行情分段回放。TickFlow 整池分钟接口在调测账户返回 403，历史批量实测两只各 241 条。后续回归、模拟扩容数据、缺口和上线顺序见[实测记录](research-validation-v1.2.md)。仍待独立统计校准、真实交易日模型与程序回执、峰值回放及故障恢复验收。
+
 ## 2027-01-02 · 轮动与机会五日跨日矩阵、多持仓弹性守卫与全周期穿透详情重构（已发布）
 
 - **后端只读聚合**（[rotation_overview.py](../modules/strategy_hermes/rotation_overview.py)、[workspace_web.py](../modules/strategy_hermes/workspace_web.py)）：在单个 `REPEATABLE READ READ ONLY` 事务内新增 `build_rotation_board` 与 `read_sector_penetration`；`GET /api/v2/workspace/overview?days=1|3|5`（默认 `5`，保留原字段并附带 `rotation_board`）与 `GET /api/v2/workspace/rotation-sector?sector_id=...&days=1|3|5`（非法参数 `400 INVALID_OVERVIEW_QUERY`，不存在板块 `404 SECTOR_NOT_FOUND`）。

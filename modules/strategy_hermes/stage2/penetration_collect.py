@@ -342,13 +342,18 @@ class SharedPenetrationCollector:
             })
         return batch_id, obs_list
 
-    def _fetch_klines_1m(self, symbols, trade_date_str):
+    def _fetch_klines_1m(self, symbols, trade_date_str, *, etf=False, universe=False):
+        from .shared_minutes import time_bounds, etf_units
+        bounds = time_bounds(trade_date_str)
         base_url = TICKFLOW_URL.removesuffix("/quotes") + "/klines/batch?"
+        if universe:
+            base_url = TICKFLOW_URL.removesuffix("/quotes") + "/klines/intraday/universe?"
         merged_data = {}
-        for i in range(0, len(symbols), BATCH_SIZE["KLINE_1M"]):
+        for i in range(0, 1 if universe else len(symbols), BATCH_SIZE["KLINE_1M"]):
             chunk = symbols[i : i + BATCH_SIZE["KLINE_1M"]]
             url = base_url + urlencode(
-                {"symbols": ",".join(chunk), "period": "1m", "adjust": "none", "count": "245"}, safe=","
+                dict(bounds, period="1m", count="245", **(
+                    {"universes": "CN_ETF"} if universe else {"symbols": ",".join(chunk), "adjust": "none"})), safe=","
             )
             req = Request(url, headers=dict(self._headers()))
             self.stats["physical_requests"] += 1
@@ -359,15 +364,31 @@ class SharedPenetrationCollector:
         received = datetime.now(CHINA)
         batch_id = fingerprint(["tickflow", "klines_1m", trade_date_str, merged_data])
         obs_list = []
-        for sym in symbols:
+        for sym in (sorted(merged_data) if universe else symbols):
+            if not SYMBOL_RE.fullmatch(sym):
+                continue
             series = merged_data.get(sym)
             if not isinstance(series, dict):
                 continue
             ts_list = series.get("timestamp") or []
+            if not all(len(series.get(k) or []) == len(ts_list)
+                       for k in ("open", "close", "high", "low", "amount", "volume")):
+                continue
             bars = []
             for i, ts_ms in enumerate(ts_list):
-                dt = moment(instant(ts_ms, received, milliseconds=True))
+                try:
+                    dt = moment(instant(ts_ms, received, milliseconds=True))
+                except ProbeError:
+                    continue
                 if dt > received or dt.date().isoformat() != trade_date_str:
+                    continue
+                try:
+                    op,hi,lo,cl,vol,amt = [Decimal(str(series[k][i])) for k in
+                                             ("open","high","low","close","volume","amount")]
+                    if (not all(n.is_finite() for n in (op,hi,lo,cl,vol,amt)) or
+                            not (0 < lo <= min(op,cl) <= max(op,cl) <= hi) or min(vol,amt)<0):
+                        continue
+                except ArithmeticError:
                     continue
                 bars.append({
                     "bar_at": dt.isoformat(),
@@ -380,6 +401,8 @@ class SharedPenetrationCollector:
                 })
             if not bars:
                 continue
+            bars = sorted({b["bar_at"]: b for b in bars}.values(), key=lambda b: b["bar_at"])
+            unit, multiplier = etf_units(bars) if etf else ("CNY_LOT_100", 100)
             payload = {"symbol": sym, "trade_date": trade_date_str, "period": "1m", "adjust": "none", "bars": bars}
             obs_list.append({
                 "batch_id": batch_id,
@@ -390,8 +413,8 @@ class SharedPenetrationCollector:
                 "received_at": received,
                 "available_at": received,
                 "provider": "tickflow",
-                "unit": "CNY_LOT_100",
-                "lot_multiplier": 100,
+                "unit": unit,
+                "lot_multiplier": multiplier,
                 "quality": "VALID",
                 "payload_hash": fingerprint(payload),
                 "payload": payload,

@@ -54,6 +54,10 @@ def tool_error(name,error):
     result=dict(state='TOOL_ERROR',tool=name,error=code,expected_arguments=expected[name],
                 next_action='在本会话剩余调用预算内按错误及已保存回执修正参数；不要编造ID、扩大范围或重建任务预算。')
     details=getattr(error,'details',None)
+    if name=='stock_hermes_light_submit' and isinstance(details, dict):
+        result['details'] = {'invalid_sector_ids': [sid for sid in details.get('invalid_sector_ids', [])[:30]
+                                                   if re.fullmatch(r'[A-Za-z0-9_.:-]{1,80}',sid)]}
+        result['next_action'] = '按冻结候选、枚举和引用修正一次再交，不续租。'
     if name=='stock_hermes_submit' and code=='DECISIONS_SECTOR_COVERAGE_MISMATCH' and isinstance(details,dict):
         result['details']=details
         result['next_action']=('按details补齐missing_sector_ids、删除extra_sector_ids并合并duplicate_sector_ids；'
@@ -86,13 +90,13 @@ def tools_schema(maintenance=False, news=False, light=False):
 
 
 LIGHT_TOOLS = [
-    {"name": "stock_hermes_light_prepare", "description": "开始或取得指定轮间轻观察任务（10:05/11:05/13:35/14:50）。严格只读观察，不调用正式五轮或产生买卖授权。",
+    {"name": "stock_hermes_light_prepare", "description": "开始或取得指定轮间轻观察任务（10:05/11:05/13:35/14:50）。读取 schema_version、enums 及冻结配对，只读观察，不调用正式五轮或产生买卖授权。",
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["slot"], "properties": {"slot": {"type": "string", "enum": ["10:05", "11:05", "13:35", "14:50"]}}}},
-    {"name": "stock_hermes_light_submit", "description": "提交轮间轻观察结论JSON数组字符串。14:50固定为退出信号观察，禁止输出买卖授权字段。",
+    {"name": "stock_hermes_light_submit", "description": "按准备回执版本提交完整 JSON 数组。V2 引用板块与配对短号。14:50固定为退出信号观察，禁止输出买卖授权字段。",
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["run_id", "observations"], "properties": {
          "run_id": {"type": "string", "maxLength": 80},
          "observations": {"type": "string", "maxLength": 131072}}}},
-    {"name": "stock_hermes_light_status", "description": "查询轮间轻观察任务状态。",
+    {"name": "stock_hermes_light_status", "description": "查询同一 run_id 的轮间轻观察状态。READY 按已冻结版本提交，RECORDED 为最终回执，失败或过期不得另建任务。",
      "inputSchema": {"type": "object", "additionalProperties": False, "required": ["run_id"], "properties": {"run_id": {"type": "string", "maxLength": 80}}}},
 ]
 

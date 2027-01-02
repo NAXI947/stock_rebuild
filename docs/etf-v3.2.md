@@ -29,3 +29,7 @@ python -B -m unittest discover -s tests -p test_etf_representativeness.py -v
 PYTHONPATH=tests python -B -m unittest tools.etf_v32_acceptance -q
 python -B -m tools.replay_etf_v32 --test-env "$TEST_ENV" --archive "$FROZEN_ROUNDS"
 ```
+
+## 轻研判证据复用
+
+启用 [v1.2](research-validation-v1.2.md) 的 v2 轻轮时，复用正式映射、历史统计叠加、配对暴露、准入和静态支撑事实。相同 ETF 的报价只传一份，分别保存板块配对与短引用。观察级产品不作为有效关注标的，缺少对齐报价时禁用跟随推断。模型可选产品不含账户买入能力判定。

@@ -81,3 +81,7 @@ docker exec -i stock-v4-worker python -B - < tools/production_live_audit.py
 首次启动采用本次发布的 Worker 配置初始化 stock_penetration、stock_dual、news_discovery、qq_push。已有账户优先加载持久化修订，新账户从部署配置引导。API 不写 v0，数据库故障时保持上次状态并停止领取受控任务。完成初始化后以上业务开关通过系统管理变更，保留部署设置供旧版本回退核对。基础设施凭据与本机控制台权限保持原范围。
 
 每次发布核对四条 APPLIED 记录、module_lane_state 心跳、QQ 通知目标、双账户实验和盘口复用。关闭后的任务须等待最新回执。盘前成功后检查 round_news_policy 与当日报告的新闻版本一致。
+
+## 研判验证开关
+
+[研判验证 v1.2](../docs/research-validation-v1.2.md) 列出四项配置、双容器回读、提示词更新和回退顺序。先运行 0040 迁移和兼容代码，初始值为 v1、off、off、off。影子统计会写研究表并登记采集需求，应在放行盘后采集前核对账户权限与预算。

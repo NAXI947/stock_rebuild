@@ -178,6 +178,22 @@ def patch_task_lifecycle(text):
          '        queued = []\n        for row in self._repos.agent_repo.list_all(include_disabled=True):'),
         ('            self._reclaim_pending.add(row.agent_id)\n            queued += 1', '            queued.append(row.agent_id)'),
     ]
+    # 1.0.3 owns its sweep and joins it in shutdown. Preserve that join and
+    # marshal all cross-thread scheduling onto the manager's loop.
+    if "self._reclaim_sweep_task: asyncio.Task" in text:
+        changes = [(old, new) for old, new in changes
+                   if "_reclaim_pending.clear()" not in old and "_sweep_bloated_stores()" not in old
+                   and "if queued:" not in old]
+        changes.extend([
+            ("        sweep = self._reclaim_sweep_task",
+             "        self._stock_stopping = True\n        sweep = self._reclaim_sweep_task"),
+            ("        current = self._reclaim_sweep_task",
+             "        if self._stock_stopping or self._forward_to_owner(self.schedule_idle_reclaim_sweep):\n"
+             "            return\n        current = self._reclaim_sweep_task"),
+            ("            if queued:\n                self._ensure_reclaim_task()",
+             "            if queued and not self._stock_stopping:\n"
+             "                self._reclaim_pending.update(queued)\n                self._ensure_reclaim_task()"),
+        ])
     compact = 'await asyncio.to_thread(self._compact_agent_database_sync, agent_id)'
     if text.count(compact) != 2:
         raise ValueError("OCTOP compact anchors changed")

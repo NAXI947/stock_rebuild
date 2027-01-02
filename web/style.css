@@ -1400,3 +1400,19 @@ body.page-login #login-form:has(button[type="submit"]:disabled) #login-status:no
   :is(body.page-strategy-policy, body.page-stock-policy) .rule-config-layout { grid-template-columns: minmax(0,1fr) }
   :is(body.page-strategy-policy, body.page-stock-policy) .rule-config-list { position: static; max-height: 280px; border-bottom: 1px solid var(--line) }
 }
+
+.research-page form { display:flex; flex-wrap:wrap; align-items:end; gap:12px; margin:20px 0 }
+.research-page label { display:grid; gap:6px; font-size:13px }
+.research-page :is(select,input,button) { padding:8px 12px; border:1px solid #cad5db; border-radius:6px; background:white; color:#243f50 }
+.research-page button { cursor:pointer; background:#145c65; color:white }
+.research-page > div { overflow:auto; max-width:100% }
+.research-page table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums }
+.research-page :is(th,td) { white-space:nowrap; text-align:right; padding:12px; border-bottom:1px solid #dce4e6 }
+.research-page th { background:#edf4f4; color:#2a5054 }
+.research-page pre { max-width:34em; white-space:pre-wrap; overflow-wrap:anywhere; text-align:left }
+.research-page summary { cursor:pointer; color:#145c65 }
+
+.research-page .research-matrix :is(td,th) { text-align:left; vertical-align:top; line-height:1.65 }
+.research-page .research-matrix td > div + div { margin-top:12px; border-top:1px dashed #cad5db; padding-top:8px }
+.research-page .research-matrix strong { font-size:12px; color:#145c65 }
+.research-page .research-matrix tr:last-child { background:#fff9ed }

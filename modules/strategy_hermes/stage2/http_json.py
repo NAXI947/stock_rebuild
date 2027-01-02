@@ -108,6 +108,9 @@ def _request_json(method, url, payload, *, headers, timeout, protocols, session=
         raise ValueError("invalid provider timeout")
     if session is not None and not isinstance(session, ProviderSession):
         raise ValueError("invalid provider session")
+    # Only the shared full-pool ETF intraday endpoint can return ~400k bars.
+    universe = (address.hostname == "api.tickflow.org" and method == "GET"
+                and address.path == "/v1/klines/intraday/universe")
     request_headers = {"Content-Type": "application/json", "Accept": "application/json",
                        "Accept-Encoding": "gzip", "User-Agent": USER_AGENT}
     for name, value in headers:
@@ -125,6 +128,7 @@ def _request_json(method, url, payload, *, headers, timeout, protocols, session=
     deadline = started + timeout
     diag = {
         "phase": "lock_wait",
+        "universe_bars": universe,
         "fresh_connection": None,
         "reused_idle_ms": None,
         "lock_wait_ms": 0.0,
@@ -199,7 +203,7 @@ def _request_json(method, url, payload, *, headers, timeout, protocols, session=
         ) from None
     diag["phase"] = "decode"
     t_dec = monotonic()
-    body = _decode(raw, encoding)
+    body = _decode(raw, encoding, limit=32*1024*1024 if universe else MAX_BYTES)
     diag["decode_ms"] = round((monotonic() - t_dec) * 1000, 1)
     diag["elapsed_ms"] = round((monotonic() - started) * 1000, 1)
     diag["phase"] = "ok"
@@ -216,6 +220,7 @@ def _request_json(method, url, payload, *, headers, timeout, protocols, session=
 
 
 def _exchange(connection, fresh, method, target, data, headers, remaining, diag=None):
+    limit = 32*1024*1024 if (diag or {}).get("universe_bars") else MAX_BYTES
     if fresh:
         if diag is not None:
             diag["phase"] = "connect"
@@ -254,7 +259,7 @@ def _exchange(connection, fresh, method, target, data, headers, remaining, diag=
                 length = int(length)
             except ValueError:
                 raise ProviderHTTPError("invalid provider content length", kind='FIELD_MISMATCH') from None
-            if length > MAX_BYTES:
+            if length > limit:
                 raise ProviderHTTPError("provider response exceeded size bound", kind='RESPONSE_TOO_LARGE')
         if diag is not None:
             diag["phase"] = "read"
@@ -262,11 +267,11 @@ def _exchange(connection, fresh, method, target, data, headers, remaining, diag=
         body = bytearray()
         while not response.isclosed():
             transport.settimeout(remaining())
-            chunk = response.read1(min(65536, MAX_BYTES + 1 - len(body)))
+            chunk = response.read1(min(65536, limit + 1 - len(body)))
             if not chunk:
                 break
             body.extend(chunk)
-            if len(body) > MAX_BYTES:
+            if len(body) > limit:
                 raise ProviderHTTPError("provider response exceeded size bound", kind='RESPONSE_TOO_LARGE')
         if diag is not None:
             diag["read_ms"] = round((monotonic() - t_read) * 1000, 1)
@@ -277,7 +282,7 @@ def _exchange(connection, fresh, method, target, data, headers, remaining, diag=
     return bytes(body), encoding, reusable
 
 
-def _decode(raw, encoding):
+def _decode(raw, encoding, *, limit=MAX_BYTES):
     """Inflate a gzip body with the same size bound as the wire body."""
     if encoding in ("", "identity"):
         return raw
@@ -285,10 +290,10 @@ def _decode(raw, encoding):
         raise ProviderHTTPError("unsupported provider content encoding", kind='FIELD_MISMATCH')
     inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
     try:
-        body = inflater.decompress(raw, MAX_BYTES + 1)
+        body = inflater.decompress(raw, limit + 1)
     except zlib.error:
         raise ProviderHTTPError("provider response was not valid gzip", kind='INVALID_JSON') from None
-    if len(body) > MAX_BYTES or inflater.unconsumed_tail:
+    if len(body) > limit or inflater.unconsumed_tail:
         raise ProviderHTTPError("provider response exceeded size bound", kind='RESPONSE_TOO_LARGE')
     if not inflater.eof or inflater.unused_data:
         raise ProviderHTTPError("provider response was incomplete", kind='INCOMPLETE_RESPONSE')

@@ -11,7 +11,7 @@
 
 ## 模拟交易与回放
 
-- 当前配置为 `MODEL_EVALUATION_RULE=v2.2`、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop`。Web 端已移除「回测工作台」与模拟舱展示，侧边栏分为「市场与板块」（大盘全景、板块与 ETF）、「基础信息」（轮动与机会、热门板块、LEFT / RIGHT）、「大盘-板块-ETF穿透-个股穿透」（ETF交易规则追踪、ETF穿透实盘记账、个股穿透验证、个股交易规则追踪）三类。后端 worker 仍维护策略周期状态（`hermes_signal_cycle_v2_2`，目标修订 `v225-*` 全五轮红灯统一禁买且排除历史 `sys_risk_at_open` 未跟仓位容量）；实盘由独立的 `hermes-live-follow` 按策略周期换算份额下单，QMT 成交经持仓同步写入实盘账本，人工也可通过鉴权接口补录。[QMT 实盘链路](docs/qmt-live-shm.md)
+- 当前配置为 `MODEL_EVALUATION_RULE=v2.2`、`REGIME_MODE=DUAL`、`ETF_REPRESENTATIVENESS_MODE=V3_ENFORCE`、`HERMES_TRIGGER_MODE=octop`。Web 端已移除「回测工作台」与模拟舱展示，侧边栏分为「市场与板块」（大盘全景、板块与 ETF）、「基础信息」（轮动与机会、热门板块、LEFT / RIGHT）、「大盘-板块-ETF穿透-个股穿透」（ETF交易规则追踪、ETF穿透实盘记账、个股穿透验证、个股交易规则追踪、[AI 研判验证](docs/research-validation-v1.2.md)）三类。后端 worker 仍维护策略周期状态（`hermes_signal_cycle_v2_2`，目标修订 `v225-*` 全五轮红灯统一禁买且排除历史 `sys_risk_at_open` 未跟仓位容量）；实盘由独立的 `hermes-live-follow` 按策略周期换算份额下单，QMT 成交经持仓同步写入实盘账本，人工也可通过鉴权接口补录。[QMT 实盘链路](docs/qmt-live-shm.md)
 - 同一运行空间每只 ETF 最多一份活动持仓或待买单。恢复须保留原订单、现金预占、剩余可卖份额、转弱交易日和已成交减仓。策略参数变更新建版本。历史报告、旧周期及其执行规则留作查询和回放。
 - 自动模拟、手动场景、三日触达和人工实盘分别统计。展示等待报价、T+1、未成交和未完成的样本。手动修改新建场景或版本。账本使用统一单位、时间、Decimal/NUMERIC 和固定舍入规则，以持久成交明细计算收益。[v2.2 模拟账户](docs/hermes-simulation-v2_2.md)
 

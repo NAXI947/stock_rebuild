@@ -81,14 +81,14 @@ def news_lane(ledger, args, paused):
 
 
 @contextmanager
-def light_lane(ledger, args, paused):
+def light_lane(ledger, args, paused, cache=None):
     """OCTOP-triggered inter-round light observations (D5): isolated background lane."""
     if (args.once or args.octop_stdio or ledger.origin != "LIVE"
             or not hasattr(ledger, "_connect")):
         yield lambda: {}
         return
     from .light_rounds import LightRounds, light_tick
-    light = LightRounds(ledger, args.calendar, paused=paused)
+    light = LightRounds(ledger, args.calendar, paused=paused, args=args, cache=cache)
 
     def tick(stop):
         if stop.is_set() or paused():
@@ -241,7 +241,7 @@ def serve(ledger, cache, args, *, paused=lambda: False, pulse=lambda: None):
         with (connection(args) as client, executor, monitor_worker(ledger,cache,args,paused),
               qq_lane(ledger, args, client, lambda: stop.is_set() or paused()) as qq_status,
               news_lane(ledger, args, lambda: stop.is_set() or paused()) as news_status,
-              light_lane(ledger, args, lambda: stop.is_set() or paused()) as light_status,
+              light_lane(ledger, args, lambda: stop.is_set() or paused(), cache) as light_status,
               enrichment_lane(ledger, lambda: stop.is_set() or paused(), args=args) as enrich_status):
             while not stop.is_set():
                 pulse()

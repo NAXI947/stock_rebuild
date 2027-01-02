@@ -12,6 +12,7 @@ Hard isolation guarantees:
 """
 from datetime import date, datetime, time, timedelta
 import json
+import os
 from uuid import UUID, uuid4
 
 from ..ledger import encode, fingerprint
@@ -94,7 +95,8 @@ def _validate_observations(mode, observations):
 
 
 class LightRounds:
-    def __init__(self, ledger, calendar, paused=lambda: False):
+    def __init__(self, ledger, calendar, paused=lambda: False, *, args=None, cache=None):
+        self.args, self.cache = args, cache
         self.ledger = ledger
         self.calendar = calendar
         self.paused = paused
@@ -127,11 +129,11 @@ class LightRounds:
         with self.ledger._connect() as conn, conn.transaction():
             row = conn.execute(
                 """INSERT INTO native_light_round_jobs
-                   (ns, run_id, trade_date, slot, mode, state, expires_at)
-                   VALUES (%s,%s,%s,%s,%s,'QUEUED',clock_timestamp() + interval '5 minutes')
+                   (ns, run_id, trade_date, slot, mode, state, expires_at, evidence_version)
+                   VALUES (%s,%s,%s,%s,%s,'QUEUED',clock_timestamp() + interval '10 minutes', %s)
                    ON CONFLICT (ns, trade_date, slot) DO NOTHING
                    RETURNING run_id""",
-                (self.ledger.ns, run_id, day, slot, mode),
+                (self.ledger.ns, run_id, day, slot, mode, os.getenv("HERMES_LIGHT_EVIDENCE_VERSION", "v1")),
             ).fetchone()
             if row is None:
                 run_id = str(
@@ -148,17 +150,24 @@ class LightRounds:
             return {"run_id": run_id, "state": "PAUSED", "error": "RELEASE_PAUSED"}
         with self.ledger._connect() as conn, conn.transaction():
             row = conn.execute(
-                """SELECT trade_date, slot, mode, state, observation_hash, expires_at > clock_timestamp()
+                """SELECT trade_date, slot, mode, state, observation_hash, expires_at > clock_timestamp(), context
                    FROM native_light_round_jobs
                    WHERE ns=%s AND run_id=%s FOR UPDATE""",
                 (self.ledger.ns, run_id),
             ).fetchone()
             if row is None:
                 raise ValueError("LIGHT_RUN_NOT_FOUND")
-            day, slot, mode, state, prev_hash, valid = row
+            day, slot, mode, state, prev_hash, valid, raw_context = row
+            if state in ("QUEUED", "PREPARING", "READY") and not valid:
+                expire(conn, self.ledger.ns, run_id)
+                return {"run_id": run_id, "slot": slot, "state": "FAILED", "error": "LIGHT_ROUND_DEADLINE"}
+            context = _decode(raw_context) or {}
             if state in ("QUEUED", "PREPARING"):
                 raise ValueError("LIGHT_INPUTS_NOT_READY")
             cleaned = _validate_observations(mode, observations)
+            if context.get("schema_version") == "light-observation-v2":
+                from .forecast_contract import validate_light
+                cleaned = validate_light(observations, context)
             digest = fingerprint(cleaned)
             if prev_hash and prev_hash != digest:
                 raise ValueError("LIGHT_OBSERVATIONS_CONFLICT")
@@ -176,9 +185,10 @@ class LightRounds:
                 conn.execute(
                     """UPDATE native_light_round_jobs
                        SET state='RECORDED', observations=%s, observation_hash=%s, updated_at=clock_timestamp()
-                       WHERE ns=%s AND run_id=%s""",
+                       WHERE ns=%s AND run_id=%s AND state='READY' AND expires_at > clock_timestamp()""",
                     (encode(enriched), digest, self.ledger.ns, run_id),
                 )
+            expire(conn, self.ledger.ns, run_id)
         return self.status(run_id)
 
     def status(self, run_id):
@@ -208,10 +218,16 @@ class LightRounds:
             "error": err,
         }
         if state == "READY":
-            out["context"] = _decode(ctx)
+            out["context"] = {k:v for k,v in _decode(ctx).items() if not k.startswith("_")}
         if state == "RECORDED":
             out["observations"] = _decode(obs) or []
         return out
+
+
+def expire(conn, ns, run_id=None):
+    conn.execute("""UPDATE native_light_round_jobs SET state='FAILED', error_code='LIGHT_ROUND_DEADLINE',
+                    updated_at=clock_timestamp() WHERE ns=%s AND state IN ('QUEUED','PREPARING','READY')
+                    AND expires_at<=clock_timestamp() AND (%s::uuid IS NULL OR run_id=%s)""", (ns, run_id, run_id))
 
 
 def light_tick(light_queue):
@@ -221,13 +237,14 @@ def light_tick(light_queue):
         return {"state": "PAUSED"}
     with ledger._connect() as conn, conn.transaction():
         acquired, = conn.execute(
-            "SELECT pg_try_advisory_lock(hashtextextended(%s,0))",
+            "SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))",
             (ledger.ns + ":light-round-worker",),
         ).fetchone()
         if not acquired:
             return {"state": "BUSY"}
+        expire(conn, ledger.ns)
         row = conn.execute(
-            """SELECT run_id, trade_date, slot, mode
+            """SELECT run_id, trade_date, slot, mode, evidence_version, context
                FROM native_light_round_jobs
                WHERE ns=%s AND state='QUEUED' AND expires_at > clock_timestamp()
                ORDER BY created_at LIMIT 1""",
@@ -235,13 +252,33 @@ def light_tick(light_queue):
         ).fetchone()
         if row is None:
             return {"state": "IDLE"}
-        run_id, day, slot, mode = row
+        run_id, day, slot, mode, version, pending = row
+        hints = _decode(pending) or {}
+        snapshot = None
+        if version=="v2" and ledger.origin=="LIVE":
+            from .market_snapshots import read_snapshot, LIVE_ETFS
+            from .momentum import MAX_SKEW_SECONDS
+            snapshot = read_snapshot(conn,ledger.ns,LIVE_ETFS) or {}
+            started = datetime.now(CHINA)
+            hints.setdefault("prepare_started_at",started.isoformat())
+            stamp = snapshot.get("observed_at")
+            if (not stamp or snapshot.get("trade_date")!=day.isoformat() or
+                    not 0 <= (started-moment(stamp)).total_seconds() <= MAX_SKEW_SECONDS):
+                # The existing single writer serves all pending consumers on its next
+                # scheduled tick. Yield the worker and the transaction while waiting.
+                if (started-moment(hints["prepare_started_at"])).total_seconds()<15:
+                    if not hints.get("awaiting_feed"):
+                        hints["awaiting_feed"] = LIVE_ETFS
+                        conn.execute("""UPDATE native_light_round_jobs SET context=%s
+                            WHERE ns=%s AND run_id=%s AND state='QUEUED'""",
+                            (encode(hints),ledger.ns,run_id))
+                    return {"state":"QUEUED","slot":slot,"run_id":str(run_id)}
         as_of = (
             datetime.now(CHINA)
             if ledger.origin == "LIVE"
-            else planned_light_at(day.isoformat(), slot) + timedelta(minutes=LIGHT_GRACE_MINUTES)
+            else planned_light_at(day.isoformat(), slot) + timedelta(minutes=0 if version == "v2" else LIGHT_GRACE_MINUTES)
         )
-        scan = latest_scan(conn, ledger.ns, day.isoformat(), as_of=as_of)
+        scan = latest_scan(conn, ledger.ns, day.isoformat(), as_of=as_of, committed=ledger.origin == "LIVE")
         lead = lead_minutes_to_next_formal(day.isoformat(), slot)
         items = (scan or {}).get("items") or []
         focus = [
@@ -264,10 +301,17 @@ def light_tick(light_queue):
                 else "轮间机会观察：结合 focus_sectors 输出研究预热与可交易 ETF 对照，不占用正式五轮计数且不产生买卖授权。"
             ),
         }
+        if version == "v2":
+            from .light_etf_evidence import enrich
+            enrich(light_queue, conn, context, scan, as_of, snapshot=snapshot)
+            context["_audit"].update(hints)
+            from .research_validation import risk_at
+            context["_audit"]["risk_state"] = risk_at(ledger, as_of)
+            context["_audit"]["digest"] = fingerprint({k:v for k,v in context.items() if k != "_audit"})
         conn.execute(
             """UPDATE native_light_round_jobs
                SET state='READY', scan_id=%s, context=%s, updated_at=clock_timestamp()
-               WHERE ns=%s AND run_id=%s AND state='QUEUED'""",
+               WHERE ns=%s AND run_id=%s AND state='QUEUED' AND expires_at>clock_timestamp()""",
             ((scan or {}).get("scan_id"), encode(context), ledger.ns, run_id),
         )
     return light_queue.status(str(run_id))

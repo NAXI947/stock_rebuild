@@ -36,7 +36,7 @@ CRON_MAP = {
 }
 
 
-def system_prompt():
+def legacy_prompt():
     return (
         "你是轮间机会与退出观察专家（D5），仅使用 stock-v4-rounds 的三个轻轮工具："
         "stock_hermes_light_prepare、stock_hermes_light_submit、stock_hermes_light_status。\n"
@@ -55,7 +55,22 @@ def system_prompt():
     )
 
 
+def system_prompt():
+    return (legacy_prompt() +
+            "\n当且仅当 context.schema_version=light-observation-v2 时，用本协议替换第3步字段限制："
+            "按 context.enums 全量填写所有枚举字段，另填 sector_id、signal_note、has_tradeable_etf、"
+            "watch_etf、evidence_refs。逐板块独立判断相对市场方向和ETF绝对方向，禁止重复。"
+            "引用板块 ref，选基必须引用本板块 ready 配对 ref，照录可交易标志。"
+            "未选填 null，etf_direction=UNKNOWN。未选或报价异常 tracking=UNKNOWN。"
+            "14:50 不预测走强，RANGE 表示未预警。M15/M30/M60 从首个可用行情跨到下一交易日，"
+            "跳过午休与休市。校验错误按回执仅修正一次。")
+
+
 def _prompt_for_slot(slot, mode):
+    return _trigger(slot, mode) + " 按冻结 schema_version 和 instructions 提交，缺证据用 UNKNOWN。"
+
+
+def _trigger(slot, mode):
     if mode == "EXIT_SIGNAL_WATCH":
         return (
             f"执行轮间退出信号观察 {slot}，北京时间{slot}。"
@@ -172,6 +187,56 @@ def cron_body(task, enabled):
     )
 
 
+def preserve_cron(client, agent_id, bundle):
+    path = f"/api/agents/{agent_id}"
+    before = client.call("GET", path)
+    jobs = client.call("GET", path + "/cron")
+    changes = []
+    if not before.get("config", {}).get("stock_native_rounds"):
+        raise ValueError("missing native guard")
+    for task in bundle["tasks"]:
+        matches = [j for j in jobs if j["name"] == task["name"]]
+        if len(matches) != 1 or matches[0]["trigger"] != "cron:" + task["cron"]:
+            raise ValueError("missing, duplicate or rescheduled light cron")
+        j = matches[0]
+        changes.append((path + "/cron/" + str(j["id"]), j, "prompt", task["prompt"]))
+    changes.append((path, before, "system_prompt", system_prompt()))
+    applied = []
+
+    def check(url, old, field, expected):
+        current = client.call("GET", path) if url == path else next(
+            j for j in client.call("GET", path + "/cron") if j["id"] == old["id"])
+        for key in ("id", "enabled", "model", "default_model", "trigger", "mcp_servers", "config"):
+            if current.get(key) != old.get(key):
+                raise RuntimeError("concurrent OCTOP configuration change")
+        if current[field] != expected:
+            raise RuntimeError("OCTOP prompt readback differs")
+
+    try:
+        for url, old, field, value in changes:
+            check(url, old, field, old[field])
+            if old[field] != value:
+                applied.append((url, old, field, value))
+                client.call("PATCH", url, {field: value})
+        for change in changes:
+            check(*change)
+    except Exception:
+        unresolved = []
+        for url, old, field, value in reversed(applied):
+            try:
+                current = client.call("GET", path) if url == path else next(
+                    j for j in client.call("GET", path + "/cron") if j["id"] == old["id"])
+                if current.get(field) == value:
+                    client.call("PATCH", url, {field: old[field]})
+                check(url, old, field, old[field])
+            except Exception:
+                unresolved.append(url)
+        if unresolved:
+            raise RuntimeError("OCTOP rollback needs review: " + ", ".join(unresolved))
+        raise
+    return dict(mode="preserved", agent_id=agent_id, jobs=[dict(id=j["id"], enabled=j["enabled"]) for j in jobs])
+
+
 def apply_octop(args, bundle):
     from tools.configure_octop_native import Client, secret_file
     from tools.configure_octop_news import login
@@ -196,6 +261,10 @@ def apply_octop(args, bundle):
     matches = [row for row in agents if row.get("description") == MARKER]
     if len(matches) > 1:
         raise ValueError("Multiple managed light experts found")
+    if getattr(args, "preserve_cron_state", False):
+        if len(matches) != 1:
+            raise ValueError("expected one managed expert")
+        return preserve_cron(client, matches[0]["agent_id"], bundle)
     if matches:
         agent_id = matches[0]["agent_id"]
         for job in client.call("GET", f"/api/agents/{agent_id}/cron"):
@@ -245,7 +314,9 @@ def main(argv=None):
     parser.add_argument("--api-token-file", type=Path, default=None)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--enable-cron", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--enable-cron", action="store_true")
+    group.add_argument("--preserve-cron-state", action="store_true")
     args = parser.parse_args(argv)
     bundle = build_bundle(model_ref=args.model_ref or (DEFAULT_MODEL_REF if args.apply else ""))
     if args.check or args.apply:

@@ -277,6 +277,28 @@ class OctopAnalyst:
         ids, discovery = select_directions(boards, active, tracked, self.cutoff, news=self._news(),
                                            etf_mapped=etf_mapped)
         discovery.update(getattr(self,"news_policy",None) or {})
+        mode = getattr(self, "review_mode", "off")
+        extra = set()
+        reasons = {}
+        base_ids = set(ids)
+        if mode in ("on", "shadow"):
+            for obs in self.review_items:
+                sid = obs.get("sector_id")
+                if obs.get("direction") != "STRENGTHENING" or obs.get("risk_flag") != "NONE":
+                    reasons[sid] = "REFERENCE_ONLY"
+                    continue
+                if sid in base_ids:
+                    reasons[sid] = "ALREADY_PRESENT"
+                elif not retain or discovery.get("market_median_return") is None:
+                    reasons[sid] = "RETENTION_DISABLED" if not retain else "MEDIAN_UNAVAILABLE"
+                elif sid not in mapped or not board_observation(boards.get(sid, {}), self.cutoff):
+                    reasons[sid] = "NOT_OBSERVED"
+                else:
+                    extra.add(sid)
+        if mode in ("on", "shadow"):
+            self.review_audit = dict(mode=mode, reasons=reasons, original=list(ids),
+                                     fresh=discovery.get("fresh", []), news_led=discovery.get("news_led", []))
+        ids = [*ids, *sorted(extra)]
         lap("directions")
         current_by_sector = {sid: board_observation(boards.get(sid, {}), self.cutoff) for sid in ids}
         prior = self._prior(current_by_sector)
@@ -319,7 +341,7 @@ class OctopAnalyst:
         slot = request["round_slot"]
         eligible = []
         for sid, row in evidence.items():
-            if not row["current"] or row["sector_name"] == sid:
+            if sid in extra or not row["current"] or row["sector_name"] == sid:
                 continue
             previous = row["previous"]
             reversed_direction = (
@@ -378,8 +400,21 @@ class OctopAnalyst:
             fresh = set(discovery.get("fresh", ()))
             if discovery.get("news_mode") == "on":
                 fresh.update(discovery.get("news_led", ()))
-            kept, retention = retain_directions(
-                evidence, active, fresh=fresh, median=None if median is None else Decimal(median), mapped=etf_mapped)
+            from .forecast_contract import review_selection
+            params = dict(fresh=fresh, median=None if median is None else Decimal(median), mapped=etf_mapped)
+            if extra:
+                base, trial, removed = review_selection(evidence, active, extra, **params)
+                rejected = {r["sector_id"]: r["reason"] for r in trial[1]["dropped"]}
+                for sid in extra:
+                    reasons[sid] = "ACTIVE_PROTECTED" if sid in removed else rejected.get(sid, "KEPT")
+                self.review_audit.update(baseline=base[0], trial=trial[0], withdrawn=removed)
+                kept, retention = trial if mode == "on" else base
+            else:
+                kept, retention = retain_directions(evidence, active, **params)
+            if mode in ("on","shadow"):
+                self.review_audit.setdefault("baseline",kept)
+                self.review_audit.setdefault("trial",kept)
+                self.review_audit.update(applied=kept)
             evidence = {sid: evidence[sid] for sid in kept}
             options = {sid: row for sid, row in options.items() if sid in evidence}
             representation = {sid: row for sid, row in representation.items() if sid in evidence}
@@ -441,6 +476,9 @@ class OctopAnalyst:
     def __call__(self, request, budget):
         evidence, mx = request["evidence"], request["mx"]
         receipt, decisions, duplicates = self._analyze(request, budget)
+        # Original forecasts remain in native_round_jobs.decisions only.
+        from .forecast_contract import trading_decision
+        decisions = {sid: trading_decision(item, request) for sid, item in decisions.items()}
         generated = moment(receipt["generated_at"])
         if generated < self.cutoff or generated.date().isoformat() != request["trade_date"]:
             raise ValueError("OCTOP response generation does not belong to this round")

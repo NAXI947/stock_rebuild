@@ -73,3 +73,7 @@ python -B -m modules.strategy_hermes.stage2 --env-file /private/stage2.env --inp
 - 配置：`python3 -B tools/configure_octop_news.py --apply --api-token-file <令牌文件>`（或在能读取 OCTOP 管理员环境变量的位置运行，自动登录取令牌）；启用：再加 `--enable-cron`。工具读回核验系统提示、模型、思考开关和任务指令。
 - 守卫文件变更后，需要把新的 `deploy/octop_native_guard.py` 放到 OCTOP 宿主的 `.stock-qq/<版本>/assets/stock_native_rounds.py`，更新 compose 挂载并重建 OCTOP 容器；只在非交易时段操作。新闻任务不绑定 OCTOP 失败回执；开盘啦断源和窗口失败由 MCP 回执触发，每类每天最多 1 条 QQ 状态通知，其余在工作台「研判对比」页查看。
 - 详细流程见[新闻窗口与板块新闻热度](news-pipeline.md)。
+
+## 更新轮间提示词和正式预测契约
+
+既有专家更新按 [v1.2 发布步骤](research-validation-v1.2.md) 使用 `tools.configure_octop_light --apply --preserve-cron-state`，先检查时区、专家和四个任务，保留各自启停、触发时间和路由。全启用参数只用于有明确启用要求的操作。正式预测需先同步专家 Skill、原生守卫与服务端兼容代码，再启用开关。保留旧提示词和守卫以备恢复。

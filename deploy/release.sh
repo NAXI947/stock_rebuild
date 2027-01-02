@@ -46,7 +46,7 @@ validate_manifest() {
 read_automation() {
     local file=$1 key value line
     automation=()
-    [[ -f "$file" && ! -L "$file" && "$(stat -c '%s' "$file")" -le 1024 ]] ||
+    [[ -f "$file" && ! -L "$file" && "$(stat -c '%s' "$file")" -le 2048 ]] ||
         fail 'Automation settings must be a small regular file'
     while IFS= read -r line || [[ -n "$line" ]]; do
         [[ "$line" == *=* ]] || fail 'Malformed automation setting'
@@ -73,9 +73,15 @@ read_automation() {
                 [[ "$value" == off || "$value" == shadow || "$value" == on ]] ||
                     fail 'News discovery requires off, shadow or on'
                 ;;
-            STOCK_DIRECTION_RETENTION)
+            STOCK_LIGHT_EVIDENCE_VERSION)
+                [[ "$value" == v1 || "$value" == v2 ]] || fail 'Invalid light evidence version'
+                ;;
+            STOCK_INTER_ROUND_REVIEW|STOCK_RESEARCH_VALIDATION)
+                [[ "$value" == off || "$value" == shadow || "$value" == on ]] || fail 'Invalid research mode'
+                ;;
+            STOCK_FORMAL_FORECAST|STOCK_DIRECTION_RETENTION)
                 [[ "$value" == on || "$value" == off ]] ||
-                    fail 'Direction retention requires on or off'
+                    fail "$key requires on or off"
                 ;;
             STOCK_LIGHT_ROUNDS|STOCK_OPPORTUNITY_SCAN|STOCK_FAST_DEPTH|STOCK_ASYNC_REPORT_ENRICHMENT)
                 [[ "$value" == on || "$value" == off ]] ||
@@ -140,6 +146,10 @@ compose() {
         STOCK_LEFT_RIGHT_EOD_CODES=${automation[STOCK_LEFT_RIGHT_EOD_CODES]:-} \
         STOCK_NEWS_DISCOVERY=${automation[STOCK_NEWS_DISCOVERY]:-shadow} \
         STOCK_DIRECTION_RETENTION=${automation[STOCK_DIRECTION_RETENTION]:-on} \
+        STOCK_LIGHT_EVIDENCE_VERSION=${automation[STOCK_LIGHT_EVIDENCE_VERSION]:-v1} \
+        STOCK_INTER_ROUND_REVIEW=${automation[STOCK_INTER_ROUND_REVIEW]:-off} \
+        STOCK_RESEARCH_VALIDATION=${automation[STOCK_RESEARCH_VALIDATION]:-off} \
+        STOCK_FORMAL_FORECAST=${automation[STOCK_FORMAL_FORECAST]:-off} \
         STOCK_LIGHT_ROUNDS=${automation[STOCK_LIGHT_ROUNDS]:-off} \
         STOCK_OPPORTUNITY_SCAN=${automation[STOCK_OPPORTUNITY_SCAN]:-off} \
         STOCK_FAST_DEPTH=${automation[STOCK_FAST_DEPTH]:-off} \

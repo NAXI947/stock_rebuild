@@ -28,6 +28,20 @@ class NativeGuardTests(unittest.TestCase):
         request.override = lambda **kwargs: SimpleNamespace(**kwargs)
         return request
 
+    def test_light_deadline_and_single_correction(self):
+        from deploy.octop_native_guard import light_timeout, LIGHT_TOOLS
+        now=datetime.now(timezone.utc)
+        ready=dict(state="READY",slot="10:05",expires_at=(now+timedelta(seconds=90)).isoformat())
+        def tool(suffix, body):
+            return message("tool",json.dumps(body),next(n for n in LIGHT_TOOLS if n.endswith(suffix)))
+        state={"messages":[message("human"),tool("prepare",ready),tool("submit",{"isError":True})]}
+        self.assertEqual(light_timeout(state,"light:10:05",now=now),85)
+        with self.assertRaisesRegex(RuntimeError,"DEADLINE"):
+            light_timeout(state,"light:10:05",now=now+timedelta(seconds=86))
+        state["messages"].append(tool("submit",{"isError":True}))
+        with self.assertRaisesRegex(RuntimeError,"CORRECTION"):
+            light_timeout(state,"light:10:05",now=now)
+
     def test_only_three_model_tools(self):
         result = self.guard.wrap_model_call(self.request(), lambda r: r)
         self.assertEqual({t.name for t in result.tools}, TOOLS)

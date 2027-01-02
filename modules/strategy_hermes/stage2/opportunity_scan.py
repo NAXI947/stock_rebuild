@@ -397,17 +397,17 @@ def save_scan(conn, scan):
     return {"scan_id": scan["scan_id"], "inserted": True}
 
 
-def latest_scan(conn, ns, trade_date, *, as_of=None):
+def latest_scan(conn, ns, trade_date, *, as_of=None, committed=False):
     if as_of is not None:
         cutoff = moment(as_of) if isinstance(as_of, str) else as_of.astimezone(CHINA)
         row = conn.execute(
             """SELECT scan_id, trade_date::text, source_minute, source_at, content_digest,
                       mapping_version, market_median_return, coverage, items, diff_summary
                FROM opportunity_scans
-               WHERE ns=%s AND trade_date=%s AND source_at <= %s
+               WHERE ns=%s AND trade_date=%s AND source_at <= %s AND (NOT %s OR created_at <= %s)
                ORDER BY source_minute DESC, source_at DESC, created_at DESC
                LIMIT 1""",
-            (ns, trade_date, cutoff),
+            (ns, trade_date, cutoff, committed, cutoff),
         ).fetchone()
     else:
         row = conn.execute(

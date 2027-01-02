@@ -49,6 +49,7 @@ ASSETS = {"":("index.html","text/html"), "/":("index.html","text/html"),
           "/market-collection.css":("market-collection.css","text/css"),
           "/stock-exit-thresholds.js":("stock-exit-thresholds.js","text/javascript"),
           "/exit-thresholds.js":("exit-thresholds.js","text/javascript"),
+          "/research-validation.js":("research-validation.js","text/javascript"),
           "/stock-penetration.js":("stock-penetration.js","text/javascript"),
           "/stock-penetration.css":("stock-penetration.css","text/css"),
           "/template-layout.js":("template-layout.js","text/javascript"),
@@ -363,6 +364,19 @@ def _backfill_route(env, ledger, calendar):
 def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused, maintenance, macro_file, mapping_file=None,
            lr_history_file=None, hot_history_file=None):
     method,path=env["REQUEST_METHOD"],env["PATH_INFO"]
+    if path.startswith(API+"/research-validation/"):
+        if method != "GET":
+            raise APIError(405, "METHOD_NOT_ALLOWED")
+        from .stage2.research_queries import read, spreadsheet
+        try:
+            view = path.split("/")[-1]
+            filters = parse_qs(env.get("QUERY_STRING",""))
+            data = read(ledger, view, filters)
+            if filters.get("format")==["xlsx"] and data["enabled"]:
+                return 200, spreadsheet(view,data,filters)
+            return 200, data
+        except ValueError:
+            raise APIError(400, "INVALID_RESEARCH_QUERY") from None
     if path == API+"/rule-configuration":
         if method != "GET":
             raise APIError(405, "METHOD_NOT_ALLOWED")

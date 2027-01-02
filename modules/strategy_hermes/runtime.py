@@ -305,6 +305,24 @@ def _worker(ledger, cache):
         external_enabled=external_enabled,
         scheduler=UpdateSchedule(update_queue, enabled=lambda: collect and external_enabled()))
 
+    validation = feed = None
+    tickflow = _file("APP_TICKFLOW_CONFIG") if collect else None
+    validate = os.getenv("HERMES_RESEARCH_VALIDATION") in ("shadow", "on") and _file("APP_CALENDAR_FILE")
+    if (validate or control or stk_pen_switches.p1_active) and collect and external_enabled() and tickflow:
+        from .stage2.penetration_collect import SharedPenetrationCollector
+        feed = SharedPenetrationCollector(ledger,tickflow,
+            tushare_config_path=_file("APP_TUSHARE_CONFIG", "/app/automation/tushare-eod.json"))
+    if validate:
+        from .stage2.research_validation import ValidationRefresh
+        validation = ValidationRefresh(ledger, _file("APP_CALENDAR_FILE"), feed, paused)
+    elif isinstance(ledger,PostgresLedger) and os.getenv("HERMES_RESEARCH_VALIDATION")=="off":
+        from .stage2.shared_minutes import suspend_research
+        try:
+            suspend_research(ledger)
+        except psycopg.Error:
+            import logging
+            logging.getLogger(__name__).exception("Could not suspend pending research demands")
+
     temporary_status = None
     temporary_due = 0
 
@@ -315,7 +333,7 @@ def _worker(ledger, cache):
             maintenance.tick(now=tick)
         if review_report and not stop.is_set() and not paused():
             review_report.tick(tick)
-        for job in (lr_refresh, macro, turnover, candidates, eod_history):
+        for job in (lr_refresh, macro, turnover, candidates, eod_history, validation):
             if job and not stop.is_set() and not paused():
                 job.tick(tick)
         details = dict(macro_background=macro.status if macro else None,
@@ -341,15 +359,7 @@ def _worker(ledger, cache):
     stk_pen_consumer = None
     if control or stk_pen_switches.p1_active:
         from modules.stock_penetration.consumer import StockPenetrationConsumer
-        from .stage2.penetration_collect import SharedPenetrationCollector
-        stk_pen_collector = (
-            SharedPenetrationCollector(
-                ledger, _file("APP_TICKFLOW_CONFIG"),
-                tushare_config_path=_file("APP_TUSHARE_CONFIG", "/app/automation/tushare-eod.json"),
-            )
-            if (collect and external_enabled() and (control or stk_pen_switches.p1_active) and _file("APP_TICKFLOW_CONFIG"))
-            else None
-        )
+        stk_pen_collector = feed
         cal_days = runtime_calendar(ledger, _file("APP_CALENDAR_FILE")) if _file("APP_CALENDAR_FILE") else ()
         stk_pen_consumer = StockPenetrationConsumer(
             ledger, cal_days, switches=stk_pen_switches, collector=stk_pen_collector, paused=paused,

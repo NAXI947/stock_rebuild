@@ -63,7 +63,8 @@ class NativePatchTests(unittest.TestCase):
             model._stock_loop = asyncio.get_running_loop()
             model._stock_stopping = False
             model._reclaim_pending = set()
-            model._reclaim_task = model._harness_manager = None
+            model._reclaim_task = model._harness_manager = model._reclaim_sweep_task = None
+            model._host_models = SimpleNamespace(close=lambda: None)
             model._lock = asyncio.Lock()
             model.memory_slim = SimpleNamespace(close=AsyncMock())
             wake_threads = []

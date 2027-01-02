@@ -137,6 +137,13 @@ def _ready(row):
                for product in (row.get("etf_options") or {}).get("products", ()))
 
 
+def retention_key(sid, row, mapped):
+    change = number((row.get("facts") or {}).get("board_return_ratio")) if row.get("current") else None
+    products = (row.get("etf_options") or {}).get("products") or ()
+    return (not _ready(row), not (sid in mapped or products),
+            -(change if change is not None else Decimal("-1e9")), sid)
+
+
 def retain_directions(evidence, active, *, fresh, median, mapped, limit=MAX_RETAINED_DIRECTIONS):
     """Keep the sectors that serve ETF penetration and automated entries; the others leave this round.
 
@@ -172,9 +179,7 @@ def retain_directions(evidence, active, *, fresh, median, mapped, limit=MAX_RETA
         if "HELD" in why or "PENDING" in why:
             protected.append(sid)
         else:
-            products = (row.get("etf_options") or {}).get("products") or ()
-            ranked.append(((not _ready(row), not (sid in mapped or products),
-                            -(change if change is not None else Decimal("-1e9")), sid), sid))
+            ranked.append((retention_key(sid, row, mapped), sid))
     ranked.sort()
     room = max(0, limit - len(protected))
     kept = set(protected) | {sid for _, sid in ranked[:room]}

@@ -89,3 +89,8 @@ QQ 简报由后台程序按已保存事实自动排版，模型不拼装排版�
 
 
 时效要求：收到 READY 后，按清单一次核对每个板块的证据、状态前提及 ETF 同步性，再统一检查顺位。把总推理控制在约 6000 tokens 内，无需复述输入、起草 JSON 草稿、重复比较同一证据或重算程序已给的数值。直接调用 stock_hermes_submit 提交完整数组。每个 sector_id 必须恰好出现一次。为 research_sector_ids 中每个板块及每个有顺位的板块保留完整六字段 research，理由只写定性事实。其余规则均按上文执行。
+
+## 轮间复核与独立预测
+
+inter_round_watch 只提供前序观察线索。只研究本轮 analysis.sectors 中的方向，按当前 current、etf_options 和 fact_catalog 独立判断，允许逆转。轻轮短号不能用作正式引用。
+仅当 analysis.forecast_version 为 v1 时，对有明确证据的板块可附 forecast，包含 direction（STRENGTHENING、RANGE、WEAKENING 或 UNKNOWN）、expected_horizon（M5、M15、M30、M60、CLOSE、NEXT_OPEN、NEXT_0935、NEXT_CLOSE、D3_CLOSE）和 confidence（HIGH、MEDIUM、LOW 或 UNKNOWN）。预测对象为板块相对市场强弱。UNKNOWN 和 NOT_COVERED 行省略。期限从研判完成后首个可用行情起算，按交易分钟推进。不得用此字段决定 ETF 选择、买入顺位或仓位。

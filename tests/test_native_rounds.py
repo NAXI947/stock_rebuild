@@ -159,6 +159,8 @@ class NativeRoundIntegration(unittest.TestCase):
 
     def clean(self):
         with self.store._connect() as conn:
+            conn.execute('DELETE FROM research_forecasts WHERE ns=%s',(self.ns,))
+            conn.execute('DELETE FROM research_round_metrics WHERE ns=%s',(self.ns,))
             conn.execute('DELETE FROM native_round_jobs WHERE ns=%s',(self.ns,))
         fixtures.StageTwo.clean(self)
 
@@ -330,6 +332,31 @@ class NativeRoundIntegration(unittest.TestCase):
         self.assertFalse(body['member'])
         self.assertEqual((body['retired_reason'], body['retired_report_id'], body['phase'], body['streak']),
                          ('AUTO_RETIRED_NOT_STRONG', result['report_id'], 'WEAKEN', 3))
+
+    @patch.dict(os.environ, HERMES_FORMAL_FORECAST="on")
+    def test_forecast_survives_submission_without_entering_report(self):
+        ready = self.prepare()
+        self.assertEqual(ready["analysis"]["forecast_version"], "v1")
+        decisions = self.decisions(ready)
+        row = next(r for r in decisions if r["phase"] == "NEW")
+        row["forecast"] = dict(direction="RANGE", expected_horizon="M15", confidence="HIGH")
+        self.queue.submit(ready["run_id"],decisions)
+        done = native_tick(self.queue,self.cache,self.args,self.peer,now=self.now+timedelta(seconds=5))
+        self.assertEqual(done["state"],"PUBLISHED",done)
+        with self.store._connect() as conn:
+            output, body = conn.execute("""SELECT j.decisions,e.payload FROM native_round_jobs j
+              JOIN events e ON j.ns=e.ns AND j.report_id=e.id AND e.kind='report'
+              WHERE j.ns=%s AND j.run_id=%s""",(self.ns,ready["run_id"])).fetchone()
+        self.assertIn("expected_horizon",output)
+        self.assertNotIn("expected_horizon",body)
+        from modules.strategy_hermes.stage2.research_validation import project
+        project(self.store,DAYS,"formal")
+        with self.store._connect() as conn:
+            prediction = conn.execute("""SELECT body->>'direction',body->>'horizon',body->>'report_id'
+                FROM research_forecasts WHERE ns=%s AND sector_id=%s AND target_kind='sector'""",
+                (self.ns,row["sector_id"])).fetchone()
+        self.assertEqual(prediction[:2],("RANGE","M15"))
+        self.assertTrue(prediction[2])
 
     def test_native_prepare_submit_publish_is_idempotent_and_no_provider_receipt_is_invented(self):
         ready = self.prepare()

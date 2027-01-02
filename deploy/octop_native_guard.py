@@ -401,6 +401,30 @@ def receipts(content, depth=0, *, include_progress=False):
     return []
 
 
+def light_timeout(state, slot, *, now=None):
+    attempts = 0
+    for message in reversed(current_messages(state)):
+        if kind_of(message) != "tool" or name_of(message) not in LIGHT_TOOLS:
+            continue
+        content = message.get("content") if isinstance(message,dict) else message.content
+        observed = receipts(content, include_progress=True)
+        if observed and observed[-1].get("state") in ("RECORDED","FAILED","SKIPPED","PAUSED"):
+            return MODEL_TIMEOUT_SECONDS
+        if name_of(message).endswith("_submit"):
+            attempts += 1
+            if attempts >= 2:
+                raise RuntimeError("STOCK_NATIVE_LIGHT_CORRECTION_EXHAUSTED")
+        if observed and observed[-1].get("state")=="READY":
+            receipt = observed[-1]
+            if receipt.get("slot")==slot.split(":",1)[1] and receipt.get("expires_at"):
+                deadline = datetime.fromisoformat(receipt["expires_at"])
+                remaining = (deadline-(now or datetime.now(timezone.utc))).total_seconds()-5
+                if remaining <= 0:
+                    raise RuntimeError("STOCK_NATIVE_LIGHT_DEADLINE")
+                return min(MODEL_TIMEOUT_SECONDS,remaining)
+    return MODEL_TIMEOUT_SECONDS
+
+
 def analysis_timeout(state, slot, *, now=None):
     """Return the remaining READY budget, or None outside the analysis phase."""
     if slot.startswith(("maintenance:", "news:", "light:")):
@@ -591,6 +615,9 @@ async def _sector_draft(request, ready, group, index):
     rows = raw_dec if isinstance(raw_dec, list) else json.loads(raw_dec)
     if not isinstance(rows, list) or sorted(r["sector_id"] for r in rows) != sorted(ids):
         raise RuntimeError("STOCK_NATIVE_DRAFT_COVERAGE_MISMATCH")
+    for row in rows:
+        if not analysis.get("forecast_version") or row.get("phase") in ("UNKNOWN", "NOT_COVERED"):
+            row.pop("forecast", None)
     return rows, usage
 
 
@@ -604,7 +631,7 @@ async def _rank_drafts(request, analysis, candidates):
         if not d:
             continue
         rows.append(dict(evidence={k: s.get(k) for k in ("sector_id", "sector_name", "facts", "evidence_grade")},
-                         decision={k: v for k, v in d.items() if k != "buy_priority"},
+                         decision={k: v for k, v in d.items() if k not in ("buy_priority", "forecast")},
                          selected=[r for r in s.get("etf_options", {}).get("products", [])
                                    if r["etf"] in d["etf_choices"]]))
     rules = request.system_message.text.split("## ETF 选择与买入顺位")[-1]
@@ -840,6 +867,8 @@ class StockNativeRoundsMiddleware(AgentMiddleware):
         _check_quota_fuse(slot, opts, request.state)
         budget = analysis_timeout(request.state, slot)
         timeout = MODEL_TIMEOUT_SECONDS if budget is None else budget
+        if slot.startswith("light:"):
+            timeout = light_timeout(request.state,slot)
         model = getattr(filtered, "model", None)
         model_label = _model_name(model) or "unknown"
         ready = None

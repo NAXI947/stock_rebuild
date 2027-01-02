@@ -1,5 +1,21 @@
 # 策略与架构变更记录
 
+## 2027-01-02 · 轮动与机会五日跨日矩阵、多持仓弹性守卫与全周期穿透详情重构（已发布）
+
+- **后端只读聚合**（[rotation_overview.py](../modules/strategy_hermes/rotation_overview.py)、[workspace_web.py](../modules/strategy_hermes/workspace_web.py)）：在单个 `REPEATABLE READ READ ONLY` 事务内新增 `build_rotation_board` 与 `read_sector_penetration`；`GET /api/v2/workspace/overview?days=1|3|5`（默认 `5`，保留原字段并附带 `rotation_board`）与 `GET /api/v2/workspace/rotation-sector?sector_id=...&days=1|3|5`（非法参数 `400 INVALID_OVERVIEW_QUERY`，不存在板块 `404 SECTOR_NOT_FOUND`）。
+- **前端「纸感研报」重构与旧代码清理**（[app.js](../web/app.js)、[rotation-overview.css](../web/rotation-overview.css)、[index.html](../web/index.html)、[style.css](../web/style.css)）：落地 A 主页（默认 5 天 25 轮矩阵、即时切换 3 天 15 轮 / 1 天 9 节点交错轴、0/1–2/3–6/>6 动态持仓守卫舱、机会板块斜率微柱与载体门控）+ C 详情（双线走势与市场中位数带、`N×5` 二维表联动正式/轻轮依据、载体 ETF 日内 VWAP 与 L1 盘口、5 行准入/退出核验）；同步移除已废弃的 `roundsUI`、`roundChip`、`rotationGroups`、`openSectorModal`、`roundMatrix`、`overviewColumns` 及对应旧热力砖/圆角/旧矩阵 CSS。
+- **验证结果（调测机 `106.53.186.201` 隔离环境，未改执行机 `36.134.112.19`）**：
+  - 后端单测：`test_rotation_overview.py` **3/3 通过**，`test_workspace_web.py` **26/26 通过**。
+  - 前端语法与 UI 单测：`node --check web/app.js` 与 `node --test tests/*ui.mjs` **153/153 通过**（移除已废弃 `openSectorModal` 旧弹窗测试，新增 [test_rotation_overview_ui.mjs](../tests/test_rotation_overview_ui.mjs) 3 项）。
+  - 真实 5 天线上快照无头 Chromium 回放（`2026-12-25..12-31`，24/25 轮含 `12-30 09:35` 缺轮、2 只真实在仓 ETF + 5 持仓紧凑守卫表模拟态）：`1440x1024`（机会表与 5 持仓紧凑表滚动容器均为 `1146/1146`，无横向溢出与遮挡）、`1280x900`、`390x844` 均零横向溢出、零控制台报错；浏览前后 `report_summaries=24`、`opportunity_scans=1`、`native_light_round_jobs=0`、`collection_requests=0` 完全一致，零写入。
+- **发布状态**：已通过 GitHub Actions 验收构建与摘要审批，经 `deploy/release.sh` 发布至执行服务器 `36.134.112.19`（无数据库迁移、无交易参数变更）；同步补齐 `Dockerfile`、`web/Dockerfile`、`web/nginx.conf` 静态文件白名单与 CI 前端单测入口。
+
+```sh
+cd /opt/workspace/board-rig && SRC=/opt/workspace/rotation-overview-20270102 bash run -m unittest discover -s tests -p 'test_rotation_overview.py' -v
+cd /opt/workspace/board-rig && SRC=/opt/workspace/rotation-overview-20270102 bash run -m unittest discover -s tests -p 'test_workspace_web.py' -v
+docker run --rm --network none -v /opt/workspace/rotation-overview-20270102:/src:ro -w /src node:22-alpine sh -c 'node --check web/app.js && node --test tests/*ui.mjs'
+```
+
 ## 2027-01-02 · 配额窗口重置先校验来源新鲜度
 
 - [OCTOP 守卫](../deploy/octop_native_guard.py)先完成 300 秒同步、120 秒调用滞后、18000/1800 秒来源年龄检查，再判断窗口重置。只有最近调用存在且严格早于重置时刻才返回 0；重置后已有调用或调用时间缺失时记录 `STOCK_NATIVE_QUOTA_RESET_UNREFRESHED` 并返回无有效读数。原来归零分支提前返回，可能跳过来源检查。

@@ -52,7 +52,8 @@ ASSETS = {"":("index.html","text/html"), "/":("index.html","text/html"),
           "/stock-penetration.js":("stock-penetration.js","text/javascript"),
           "/stock-penetration.css":("stock-penetration.css","text/css"),
           "/template-layout.js":("template-layout.js","text/javascript"),
-          "/template-layout.css":("template-layout.css","text/css")}
+          "/template-layout.css":("template-layout.css","text/css"),
+          "/rotation-overview.css":("rotation-overview.css","text/css")}
 WEB = Path(__file__).resolve().parents[2] / "web"
 SECURITY = [
     ("X-Content-Type-Options","nosniff"), ("Referrer-Policy","no-referrer"),
@@ -210,7 +211,7 @@ def _round_sectors(loaded, rotation):
     return list(sectors.values())
 
 
-def _overview(ledger, fallback, calendar):
+def _overview(ledger, fallback, calendar, window_days=5):
     from .workspace_archive import snapshot
     try:
         view = snapshot(ledger, calendar)
@@ -227,14 +228,23 @@ def _overview(ledger, fallback, calendar):
                                 data_as_of=row.get("data_as_of"),slot=row.get("round_slot")))
             loaded.append((reports[-1],row,source))
         rotation = _named_rotation(conn,ledger.ns,view.get("rotation",{}),loaded)
-    return dict(environment=ledger.settings.env,input_kind=ledger.origin,slots=SLOTS,
+    market_raw = read_market(ledger,fallback)
+    result = dict(environment=ledger.settings.env,input_kind=ledger.origin,slots=SLOTS,
                 reports=reports,round_sectors=_round_sectors(loaded,rotation),
                 rotation_window=window,rotation=rotation,cycles=view.get("cycles",[]),
                 evaluation=view.get("evaluation",{}), evaluation_recent=view.get("evaluation_recent"),
                 new_cycle_rule=ledger._rules().snapshot(),
                 v22_account=view.get("v22_account"),
                 qmt_summary=qmt_position_sync.read_sync_summary(ledger,calendar,datetime.now(CHINA),snapshot_view=view),
-                market=_background(read_market(ledger,fallback)))
+                market=_background(market_raw))
+    try:
+        from .rotation_overview import build_rotation_board
+        result["rotation_board"] = build_rotation_board(ledger, calendar, view=result, qmt=result.get("qmt_summary"),
+                                                        market=market_raw, window_days=window_days)
+    except (psycopg.Error, ValueError, KeyError, TypeError, AttributeError) as exc:
+        record_error("rotation_board", exc)
+        result["rotation_board"] = dict(error="ROTATION_BOARD_UNAVAILABLE", window_days=window_days)
+    return result
 
 
 def _report_detail(ledger, report_id):
@@ -577,9 +587,25 @@ def _route(env, ledger, queue, calendar, fallback, touch_file, eod_file, paused,
         raise APIError(404, "NOT_FOUND")
     if path in (API+"/left-right-backfill", API+"/left-right-backfill/cancel"):
         return _backfill_route(env, ledger, calendar)
+    if path==API+"/rotation-sector":
+        if method!="GET":
+            raise APIError(405,"METHOD_NOT_ALLOWED")
+        from . import rotation_overview
+        try:
+            return 200,rotation_overview.read_sector_penetration(ledger,calendar,env.get("QUERY_STRING",""),
+                                                                 market=read_market(ledger,fallback))
+        except rotation_overview.QueryError:
+            raise APIError(400,"INVALID_OVERVIEW_QUERY") from None
+        except LookupError:
+            raise APIError(404,"SECTOR_NOT_FOUND") from None
     if method=="GET" and path==API+"/overview":
         from .review_report import status as review_report_status
-        view = _overview(ledger,fallback,calendar)
+        from . import rotation_overview
+        try:
+            window = rotation_overview.parse_window_days(env.get("QUERY_STRING",""))
+        except rotation_overview.QueryError:
+            raise APIError(400,"INVALID_OVERVIEW_QUERY") from None
+        view = _overview(ledger,fallback,calendar,window)
         view["review_report"] = review_report_status(maintenance.manager if maintenance else None,
                                                      ledger if maintenance else None)
         return 200,view

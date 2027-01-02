@@ -95,6 +95,7 @@ jobs:
           node --test tests/test_etf_collection_ui.mjs
           node --test tests/test_market_collection_ui.mjs
           node --test tests/test_left_right_ui.mjs
+          node --test tests/test_rotation_overview_ui.mjs
           node --test tests/test_exit_thresholds_ui.mjs
           node --test tests/test_backtest_trades_ui.mjs
           node --test tests/test_stock_penetration_ui.mjs

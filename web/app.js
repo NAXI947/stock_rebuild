@@ -336,6 +336,7 @@ function logout() {
   Object.assign(lrUI,{request:lrUI.request+1,timer:null,family:"RIGHT",trade_date:"",q:"",page:1,structure_mode:"ALL",parameters:lrDefaults()});
   Object.assign(hotUI,{request:hotUI.request+1,timer:null,days:"5",limit:"10",q:"",selected:"",selectedDay:"",metric:"strength_raw",data:null,reload:null});
   Object.assign(state,{token:"",page:"overview",view:null,viewFetchedAt:0,draft:null,editor:null,parent:null,mode:"auto",compareDraftIds:[],autoPeriod:"recent"});
+  resetOverviewUI();
   Object.assign(tradesUI,{tab:"positions",fillQ:"",fillSource:"ALL",fillFee:"UNCONFIRMED",fillPage:1,fillPageSize:20,syncState:null,closedPeriod:"all"});
   $("workspace").hidden=true; $("screen").replaceChildren(); $("login").hidden=false; $("logout").hidden=true;
   document.body?.classList.add("page-login");
@@ -466,8 +467,6 @@ const roundMarks = {NEW:["＋","新增"],STRENGTHEN:["▲","加强"],MAINTAIN:["
   RETREAT:["✕","退潮"],UNKNOWN:["?","待确认"]};
 const roundSkips = {DUPLICATE_EVIDENCE:"证据与上一轮相同，状态沿用",NO_ACTIVE_DIRECTION:"不在活动方向内，未判新增不入场",
   ALREADY_IN_CHAIN:"已在活动方向内，再判新增不重复入场",COINCIDENT_REPORT_SUPERSEDED:"同一时刻另一份报告的判断已生效"};
-// View switches of the five-round card; the page rebuilds it on every refresh.
-const roundsUI = {source:false, idle:false};
 
 // How one sector stands after one round: entered, counted, left, carried over, or outside the active directions.
 function roundCell(cell) {
@@ -494,10 +493,6 @@ function roundCellNote(name, slot, cell, shape) {
   }
   return lines.join("\n");
 }
-// 方向一强度热力：赭石同色系深浅编码相位强度（加强最深→退潮最浅），红绿只留给涨跌幅。
-const CONVICTION={strengthen:1,new:.6,maintain:.38,weaken:.2,retreat:.1,held:.38};
-const MAXABS=.025; // 涨跌幅度条统一标尺
-const heatBg=score=>"rgba(122,78,34,"+(0.07+score*0.62).toFixed(3)+")";
 // 相位印章：实底白字（加强红/减弱绿/新增蓝/维持板岩/退潮梅紫），矩阵、活动方向、弹层共用。
 function phaseChip(shape) {
   const chip=elt("span",undefined,"rm-chip rm-"+shape.kind+(shape.carried ? " rm-carried" : ""));
@@ -507,68 +502,6 @@ function phaseChip(shape) {
   chip.append(elt("span",shape.mark[1]));
   if (shape.count) chip.append(elt("span","×"+shape.count,"rm-count numeric"));
   return chip;
-}
-function roundChip(name, slot, cell) {
-  const shape=roundCell(cell);
-  if (!shape) return elt("span","·","rm-wait");
-  const note=roundCellNote(name,slot,cell,shape);
-  // 不在活动方向内：灰字短词，不铺热力。
-  if (shape.kind==="idle") { const box=elt("div",undefined,"rm-cell"); box.title=note; box.append(phaseChip(shape)); return box; }
-  const score=CONVICTION[shape.kind] ?? .38;
-  const tile=elt("div",undefined,"heat-tile");
-  tile.dataset.testid="heat-tile";
-  tile.dataset.kind=shape.kind;
-  tile.dataset.score=String(score);
-  tile.style.background=heatBg(score);
-  tile.title=note;
-  tile.append(phaseChip(shape));
-  const change=cell.covered && cell.change!=null && cell.change!=="" ? Number(cell.change) : NaN;
-  if (Number.isFinite(change)) {
-    // 涨跌幅落在纸底小条上，保证红绿字对比；细条编码幅度，不压赭石深底。
-    const foot=elt("span",undefined,"heat-foot");
-    const value=elt("span",(change>0 ? "+" : "")+(change*100).toFixed(2)+"%","rm-change numeric "+(change>0 ? "up" : change<0 ? "down" : ""));
-    value.dataset.testid="heat-change";
-    const bar=elt("span",undefined,"h-bar"), fill=elt("i");
-    const w=Math.min(Math.abs(change)/MAXABS,1)*50;
-    fill.style.width=w+"%";
-    if (change>=0) { fill.style.left="50%"; fill.style.background="var(--up)"; }
-    else { fill.style.left=(50-w)+"%"; fill.style.background="var(--down)"; }
-    bar.append(fill);
-    foot.append(value,bar);
-    tile.append(foot);
-  }
-  return tile;
-}
-// The active directions, one line per phase with the longest streak first.
-function rotationGroups(rotation) {
-  const rows=Object.entries(rotation || {}).map(([id,row])=>({id,...row}));
-  if (!rows.length) return empty("当前暂无已确认的活动方向");
-  const order=["STRENGTHEN","NEW","MAINTAIN","WEAKEN"], list=elt("dl",undefined,"dir-groups");
-  for (const phase of [...order,...new Set(rows.map(row=>row.phase).filter(phase=>!order.includes(phase)))]) {
-    const members=rows.filter(row=>row.phase===phase).sort((a,b)=>(b.streak||0)-(a.streak||0)),
-          word=(roundMarks[phase] || [])[1] || statusName(phase),
-          kind=order.includes(phase) ? phase.toLowerCase() : "held",
-          head=elt("dt",undefined,"rm-chip rm-"+kind), body=elt("dd");
-    head.dataset.testid="dir-group";
-    head.dataset.phase=kind;
-    head.append(elt("span",word),elt("span",members.length,"rm-count numeric"));
-    for (const row of members) {
-      // 活动方向成员＝热力砖：赭石深浅编码连续次数强度；相位词由组头印章统一表达。
-      const streak=row.streak || 0, score=Math.min(streak/4,1);
-      const item=elt("span",undefined,"dir-heat dir-"+kind);
-      item.dataset.testid="dir-heat";
-      item.dataset.phase=kind;
-      item.dataset.streak=String(streak);
-      item.style.background=heatBg(score*.8);
-      item.append(elt("span",row.name || row.id,"dir-name"));
-      if (streak>1) item.append(elt("span","×"+streak,"rm-count numeric"));
-      item.title=[row.name ? row.id : "未取得板块名称",row.report_id ? "最近一次变动的报告 "+row.report_id : ""].filter(Boolean).join("\n");
-      body.append(item);
-    }
-    if (!members.length) body.append(elt("span","无","muted"));
-    list.append(head,body);
-  }
-  return list;
 }
 // 1.5 日轨迹（方向一）：赭石折线按每轮真实涨跌幅绘制（值越高越靠上），圆点清晰不拉伸；
 // 区间带＝当日活动板块各轮 min–max（离散度参照，非个券不确定度）；每个轮次点下方独立标注区
@@ -647,160 +580,6 @@ function sparkline(points, {tone = "accent", band = null} = {}) {
   }
   return wrap;
 }
-// 第三层弹层：板块的今日轨迹、逐轮研判证据，并可下钻到该轮完整报告。
-function openSectorModal(sector, view) {
-  const slots = view.slots || [];
-  const modal = makeModal(sector.name + " · 轮动明细", "今日五轮 · 板块涨跌轨迹与研判摘要");
-  // 轨迹取每轮时点的真实涨跌幅（与表格同源），不做累计，避免递减涨幅画成上扬线。
-  const points = [];
-  for (const slot of slots) {
-    const cell = sector.rounds?.[slot];
-    const change = cell?.covered && cell.change != null && cell.change !== "" ? Number(cell.change) : NaN;
-    if (Number.isFinite(change)) points.push({label: slot, value: change});
-  }
-  // 区间带来源：当日活动板块各轮涨跌幅 min–max（离散度参照）。
-  const band = {};
-  for (const slot of slots) {
-    const vals = (view.round_sectors || [])
-      .map(s => s.rounds?.[slot])
-      .filter(c => c && c.active && c.covered && c.change != null && c.change !== "" && Number.isFinite(Number(c.change)))
-      .map(c => Number(c.change));
-    if (vals.length) band[slot] = {min: Math.min(...vals), max: Math.max(...vals)};
-  }
-  const sparkBlock = elt("section", undefined, "spark-block");
-  sparkBlock.append(elt("h3", "1.5 日轨迹"), sparkline(points, {band}));
-  const rows = slots.map(slot => {
-    const cell = sector.rounds?.[slot];
-    if (!cell) return [slot, elt("span", "待报告", "muted"), "—"];
-    const shape = roundCell(cell);
-    // 相位词与矩阵/活动方向同一枚实底白字印章。
-    const phaseNode = shape.kind === "idle" ? elt("span", "不在活动方向", "muted") : phaseChip(shape);
-    const evidence = (cell.reasons || []).join("；") || (cell.covered ? "状态沿用上一轮证据" : "本轮报告未覆盖该板块");
-    return [slot, phaseNode, evidence];
-  });
-  const reportPanel = elt("div", undefined, "sector-report");
-  const latest = (view.reports || [])[0];
-  modal.body.append(sparkBlock, table(["轮次", "相位", "研判证据"], rows, "暂无轮次数据"), reportPanel);
-  if (latest) {
-    const drill = button("查看完整报告 · " + latest.slot, async () => {
-      drill.disabled = true;
-      try {
-        const row = await api(apiRoot + "/report?id=" + encodeURIComponent(latest.id));
-        reportDetail(reportPanel, row, () => {});
-        drill.hidden = true;
-      } catch (error) {
-        drill.disabled = false;
-        throw error;
-      }
-    }, "primary");
-    drill.dataset.testid = "sector-report-open";
-    modal.body.append(drill);
-  }
-  $("screen").append(modal.dialog);
-  openDialog(modal.dialog);
-  return modal;
-}
-// Rows are sectors, columns the five rounds; sectors that were never active today stay folded away.
-function roundMatrix(view, day, repaint) {
-  const slots=view.slots || [], order=["STRENGTHEN","NEW","MAINTAIN","WEAKEN"];
-  const reports=slots.map(slot=>day ? (view.reports || []).find(r=>r.slot===slot && r.at.slice(0,10)===day) : undefined);
-  const sectors=(view.round_sectors || []).map((sector,index)=>{
-    const cells=slots.map(slot=>sector.rounds?.[slot]), last=cells.filter(Boolean).at(-1);
-    const live=cells.some(cell=>cell && roundCell(cell).kind!=="idle");
-    const rank=!live ? 9 : !last?.active ? 5 : order.includes(last.phase) ? order.indexOf(last.phase) : 4;
-    return {name:sector.name || sector.id,rounds:sector.rounds,cells,live,rank,index};
-  }).sort((a,b)=>a.rank-b.rank || a.index-b.index);
-  const idle=sectors.filter(sector=>!sector.live).length;
-  const wrap=elt("div",undefined,"round-matrix-wrap");
-  const bar=elt("div",undefined,"round-bar"), legend=elt("ul",undefined,"round-legend");
-  legend.dataset.testid="round-legend";
-  for (const [kind,word] of [["new","新增入场"],["strengthen","加强"],["maintain","维持"],["weaken","减弱"],
-    ["retreat","退潮离场"]]) {
-    const item=elt("li"), chip=elt("span",undefined,"rm-chip rm-"+kind);
-    chip.append(elt("span",word));
-    item.append(chip);
-    legend.append(item);
-  }
-  const carried=elt("li"), carriedChip=elt("span",undefined,"rm-chip rm-held rm-carried");
-  carriedChip.append(elt("span","状态沿用"));
-  carried.append(carriedChip);
-  legend.append(carried,elt("li","×N 连续次数","rm-key"));
-  // 方向一图例：赭石深浅＝相位强度；红绿细条＝涨跌幅度。
-  const heatKey=elt("li",undefined,"heat-legend");
-  heatKey.dataset.testid="heat-legend";
-  const ramp=elt("span",undefined,"heat-ramp");
-  [.1,.3,.5,.7,.9].forEach(a=>{const i=elt("i");i.style.background="rgba(122,78,34,"+a+")";ramp.append(i);});
-  heatKey.append(ramp,elt("span","赭石深浅＝相位强度"));
-  const barKey=elt("li",undefined,"heat-legend");
-  const sw=elt("i");
-  sw.style.cssText="width:14px;height:4px;border-radius:2px;background:linear-gradient(90deg,var(--down),var(--up))";
-  barKey.append(sw,elt("span","红绿细条＝涨跌幅度"));
-  legend.append(heatKey,barKey);
-  const toggle=(label,key)=>{
-    const node=button(label,()=>{roundsUI[key]=!roundsUI[key];repaint();});
-    node.setAttribute("aria-pressed",String(roundsUI[key]));
-    return node;
-  };
-  const switches=elt("div",undefined,"tabs round-switches");
-  if (idle) switches.append(toggle("非活动板块 "+idle,"idle"));
-  switches.append(toggle("看摘要","source"));
-  bar.append(legend,switches);
-  wrap.append(bar);
-  if (roundsUI.source) {
-    slots.forEach((slot,index)=>{
-      const report=reports[index], row=elt("div",undefined,"slot");
-      row.append(elt("strong",slot,"numeric"));
-      if (report) row.append(elt("p",report.summary || statusName(report.status)));
-      else row.append(elt("span","待报告","muted"));
-      wrap.append(row);
-    });
-    return wrap;
-  }
-  const scroll=elt("div",undefined,"table-scroll"), grid=elt("table",undefined,"round-matrix"), head=grid.createTHead().insertRow();
-  const corner=elt("th","板块");
-  corner.scope="col";
-  head.append(corner);
-  slots.forEach((slot,index)=>{
-    const th=elt("th"), report=reports[index];
-    th.scope="col";
-    th.append(elt("strong",slot,"numeric"));
-    if (!report) {
-      const round=day && (view.rotation_window || []).find(r=>r.trade_date===day && r.slot===slot);
-      th.append(elt("span",["FAILED","MISSING"].includes(round?.status) ? roundStates[round.status] : "待报告","muted"));
-    }
-    head.append(th);
-  });
-  const body=grid.createTBody();
-  for (const sector of sectors) {
-    if (!sector.live && !roundsUI.idle) continue;
-    const row=body.insertRow(), name=elt("th");
-    name.scope="row";
-    // 行首图标按钮打开第三层弹层；仅含 SVG，不增加单元格文本，保持板块名可读。
-    const open=elt("button",undefined,"sector-open");
-    open.type="button";
-    open.setAttribute("aria-label","查看"+sector.name+"轮动明细");
-    open.dataset.testid="sector-open";
-    const chevron=svgElt("svg",{viewBox:"0 0 12 12",fill:"none",stroke:"currentColor","stroke-width":1.8,"stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true"});
-    chevron.append(svgElt("path",{d:"M4 2l4 4-4 4"}));
-    open.append(chevron);
-    open.addEventListener("click",()=>action(()=>openSectorModal(sector,view)));
-    name.append(open,elt("span",sector.name,"sector-name"));
-    if (!sector.live) row.className="rm-idle-row";
-    row.append(name);
-    sector.cells.forEach((cell,index)=>row.insertCell().append(roundChip(sector.name,slots[index],cell)));
-  }
-  scroll.append(grid);
-  wrap.append(scroll);
-  if (!body.rows.length) wrap.append(empty(sectors.length ? "今日暂无活动方向" : "暂无已落库的板块判断"));
-  return wrap;
-}
-function overviewColumns(rounds,directions) {
-  const grid=elt("div",undefined,"overview-columns"), primary=elt("div",undefined,"overview-primary"), side=elt("div",undefined,"overview-side");
-  primary.append(rounds);
-  side.append(directions);
-  grid.append(primary,side);
-  return grid;
-}
 const reviewRequestStates={PENDING:"等待后台生成",RUNNING:"正在生成",SAVED:"已生成",FAILED:"生成失败"};
 const reviewRequestErrors={NO_REPORT:"暂无已发布的报告",BudgetError:"临时空间不足",OperationalError:"数据库暂不可用"};
 function reviewReportBusy(saved) {
@@ -852,72 +631,938 @@ function reviewReportCard(saved) {
   review.append(elt("p","手动触发：点击「生成报告」留存当前最新一份已发布报告","muted"));
   return review;
 }
+/* 轮动与机会：1天/3天/5天跨日多轮矩阵（默认 5 天）+ 三态弹性多持仓守卫舱 + C 板块全周期穿透详情 */
+const overviewUI = {
+  days: 5,
+  heldLayout: "auto",
+  heldAlertOnly: false,
+  heldFoldNormal: false,
+  showClosedPreview: false,
+  oppFilter: "persistent",
+  detailSectorId: null,
+  detailData: null,
+  detailDay: null,
+  detailLoading: false,
+  detailError: null,
+};
+
+function resetOverviewUI() {
+  Object.assign(overviewUI, {
+    days: 5, heldLayout: "auto", heldAlertOnly: false, heldFoldNormal: false,
+    showClosedPreview: false, oppFilter: "persistent",
+    detailSectorId: null, detailData: null, detailDay: null, detailLoading: false, detailError: null,
+  });
+}
+
+const rotPhaseChar = {new:"新",strengthen:"强",maintain:"维",weaken:"弱",retreat:"退",idle:"·",missing:"缺",pending:"待"};
+const rotPhaseWord = {new:"新增",strengthen:"加强",maintain:"维持",weaken:"减弱",retreat:"退潮",idle:"未进场",missing:"缺轮",pending:"待报告"};
+const rotRegimeWord = {BEAR_DEFENSE:"弱势防守",RANGE_ROTATION:"震荡轮动",BULL_OFFENSE:"强势进攻"};
+const rotRiskWord = {NORMAL:"绿灯正常",RED:"红灯禁买",DATA_STALE_SILENT:"数据延迟",UNAVAILABLE:"待接入"};
+const rotGateMap = {
+  SECTOR_OCCUPIED:["同板块已占席","muted"],
+  SYS_RISK_RED:["红灯禁买","alert"],
+  SKIP_CHASE:["禁追高拦截","alert"],
+  SKIP_CHASE_DAY_GAIN:["禁追高拦截","alert"],
+  SKIP_CHASE_DAY_HIGH:["日内高点拦截","alert"],
+  READY_CHECK:["符合禁追高","info"],
+  PASS:["通过·待盘口","info"],
+  BLOCK:["规则拦截","alert"],
+  WAIT_ENTRY:["待盘口入场","warn"],
+  UNEVALUATED:["待本轮核验","muted"],
+};
+
+function rotShortDay(day) {
+  return day ? String(day).slice(5) : "—";
+}
+
+function rotCountActiveInWindow(item, days) {
+  const set = new Set(item.active_days || []);
+  return days.filter(d => set.has(d)).length;
+}
+
+function rotLastChangeInWindow(item, days) {
+  const matrix = item.matrix || {};
+  for (let i = days.length - 1; i >= 0; i--) {
+    const row = matrix[days[i]] || {};
+    for (const slot of ["14:30","14:05","13:05","10:35","09:35"]) {
+      const cell = row[slot];
+      if (cell && cell.ch != null && cell.ch !== "") return cell.ch;
+    }
+  }
+  return item.latest_change;
+}
+
+function rotFallbackBoard(view) {
+  const slots = view.slots || ["09:35","10:35","13:05","14:05","14:30"];
+  const latestDay = view.reports?.[0]?.at ? String(view.reports[0].at).slice(0,10) : null;
+  const days = latestDay ? [latestDay] : [];
+  const reportBySlot = Object.fromEntries((view.reports || []).filter(r => latestDay && String(r.at).slice(0,10) === latestDay).map(r => [r.slot, r]));
+  const daySlots = slots.map(slot => {
+    const rep = reportBySlot[slot];
+    return {slot, status: rep ? "PUBLISHED" : "MISSING", report_id: rep?.id || null, at: rep?.at || null, candidates: 0};
+  });
+  const rotation = view.rotation || {};
+  const opps = (view.round_sectors || []).map(sec => {
+    const matrix = {};
+    let active = false, latestChange = null;
+    if (latestDay) {
+      matrix[latestDay] = {};
+      for (const slot of slots) {
+        const c = sec.rounds?.[slot];
+        if (!c) {
+          matrix[latestDay][slot] = {c: reportBySlot[slot] ? "·" : "缺", k: reportBySlot[slot] ? "idle" : "missing", n: 0, carried: false, ch: null, reasons: []};
+          continue;
+        }
+        const shape = roundCell(c);
+        const k = shape?.kind === "held" ? "maintain" : (shape?.kind || "idle");
+        if (k !== "idle") active = true;
+        if (c.change != null && c.change !== "") latestChange = c.change;
+        matrix[latestDay][slot] = {c: rotPhaseChar[k] || "·", k, n: shape?.count || 0, carried: !!shape?.carried, ch: c.change ?? null, reasons: c.reasons || []};
+      }
+    }
+    if (!active && rotation[sec.id]) active = true;
+    return {
+      sector_id: sec.id, name: sec.name || sec.id, active_days: active && latestDay ? [latestDay] : [],
+      latest_change: latestChange, slope: {"1m":null,"3m":null,"5m":null}, scan_category: null,
+      matrix, trend: latestChange != null ? [{day:latestDay,slot:"14:30",v:Number(latestChange)}] : [],
+      carrier: null, gate: {state:"UNEVALUATED", reason:null}, light_notes: [],
+    };
+  }).filter(o => o.active_days.length);
+  const qs = view.qmt_summary;
+  const heldItems = (qs?.top_positions || []).map(p => ({
+    sector_id: null, name: p.name || p.etf, etf: p.etf, etf_name: p.name, status: "OPEN",
+    tier: "NORMAL", action: null, block: p.status, weight_pct: p.weight_pct, return_pct: null,
+    qmt_float_profit: p.qmt_float_profit, elapsed_days: null, max_days: null, stop_gap_pct: null,
+    trail_gap_pct: null, weak_days: 0, slope_3m: null, latest_change: null, matrix: {}, active_days: [],
+    t1_locked: p.status === "T1_LOCKED",
+  }));
+  const regime = view.v22_account?.regime || null;
+  const slotCap = {BEAR_DEFENSE:2,RANGE_ROTATION:3,BULL_OFFENSE:5}[regime] || null;
+  const published = daySlots.filter(s => s.status === "PUBLISHED").length;
+  return {
+    window_days: 5, default_window: 5, all_trade_dates: days, trade_dates: days, slots, light_slots: ["10:05","11:05","13:35","14:50"],
+    cadence: {
+      regime, slot_cap: slotCap,
+      risk: {state:"UNAVAILABLE", metrics:{}},
+      depth: {fast_depth:false, etf_quote_count: view.market?.quality?.etf_quote_count ?? null, observed_at: view.market?.observed_at ?? null, sync_state: qs?.sync_state ?? null, sync_age_seconds: qs?.age_seconds ?? null},
+      scan: {status:"NONE", source_minute:null, slope_watch_count:null, diff:{}},
+      rounds: {published, expected: slots.length, missing: daySlots.filter(s=>s.status!=="PUBLISHED").map(s=>({day:latestDay,slot:s.slot,status:s.status})), light_recorded:0, light_total:4, news_published:0, news_total:6},
+      active_sectors: opps.length, persistent_sectors: 0,
+    },
+    timelines: {days: latestDay ? [{day: latestDay, slots: daySlots}] : [], lights: [], news: [], intraday_timeline: [], latest: latestDay},
+    held: {
+      items: heldItems, count: heldItems.length, holding_count: heldItems.length, pending_count: 0,
+      alert_count: 0, inflight_count: 0, normal_count: heldItems.length, slot_cap: slotCap,
+      ratio_pct: qs?.strategy_position_ratio_pct ?? null, recent_closed_count: 0, recent_closed: [],
+      regime, recommended_layout: !heldItems.length ? "empty" : heldItems.length <= 2 ? "cards" : "table",
+    },
+    opportunities: opps, opportunity_total: opps.length,
+  };
+}
+
+function rotBadge(text, tone = "muted") {
+  return elt("span", text, "rot-badge rot-badge-" + tone);
+}
+
+function rotCellNode(cell, mode) {
+  const k = cell?.k || "idle";
+  let text = cell?.c || "·";
+  if (mode === 3 && ["new","strengthen","maintain","weaken","retreat"].includes(k)) {
+    text = (rotPhaseChar[k] || "·") + (cell?.n > 1 ? String(cell.n) : "");
+  } else if (mode === 1) {
+    text = (rotPhaseWord[k] || "未进场") + (cell?.n > 1 ? "×" + cell.n : "");
+  }
+  const cls = "rot-cell rot-cell-" + k + (mode === 3 ? " is-3d" : mode === 1 ? " is-1d" : "") + (cell?.carried ? " is-carried" : "");
+  const node = elt("span", text, cls);
+  node.dataset.testid = "rot-cell";
+  node.dataset.kind = k;
+  const parts = [rotPhaseWord[k] || k];
+  if (cell?.n > 1) parts.push("连击×" + cell.n);
+  if (cell?.carried) parts.push("状态沿用");
+  if (cell?.ch != null && cell.ch !== "") parts.push("涨跌 " + fmtSignedPct(cell.ch, 100));
+  if (cell?.reasons?.length) parts.push(cell.reasons.join("；"));
+  node.title = parts.join(" · ");
+  return node;
+}
+
+function rotMatrixRow(item, days, slots, mode) {
+  const wrap = elt("div", undefined, "rot-matrix-groups");
+  const latest = days[days.length - 1];
+  for (const day of days) {
+    const group = elt("span", undefined, "rot-day-group" + (day === latest && days.length > 1 ? " is-latest" : ""));
+    const row = item.matrix?.[day] || {};
+    for (const slot of slots) {
+      const node = rotCellNode(row[slot], mode);
+      node.title = day + " " + slot + " · " + node.title;
+      group.append(node);
+    }
+    wrap.append(group);
+  }
+  return wrap;
+}
+
+function rotMatrixHeader(days, mode) {
+  const wrap = elt("div", undefined, "rot-matrix-head-days");
+  const latest = days[days.length - 1];
+  const wCls = mode === 5 ? "w-5d" : mode === 3 ? "w-3d" : "w-1d";
+  for (const day of days) {
+    const lbl = elt("span", rotShortDay(day) + (day === latest && days.length > 1 ? " 今日" : ""), "rot-matrix-head-day " + wCls + (day === latest ? " is-latest" : ""));
+    wrap.append(lbl);
+  }
+  return wrap;
+}
+
+function rotSlopeBars(slope) {
+  const wrap = elt("span", undefined, "rot-slope-bars");
+  const vals = ["1m","3m","5m"].map(k => slope?.[k] != null && Number.isFinite(Number(slope[k])) ? Number(slope[k]) : null);
+  const maxAbs = Math.max(0.002, ...vals.filter(v => v != null).map(v => Math.abs(v)));
+  for (const v of vals) {
+    const bar = elt("i");
+    if (v != null) {
+      bar.style.height = Math.max(3, Math.round(Math.abs(v) / maxAbs * 15)) + "px";
+      bar.className = v > 0 ? "up" : v < 0 ? "down" : "";
+    } else {
+      bar.style.height = "3px";
+    }
+    wrap.append(bar);
+  }
+  wrap.title = "1m/3m/5m 斜率：" + ["1m","3m","5m"].map((k,i) => k + " " + (vals[i] == null ? "—" : fmtSignedPct(vals[i], 100))).join(" / ");
+  return wrap;
+}
+
+function rotMiniSpark(points) {
+  const valid = (points || []).filter(p => Number.isFinite(Number(p.v)));
+  if (valid.length < 2) return elt("span", "—", "muted");
+  const W = 48, H = 20, pad = 2;
+  const vals = valid.map(p => Number(p.v));
+  let min = Math.min(...vals), max = Math.max(...vals);
+  if (max === min) { max += 0.01; min -= 0.01; }
+  const x = i => pad + (W - pad * 2) * (i / (valid.length - 1));
+  const y = v => H - pad - ((v - min) / (max - min)) * (H - pad * 2);
+  const svg = svgElt("svg", {viewBox:`0 0 ${W} ${H}`, class:"rot-spark-mini", "aria-hidden":"true"});
+  const color = vals[vals.length - 1] >= vals[0] ? "#7a4e22" : "#2f7d4f";
+  svg.append(svgElt("polyline", {
+    points: vals.map((v, i) => x(i).toFixed(1) + "," + y(v).toFixed(1)).join(" "),
+    fill: "none", stroke: color, "stroke-width": 1.6, "stroke-linejoin": "round", "stroke-linecap": "round",
+  }));
+  return svg;
+}
+
+function rotGateBadge(gate) {
+  const st = gate?.state || "UNEVALUATED";
+  const [label, tone] = rotGateMap[st] || [gate?.reason || st, "muted"];
+  return rotBadge(gate?.reason && st === "BLOCK" ? gate.reason : label, tone);
+}
+
+function rotDetailLink(sectorId, label = "详情") {
+  const btn = button(label, () => openRotationDetail(sectorId), "rot-detail-link");
+  btn.dataset.testid = "rot-open-detail";
+  if (!sectorId) { btn.disabled = true; btn.title = "缺少板块归属"; }
+  return btn;
+}
+
+async function openRotationDetail(sectorId, daysOverride) {
+  if (!sectorId) return;
+  const days = daysOverride || overviewUI.days || 5;
+  overviewUI.detailSectorId = sectorId;
+  overviewUI.detailLoading = true;
+  overviewUI.detailError = null;
+  overviewUI.days = days;
+  renderOverview();
+  try {
+    const data = await api(apiRoot + "/rotation-sector?sector_id=" + encodeURIComponent(sectorId) + "&days=" + days);
+    if (state.page !== "overview" || overviewUI.detailSectorId !== sectorId) return;
+    overviewUI.detailData = data;
+    overviewUI.detailDay = data.trade_dates?.[data.trade_dates.length - 1] || null;
+    overviewUI.detailLoading = false;
+  } catch (error) {
+    if (state.page !== "overview" || overviewUI.detailSectorId !== sectorId) return;
+    overviewUI.detailError = error.message || "无法加载板块穿透详情";
+    overviewUI.detailLoading = false;
+  }
+  renderOverview();
+}
+
+function closeRotationDetail() {
+  overviewUI.detailSectorId = null;
+  overviewUI.detailData = null;
+  overviewUI.detailDay = null;
+  overviewUI.detailError = null;
+  overviewUI.detailLoading = false;
+  renderOverview();
+}
+
+function rotCadenceStrip(board, days) {
+  const c = board.cadence || {};
+  const risk = c.risk || {};
+  const regimeName = rotRegimeWord[c.regime] || c.regime || "档位待定";
+  const riskTone = risk.state === "NORMAL" ? "ok" : risk.state === "RED" ? "alert" : "muted";
+  const upRatio = risk.metrics?.up_ratio != null ? pct(risk.metrics.up_ratio, 100) : "—";
+  const boardUp = risk.metrics?.board_up_ratio != null ? pct(risk.metrics.board_up_ratio, 100) : "—";
+  const c1 = elt("section", undefined, "card rot-kpi-cell");
+  const m1 = elt("div", undefined, "rot-kpi-main");
+  m1.append(elt("span", regimeName, "rot-kpi-value"), rotBadge(rotRiskWord[risk.state] || risk.state || "待接入", riskTone));
+  c1.append(elt("span", "市场档位与风控灯", "rot-kpi-label"), m1, elt("span", "全市场上涨比 " + upRatio + " · 板块 " + boardUp, "rot-kpi-sub"));
+
+  const d = c.depth || {};
+  const c2 = elt("section", undefined, "card rot-kpi-cell");
+  const m2 = elt("div", undefined, "rot-kpi-main");
+  m2.append(elt("span", d.fast_depth ? "2.0s / 5.0s" : "5.0s 常规", "rot-kpi-value"));
+  c2.append(elt("span", "秒级盘口预热 (2s/5s)", "rot-kpi-label"), m2,
+    elt("span", "ETF 报价 " + fmt.int(d.etf_quote_count) + " 只 · " + (d.sync_state === "LIVE_ONLINE" ? "QMT 在线" : d.sync_state === "MARKET_CLOSED" ? "休市留存" : "QMT 待同步"), "rot-kpi-sub"));
+
+  const s = c.scan || {};
+  const scanTitle = s.status === "READY" ? (s.source_minute || "已更新") : s.status === "HISTORY_BOARDS_ONLY" ? (s.source_minute || "历史批次") : "待扫描";
+  const scanSub = s.status === "READY"
+    ? ("018+041 斜率 · 升温聚焦 " + fmt.int(s.slope_watch_count) + " 板块")
+    : s.status === "HISTORY_BOARDS_ONLY" ? "已采 041 分钟批次 · 扫描启用后逐分更新" : "盘中每分钟采集开盘啦 018+041";
+  const c3 = elt("section", undefined, "card rot-kpi-cell");
+  c3.append(elt("span", "分钟机会扫描 (1m)", "rot-kpi-label"), elt("span", scanTitle, "rot-kpi-value"), elt("span", scanSub, "rot-kpi-sub"));
+
+  const r = c.rounds || {};
+  const winPublished = (board.timelines?.days || []).filter(x => days.includes(x.day)).reduce((a, x) => a + x.slots.filter(n => n.status === "PUBLISHED").length, 0);
+  const winExpected = (board.timelines?.days || []).filter(x => days.includes(x.day)).reduce((a, x) => a + x.slots.filter(n => n.status !== "PENDING").length, 0);
+  const missCount = (r.missing || []).filter(m => days.includes(m.day)).length;
+  const c4 = elt("section", undefined, "card rot-kpi-cell");
+  c4.append(elt("span", days.length + " 日窗口与轻轮", "rot-kpi-label"),
+    elt("span", winPublished + "/" + winExpected + " 轮", "rot-kpi-value"),
+    elt("span", (missCount ? "缺 " + missCount + " 轮 · " : "") + "轻轮 " + (r.light_recorded || 0) + "/" + (r.light_total || 4) + " · 新闻 " + (r.news_published || 0) + "/" + (r.news_total || 6), "rot-kpi-sub"));
+
+  const strip = elt("div", undefined, "kpi-strip rot-kpis");
+  strip.dataset.testid = "overview-kpis";
+  strip.append(c1, c2, c3, c4);
+  return strip;
+}
+
+function rotTimelineCard(board, days) {
+  const cardEl = elt("section", undefined, "card rot-timeline-card");
+  cardEl.dataset.testid = "rot-timeline";
+  const head = elt("div", undefined, "rot-timeline-head");
+  const titleText = days.length === 1 ? "盘中 9 节点交错时间轴（09:25 → 15:00）" : ("跨日 " + days.length + " 天 × 5 轮脉冲时间轴");
+  const rightMeta = (board.cadence?.rounds?.missing || []).filter(m => days.includes(m.day)).map(m => rotShortDay(m.day) + " " + m.slot + " 缺").join(" · ") || "所选窗口轮次齐全";
+  head.append(elt("strong", titleText), elt("span", rightMeta));
+  cardEl.append(head);
+
+  if (days.length === 1 && board.timelines?.intraday_timeline?.length) {
+    const rail = elt("div", undefined, "rot-intraday-rail");
+    for (const node of board.timelines.intraday_timeline) {
+      const cls = "rot-node " + (node.type === "FORMAL" ? "is-formal" : node.type === "LIGHT" ? "is-light" : node.type === "RELEASE" ? "is-release" : "is-lunch")
+        + (node.status === "PUBLISHED" ? " is-published" : node.status === "MISSING" ? " is-missing" : node.status === "FAILED" ? " is-failed" : "");
+      const box = elt("div", undefined, cls);
+      box.append(elt("strong", node.slot + (node.type === "FORMAL" ? " " + node.label : "")));
+      box.append(elt("span", node.type === "LUNCH" ? node.range : node.type === "RELEASE" ? "早盘放行" : node.type === "LIGHT" ? (node.label + "·" + (node.status === "RECORDED" ? "已记" : node.status === "SKIPPED" ? "跳过" : "待触发")) : (roundStates[node.status] || (node.status === "PUBLISHED" ? "已定稿" : "待报告"))));
+      rail.append(box);
+    }
+    cardEl.append(rail);
+    return cardEl;
+  }
+
+  const dayMap = Object.fromEntries((board.timelines?.days || []).map(d => [d.day, d]));
+  const latest = days[days.length - 1];
+  const rail = elt("div", undefined, "rot-day-rail");
+  for (const day of days) {
+    const info = dayMap[day] || {day, slots: []};
+    const pub = info.slots.filter(s => s.status === "PUBLISHED").length;
+    const block = elt("div", undefined, "rot-day-block" + (day === latest ? " is-latest" : ""));
+    const bh = elt("div", undefined, "rot-day-block-head");
+    bh.append(elt("strong", rotShortDay(day) + (day === latest ? " 最新" : "")), elt("span", pub + "/5 轮"));
+    const dots = elt("div", undefined, "rot-day-block-dots");
+    for (const s of info.slots) {
+      const pip = elt("span", s.slot.slice(0,5) + (s.status === "MISSING" || s.status === "FAILED" ? "缺" : ""), "rot-slot-pip is-" + String(s.status || "").toLowerCase());
+      dots.append(pip);
+    }
+    block.append(bh, dots);
+    rail.append(block);
+  }
+  cardEl.append(rail);
+  return cardEl;
+}
+
+function rotHeldCabin(board, days) {
+  const held = board.held || {items: [], count: 0, recommended_layout: "empty", recent_closed: []};
+  const slots = board.slots || ["09:35","10:35","13:05","14:05","14:30"];
+  const mode = days.length >= 5 ? 5 : days.length >= 3 ? 3 : 1;
+
+  // 0 只：单行 44px 自动收拢空仓条
+  if (!held.count) {
+    const box = elt("div");
+    box.dataset.testid = "rot-held-cabin";
+    box.dataset.layout = "empty";
+    const bar = elt("div", undefined, "rot-held-empty");
+    const left = elt("span");
+    left.append(elt("strong", "实盘策略持仓：空仓 (0 只)"), " · 策略席位 0/" + (held.slot_cap ?? "—") + " 可用，首屏空间已全部让渡给机会板块");
+    bar.append(left);
+    if (held.recent_closed_count) {
+      const toggle = button(overviewUI.showClosedPreview ? "收起近期已结清" : ("查看近期已结清 " + held.recent_closed_count + " 笔"), () => {
+        overviewUI.showClosedPreview = !overviewUI.showClosedPreview;
+        renderOverview();
+      }, "rot-detail-link");
+      bar.append(toggle);
+    }
+    box.append(bar);
+    if (overviewUI.showClosedPreview && held.recent_closed?.length) {
+      const panel = elt("div", undefined, "rot-held-closed-panel");
+      panel.append(table(["ETF","名称","板块","平仓时间","收益率"], held.recent_closed.map(c => [
+        c.etf, c.name || "—", c.sector_id || "—", time(c.closed_at), c.return_pct != null ? fmtSignedPct(c.return_pct) : "—",
+      ]), "暂无已结清记录"));
+      box.append(panel);
+    }
+    return box;
+  }
+
+  const effectiveLayout = overviewUI.heldLayout === "auto" ? (held.count <= 2 ? "cards" : "table") : overviewUI.heldLayout;
+  let visible = held.items.slice();
+  if (overviewUI.heldAlertOnly) visible = visible.filter(i => i.tier !== "NORMAL");
+  if (overviewUI.heldFoldNormal) visible = visible.filter(i => i.tier !== "NORMAL");
+
+  const cabin = elt("section", undefined, "rot-cabin");
+  cabin.dataset.testid = "rot-held-cabin";
+  cabin.dataset.layout = effectiveLayout;
+  const head = elt("div", undefined, "rot-cabin-head");
+  const titleWrap = elt("div", undefined, "rot-cabin-title");
+  titleWrap.append(elt("h2", "实盘策略持仓与在途守卫舱"));
+  const cap = elt("span", undefined, "rot-capacity");
+  cap.append(elt("span", "策略席位 " + held.holding_count + "/" + (held.slot_cap ?? "—") + (held.pending_count ? " + " + held.pending_count + " 待买" : "") + (held.ratio_pct != null ? " · 仓位 " + decimalText(held.ratio_pct, 1) + "%" : "")));
+  if (held.ratio_pct != null) {
+    const bar = elt("span", undefined, "rot-cap-bar"), fill = elt("i");
+    fill.style.width = Math.max(0, Math.min(100, Number(held.ratio_pct))) + "%";
+    bar.append(fill);
+    cap.append(bar);
+  }
+  titleWrap.append(cap);
+
+  const controls = elt("div", undefined, "rot-cabin-controls");
+  const alertBtn = button("仅看预警/在途 " + ((held.alert_count || 0) + (held.inflight_count || 0)), () => {
+    overviewUI.heldAlertOnly = !overviewUI.heldAlertOnly;
+    if (overviewUI.heldAlertOnly) overviewUI.heldFoldNormal = false;
+    renderOverview();
+  });
+  alertBtn.setAttribute("aria-pressed", String(overviewUI.heldAlertOnly));
+  const foldBtn = button((overviewUI.heldFoldNormal ? "展开平稳持仓 " : "折叠平稳持仓 ") + (held.normal_count || 0), () => {
+    overviewUI.heldFoldNormal = !overviewUI.heldFoldNormal;
+    if (overviewUI.heldFoldNormal) overviewUI.heldAlertOnly = false;
+    renderOverview();
+  });
+  foldBtn.setAttribute("aria-pressed", String(overviewUI.heldFoldNormal));
+  const tableBtn = button("紧凑表", () => { overviewUI.heldLayout = "table"; renderOverview(); });
+  tableBtn.setAttribute("aria-pressed", String(effectiveLayout === "table"));
+  const cardBtn = button("双列卡", () => { overviewUI.heldLayout = "cards"; renderOverview(); });
+  cardBtn.setAttribute("aria-pressed", String(effectiveLayout === "cards"));
+  controls.append(alertBtn, foldBtn, tableBtn, cardBtn);
+  head.append(titleWrap, controls);
+  cabin.append(head);
+
+  if (!visible.length) {
+    cabin.append(empty("当前筛选下无持仓或预警板块"));
+    return cabin;
+  }
+
+  if (effectiveLayout === "cards") {
+    const grid = elt("div", undefined, "rot-held-cards");
+    for (const item of visible) {
+      const cardEl = elt("article", undefined, "rot-held-card" + (item.tier === "ALERT" ? " tier-alert" : item.tier === "INFLIGHT" ? " tier-inflight" : ""));
+      const top = elt("div", undefined, "rot-held-card-top");
+      const ttl = elt("div", undefined, "rot-held-card-title");
+      ttl.append(elt("strong", item.name || item.etf), rotBadge(item.etf + (item.etf_name ? " " + item.etf_name : ""), "muted"));
+      if (item.action) ttl.append(rotBadge(item.action + " 在途", item.tier === "ALERT" ? "alert" : "warn"));
+      else if (item.t1_locked) ttl.append(rotBadge("T+1 锁仓", "muted"));
+      const nums = elt("div", undefined, "rot-held-card-nums");
+      if (item.latest_change != null) nums.append(elt("span", fmtSignedPct(item.latest_change, 100), pnlTone(item.latest_change)));
+      if (item.weight_pct != null) nums.append(elt("span", "仓位 " + decimalText(item.weight_pct, 1) + "%"));
+      if (item.return_pct != null) nums.append(elt("span", fmtSignedPct(item.return_pct), pnlTone(item.return_pct)));
+      else if (item.qmt_float_profit != null) nums.append(elt("span", "浮盈 " + fmt.num(item.qmt_float_profit), pnlTone(item.qmt_float_profit)));
+      top.append(ttl, nums);
+
+      const mx = elt("div", undefined, "rot-held-card-matrix");
+      mx.append(item.sector_id && days.length ? rotMatrixRow(item, days, slots, mode) : elt("span", "暂无板块轮次归属", "muted"));
+      if (item.slope_3m != null) mx.append(elt("span", "3m " + fmtSignedPct(item.slope_3m, 100), "numeric " + pnlTone(item.slope_3m)));
+
+      const foot = elt("div", undefined, "rot-held-card-foot");
+      const cushion = item.stop_gap_pct != null ? ("距止损 " + fmtSignedPct(item.stop_gap_pct)) : (item.status === "WAIT_BUY" ? ("待买预占 " + fmt.num(item.budget)) : "止损线待行情");
+      const exitObs = item.light_notes?.find(n => n.slot === "14:50");
+      foot.append(elt("span", cushion + (item.elapsed_days != null ? (" · 持有 " + item.elapsed_days + "/" + (item.max_days ?? "—") + " 天") : "") + (exitObs ? (" · 14:50 " + (exitObs.note || exitObs.risk)) : "")), rotDetailLink(item.sector_id));
+      cardEl.append(top, mx, foot);
+      grid.append(cardEl);
+    }
+    cabin.append(grid);
+  } else {
+    const scroll = elt("div", undefined, "table-scroll rot-held-scroll" + (visible.length > 6 ? " is-capped" : ""));
+    scroll.dataset.testid = "rot-held-scroll";
+    const tbl = elt("table", undefined, "rot-table");
+    const trHead = tbl.createTHead().insertRow();
+    trHead.append(elt("th","板块 / 在场"), elt("th","载体 ETF & 仓位"), elt("th","委托 / 锁仓"));
+    const thMx = elt("th");
+    thMx.append(days.length ? rotMatrixHeader(days, mode) : elt("span","跨日相位"));
+    trHead.append(thMx, elt("th","涨幅 · 3m斜率"), elt("th","安全垫 / 观察"), elt("th","操作"));
+    const tbody = tbl.createTBody();
+    for (const item of visible) {
+      const tr = tbody.insertRow();
+      if (item.tier === "ALERT") tr.className = "tier-alert";
+      else if (item.tier === "INFLIGHT") tr.className = "tier-inflight";
+      const daysIn = rotCountActiveInWindow(item, days);
+      const sCell = elt("div", undefined, "rot-sector-cell");
+      const sTop = elt("span", undefined, "rot-sector-name");
+      sTop.append(elt("span", item.name || item.etf));
+      if (item.tier === "ALERT") sTop.append(rotBadge("预警", "alert"));
+      else if (item.tier === "INFLIGHT") sTop.append(rotBadge("在途", "warn"));
+      sCell.append(sTop, elt("span", days.length ? (daysIn + "/" + days.length + " 天") : "—", "rot-sector-meta"));
+      tr.insertCell().append(sCell);
+
+      const eCell = elt("div", undefined, "rot-sector-cell");
+      eCell.append(elt("strong", item.etf || "—", "numeric"),
+        elt("span", (item.weight_pct != null ? decimalText(item.weight_pct, 1) + "%" : "—") + (item.return_pct != null ? " (" + fmtSignedPct(item.return_pct) + ")" : item.budget ? " 待买 " + fmt.num(item.budget, 0) : ""), "rot-sector-meta"));
+      tr.insertCell().append(eCell);
+
+      const stCell = elt("div", undefined, "rot-sector-cell");
+      stCell.append(item.action ? rotBadge(item.action + " 在途", item.tier === "ALERT" ? "alert" : "warn") : item.t1_locked ? rotBadge("T+1 锁仓", "muted") : rotBadge("正常", "ok"),
+        elt("span", item.elapsed_days != null ? ("持有 " + item.elapsed_days + "/" + (item.max_days ?? "—") + " 天") : "—", "rot-sector-meta"));
+      tr.insertCell().append(stCell);
+
+      tr.insertCell().append(item.sector_id && days.length ? rotMatrixRow(item, days, slots, mode) : elt("span","—","muted"));
+
+      const mCell = elt("div", undefined, "rot-sector-cell");
+      const ch = rotLastChangeInWindow(item, days);
+      mCell.append(elt("span", ch != null ? fmtSignedPct(ch, 100) : "—", "numeric " + pnlTone(ch)),
+        elt("span", item.slope_3m != null ? ("3m " + fmtSignedPct(item.slope_3m, 100)) : "3m —", "rot-sector-meta " + pnlTone(item.slope_3m)));
+      tr.insertCell().append(mCell);
+
+      const cushion = item.stop_gap_pct != null ? ("距止损 " + fmtSignedPct(item.stop_gap_pct)) : item.trail_gap_pct != null ? ("距移动 " + fmtSignedPct(item.trail_gap_pct)) : item.status === "WAIT_BUY" ? "2.0s 盯盘待入" : "平稳";
+      tr.insertCell().append(elt("span", cushion, "rot-sector-meta"));
+      const opTd = tr.insertCell();
+      opTd.className = "rot-op-col";
+      opTd.append(rotDetailLink(item.sector_id));
+    }
+    scroll.append(tbl);
+    cabin.append(scroll);
+  }
+  const foot = elt("div", undefined, "rot-cabin-foot");
+  foot.append(elt("span", "超过 6 只持仓/在途时自动限高滚动；预警与在途单自动置顶"), elt("span", "点击任意行「详情」进入全周期穿透视图"));
+  cabin.append(foot);
+  return cabin;
+}
+
+function rotOpportunityCabin(board, days) {
+  const slots = board.slots || ["09:35","10:35","13:05","14:05","14:30"];
+  const mode = days.length >= 5 ? 5 : days.length >= 3 ? 3 : 1;
+  const allOpps = (board.opportunities || []).map(o => ({
+    ...o,
+    winActive: rotCountActiveInWindow(o, days),
+    winChange: rotLastChangeInWindow(o, days),
+  }));
+  const countPersistent = allOpps.filter(o => o.winActive >= Math.min(3, days.length)).length;
+  const countNew = allOpps.filter(o => {
+    const todayRow = o.matrix?.[days[days.length - 1]] || {};
+    return Object.values(todayRow).some(c => c.k === "new" || c.k === "strengthen");
+  }).length;
+  const countSlope = allOpps.filter(o => o.scan_category === "SLOPE_WATCH" || (o.slope?.["3m"] != null && Number(o.slope["3m"]) > 0)).length;
+  const countCarrier = allOpps.filter(o => !!o.carrier).length;
+
+  let activeFilter = overviewUI.oppFilter;
+  if (activeFilter === "persistent" && !countPersistent) activeFilter = "all";
+  let shown = allOpps.slice();
+  if (activeFilter === "persistent") shown = shown.filter(o => o.winActive >= Math.min(3, days.length));
+  else if (activeFilter === "new") shown = shown.filter(o => Object.values(o.matrix?.[days[days.length - 1]] || {}).some(c => c.k === "new" || c.k === "strengthen"));
+  else if (activeFilter === "slope") shown = shown.filter(o => o.scan_category === "SLOPE_WATCH" || (o.slope?.["3m"] != null && Number(o.slope["3m"]) > 0));
+  else if (activeFilter === "carrier") shown = shown.filter(o => !!o.carrier);
+  shown.sort((a, b) => (b.winActive - a.winActive) || ((Number(b.winChange) || -9) - (Number(a.winChange) || -9)));
+
+  const cabin = elt("section", undefined, "rot-cabin");
+  cabin.dataset.testid = "rot-opportunity-cabin";
+  const head = elt("div", undefined, "rot-cabin-head");
+  const titleWrap = elt("div", undefined, "rot-cabin-title");
+  titleWrap.append(elt("h2", days.length === 1 ? "机会板块晋级与今日 5 轮盘中矩阵" : ("机会板块晋级与 " + days.length + " 天 " + (days.length * 5) + " 轮跨日矩阵")));
+  const filters = elt("div", undefined, "rot-cabin-controls");
+  const tabs = [
+    ["all", "全部活跃 " + allOpps.length],
+    ["persistent", (days.length >= 3 ? "连续 ≥3天在场 " : "窗口活跃 ") + countPersistent],
+    ["new", "今日新晋加强 " + countNew],
+    ["slope", "3m 斜率升温 " + countSlope],
+    ["carrier", "有载体候选 " + countCarrier],
+  ];
+  for (const [key, label] of tabs) {
+    const b = button(label, () => { overviewUI.oppFilter = key; renderOverview(); });
+    b.setAttribute("aria-pressed", String(activeFilter === key));
+    b.dataset.testid = "opp-filter-" + key;
+    filters.append(b);
+  }
+  titleWrap.append(filters);
+
+  const legend = elt("div", undefined, "rot-legend");
+  for (const k of ["new","strengthen","maintain","weaken","retreat","missing"]) {
+    const item = elt("span", undefined, "rot-legend-item");
+    item.append(elt("span", rotPhaseChar[k], "rot-cell rot-cell-" + k), elt("span", rotPhaseWord[k]));
+    legend.append(item);
+  }
+  head.append(titleWrap, legend);
+  cabin.append(head);
+
+  if (!shown.length) {
+    cabin.append(empty("当前筛选条件下暂无机会板块"));
+    return cabin;
+  }
+
+  const scroll = elt("div", undefined, "table-scroll");
+  const tbl = elt("table", undefined, "rot-table");
+  const trHead = tbl.createTHead().insertRow();
+  trHead.append(elt("th", "板块 / 在场度 · 斜率微柱"));
+  const thMx = elt("th");
+  thMx.append(days.length ? rotMatrixHeader(days, mode) : elt("span", "轮次"));
+  trHead.append(thMx, elt("th", "首选载体 ETF"), elt("th", "门控结论"), elt("th", "操作"));
+  const tbody = tbl.createTBody();
+  for (const o of shown) {
+    const tr = tbody.insertRow();
+    const sCell = elt("div", undefined, "rot-sector-cell");
+    const sTop = elt("span", undefined, "rot-sector-name");
+    sTop.append(elt("span", o.name), elt("span", o.winActive + "/" + days.length + "天", "muted"));
+    if (o.scan_category === "SLOPE_WATCH") sTop.append(rotBadge("升温", "accent"));
+    const meta = elt("span", undefined, "rot-sector-meta");
+    meta.append(elt("span", o.winChange != null ? fmtSignedPct(o.winChange, 100) : "—", pnlTone(o.winChange)));
+    if (o.slope?.["3m"] != null) meta.append(elt("span", "3m " + fmtSignedPct(o.slope["3m"], 100), pnlTone(o.slope["3m"])));
+    meta.append(rotSlopeBars(o.slope));
+    sCell.append(sTop, meta);
+    tr.insertCell().append(sCell);
+
+    const mxCombo = elt("div", undefined, "rot-matrix-combo");
+    mxCombo.append(days.length ? rotMatrixRow(o, days, slots, mode) : elt("span","—","muted"));
+    if (days.length > 1) mxCombo.append(rotMiniSpark(o.trend));
+    tr.insertCell().append(mxCombo);
+
+    const cTd = tr.insertCell();
+    if (o.carrier) {
+      const cc = elt("span", undefined, "rot-carrier-cell");
+      cc.title = o.carrier.etf + (o.carrier.name ? " " + o.carrier.name : "");
+      const nameNode = o.carrier.name ? elt("span", o.carrier.name, "muted rot-carrier-name") : "";
+      if (nameNode) nameNode.title = o.carrier.name;
+      cc.append(elt("span", "#" + (o.carrier.rank || 1), "rot-rank" + ((o.carrier.rank || 1) > 1 ? " is-muted" : "")),
+        elt("span", o.carrier.etf, "numeric"), nameNode);
+      cTd.append(cc);
+    } else {
+      cTd.append(elt("span", "无候选载体", "muted"));
+    }
+
+    tr.insertCell().append(rotGateBadge(o.gate));
+    const opTd = tr.insertCell();
+    opTd.className = "rot-op-col";
+    opTd.append(rotDetailLink(o.sector_id));
+  }
+  scroll.append(tbl);
+  cabin.append(scroll);
+  return cabin;
+}
+
+function rotWindowSwitch(onPick) {
+  const sw = elt("div", undefined, "rot-window-switch");
+  sw.dataset.testid = "rot-window-switch";
+  for (const [d, label] of [[1,"1天 (9节点)"],[3,"3天 (15轮)"],[5,"5天 (25轮)"]]) {
+    const b = button(label, () => onPick(d));
+    b.setAttribute("aria-pressed", String(overviewUI.days === d));
+    b.dataset.testid = "rot-window-" + d;
+    sw.append(b);
+  }
+  return sw;
+}
+
+function rotDetailChart(detail) {
+  const cardEl = elt("section", undefined, "rot-cabin rot-chart-card");
+  const head = elt("div", undefined, "rot-chart-head");
+  const latestPt = (detail.series || []).filter(p => p.change != null).at(-1);
+  head.append(elt("h2", detail.name + " · " + detail.window_days + " 天连续涨幅与超额斜率双线图"));
+  const legend = elt("div", undefined, "rot-chart-legend");
+  legend.append(
+    elt("span", "涨幅 " + (latestPt ? fmtSignedPct(latestPt.change, 100) : "—"), "up numeric"),
+    elt("span", "超额 " + (latestPt?.excess != null ? fmtSignedPct(latestPt.excess, 100) : "—"), "numeric"),
+    elt("span", "底色带：市场中位数 min–max"),
+  );
+  head.append(legend);
+  cardEl.append(head);
+
+  const pts = detail.series || [];
+  if (!pts.some(p => p.change != null)) {
+    cardEl.append(empty("该板块在所选窗口内暂无连续涨跌幅数据"));
+    return cardEl;
+  }
+  const W = 980, H = 175, padL = 44, padR = 16, padT = 16, padB = 26;
+  const allVals = [];
+  for (const p of pts) {
+    if (p.change != null) allVals.push(p.change);
+    if (p.excess != null) allVals.push(p.excess);
+    if (p.low != null) allVals.push(p.low);
+    if (p.high != null) allVals.push(p.high);
+  }
+  let min = Math.min(...allVals, 0), max = Math.max(...allVals, 0.01);
+  const span = (max - min) || 0.02;
+  min -= span * 0.1; max += span * 0.1;
+  const x = i => padL + (W - padL - padR) * (pts.length > 1 ? i / (pts.length - 1) : 0.5);
+  const y = v => H - padB - ((v - min) / (max - min)) * (H - padT - padB);
+  const svg = svgElt("svg", {viewBox:`0 0 ${W} ${H}`, class:"rot-chart-svg", "aria-hidden":"true"});
+  // Day stripes
+  const days = detail.trade_dates || [];
+  const perDay = (detail.slots || []).length || 5;
+  days.forEach((d, idx) => {
+    const startIdx = idx * perDay;
+    const x1 = startIdx === 0 ? padL : (x(startIdx - 1) + x(startIdx)) / 2;
+    const endIdx = Math.min(pts.length - 1, (idx + 1) * perDay - 1);
+    const x2 = idx === days.length - 1 ? W - padR : (x(endIdx) + x(endIdx + 1)) / 2;
+    if (idx % 2 === 1) svg.append(svgElt("rect", {x:x1,y:padT,width:Math.max(1,x2-x1),height:H-padT-padB,fill:"rgba(156,91,33,0.05)"}));
+    const lbl = svgElt("text", {x:(x1+x2)/2,y:H-8,"text-anchor":"middle","font-size":"10.5",fill:"#6b6252"});
+    lbl.textContent = rotShortDay(d) + (idx === days.length - 1 ? " 最新" : "");
+    svg.append(lbl);
+  });
+  // Zero line
+  const y0 = y(0);
+  svg.append(svgElt("line", {x1:padL,y1:y0,x2:W-padR,y2:y0,stroke:"#c9bda6","stroke-dasharray":"3 3"}));
+  const yZeroLbl = svgElt("text", {x:padL-6,y:y0+3,"text-anchor":"end","font-size":"10",fill:"#6b6252"});
+  yZeroLbl.textContent = "0%";
+  svg.append(yZeroLbl);
+  // Market band
+  const upper = [], lower = [];
+  pts.forEach((p, i) => {
+    if (p.high != null && p.low != null) { upper.push(`${x(i).toFixed(1)} ${y(p.high).toFixed(1)}`); lower.push(`${x(i).toFixed(1)} ${y(p.low).toFixed(1)}`); }
+  });
+  if (upper.length > 1) svg.append(svgElt("path", {d:"M" + upper.join(" L") + " L" + lower.reverse().join(" L") + " Z", fill:"rgba(156,91,33,0.10)"}));
+  // Change line & excess line
+  const chPts = pts.map((p, i) => p.change != null ? `${x(i).toFixed(1)},${y(p.change).toFixed(1)}` : null).filter(Boolean);
+  const exPts = pts.map((p, i) => p.excess != null ? `${x(i).toFixed(1)},${y(p.excess).toFixed(1)}` : null).filter(Boolean);
+  if (exPts.length > 1) svg.append(svgElt("polyline", {points:exPts.join(" "),fill:"none",stroke:"#7a4e22","stroke-width":1.6,"stroke-dasharray":"4 3"}));
+  if (chPts.length > 1) svg.append(svgElt("polyline", {points:chPts.join(" "),fill:"none",stroke:"#b3341f","stroke-width":2.2,"stroke-linejoin":"round"}));
+  pts.forEach((p, i) => {
+    if (p.change == null) return;
+    svg.append(svgElt("circle", {cx:x(i).toFixed(1),cy:y(p.change).toFixed(1),r:p.kind==="new"||p.kind==="retreat"?4:2.5,fill:p.kind==="new"?"#2f6fdb":p.kind==="retreat"?"#8e3b62":"#b3341f"}));
+  });
+  cardEl.append(svg);
+  return cardEl;
+}
+
+function renderRotationDetail(screen) {
+  const wrap = elt("div", undefined, "rot-board");
+  wrap.dataset.testid = "rot-detail-view";
+  const data = overviewUI.detailData;
+
+  const bar = elt("div", undefined, "rot-detail-bar");
+  const nav = elt("div", undefined, "rot-detail-nav");
+  nav.append(button("← 返回轮动与机会主页", closeRotationDetail, "rot-detail-link"));
+  if (data) {
+    if (data.held_shortcuts?.length) {
+      const hg = elt("div", undefined, "rot-shortcut-group");
+      hg.append(elt("span", "持仓："));
+      for (const h of data.held_shortcuts) {
+        const b = button("★ " + h.name, () => openRotationDetail(h.sector_id, overviewUI.days), "rot-shortcut is-held");
+        b.setAttribute("aria-pressed", String(h.sector_id === data.sector_id));
+        hg.append(b);
+      }
+      nav.append(hg);
+    }
+    if (data.opportunity_shortcuts?.length) {
+      const og = elt("div", undefined, "rot-shortcut-group");
+      og.append(elt("span", "机会："));
+      for (const o of data.opportunity_shortcuts) {
+        const b = button(o.name, () => openRotationDetail(o.sector_id, overviewUI.days), "rot-shortcut");
+        b.setAttribute("aria-pressed", String(o.sector_id === data.sector_id));
+        og.append(b);
+      }
+      nav.append(og);
+    }
+  }
+  bar.append(nav, rotWindowSwitch(d => openRotationDetail(overviewUI.detailSectorId, d)));
+  wrap.append(bar);
+
+  if (overviewUI.detailLoading) {
+    const c = elt("section", undefined, "rot-cabin"); c.append(empty("正在加载板块全周期穿透数据…")); wrap.append(c);
+    screen.replaceChildren(wrap);
+    return;
+  }
+  if (overviewUI.detailError || !data) {
+    const c = elt("section", undefined, "rot-cabin"); c.append(empty(overviewUI.detailError || "未取得板块详情")); wrap.append(c);
+    screen.replaceChildren(wrap);
+    return;
+  }
+
+  wrap.append(rotDetailChart(data));
+
+  // 中部：左 N日×5轮 二维穿透表 + 右 选中日 AI 定性依据
+  const mid = elt("div", undefined, "rot-detail-mid");
+  const mCard = elt("section", undefined, "rot-cabin");
+  const mh = elt("div", undefined, "rot-cabin-head");
+  mh.append(elt("h2", data.trade_dates.length + " 日 × 5 轮二维穿透表"), elt("span", "点击任意交易日切换右侧定性依据", "muted"));
+  mCard.append(mh);
+  const mScroll = elt("div", undefined, "table-scroll");
+  const mTbl = elt("table", undefined, "rot-table rot-matrix2d");
+  const mHead = mTbl.createTHead().insertRow();
+  mHead.append(elt("th","交易日"));
+  for (const s of data.slots || []) mHead.append(elt("th", s));
+  const mBody = mTbl.createTBody();
+  const selDay = overviewUI.detailDay || data.trade_dates[data.trade_dates.length - 1];
+  for (const day of [...data.trade_dates].reverse()) {
+    const tr = mBody.insertRow();
+    if (day === selDay) tr.className = "is-selected";
+    tr.addEventListener("click", () => { overviewUI.detailDay = day; renderOverview(); });
+    const th = elt("th", rotShortDay(day) + (day === data.trade_dates[data.trade_dates.length - 1] ? " 今日" : ""));
+    th.scope = "row";
+    tr.append(th);
+    for (const slot of data.slots || []) {
+      const cell = data.matrix?.[day]?.[slot];
+      const box = elt("div", undefined, "rot-m2d-cell");
+      box.append(rotCellNode(cell, 1), elt("span", cell?.ch != null ? fmtSignedPct(cell.ch, 100) : "—", pnlTone(cell?.ch)));
+      tr.insertCell().append(box);
+    }
+  }
+  mScroll.append(mTbl);
+  mCard.append(mScroll);
+
+  const nCard = elt("section", undefined, "rot-cabin");
+  const nh = elt("div", undefined, "rot-cabin-head");
+  nh.append(elt("h2", "选中日 · " + rotShortDay(selDay) + " 定性依据"), elt("span", "含正式轮与轻轮", "muted"));
+  nCard.append(nh);
+  const nList = elt("div", undefined, "rot-notes-list");
+  for (const item of data.notes?.[selDay] || []) {
+    const row = elt("div", undefined, "rot-note-item");
+    row.append(elt("span", item.slot, "rot-note-slot"));
+    row.append(item.type === "LIGHT"
+      ? rotBadge(item.slot === "14:50" ? "退出轻" : "轻观察", "accent")
+      : rotCellNode({c:item.char, k:item.kind, n:item.count}, 1));
+    const text = item.type === "LIGHT"
+      ? (item.note || (item.status === "RECORDED" ? "已记录" : "待触发"))
+      : ((item.reasons || []).join("；") || (item.status === "MISSING" ? "本轮缺轮" : "状态沿用上一轮"));
+    row.append(elt("span", text));
+    nList.append(row);
+  }
+  nCard.append(nList);
+  mid.append(mCard, nCard);
+  wrap.append(mid);
+
+  // 下部：左载体 ETF 穿透 + 右门控逐条核验（顶部自然流紧凑排布）
+  const bottom = elt("div", undefined, "rot-detail-bottom");
+  const etf = data.carrier || {};
+  const eCard = elt("section", undefined, "rot-cabin");
+  const eh = elt("div", undefined, "rot-cabin-head");
+  eh.append(elt("h2", (etf.code ? etf.code + " " + (etf.name || "") : "载体 ETF 待绑定")),
+    rotBadge(etf.role === "HELD" ? "当前持仓" : etf.role === "CANDIDATE" ? "候选载体" : "未关联", etf.role === "HELD" ? "warn" : "muted"));
+  eCard.append(eh);
+  const stats = elt("div", undefined, "rot-etf-stats");
+  const daily = etf.daily || {};
+  for (const [k, v, cls] of [
+    ["最新价 / 涨幅", etf.price != null ? (fmt.num(etf.price, 3) + (etf.day_gain != null ? " (" + fmtSignedPct(etf.day_gain, 100) + ")" : "")) : "—", pnlTone(etf.day_gain)],
+    ["MA20 偏离", daily.ma20_gap_pct != null ? fmtSignedPct(daily.ma20_gap_pct) : ("覆盖 " + (daily.coverage || 0) + "/20"), pnlTone(daily.ma20_gap_pct)],
+    ["ATR20 波动", daily.atr20_pct != null ? daily.atr20_pct.toFixed(2) + "%" : "—", ""],
+    ["盘口价差", etf.spread_pct != null ? etf.spread_pct.toFixed(3) + "%" : "—", ""],
+  ]) {
+    const st = elt("div", undefined, "rot-etf-stat");
+    st.append(elt("span", k), elt("strong", v, cls));
+    stats.append(st);
+  }
+  eCard.append(stats);
+  const vw = elt("div", undefined, "rot-vwap-wrap");
+  if ((etf.vwap_series || []).length >= 2) {
+    const vs = etf.vwap_series;
+    const W = 520, H = 92, pad = 8;
+    const vals = vs.flatMap(p => [p.price, p.vwap]);
+    let min = Math.min(...vals), max = Math.max(...vals);
+    if (max === min) { max += 0.01; min -= 0.01; }
+    const x = i => pad + (W - pad * 2) * (i / (vs.length - 1));
+    const y = v => H - pad - ((v - min) / (max - min)) * (H - pad * 2);
+    const svg = svgElt("svg", {viewBox:`0 0 ${W} ${H}`, class:"rot-chart-svg", style:"height:92px", "aria-hidden":"true"});
+    svg.append(svgElt("polyline", {points:vs.map((p,i)=>x(i).toFixed(1)+","+y(p.vwap).toFixed(1)).join(" "),fill:"none",stroke:"#7a4e22","stroke-width":1.4,"stroke-dasharray":"4 3"}));
+    svg.append(svgElt("polyline", {points:vs.map((p,i)=>x(i).toFixed(1)+","+y(p.price).toFixed(1)).join(" "),fill:"none",stroke:"#b3341f","stroke-width":1.8}));
+    vw.append(elt("p", "日内分时 vs VWAP（最新 VWAP " + fmt.num(etf.latest_vwap, 3) + "）", "muted"), svg);
+  } else {
+    vw.append(elt("p", "暂无当日连续报价序列（休市或未采到 v22_quotes）", "muted"));
+  }
+  eCard.append(vw);
+  const book = elt("div", undefined, "rot-book-grid");
+  const bidRow = elt("div", undefined, "rot-book-row is-bid");
+  bidRow.append(elt("span", "买一 " + (etf.bid1 ?? "—")), elt("span", etf.bid1_depth != null ? fmt.num(etf.bid1_depth, 0) + " 元" : "—"));
+  const askRow = elt("div", undefined, "rot-book-row is-ask");
+  askRow.append(elt("span", "卖一 " + (etf.ask1 ?? "—")), elt("span", etf.ask1_depth != null ? fmt.num(etf.ask1_depth, 0) + " 元" : "—"));
+  book.append(bidRow, askRow);
+  eCard.append(book);
+
+  const gCard = elt("section", undefined, "rot-cabin");
+  const gh = elt("div", undefined, "rot-cabin-head");
+  const blocked = (data.checks || []).some(c => c.verdict === "BLOCK");
+  gh.append(elt("h2", data.held ? "持仓退出与风控逐条核验" : "首仓准入门控逐条核验"),
+    rotBadge(blocked ? "存在 BLOCK 拦截" : "无硬拦截", blocked ? "alert" : "ok"));
+  gCard.append(gh);
+  const gList = elt("div", undefined, "rot-gates-list");
+  for (const ch of data.checks || []) {
+    const row = elt("div", undefined, "rot-gate-row");
+    const copy = elt("div", undefined, "rot-gate-copy");
+    copy.append(elt("strong", ch.rule), elt("small", "阈值：" + ch.threshold + " ｜ 当前：" + ch.actual));
+    const tone = ch.verdict === "PASS" ? "ok" : ch.verdict === "BLOCK" ? "alert" : "warn";
+    row.append(copy, rotBadge(ch.verdict, tone));
+    gList.append(row);
+  }
+  gCard.append(gList);
+  bottom.append(eCard, gCard);
+  wrap.append(bottom);
+
+  screen.replaceChildren(wrap);
+}
+
 function renderOverview() {
-  const view=state.view, market=view.market, screen=$("screen");
-  const dayReports=view.reports.length ? view.reports[0].at.slice(0,10) : null;
-  const rotationRows=Object.values(view.rotation || {});
-  const activeCount=rotationRows.length, strengthenCount=rotationRows.filter(row=>row.phase==="STRENGTHEN").length;
-  // 第一层：页头一行结论 + 短状态徽标，随后 ≤4 个 KPI。
-  const conclusion=!activeCount ? "今日暂无已确认的活动方向"
-    : strengthenCount ? activeCount+" 个活动方向，"+strengthenCount+" 个加强"
-    : activeCount+" 个活动方向，暂无加强";
-  const head=elt("div",undefined,"head"), copy=elt("div");
-  copy.append(elt("p","基础信息 · 五轮研判","eyebrow"),elt("h1","轮动与机会"));
-  const concl=elt("p",undefined,"page-conclusion");
-  concl.dataset.testid="overview-conclusion";
-  const badge=elt("span",dayReports ? "报告已保存":"待报告","status-badge");
-  badge.dataset.testid="overview-badge";
-  concl.append(elt("span",conclusion),badge);
+  const view = state.view || {}, screen = $("screen");
+  if (overviewUI.detailSectorId) {
+    renderRotationDetail(screen);
+    return;
+  }
+  const board = (view.rotation_board && !view.rotation_board.error) ? view.rotation_board : rotFallbackBoard(view);
+  const allDays = board.all_trade_dates || board.trade_dates || [];
+  const days = allDays.slice(-overviewUI.days);
+  const dayReports = view.reports?.length ? view.reports[0].at.slice(0,10) : (allDays[allDays.length - 1] || null);
+  const qs = view.qmt_summary;
+  const held = board.held || {items:[], count:0};
+  const persistentCount = (board.opportunities || []).filter(o => rotCountActiveInWindow(o, days) >= Math.min(3, days.length)).length;
+  const conclText = !held.count && !board.opportunities?.length
+    ? "暂无持仓与活跃机会方向"
+    : ((rotRegimeWord[board.cadence?.regime] || "实盘观察") + " · " + held.holding_count + " 席在仓"
+      + (held.pending_count ? " " + held.pending_count + " 席待买" : "")
+      + " · 近 " + (days.length || overviewUI.days) + " 日 " + (board.opportunities?.length || 0) + " 活跃 / " + persistentCount + " 持续");
+
+  const head = elt("div", undefined, "head rot-head"), copy = elt("div", undefined, "rot-head-copy");
+  copy.append(elt("p", "基础信息 · 跨日五轮研判与盘中脉搏", "eyebrow"), elt("h1", "轮动与机会"));
+  const concl = elt("p", undefined, "page-conclusion");
+  concl.dataset.testid = "overview-conclusion";
+  const badge = elt("span", dayReports ? "报告已保存" : "待报告", "status-badge");
+  badge.dataset.testid = "overview-badge";
+  concl.append(elt("span", conclText), badge);
   copy.append(concl);
-  head.append(copy,button("刷新",async()=>{if(await refresh())renderOverview();}));
-  const strip=metrics([
-    ["最新报告日",fmt.date(dayReports)],["活动方向",fmt.int(activeCount)],
-    ["实盘策略持仓",fmt.int(view.qmt_summary?.strategy_positions_count)],["ETF 报价",fmt.int(market?.quality.etf_quote_count)],
-  ]);
-  strip.dataset.testid="overview-kpis";
-  strip.classList.add("kpi-strip");
-  // 异常/风控警告独立成色，不与灰字口径说明混排。
-  const qs=view.qmt_summary, alerts=[];
-  if (qs?.incomplete_count) alerts.push("有 "+qs.incomplete_count+" 个标的缺少历史买入成本，请前往ETF穿透实盘记账补录");
-  if (qs?.unconfirmed_fee_count) alerts.push("有 "+qs.unconfirmed_fee_count+" 笔成交费用为规则估算或未填，可核销确认");
-  let alertBanner=null;
+
+  const actions = elt("div", undefined, "rot-head-actions");
+  actions.append(rotWindowSwitch(d => { overviewUI.days = d; renderOverview(); }),
+    button("刷新", async () => { if (await refresh()) renderOverview(); }, "rot-refresh-btn"));
+  head.append(copy, actions);
+
+  const alerts = [];
+  if (qs?.incomplete_count) alerts.push("有 " + qs.incomplete_count + " 个标的缺少历史买入成本，请前往ETF穿透实盘记账补录");
+  if (qs?.unconfirmed_fee_count) alerts.push("有 " + qs.unconfirmed_fee_count + " 笔成交费用为规则估算或未填，可核销确认");
+  let alertBanner = null;
   if (alerts.length) {
-    alertBanner=elt("div",undefined,"alert-banner");
-    alertBanner.dataset.testid="overview-alerts";
-    const list=elt("div",undefined,"alert-banner-list");
-    list.append(elt("strong","实盘数据待补"),...alerts.map(text=>elt("span",text)));
+    alertBanner = elt("div", undefined, "alert-banner");
+    alertBanner.dataset.testid = "overview-alerts";
+    const list = elt("div", undefined, "alert-banner-list");
+    list.append(elt("strong", "实盘数据待补"), ...alerts.map(text => elt("span", text)));
     alertBanner.append(list);
   }
-  // 第二层：主表（五轮报告）+ 活动方向；实盘摘要紧随其后。
-  const rounds=elt("section",undefined,"card round-card");
-  rounds.dataset.testid="round-card";
-  const paintRounds=()=>rounds.replaceChildren(elt("h2","五轮报告"),roundMatrix(view,dayReports,paintRounds));
-  paintRounds();
-  const directions=card("活动轮动方向");
-  directions.append(rotationGroups(view.rotation));
-  const liveCard=qmtOverviewCard(qs);
-  // 第四层：口径与技术字段折叠（轨迹明细、复核报告、历史检索），长标识截断可复制。
-  const timeline=card("1.5 日轮动轨迹");
-  timeline.dataset.testid="overview-timeline";
-  const roundStateTones={PUBLISHED:"ready",RUNNING:"pending",FAILED:"abnormal",MISSING:"off"};
-  const timelineTable=table(["交易日","轮次","状态","报告"],view.rotation_window.map(r=>[
-    fmt.date(r.trade_date),r.slot,statusDot(roundStates[r.status] || statusName(r.status),roundStateTones[r.status] ?? "off"),idNode(r.report_id)
-  ]),"暂无已保存的轮动轨迹");
-  timelineTable.classList.add("timeline-table");
-  timeline.append(timelineTable);
-  const fold=elt("details",undefined,"tech-fold");
-  fold.dataset.testid="overview-tech-fold";
-  const foldBody=elt("div",undefined,"fold-body");
-  foldBody.append(timeline,reviewReportCard(view.review_report),archiveSearch("reports"));
-  fold.append(elt("summary","口径与技术字段"),foldBody);
-  const blocks=[head,strip];
-  if (alertBanner) blocks.push(alertBanner);
-  blocks.push(overviewColumns(rounds,directions));
-  if (liveCard) blocks.push(liveCard);
-  blocks.push(fold);
-  screen.replaceChildren(...blocks);
-  if (reviewReportBusy(view.review_report) && !state.timer) state.timer=setTimeout(()=>action(pollReviewReport),3000);
+
+  const root = elt("div", undefined, "rot-board");
+  root.append(head, rotCadenceStrip(board, days));
+  if (alertBanner) root.append(alertBanner);
+  root.append(rotTimelineCard(board, days));
+  root.append(rotHeldCabin(board, days));
+  root.append(rotOpportunityCabin(board, days));
+
+  const fold = elt("details", undefined, "tech-fold");
+  fold.dataset.testid = "overview-tech-fold";
+  const foldBody = elt("div", undefined, "fold-body");
+  const liveCard = qmtOverviewCard(qs);
+  if (liveCard) foldBody.append(liveCard);
+  foldBody.append(reviewReportCard(view.review_report), archiveSearch("reports"));
+  fold.append(elt("summary", "实盘账户摘要、复核报告与历史检索"), foldBody);
+  root.append(fold);
+
+  screen.replaceChildren(root);
+  if (reviewReportBusy(view.review_report) && !state.timer) state.timer = setTimeout(() => action(pollReviewReport), 3000);
 }
+
 function syncStateText(info) {
   const state=info?.sync_state;
   const ageText = info?.age_seconds != null && Number.isFinite(Number(info.age_seconds)) ? Math.round(Number(info.age_seconds)) : "—";

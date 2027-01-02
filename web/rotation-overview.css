@@ -1,0 +1,1093 @@
+/* 轮动与机会：1天/3天/5天跨日多轮矩阵、动态多持仓弹性守卫舱与 C 全周期穿透详情。
+   视觉 100% 继承 web/style.css 中 body.page-overview 的「纸感研报」令牌（#ece3d2 / #faf6ee / #f3ecdd / #23201a / #9c5b21 / #b3341f / #2f7d4f）。 */
+
+body.page-overview .rot-board {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* ---------- 页头与 1/3/5 天观察窗口切换 ---------- */
+body.page-overview .rot-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin-bottom: 0;
+}
+
+body.page-overview .rot-head-copy {
+  min-width: 0;
+}
+
+body.page-overview .rot-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+body.page-overview .rot-window-switch {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--paper);
+  overflow: hidden;
+}
+
+body.page-overview .rot-window-switch button {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-left: 1px solid var(--line-soft);
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+body.page-overview .rot-window-switch button:first-child {
+  border-left: 0;
+}
+
+body.page-overview .rot-window-switch button:hover:not([aria-pressed="true"]) {
+  background: var(--paper-deep);
+  color: var(--ink);
+}
+
+body.page-overview .rot-window-switch button[aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+body.page-overview .rot-refresh-btn {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+/* ---------- 四格细线分栏脉冲 KPI ---------- */
+body.page-overview .rot-kpis {
+  margin-bottom: 0;
+}
+
+body.page-overview .rot-kpis .rot-kpi-cell {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 13px 16px 12px;
+  min-width: 0;
+}
+
+body.page-overview .rot-kpi-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .08em;
+  color: var(--muted);
+}
+
+body.page-overview .rot-kpi-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+body.page-overview .rot-kpi-value {
+  font-family: var(--display);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+body.page-overview .rot-kpi-sub {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+/* ---------- 跨日脉冲时间轴 & 单日 9 节点交错轴 ---------- */
+body.page-overview .rot-timeline-card {
+  position: relative;
+  padding: 12px 14px;
+  margin-bottom: 0;
+  border-top: 2px solid var(--ink);
+  background: var(--paper);
+}
+
+body.page-overview .rot-timeline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+body.page-overview .rot-timeline-head strong {
+  font-family: var(--display);
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+body.page-overview .rot-day-rail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+body.page-overview .rot-day-block {
+  display: grid;
+  gap: 6px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--paper) 65%, #fff);
+  min-width: 0;
+}
+
+body.page-overview .rot-day-block.is-latest {
+  border-color: var(--accent);
+  background: linear-gradient(180deg, var(--accent-soft), var(--paper));
+}
+
+body.page-overview .rot-day-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+body.page-overview .rot-day-block-head strong {
+  color: var(--ink);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+body.page-overview .rot-day-block-dots {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+body.page-overview .rot-slot-pip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border-radius: 2px;
+  font-family: var(--mono);
+  font-size: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--muted);
+}
+
+body.page-overview .rot-slot-pip.is-published {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+body.page-overview .rot-slot-pip.is-missing,
+body.page-overview .rot-slot-pip.is-failed {
+  border-style: dashed;
+  border-color: var(--plum-line);
+  background: var(--plum-soft);
+  color: #7a2f52;
+}
+
+body.page-overview .rot-slot-pip.is-pending {
+  border-style: dotted;
+  color: var(--quiet);
+}
+
+body.page-overview .rot-intraday-rail {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+body.page-overview .rot-node {
+  flex: 1 0 88px;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 2px;
+  padding: 7px 6px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--paper);
+  text-align: center;
+  font-size: 11px;
+}
+
+body.page-overview .rot-node strong {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+body.page-overview .rot-node.is-formal.is-published {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+body.page-overview .rot-node.is-formal.is-published span {
+  color: #d8cdb8;
+}
+
+body.page-overview .rot-node.is-light {
+  border-style: dashed;
+  border-color: var(--accent-line);
+  background: color-mix(in srgb, var(--accent-soft) 50%, var(--paper));
+  color: var(--accent-deep);
+}
+
+body.page-overview .rot-node.is-release {
+  border-color: #bcd0f5;
+  background: #e8eefb;
+  color: #1e40af;
+}
+
+body.page-overview .rot-node.is-lunch {
+  flex: 0 0 82px;
+  border-style: dotted;
+  background: var(--paper-deep);
+  color: var(--quiet);
+}
+
+body.page-overview .rot-node.is-missing,
+body.page-overview .rot-node.is-failed {
+  border-style: dashed;
+  border-color: var(--plum);
+  background: var(--plum-soft);
+  color: #7a2f52;
+}
+
+/* ---------- 通用主舱外壳 ---------- */
+body.page-overview .rot-cabin {
+  position: relative;
+  margin-bottom: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--ink);
+  border-radius: 2px;
+  background: var(--paper);
+  overflow: hidden;
+  min-width: 0;
+  scroll-margin-top: 72px;
+}
+
+body.page-overview .rot-cabin-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+}
+
+body.page-overview .rot-cabin-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+body.page-overview .rot-cabin-title h2 {
+  margin: 0;
+  font-size: 17px;
+  white-space: nowrap;
+}
+
+body.page-overview .rot-cabin-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+body.page-overview .rot-cabin-controls button {
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  border-color: var(--line);
+  background: var(--paper);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+body.page-overview .rot-cabin-controls button[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+body.page-overview .rot-capacity {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+body.page-overview .rot-cap-bar {
+  display: inline-block;
+  width: 68px;
+  height: 7px;
+  border: 1px solid var(--line);
+  border-radius: 1px;
+  background: var(--paper-deep);
+  overflow: hidden;
+}
+
+body.page-overview .rot-cap-bar > i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+/* ---------- 语义方角印章与单字跨日印章 ---------- */
+body.page-overview .rot-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  background: var(--paper-deep);
+  color: var(--slate);
+}
+
+body.page-overview .rot-badge-ok { background: #e6f4ec; border-color: #b7dfc8; color: var(--down); }
+body.page-overview .rot-badge-info { background: #e8eefb; border-color: #bcd0f5; color: #1e40af; }
+body.page-overview .rot-badge-warn { background: var(--amber-soft); border-color: var(--amber-line); color: var(--amber); }
+body.page-overview .rot-badge-alert { background: var(--plum-soft); border-color: var(--plum-line); color: #7a2f52; }
+body.page-overview .rot-badge-accent { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-deep); }
+body.page-overview .rot-badge-muted { background: var(--paper-deep); border-color: var(--line); color: var(--quiet); }
+
+body.page-overview .rot-matrix-groups {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+body.page-overview .rot-day-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px 1px 0;
+  border-right: 1px solid var(--line);
+  box-sizing: border-box;
+}
+
+body.page-overview .rot-day-group:last-child {
+  padding-right: 0;
+  border-right: 0;
+}
+
+body.page-overview .rot-day-group.is-latest {
+  background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+  padding: 1px 3px;
+  border-radius: 2px;
+}
+
+body.page-overview .rot-cell {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  min-width: 16px;
+  height: 18px;
+  padding: 0;
+  border-radius: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  border: 1px solid transparent;
+  font-variant-numeric: tabular-nums;
+  box-sizing: border-box;
+}
+
+body.page-overview .rot-cell.is-3d {
+  width: auto;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 2px;
+  font-size: 10.5px;
+}
+
+body.page-overview .rot-cell.is-1d {
+  width: auto;
+  min-width: 44px;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+body.page-overview .rot-cell-new { background: var(--phase-new); color: #fff; }
+body.page-overview .rot-cell-strengthen { background: var(--up); color: #fff; }
+body.page-overview .rot-cell-maintain { background: var(--slate); color: #fff; }
+body.page-overview .rot-cell-weaken { background: var(--down); color: #fff; }
+body.page-overview .rot-cell-retreat { background: var(--plum); color: #fff; }
+body.page-overview .rot-cell-idle { background: transparent; border-color: var(--line-soft); color: var(--quiet); font-weight: 400; }
+body.page-overview .rot-cell-missing { background: var(--paper-deep); border: 1px dashed var(--quiet); color: var(--muted); font-weight: 500; font-size: 9.5px; }
+body.page-overview .rot-cell-pending { background: transparent; border: 1px dotted var(--line); color: var(--quiet); font-weight: 400; font-size: 9.5px; }
+body.page-overview .rot-cell.is-carried { outline: 1px dashed rgba(255, 255, 255, .75); outline-offset: -2px; }
+
+/* 表头中 5 日分块标尺 */
+body.page-overview .rot-matrix-head-days {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+body.page-overview .rot-matrix-head-day {
+  display: inline-block;
+  box-sizing: border-box;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  padding-right: 5px;
+  border-right: 1px solid var(--line);
+}
+
+body.page-overview .rot-matrix-head-day:last-child {
+  padding-right: 0;
+  border-right: 0;
+}
+
+body.page-overview .rot-matrix-head-day.is-latest {
+  color: var(--accent-deep);
+  font-weight: 700;
+}
+
+body.page-overview .rot-matrix-head-day.w-5d { width: 94px; }
+body.page-overview .rot-matrix-head-day.w-5d:last-child { width: 94px; padding-right: 0; border-right: 0; }
+body.page-overview .rot-matrix-head-day.w-3d { width: 134px; }
+body.page-overview .rot-matrix-head-day.w-1d { width: 228px; }
+
+/* ---------- 第一主舱：三态弹性持仓守卫舱 ---------- */
+body.page-overview .rot-held-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px dashed var(--accent-line);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--paper) 80%, #fff);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+body.page-overview .rot-held-empty strong {
+  color: var(--ink);
+}
+
+body.page-overview .rot-held-closed-panel {
+  padding: 10px 14px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--paper-deep);
+}
+
+body.page-overview .rot-held-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+body.page-overview .rot-held-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--paper) 55%, #fff);
+  min-width: 0;
+  overflow: hidden;
+}
+
+body.page-overview .rot-held-card.tier-alert {
+  border-left: 3px solid var(--plum);
+}
+
+body.page-overview .rot-held-card.tier-inflight {
+  border-left: 3px solid var(--amber);
+}
+
+body.page-overview .rot-held-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+body.page-overview .rot-held-card-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+body.page-overview .rot-held-card-title strong {
+  font-family: var(--display);
+  font-size: 15px;
+  color: var(--ink);
+}
+
+body.page-overview .rot-held-card-nums {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+body.page-overview .rot-held-card-matrix {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--line-soft);
+  background: var(--paper);
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+body.page-overview .rot-held-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* 紧凑守卫表 */
+body.page-overview .rot-held-scroll.is-capped {
+  max-height: 290px;
+  overflow-y: auto;
+}
+
+body.page-overview .rot-held-scroll .rot-sector-cell {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+body.page-overview .rot-held-scroll .rot-table td {
+  padding: 7px 6px;
+  white-space: nowrap;
+}
+
+body.page-overview .rot-held-scroll .rot-table thead th {
+  padding: 8px 6px;
+}
+
+body.page-overview .rot-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+body.page-overview .rot-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 8px 8px;
+  background: var(--paper-deep);
+  border-bottom: 3px double var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+body.page-overview .rot-table tbody td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--paper);
+  vertical-align: middle;
+}
+
+body.page-overview .rot-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+body.page-overview .rot-table tbody tr:hover td {
+  background: color-mix(in srgb, var(--paper-deep) 65%, var(--paper));
+}
+
+body.page-overview .rot-table tbody tr.tier-alert td:first-child {
+  box-shadow: inset 3px 0 0 var(--plum);
+}
+
+body.page-overview .rot-table tbody tr.tier-inflight td:first-child {
+  box-shadow: inset 3px 0 0 var(--amber);
+}
+
+body.page-overview .rot-cabin-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 6px 14px;
+  border-top: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--paper-deep) 50%, var(--paper));
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* 清晰「详情」文字短链，留足右边距 */
+body.page-overview .rot-detail-link {
+  min-height: 26px;
+  padding: 2px 10px;
+  border: 1px solid var(--accent-line);
+  border-radius: 2px;
+  background: var(--paper);
+  color: var(--accent-deep);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  scroll-margin-top: 72px;
+}
+
+body.page-overview .rot-detail-link:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+body.page-overview .rot-op-col {
+  text-align: right;
+  padding-right: 14px !important;
+  white-space: nowrap;
+  width: 72px;
+}
+
+/* ---------- 第二主舱：机会板块晋级与斜率微柱 ---------- */
+body.page-overview .rot-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+body.page-overview .rot-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+body.page-overview .rot-sector-cell {
+  display: grid;
+  gap: 2px;
+  min-width: 122px;
+}
+
+body.page-overview .rot-sector-name {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+body.page-overview .rot-sector-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+body.page-overview .rot-slope-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 16px;
+  vertical-align: middle;
+}
+
+body.page-overview .rot-slope-bars > i {
+  display: inline-block;
+  width: 4px;
+  min-height: 2px;
+  border-radius: 1px;
+  background: var(--line);
+}
+
+body.page-overview .rot-slope-bars > i.up { background: var(--up); }
+body.page-overview .rot-slope-bars > i.down { background: var(--down); }
+
+body.page-overview .rot-spark-mini {
+  display: block;
+  width: 48px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+body.page-overview .rot-matrix-combo {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+body.page-overview .rot-rank {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 2px;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+body.page-overview .rot-rank.is-muted {
+  background: var(--paper-deep);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
+body.page-overview .rot-carrier-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+body.page-overview .rot-carrier-name {
+  max-width: 146px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  vertical-align: bottom;
+}
+
+/* ---------- C 详情：板块全周期穿透详情页 ---------- */
+body.page-overview .rot-detail-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--paper);
+}
+
+body.page-overview .rot-detail-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+body.page-overview .rot-shortcut-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+body.page-overview .rot-shortcut {
+  min-height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+body.page-overview .rot-shortcut.is-held {
+  background: var(--amber-soft);
+  border-color: var(--amber-line);
+  color: var(--amber);
+}
+
+body.page-overview .rot-shortcut[aria-pressed="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+  font-weight: 600;
+}
+
+body.page-overview .rot-chart-card {
+  padding: 12px 16px;
+}
+
+body.page-overview .rot-chart-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin-bottom: 8px;
+}
+
+body.page-overview .rot-chart-head h2 {
+  margin: 0;
+}
+
+body.page-overview .rot-chart-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+body.page-overview .rot-chart-svg {
+  display: block;
+  width: 100%;
+  height: 175px;
+}
+
+body.page-overview .rot-detail-mid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+
+body.page-overview .rot-matrix2d td,
+body.page-overview .rot-matrix2d th {
+  text-align: center;
+  padding: 7px 6px;
+}
+
+body.page-overview .rot-matrix2d tbody th {
+  text-align: left;
+  padding-left: 12px;
+  white-space: nowrap;
+  background: var(--paper);
+}
+
+body.page-overview .rot-matrix2d tbody tr {
+  cursor: pointer;
+}
+
+body.page-overview .rot-matrix2d tbody tr.is-selected td,
+body.page-overview .rot-matrix2d tbody tr.is-selected th {
+  background: var(--accent-soft);
+}
+
+body.page-overview .rot-m2d-cell {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+body.page-overview .rot-notes-list {
+  display: grid;
+  gap: 0;
+  padding: 4px 14px 10px;
+}
+
+body.page-overview .rot-note-item {
+  display: grid;
+  grid-template-columns: 50px auto minmax(0, 1fr);
+  align-items: start;
+  gap: 6px 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+body.page-overview .rot-note-item:last-child {
+  border-bottom: 0;
+}
+
+body.page-overview .rot-note-slot {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* 下部等高双栏，顶部自然流紧凑排布 */
+body.page-overview .rot-detail-bottom {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+body.page-overview .rot-detail-bottom > .rot-cabin {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+}
+
+body.page-overview .rot-etf-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--paper-deep) 45%, var(--paper));
+}
+
+body.page-overview .rot-etf-stat {
+  display: grid;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+body.page-overview .rot-etf-stat strong {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+body.page-overview .rot-vwap-wrap {
+  padding: 10px 14px 6px;
+}
+
+body.page-overview .rot-book-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 14px 12px;
+}
+
+body.page-overview .rot-book-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 2px;
+  background: var(--paper);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+body.page-overview .rot-book-row.is-bid { border-left: 3px solid var(--up); }
+body.page-overview .rot-book-row.is-ask { border-left: 3px solid var(--down); }
+
+body.page-overview .rot-gates-list {
+  display: grid;
+  gap: 0;
+  padding: 4px 14px 10px;
+}
+
+body.page-overview .rot-gate-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+body.page-overview .rot-gate-row:last-child {
+  border-bottom: 0;
+}
+
+body.page-overview .rot-gate-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+body.page-overview .rot-gate-copy strong {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+body.page-overview .rot-gate-copy small {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+/* ---------- 响应式 ---------- */
+@media (max-width: 1280px) {
+  body.page-overview .rot-detail-mid,
+  body.page-overview .rot-detail-bottom {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1220px) {
+  body.page-overview .rot-held-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  body.page-overview .rot-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  body.page-overview .rot-etf-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  body.page-overview .rot-kpis {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  body.page-overview .rot-book-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

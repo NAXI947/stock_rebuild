@@ -588,6 +588,15 @@ flowchart LR
 
 一次轮次按 `round_tasks` 的日期、slot 和 `report_id` 定位，查报告中的映射版本、快照 ID、事实截点和候选，沿同 ID 的账户事件和接续订单核对盘口时钟、成交、FIFO 与等待原因。Redis 与 QQ 回执通过 `outbox.event_key` 及投影修订复核。事件同 ID 同摘要可重试，冲突要回滚。实体状态以 PostgreSQL 为准，Redis 补投读取已经提交的回执。[调度](octop-native-automation.md) · [写入事务](../modules/strategy_hermes/stage2/postgres.py) · [账本与重放](../modules/strategy_hermes/stage2/v22_replay.py) · [Outbox](../modules/strategy_hermes/stage2/outbox.py) · [Compose](../deploy/docker-compose.prod.yml)
 
+### 9.1 工作台「轮动与机会」跨日矩阵与全周期穿透视图
+
+「轮动与机会」页（[rotation_overview.py](../modules/strategy_hermes/rotation_overview.py)、[workspace_web.py](../modules/strategy_hermes/workspace_web.py)、[app.js](../web/app.js)、[rotation-overview.css](../web/rotation-overview.css)）沿用全站「纸感研报」视觉令牌，按只读 `REPEATABLE READ READ ONLY` 事务聚合 `OCTOP-ETF-3.5.1` 的多周期观察信号，零外部 HTTP 请求、零写入副作用：
+
+- **观察窗口与零重载切换**：默认打开 **5 天（25 个正式轮）** 跨日矩阵，前端一次获取近 5 个交易日快照后支持在 **1 天（9 节点交错轴：5 正式轮 + 早盘 09:41:15 放行 + 轻轮 + 午休折叠）/ 3 天（15 轮）/ 5 天（25 轮）** 间即时切片切换（不重复请求 `/overview`）。
+- **0–N 动态多持仓弹性守卫舱**：按当前持仓与在途买/卖单数量自动切换布局（`0 → 44px 单行空仓条并可展开近期已结清`，`1–2 → 双列卡片`，`3–6 → 7 列紧凑守卫表`，`>6 → 限高内部滚动`），按 `ALERT`（预警）→ `INFLIGHT`（在途）→ `NORMAL`（平稳）自动置顶，支持「仅看预警/在途」「折叠平稳持仓」及卡片/表格手动切换。
+- **机会板块晋级与分钟斜率舱**：展示跨日相位单字印章矩阵、窗口活跃天数、1m/3m/5m 分钟扫描斜率微柱（读取 `opportunity_scans` / `supplier_market_batches`）、迷你趋势折线、首选载体 ETF 排名与门控结论（优先读取 `entry_opportunities`，否则回退席位占用/红灯/禁追高/待核验）。
+- **C 全周期板块穿透详情**：点击任意持仓或机会行「详情」调用 `GET /api/v2/workspace/rotation-sector?sector_id=...&days=1|3|5`，返回 5 日连续涨幅与超额双线序列（含市场中位数 min–max 区间带）、`N×5` 二维穿透表、选中日正式轮与轻轮定性依据、载体 ETF 日线 MA20/ATR20（`supplier_daily_bars`）与日内分时 VWAP（`v22_quotes`）、以及 5 行准入/退出核验表（`PASS / WATCH / BLOCK`）。原单日 `GET /api/v2/workspace/overview` 保留全部既有字段并新增 `rotation_board`（支持 `?days=1|3|5`，默认 `5`）。
+
 ## 10. 修改公式时的入口与验收
 
 | 改动位置 | 同步核对的公式、行为与测试 |

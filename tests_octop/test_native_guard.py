@@ -366,6 +366,55 @@ class QuotaFuseTests(unittest.TestCase):
         import importlib
         self.guard = importlib.import_module("deploy.octop_native_guard")
 
+    def quota_at_reset(self, *, source_age=120, served_age=90, export_age=0, reset_age=60):
+        import os
+        from pathlib import Path
+        now = datetime(2027, 1, 2, 3, 0, tzinfo=timezone.utc)
+        def stamp(age):
+            return None if age is None else (now - timedelta(seconds=age)).isoformat()
+        payload = dict(schema_version="stock-native-quota-v1", rolling_5h_ratio=0.52,
+                       exported_at=stamp(export_age), source_read_at=stamp(source_age),
+                       last_served_at=stamp(served_age), resets_at=stamp(reset_age))
+        with patch.dict(os.environ, {"STOCK_NATIVE_QUOTA_FILE": "/synthetic/quota.json"}, clear=True), \
+                patch.object(Path, "read_text", return_value=json.dumps(payload)), \
+                patch.object(self.guard, "datetime") as clock:
+            clock.now.return_value = now
+            clock.fromisoformat.side_effect = datetime.fromisoformat
+            return self.guard._quota_ratio()
+
+    def test_reset_cannot_bypass_freshness_checks(self):
+        cases = [
+            (dict(export_age=301), "SYNC_STALE"),
+            (dict(source_age=None), "SOURCE_MISSING"),
+            (dict(source_age=2400, served_age=10), "SOURCE_LAGGING"),
+            (dict(source_age=18001, served_age=18001), "SOURCE_STALE"),
+            (dict(source_age=1801, served_age=None), "SOURCE_STALE"),
+        ]
+        for values, code in cases:
+            with self.subTest(values=values):
+                with self.assertLogs(self.guard.LOG, level="WARNING") as logs:
+                    self.assertIsNone(self.quota_at_reset(**values))
+                self.assertIn("STOCK_NATIVE_QUOTA_" + code, " ".join(logs.output))
+
+    def test_reset_needs_last_call_strictly_before_reset(self):
+        self.assertEqual(self.quota_at_reset(served_age=90), 0.0)
+        for served_age in (None, 60, 10):
+            with self.subTest(served_age=served_age):
+                with self.assertLogs(self.guard.LOG, level="WARNING") as logs:
+                    self.assertIsNone(self.quota_at_reset(served_age=served_age))
+                self.assertIn("STOCK_NATIVE_QUOTA_RESET_UNREFRESHED", " ".join(logs.output))
+
+    def test_reset_accepts_inclusive_freshness_limits(self):
+        self.assertEqual(self.quota_at_reset(export_age=300, source_age=18000, served_age=17880), 0.0)
+        with self.assertLogs(self.guard.LOG, level="WARNING") as logs:
+            self.assertIsNone(self.quota_at_reset(source_age=1800, served_age=None))
+        self.assertIn("RESET_UNREFRESHED", " ".join(logs.output))
+
+    def test_current_window_reading_is_not_zeroed(self):
+        for source_age, served_age, reset_age in ((60, 60, 60), (30, 10, 60), (120, 90, -60), (120, 90, None)):
+            with self.subTest(source_age=source_age, reset_age=reset_age):
+                self.assertEqual(self.quota_at_reset(source_age=source_age, served_age=served_age, reset_age=reset_age), 0.52)
+
     def test_quota_ratio_fresh_vs_stale_and_no_mid_round_interrupt(self):
         import os
         from pathlib import Path

@@ -166,9 +166,6 @@ def _quota_ratio():
             if source_read is None:
                 LOG.warning("STOCK_NATIVE_QUOTA_SOURCE_MISSING")
                 return None
-            resets_at = _parse_iso_utc(data.get("resets_at"))
-            if resets_at is not None and source_read < resets_at <= now:
-                return 0.0
             last_served = _parse_iso_utc(data.get("last_served_at"))
             source_age = (now - source_read).total_seconds()
             if last_served is not None:
@@ -181,6 +178,14 @@ def _quota_ratio():
                     return None
             elif source_age > QUOTA_SOURCE_MAX_AGE_SECONDS:
                 LOG.warning("STOCK_NATIVE_QUOTA_SOURCE_STALE age_s=%.0f max_s=%d", source_age, QUOTA_SOURCE_MAX_AGE_SECONDS)
+                return None
+            # Infer an empty new window only from fresh evidence of no calls
+            # since reset; an old window must not hide a missing quota refresh.
+            resets_at = _parse_iso_utc(data.get("resets_at"))
+            if resets_at is not None and source_read < resets_at <= now:
+                if last_served is not None and last_served < resets_at:
+                    return 0.0
+                LOG.warning("STOCK_NATIVE_QUOTA_RESET_UNREFRESHED")
                 return None
         elif exported is not None:
             age = (now - exported).total_seconds()

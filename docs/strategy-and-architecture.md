@@ -559,6 +559,8 @@ p = max(peak, 现价)
 
 ## 9. 系统架构与数据流
 
+OCTOP 非正式观察使用 5 小时配额的 45% 警戒线。配额文件先验证同步年龄不超过 300 秒、采样与最近调用滞后不超过 120 秒，以及来源年龄不超过 18000 秒（无最近调用时间时为 1800 秒）。通过后，旧采样跨窗口重置且最近调用严格早于重置时才推导用量为 0；最近调用缺失或落在重置时刻及之后时返回无有效读数并记录 `STOCK_NATIVE_QUOTA_RESET_UNREFRESHED`。无有效读数沿用当前继续运行策略；正式五轮和已开始轮次不受配额熔断中断。详见 [OCTOP 原生研判](octop-native-automation.md)。
+
 ```mermaid
 flowchart LR
     Sources[TickFlow / 开盘啦 / Tushare / Findesk] --> Worker[Stock worker 与有界后台任务]
